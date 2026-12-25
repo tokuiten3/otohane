@@ -126,18 +126,20 @@ fn envelope_cache_rejects_symlinks_and_cache_write_failure_is_nonfatal() {
     write_pcm24(&wav, 48_000, 1, 32, |frame, _| frame as i32 * 1000);
     let sha = hash_path(&wav).unwrap();
     let measured = read_verified_levels(&wav, sha, &ObservationCache::disabled()).unwrap();
-    let root = temp.path().join("cache");
-    let cache = ObservationCache::with_root_for_testing(root.clone());
-    cache.store_envelope(&measured).unwrap();
-    let entry = envelope_entry(&root);
-    let external = temp.path().join("external");
-    fs::write(&external, b"do not replace").unwrap();
-    fs::remove_file(&entry).unwrap();
     #[cfg(unix)]
-    links::link_fixture(&external, &entry, true);
-    assert!(cache.load_envelope(measured.key()).is_none());
-    assert!(cache.store_envelope(&measured).is_err());
-    assert_eq!(fs::read(&external).unwrap(), b"do not replace");
+    {
+        let root = temp.path().join("cache");
+        let cache = ObservationCache::with_root_for_testing(root.clone());
+        cache.store_envelope(&measured).unwrap();
+        let entry = envelope_entry(&root);
+        let external = temp.path().join("external");
+        fs::write(&external, b"do not replace").unwrap();
+        fs::remove_file(&entry).unwrap();
+        links::link_fixture(&external, &entry, true);
+        assert!(cache.load_envelope(measured.key()).is_none());
+        assert!(cache.store_envelope(&measured).is_err());
+        assert_eq!(fs::read(&external).unwrap(), b"do not replace");
+    }
 
     let not_a_directory = temp.path().join("cache-file");
     fs::write(&not_a_directory, b"x").unwrap();

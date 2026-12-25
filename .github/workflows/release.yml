@@ -58,7 +58,6 @@ jobs:
         run: |
           set -euo pipefail
           cargo +1.100.1 build --release --bin otohane --locked
-          "target/release/${{ matrix.bin }}" --version
           "target/release/${{ matrix.bin }}" config schema --json > /dev/null
 
       - name: Package release archive (Unix)
