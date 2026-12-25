@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Propose a feature with a tested pull request
+    url: https://github.com/tokuiten3/otohane/blob/main/.github/CONTRIBUTING.md
+    about: Include a verification test and sign off each commit.

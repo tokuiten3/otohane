@@ -1,0 +1,32 @@
+{
+  "schema_version": "otohane.editing-profile.v1",
+  "profile_id": "default-v1",
+  "values": {
+    "silence_gap_min_seconds": 3.0,
+    "silence_gap_margin_seconds": 0.0,
+    "silence_gap_se_margin_seconds": 0.0,
+    "head_margin_seconds": 0.75,
+    "tail_margin_seconds": 0.75,
+    "trim_unobserved_edges": true,
+    "cut_fade_in_ms": 48.0,
+    "cut_fade_out_ms": 68.0,
+    "closed_crossfade_ms": 96.0,
+    "nondialogue_crossfade_ms": 181.0,
+    "sounding_crossfade_ms": 7.0,
+    "r4_anchor_exclude_nonlexical_lines": true,
+    "retake_fallback_exclude_nonlexical_lines": true,
+    "silence_gap_repetition_min_tokens": 4,
+    "silence_gap_repetition_min_share": 1.0,
+    "r4_line_loss_min_kana": 1,
+    "min_kept_fragment_seconds": 0.8,
+    "neighbor_gap_close_both_deleted": true,
+    "neighbor_gap_after_deleted_keep_seconds": 0.5,
+    "neighbor_gap_after_deleted_onset_bridge_seconds": 0.3,
+    "neighbor_gap_after_deleted_stop_at_sound_onset": false,
+    "dialogue_loss_reread_window_seconds": 180.0,
+    "r4_cut_ng_word_ambiguous_runs": true,
+    "se_anchor_supplemental_slot_wiring": true,
+    "se_anchor_reading_normalization": true,
+    "anchor_snap_max_seconds": 0.6
+  }
+}

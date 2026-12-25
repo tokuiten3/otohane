@@ -1,0 +1,132 @@
+use crate::python::python_whitespace;
+use unicode_normalization::UnicodeNormalization;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct KanaAxes {
+    pub surface: String,
+    pub pronunciation: String,
+}
+
+fn hiragana(c: char) -> char {
+    if ('ァ'..='ヶ').contains(&c) {
+        char::from_u32(c as u32 - 0x60).unwrap_or(c)
+    } else {
+        c
+    }
+}
+
+const PHRASE_PUNCTUATION: &str = "　、。,.!?！？・…〜～♡♥「」『』（）()【】[]<>＜＞-";
+
+fn enlarge_small_kana(c: char) -> char {
+    match c {
+        'ぁ' => 'あ',
+        'ぃ' => 'い',
+        'ぅ' => 'う',
+        'ぇ' => 'え',
+        'ぉ' => 'お',
+        'っ' => 'つ',
+        'ゃ' => 'や',
+        'ゅ' => 'ゆ',
+        'ょ' => 'よ',
+        'ゎ' => 'わ',
+        _ => c,
+    }
+}
+
+pub fn kana_axes(text: &str) -> KanaAxes {
+    let (surface, pronunciation) = otohane_plan::restart::kana_axes(text);
+    KanaAxes {
+        surface,
+        pronunciation,
+    }
+}
+
+pub(super) fn sound_form(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.nfkc().map(hiragana) {
+        if c == '\u{3099}' || c == '\u{309a}' {
+            if out.ends_with(' ') {
+                out.pop();
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn vowel(kana: char) -> Option<char> {
+    Some(match kana {
+        'あ' | 'ぁ' | 'か' | 'が' | 'さ' | 'ざ' | 'た' | 'だ' | 'な' | 'は' | 'ば' | 'ぱ'
+        | 'ま' | 'や' | 'ゃ' | 'ら' | 'わ' | 'ゎ' | 'ゕ' => 'あ',
+        'い' | 'ぃ' | 'き' | 'ぎ' | 'し' | 'じ' | 'ち' | 'ぢ' | 'に' | 'ひ' | 'び' | 'ぴ'
+        | 'み' | 'り' | 'ゐ' => 'い',
+        'う' | 'ぅ' | 'く' | 'ぐ' | 'す' | 'ず' | 'つ' | 'づ' | 'ぬ' | 'ふ' | 'ぶ' | 'ぷ'
+        | 'む' | 'ゆ' | 'ゅ' | 'る' | 'ゔ' => 'う',
+        'え' | 'ぇ' | 'け' | 'げ' | 'せ' | 'ぜ' | 'て' | 'で' | 'ね' | 'へ' | 'べ' | 'ぺ'
+        | 'め' | 'れ' | 'ゑ' | 'ゖ' => 'え',
+        'お' | 'ぉ' | 'こ' | 'ご' | 'そ' | 'ぞ' | 'と' | 'ど' | 'の' | 'ほ' | 'ぼ' | 'ぽ'
+        | 'も' | 'よ' | 'ょ' | 'ろ' | 'を' => 'お',
+        _ => return None,
+    })
+}
+
+pub fn reading_kana(text: &str) -> Option<String> {
+    let mut kana = String::new();
+    for c in text.nfkc().map(hiragana) {
+        match c {
+            'ー' => kana.push(vowel(kana.chars().next_back()?)?),
+            'ぁ'..='ゖ' => kana.push(c),
+            _ if python_whitespace(c) || PHRASE_PUNCTUATION.contains(c) || "♪―—–".contains(c) =>
+                {}
+            _ => return None,
+        }
+    }
+    (!kana.is_empty()).then_some(kana)
+}
+
+/// Comparison key for coverage only; unlike `kana_axes`, preserves voicing.
+pub fn coverage_reading_key(reading: &str) -> String {
+    let mut key = String::new();
+    let mut previous_vowel = None;
+    for c in reading.chars().filter(|&c| c != 'っ') {
+        let c = enlarge_small_kana(c);
+        if matches!(c, 'あ' | 'い' | 'う' | 'え' | 'お')
+            && (previous_vowel == Some(c) || (previous_vowel == Some('お') && c == 'う'))
+        {
+            continue;
+        }
+        key.push(c);
+        previous_vowel = vowel(c);
+    }
+    key
+}
+
+pub fn fold_text(text: &str) -> String {
+    kana_axes(text).pronunciation
+}
+
+pub use otohane_plan::restart::normalized_distance;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn basics() {
+        let a = kana_axes(" 漢字・ガャー ");
+        assert_eq!(a.surface, "漢字ガャ");
+        assert_eq!(a.pronunciation, "漢字かや");
+        assert_eq!(fold_text("ガャー"), "かや");
+        assert_eq!(reading_kana("おはよう。"), Some("おはよう".into()));
+        assert_eq!(reading_kana("ｺｰﾄ"), reading_kana("こおと"));
+        assert_eq!(reading_kana("コート").as_deref(), Some("こおと"));
+        assert_ne!(reading_kana("コート"), reading_kana("コト"));
+        assert_eq!(
+            reading_kana("ティー、キュー").as_deref(),
+            Some("てぃいきゅう")
+        );
+        assert_eq!(reading_kana("ー"), None);
+        assert_eq!(reading_kana("漢字"), None);
+        assert_eq!(normalized_distance("かな", "かに"), 0.5);
+    }
+}

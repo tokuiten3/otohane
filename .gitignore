@@ -1,0 +1,23 @@
+/target/
+/build/
+/runs/
+/models/
+.local/
+.cache/
+
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+.DS_Store
+
+# Listening receipts and local secrets (never publish)
+*.receipts/
+.env
+.env.*
+*.key
+*.pem
+secrets/

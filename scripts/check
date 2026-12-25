@@ -1,0 +1,791 @@
+#!/usr/bin/env python3
+
+from __future__ import annotations
+
+import argparse
+import ast
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from functools import partial
+from pathlib import Path
+from typing import cast
+from urllib.parse import unquote
+
+ROOT = Path(__file__).resolve().parent.parent
+
+CLIPPY_ARGS = ["--all-targets", "--", "-D", "warnings"]
+PYTHON_DIRS = ("tests",)
+SOUNDCRAFT_SENSITIVE_PREFIXES = (
+    "crates/dsp/",
+    "crates/render/",
+    "crates/io/src/se",
+    "crates/cli/src/pass/build.rs",
+    "crates/cli/src/pass/checks.rs",
+    "crates/cli/src/pass/script_review.rs",
+    "crates/cli/src/pass/se_program.rs",
+    "crates/cli/src/pass/se_program/",
+    "crates/cli/src/pass/verification.rs",
+    "crates/cli/src/pass/work_gain.rs",
+    "crates/cli/src/pass/work_gain/",
+)
+SOUNDCRAFT_RUNNER = "scripts/run_case.sh"
+FORMAL_RUNNER = "scripts/formal-check"
+RUST_TOKEN = re.compile(
+    r'//[^\r\n]*|/\*|(?:br|cr|r)(?P<hashes>\#*)"(?s:.*?)"(?P=hashes)'
+    r"""|(?:b|c)?"(?:[^"\\]|\\[\s\S])*"|b?'(?:[^'\\\r\n]|\\(?:u\{[^}]*\}|x[0-9a-fA-F]{2}|.))'"""
+    r'|(?:r\#)?[^\W\d]\w*|\d[\d_]*(?:\.\d[\d_]*|\.(?![\w.]))?(?:[eE][+-]?[\d_]+)?\w*|\.\.=|\.\.\.|<<=|>>=|'
+    r'<<|>>|->|=>|::|\.\.|&&|\|\||[+*/%&|^!=<>-]=|\S'
+)
+RUST_BLOCK = re.compile(r"/\*|\*/")
+PYTHON_LINK_METHODS = {"hardlink_to", "symlink_to"}
+
+EMBED = re.compile(r'\binclude_(?:bytes|str)!\(\s*"([^"]+)"')
+PATH_EXPECT = re.compile(r"\.(?:parent|file_name)\(\)\s*\.expect\(")
+TEST_MODULE = re.compile(
+    r"#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*([;{])"
+)
+SHEBANG_SHELL = re.compile(rb"^#!.*[/ \t](sh|bash|zsh)(?:[ \t\r\n]|$)")
+MD_LINK = re.compile(
+    r"""(?<!!)\[[^\]\n]*\]\(\s*(?:<([^\n>]+)>|([^\s)]+))(?:\s+["'][^"')\n]*["'])?\s*\)"""
+)
+AUDIO_EXTENSIONS = {".wav", ".mp3", ".flac", ".m4a", ".aif", ".aiff"}
+
+
+class Check:
+    def __init__(
+        self,
+        name: str,
+        command: Sequence[str],
+        cwd: Path,
+        env: dict[str, str] | None = None,
+    ):
+        self.name, self.command, self.cwd, self.env = name, list(command), cwd, env
+
+    def shown(self, root: Path) -> str:
+        where = os.path.relpath(self.cwd, root)
+        command = " ".join(self.command)
+        return command if where == "." else f"(cd {where} && {command})"
+
+    def run(self) -> int:
+        return subprocess.run(
+            self.command, cwd=self.cwd, env=self.env, check=False
+        ).returncode
+
+
+class Inspection(Check):
+    def __init__(self, name: str, label: str, root: Path, inspect: Callable[[], list[str]]):
+        super().__init__(name, [label], root)
+        self.inspect = inspect
+
+    def run(self) -> int:
+        errors = self.inspect()
+        for line in errors:
+            print(line, flush=True)
+        return int(bool(errors))
+
+
+def git(*args: str, input_data: bytes | None = None) -> bytes:
+    return subprocess.run(
+        ["git", "--no-replace-objects", "-C", str(ROOT), *args],
+        input=input_data, check=True, capture_output=True,
+    ).stdout
+
+
+def git_paths(*args: str) -> set[str]:
+    return {os.fsdecode(path) for path in git(*args).split(b"\0") if path}
+
+
+def tree_revision(rev: str) -> str:
+    return git("rev-parse", "--verify", "--end-of-options", f"{rev}^{{tree}}").decode().strip()
+
+
+def empty_tree() -> str:
+    return git("mktree", input_data=b"").decode().strip()
+
+
+def staged_base() -> str:
+    head = subprocess.run(
+        ["git", "--no-replace-objects", "-C", str(ROOT), "symbolic-ref", "-q", "HEAD"],
+        capture_output=True, check=False,
+    )
+    if head.returncode not in {0, 1}:
+        head.check_returncode()
+    if head.returncode == 0:
+        ref = head.stdout.decode().strip()
+        if ref not in git("for-each-ref", "--format=%(refname)", ref).decode().splitlines():
+            return empty_tree()
+    return tree_revision("HEAD")
+
+
+def pushed_to_main(lines: Iterable[str]) -> tuple[str, str] | None:
+    for line in lines:
+        fields = line.split()
+        if len(fields) != 4 or fields[2] != "refs/heads/main":
+            continue
+        tip, base = fields[1], fields[3]
+        if set(tip) != {"0"}:
+            return (empty_tree() if set(base) == {"0"} else tree_revision(base)), tree_revision(tip)
+    return None
+
+
+def tree_entries(tree: str) -> Iterator[tuple[str, bytes, str]]:
+    for entry in git("ls-tree", "--full-tree", "-rz", tree).split(b"\0"):
+        if entry:
+            meta, name = entry.split(b"\t", 1)
+            mode, _, oid = meta.split()
+            yield mode.decode(), oid, os.fsdecode(name)
+
+
+def materialize(tree: str, root: Path) -> set[str]:
+    paths: set[str] = set()
+    env = {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"}
+    with subprocess.Popen(
+        ["git", "-C", str(ROOT), "cat-file", "--batch"],
+        env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    ) as blobs:
+        assert blobs.stdin is not None and blobs.stdout is not None
+        try:
+            for mode, oid, path in tree_entries(tree):
+                file = root / path
+                if mode not in {"100644", "100755"}:
+                    raise ValueError(f"{path}: 検査対象でサポートしていない Git モードです ({mode})")
+                blobs.stdin.write(oid + b"\n")
+                blobs.stdin.flush()
+                header = blobs.stdout.readline().split()
+                if len(header) != 3 or header[:2] != [oid, b"blob"]:
+                    raise ValueError(f"{path}: Git blob を読み取れません")
+                size = int(header[2])
+                data = blobs.stdout.read(size)
+                if len(data) != size or blobs.stdout.read(1) != b"\n":
+                    raise ValueError(f"{path}: Git blob が途中で終わっています")
+                file.parent.mkdir(parents=True, exist_ok=True)
+                with file.open("xb") as handle:
+                    handle.write(data)
+                if mode == "100755":
+                    file.chmod(0o755)
+                paths.add(path)
+        finally:
+            blobs.stdin.close()
+    if blobs.returncode:
+        raise ValueError("Git blob の展開に失敗しました")
+    return paths
+
+
+class Snapshot:
+    def __init__(self, root: Path, base: str | None, paths: set[str], touched: set[str] | None):
+        self.root, self.base, self.paths, self.touched = root, base, paths, touched
+
+    def previous(self, path: str) -> bytes | None:
+        if self.base is None or not git_paths("ls-tree", "--name-only", "-z", self.base, "--", f":(literal){path}"):
+            return None
+        return git("show", f"{self.base}:{path}")
+
+
+@contextmanager
+def snapshot(args: argparse.Namespace) -> Generator[Snapshot | None]:
+    diff = ("diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", "-z")
+    if args.pre_push:
+        pushed = pushed_to_main(sys.stdin)
+        if pushed is None:
+            yield None
+            return
+        base, tree = pushed
+    elif args.staged:
+        base, tree = staged_base(), git("write-tree").decode().strip()
+    else:
+        tracked = git_paths("ls-files", "-z")
+        if args.all:
+            yield Snapshot(ROOT, None, tracked | git_paths("ls-files", "--others", "--exclude-standard", "-z"), None)
+        else:
+            base = tree_revision(args.changed)
+            touched = git_paths(*diff, base, "--")
+            untracked = git_paths("ls-files", "--others", "--exclude-standard", "-z")
+            yield Snapshot(ROOT, base, tracked | untracked, touched | untracked)
+        return
+
+    touched = git_paths(*diff, base, tree, "--")
+    with tempfile.TemporaryDirectory(prefix="otohane-check-") as directory:
+        root = Path(directory).resolve()
+        yield Snapshot(root, base, materialize(tree, root), touched)
+
+
+def clean_env() -> dict[str, str]:
+    return {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("GIT_")
+        and (not k.startswith("OTOHANE_") or k == "OTOHANE_SOUNDCRAFT_BINARY")
+    }
+
+
+def python_env(root: Path) -> dict[str, str]:
+    env = clean_env()
+    env["PYTHONPATH"] = str(root)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
+
+
+def crates(root: Path) -> tuple[dict[str, str], dict[str, set[str]]]:
+    workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))[
+        "workspace"
+    ]
+    manifests = {
+        Path(member).name: tomllib.loads(
+            (root / member / "Cargo.toml").read_text(encoding="utf-8")
+        )
+        for member in workspace["members"]
+    }
+    packages = {
+        member: manifest["package"]["name"] for member, manifest in manifests.items()
+    }
+    by_path = {(root / "crates" / member).resolve(): member for member in packages}
+    shared: dict[str, object] = workspace.get("dependencies", {})
+    dependents: dict[str, set[str]] = {member: set() for member in packages}
+    for member, manifest in manifests.items():
+        for scope in (manifest, *manifest.get("target", {}).values()):
+            for kind in ("dependencies", "dev-dependencies", "build-dependencies"):
+                dependencies: dict[str, object] = scope.get(kind, {})
+                for alias, declared in dependencies.items():
+                    if not isinstance(declared, dict):
+                        continue
+                    details = cast(dict[str, object], declared)
+                    inherited = bool(details.get("workspace"))
+                    if inherited:
+                        spec = shared[alias]
+                        if not isinstance(spec, dict):
+                            continue
+                        details = cast(dict[str, object], spec)
+                    path = details.get("path")
+                    if isinstance(path, str):
+                        parent = root if inherited else root / "crates" / member
+                        if dependency := by_path.get((parent / path).resolve()):
+                            dependents[dependency].add(member)
+    return packages, dependents
+
+
+def _reverse_closure(seeds: set[str], dependents: dict[str, set[str]]) -> set[str]:
+    selected = set(seeds)
+    pending = list(seeds)
+    while pending:
+        for member in dependents[pending.pop()] - selected:
+            selected.add(member)
+            pending.append(member)
+    return selected
+
+
+def is_python(root: Path, path: str) -> bool:
+    rel = Path(path)
+    if rel.parts[0] != "scripts":
+        return rel.suffix == ".py" and rel.parts[0] in (*PYTHON_DIRS, "crates")
+    if rel.suffix == ".py":
+        return True
+    if rel.suffix or not (root / rel).is_file():
+        return False
+    with (root / rel).open("rb") as script:
+        return bool(
+            re.match(
+                rb"^#!.*[/ \t]python(?:\d+(?:\.\d+)?)?(?:[ \t\r\n]|$)",
+                script.readline(1024),
+            )
+        )
+
+
+LockEntry = tuple[str | None, str | None, str | None, tuple[str, ...]]
+
+
+def lock_graph(text: str) -> tuple[dict[str, set[LockEntry]], dict[str, set[str]]]:
+    entries: dict[str, set[LockEntry]] = {}
+    deps: dict[str, set[str]] = {}
+    for package in tomllib.loads(text).get("package", []):
+        name = package["name"]
+        listed = tuple(sorted(package.get("dependencies", [])))
+        entries.setdefault(name, set()).add(
+            (
+                package.get("version"),
+                package.get("source"),
+                package.get("checksum"),
+                listed,
+            )
+        )
+        deps.setdefault(name, set()).update(d.split(" ")[0] for d in listed)
+    return entries, deps
+
+
+def lock_affected(snapshot: Snapshot, packages: dict[str, str]) -> set[str] | None:
+    previous = snapshot.previous("Cargo.lock")
+    current = snapshot.root / "Cargo.lock"
+    if previous is None or not current.is_file():
+        return None
+    old_entries, old_deps = lock_graph(previous.decode())
+    new_entries, new_deps = lock_graph(current.read_text())
+    changed = {
+        name
+        for name in old_entries.keys() | new_entries.keys()
+        if old_entries.get(name) != new_entries.get(name)
+    }
+    graph = {
+        name: old_deps.get(name, set()) | new_deps.get(name, set())
+        for name in old_deps.keys() | new_deps.keys()
+    }
+    affected: set[str] = set()
+    for member, package in packages.items():
+        seen: set[str] = set()
+        stack = [package]
+        while stack:
+            name = stack.pop()
+            if name in changed:
+                affected.add(member)
+                break
+            if name not in seen:
+                seen.add(name)
+                stack.extend(graph.get(name, ()))
+    return affected
+
+
+def cargo_env_for(root: Path, *, test_cache: str | None = None) -> dict[str, str]:
+    env = clean_env()
+    if test_cache is not None:
+        env["OTOHANE_BUILD_CACHE"] = test_cache
+    if configured := env.get("CARGO_TARGET_DIR"):
+        env["CARGO_TARGET_DIR"] = str((ROOT / configured).resolve())
+    elif root != ROOT:
+        env["CARGO_TARGET_DIR"] = str(ROOT / "target")
+    return env
+
+
+def rust_sources(root: Path, *kinds: str) -> list[tuple[str, Path]]:
+    members = root / "crates"
+    return [
+        (source.relative_to(members).parts[0], source)
+        for kind in kinds
+        for source in sorted(members.glob(f"*/{kind}/**/*.rs"))
+    ]
+
+
+def rust_tokens(text: str) -> Iterator[tuple[str, int, int]]:
+    offset = 0
+    while found := RUST_TOKEN.search(text, offset):
+        start, offset = found.span()
+        if found[0] == "/*":
+            depth = 1
+            for delimiter in RUST_BLOCK.finditer(text, offset):
+                depth += 1 if delimiter[0] == "/*" else -1
+                if depth == 0:
+                    offset = delimiter.end()
+                    break
+            else:
+                offset = len(text)
+        yield text[start:offset], start, offset
+
+
+def rust_code(text: str, *, strings: bool = False) -> str:
+    pieces: list[str] = []
+    offset = 0
+    for token, start, end in rust_tokens(text):
+        if token.startswith(("//", "/*")) or (not strings and ('"' in token or "'" in token[1:])):
+            pieces.extend((text[offset:start], re.sub(r"[^\n]", " ", token)))
+            offset = end
+    return "".join([*pieces, text[offset:]])
+
+
+def embeds(text: str) -> set[str]:
+    source = rust_code(text, strings=True)
+    code = rust_code(source)
+    return {found[1] for found in EMBED.finditer(source) if not code[found.start()].isspace()}
+
+
+def embedders(root: Path) -> dict[str, set[str]]:
+    found: dict[str, set[str]] = {}
+    for member, source in rust_sources(root, "src", "tests"):
+        for literal in embeds(source.read_text(encoding="utf-8")):
+            embedded = os.path.relpath(os.path.normpath(source.parent / literal), root)
+            if not embedded.startswith("../"):
+                found.setdefault(Path(embedded).as_posix(), set()).add(member)
+    return found
+
+
+def repo_hygiene_errors(paths: Iterable[str]) -> list[str]:
+    errors: list[str] = []
+    for raw_path in paths:
+        path = raw_path.removeprefix("./")
+        if path == "runs" or path.startswith("runs/"):
+            errors.append(f"{raw_path}: runs/ は実走出力の置き場なので Git に入れません")
+            continue
+        if path.startswith((".claude/skills/", ".cursor/")):
+            errors.append(f"{raw_path}: エージェント固有の設定は Git に入れません")
+            continue
+        if Path(path).suffix.lower() in AUDIO_EXTENSIONS and not (
+            path.startswith("tests/")
+            or re.match(r"^crates/[^/]+/tests/", path)
+        ):
+            errors.append(
+                f"{raw_path}: 音声ファイルは tests/ または crates/*/tests/ 以外に置けません"
+            )
+    return errors
+
+
+def clone_policy_errors(root: Path, paths: Iterable[str]) -> list[str]:
+    errors: list[str] = []
+    for path in paths:
+        if "tests" in Path(path).parts:
+            continue
+        try:
+            parsed = ast.parse((root / path).read_bytes())
+        except SyntaxError:
+            continue
+        for node in ast.walk(parsed):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            if node.func.attr not in PYTHON_LINK_METHODS:
+                continue
+            errors.append(f"{path}:{node.lineno}: ファイルの複製には clone/reflink を使ってください ({node.func.attr})")
+    return errors
+
+
+def md_link_errors(root: Path, paths: Iterable[str]) -> list[str]:
+    errors: list[str] = []
+    for path in paths:
+        if not path.lower().endswith(".md"):
+            continue
+        file = root / path
+        if not file.is_file():
+            continue
+        text = file.read_text(encoding="utf-8", errors="replace")
+        for found in MD_LINK.finditer(text):
+            target = (found[1] or found[2]).strip()
+            target = target.split("#", 1)[0].split("?", 1)[0]
+            if not target or target.startswith(("/", "//")) or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
+                continue
+            target = unquote(target)
+            if (file.parent / target).exists():
+                continue
+            line = text.count("\n", 0, found.start()) + 1
+            errors.append(f"{path}:{line}: リンク先がありません: {target}")
+    return errors
+
+
+def path_expect_errors(root: Path) -> list[str]:
+    sources = {
+        source: rust_code(source.read_text(encoding="utf-8"))
+        for _, source in rust_sources(root, "src")
+    }
+    test_only: set[Path] = set()
+    inline: dict[Path, list[tuple[int, int]]] = {}
+    for source, text in sources.items():
+        children = (
+            source.parent
+            if source.name in {"mod.rs", "lib.rs", "main.rs"}
+            else source.with_suffix("")
+        )
+        for found in TEST_MODULE.finditer(text):
+            if found[2] == ";":
+                test_only.add(children / f"{found[1]}.rs")
+                test_only.add(children / found[1])
+                continue
+            depth, end = 1, found.end()
+            while depth and end < len(text):
+                depth += {"{": 1, "}": -1}.get(text[end], 0)
+                end += 1
+            inline.setdefault(source, []).append((found.start(), end))
+    errors: list[str] = []
+    for source, text in sources.items():
+        if source in test_only or test_only & set(source.parents):
+            continue
+        for found in PATH_EXPECT.finditer(text):
+            if any(start <= found.start() < end for start, end in inline.get(source, [])):
+                continue
+            line = text.count("\n", 0, found.start()) + 1
+            errors.append(f"{source.relative_to(root).as_posix()}:{line}")
+    if errors:
+        errors.extend(
+            [
+                (
+                    "本番コードで .parent()／.file_name() を .expect( で受けています。"
+                    "入力由来のパス（/ や .. など）で panic します。"
+                ),
+                (
+                    '直し方: .parent().ok_or_else(|| invalid("…には親ディレクトリのあるパスを指定します"))? '
+                    "のように入力エラーとして返します。"
+                ),
+            ]
+        )
+    return errors
+
+
+def shell_of(root: Path, path: str) -> str | None:
+    file = root / path
+    if not file.is_file():
+        return None
+    with file.open("rb") as script:
+        found = SHEBANG_SHELL.match(script.readline(1024))
+    return found[1].decode() if found else None
+
+
+def soundcraft_tests(root: Path) -> set[str]:
+    """SoundCraft 実バイナリを要する結合テストのファイルと、その子モジュールの接頭辞。"""
+    found: set[str] = set()
+    for _, source in rust_sources(root, "tests"):
+        text = source.read_text(encoding="utf-8", errors="replace")
+        if "SOUNDCRAFT_TEST_BINARY" in text or re.search(
+            r'#\[ignore\s*=\s*"[^"]*soundcraft', text, re.IGNORECASE
+        ):
+            rel = source.relative_to(root).as_posix()
+            found.update({rel, rel.removesuffix(".rs") + "/"})
+    return found
+
+
+def is_soundcraft_sensitive(path: str, tests: set[str]) -> bool:
+    return (
+        path == SOUNDCRAFT_RUNNER
+        or path.startswith(SOUNDCRAFT_SENSITIVE_PREFIXES)
+        or path.startswith(tuple(tests))
+    )
+
+
+def find_soundcraft(env: dict[str, str]) -> str | None:
+    explicit = env.get("OTOHANE_SOUNDCRAFT_BINARY") or env.get("SOUNDCRAFT_TEST_BINARY")
+    candidates = [Path(explicit)] if explicit else []
+    for path in candidates:
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path.resolve())
+    binary = shutil.which("soundcraft-cli", path=env.get("PATH", ""))
+    return str(Path(binary).resolve()) if binary else None
+
+
+def select_rust(
+    snapshot: Snapshot, touched: set[str], embedded: dict[str, set[str]], notes: list[str],
+) -> tuple[list[str], set[str]]:
+    members, dependents = crates(snapshot.root)
+    rust_all = (
+        snapshot.touched is None
+        or bool(touched & {"scripts/check", "Cargo.toml", "clippy.toml"})
+        or any(
+            p.startswith("crates/") and p.count("/") == 2 and p.endswith("/Cargo.toml")
+            for p in touched
+        )
+    )
+    seeds = {
+        member for member in members if any(p.startswith(f"crates/{member}/") for p in touched)
+    }
+    if not rust_all and "Cargo.lock" in touched:
+        found = lock_affected(snapshot, members)
+        if found is None:
+            rust_all = True
+        else:
+            seeds.update(found)
+            notes.append(
+                "Cargo.lock の差で検査する crate: "
+                + (", ".join(sorted(_reverse_closure(found, dependents))) or "なし")
+            )
+    for path in touched:
+        seeds.update(embedded.get(path, set()) & members.keys())
+    selected = set(members) if rust_all else _reverse_closure(seeds, dependents)
+    packages = (
+        ["--workspace"] if rust_all
+        else [arg for member in sorted(selected) for arg in ("-p", members[member])]
+    )
+    return packages, selected
+
+
+def select_python(
+    snapshot: Snapshot, touched: set[str], *, include_tests: bool,
+) -> tuple[list[str], bool]:
+    root = snapshot.root
+    all_python = snapshot.touched is None or "scripts/check" in touched
+    candidates = snapshot.paths if all_python else touched
+    py_files = sorted(
+        path for path in candidates if (root / path).is_file() and is_python(root, path)
+    )
+    has_unit_tests = (root / "tests/unit").is_dir() and any(
+        path.startswith("tests/unit/test_") and path.endswith(".py")
+        for path in snapshot.paths
+    )
+    run_unittest = include_tests and has_unit_tests and (all_python or bool(py_files))
+    return py_files, run_unittest
+
+
+def select_formal(snapshot: Snapshot, touched: set[str]) -> list[str] | None:
+    if snapshot.touched is None or FORMAL_RUNNER in touched:
+        return []
+    models = sorted({
+        path.split("/")[1] for path in touched
+        if path.startswith("formal/") and path.count("/") >= 2
+    })
+    if any(not (snapshot.root / "formal" / model).is_dir() for model in models):
+        return []
+    return models or None
+
+
+def select(
+    snapshot: Snapshot, *, run_tests: bool = False, soundcraft: bool = False,
+) -> tuple[list[Check], list[str]]:
+    checks: list[Check] = []
+    notes: list[str] = []
+    root = snapshot.root
+    everything = snapshot.touched is None
+    include_tests = everything or run_tests
+    changed = snapshot.touched or set()
+    touched = {path for path in changed if not path.lower().endswith(".md")}
+    embedded = embedders(root)
+    packages, rust = select_rust(snapshot, touched, embedded, notes)
+    py_files, run_unittest = select_python(snapshot, touched, include_tests=include_tests)
+
+    if everything or changed:
+        hygiene_cmd = [sys.executable, "scripts/check_public_hygiene.py"]
+        local_rules_path = Path(
+            os.fsdecode(git("rev-parse", "--path-format=absolute", "--git-path", "info/public-hygiene.json")).strip()
+        )
+        if local_rules_path.is_file():
+            hygiene_cmd.extend(["--local-rules-file", str(local_rules_path), "--require-local-rules"])
+        checks.append(Check("public-hygiene", hygiene_cmd, root))
+        paths = (snapshot.paths if everything else changed) & snapshot.paths
+        checks.append(Inspection(
+            "repo-hygiene", "リポジトリに入れないパスの検査", root,
+            partial(repo_hygiene_errors, sorted(paths)),
+        ))
+        checks.append(Inspection(
+            "md-links", "Markdown の相対リンク先の存在確認", root,
+            partial(md_link_errors, root, sorted(snapshot.paths | changed)),
+        ))
+    if rust:
+        checks.append(Inspection(
+            "path-expect", "本番 Rust の .parent()／.file_name() 直後の .expect(",
+            root, partial(path_expect_errors, root),
+        ))
+    checks.extend(
+        Check("shell", [shell, "-n", path], root)
+        for path in sorted(snapshot.paths if everything else touched)
+        if (shell := shell_of(root, path))
+    )
+    formal = select_formal(snapshot, touched)
+    if py_files:
+        checks.append(Inspection(
+            "clone-policy", "Python のファイル複製 API を確認", root,
+            partial(clone_policy_errors, root, py_files),
+        ))
+    if run_unittest:
+        checks.append(Check(
+            "unittest",
+            [sys.executable, "-m", "unittest", "discover", "-s", "tests/unit"],
+            root,
+            python_env(root),
+        ))
+    if rust:
+        checks.append(Check("rustfmt", ["cargo", "fmt", "--all", "--check"], root, cargo_env_for(root)))
+        checks.append(Check(
+            "clippy", ["cargo", "clippy", "--locked", *packages, *CLIPPY_ARGS],
+            root, cargo_env_for(root),
+        ))
+        if include_tests:
+            checks.append(Check(
+                "cargo test", ["cargo", "test", "--locked", *packages],
+                root, cargo_env_for(root, test_cache="off"),
+            ))
+    if formal is not None and include_tests:
+        checks.append(Check("formal", [sys.executable, FORMAL_RUNNER, *formal], root))
+    if soundcraft:
+        env = cargo_env_for(root)
+        binary = find_soundcraft(env)
+        if binary is None:
+            env.pop("SOUNDCRAFT_TEST_BINARY", None)
+        else:
+            env["SOUNDCRAFT_TEST_BINARY"] = binary
+        checks.append(Check("soundcraft", ["sh", SOUNDCRAFT_RUNNER, "soundcraft-all"], root, env))
+    elif touched:
+        sc_tests = soundcraft_tests(root)
+        if any(is_soundcraft_sensitive(path, sc_tests) for path in touched):
+            notes.append(
+                "SoundCraft 実バイナリ連携パスが変更されています。"
+                "実機確認には scripts/check --staged --soundcraft を使います。"
+            )
+    return checks, notes
+
+
+def run_checks(checks: list[Check], notes: list[str], root: Path, *, dry_run: bool) -> int:
+    print("検査:", ", ".join(c.name for c in checks), flush=True)
+    for note in notes:
+        print("注意:", note, flush=True)
+    if dry_run:
+        for check in checks:
+            print(f"  {check.name}: {check.shown(root)}")
+        return 0
+    if any(c.command[0] == "cargo" or c.name == "soundcraft" for c in checks) and not shutil.which("cargo"):
+        sys.exit("cargo が PATH にありません。")
+
+    failed: list[Check] = []
+    for check in checks:
+        print(f"\n== {check.name}: {check.shown(root)}", flush=True)
+        started = time.monotonic()
+        if check.run():
+            failed.append(check)
+        print(f"-- {check.name}: {time.monotonic() - started:.1f} 秒", flush=True)
+    print()
+    if not failed:
+        print(f"全 {len(checks)} 件の検査が通りました。")
+        return 0
+    print(f"{len(failed)}/{len(checks)} 件の検査が落ちました:")
+    for check in failed:
+        print(f"  {check.name}: {check.shown(root)}")
+    return 1
+
+
+def main(argv: Sequence[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="scripts/check",
+        description="otohane の検査の入口。どのハーネス・エージェントで書いたコードもここを通す。",
+    )
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
+        "--staged",
+        action="store_true",
+        help="Git index の内容と HEAD との差分を検査する",
+    )
+    mode.add_argument("--changed", metavar="REV", help="作業ツリーの内容と REV との差分を検査する")
+    mode.add_argument(
+        "--pre-push",
+        action="store_true",
+        help="main に送る tip を検査する（標準入力は Git pre-push の形式）",
+    )
+    mode.add_argument("--all", action="store_true", help="作業ツリー全体の検査とテストを実行する")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--with-tests",
+        action="store_true",
+        help="差分に対応する unittest・cargo test・TLC も実行する",
+    )
+    parser.add_argument(
+        "--soundcraft",
+        action="store_true",
+        help="SoundCraft 実バイナリを使う #[ignore] 結合テストも実行する",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        with snapshot(args) as target:
+            if target is None:
+                return 0
+            if target.touched == set() and not args.soundcraft:
+                print("変更された path がありません。")
+                return 0
+            checks, notes = select(target, run_tests=args.with_tests, soundcraft=args.soundcraft)
+            return run_checks(checks, notes, target.root, dry_run=args.dry_run)
+    except subprocess.CalledProcessError as error:
+        print(f"検査対象を読み取れません: {error}", file=sys.stderr)
+        if error.stderr:
+            print(os.fsdecode(error.stderr).rstrip(), file=sys.stderr)
+        return 1
+    except (ValueError, OSError) as error:
+        print(f"検査を完了できません: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

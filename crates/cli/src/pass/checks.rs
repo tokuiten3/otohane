@@ -1,0 +1,394 @@
+use crate::commands::util::InvalidResultExt;
+use std::{collections::BTreeMap, io};
+
+use serde::{Deserialize, Serialize};
+
+use otohane_io::observations::method_document;
+use otohane_plan::{
+    decisions::Id,
+    measurement::{Finding, MeasurementResult, MeasurementScope, MeasurementState, RenderScope},
+};
+use otohane_render::{
+    cutcheck::script_review::{ScriptReview, CHECK_ID as SCRIPT_REVIEW_CHECK},
+    physical_qc::{PcmEncoding, PeakEvent, PhysicalMetric},
+    voice_build::VoiceMeasurements,
+};
+
+use super::invalid;
+use serde_json::{json, Value};
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CheckReceipt {
+    pub(super) check_id: String,
+    pub(super) target: String,
+    pub(super) snapshot_sha256: String,
+    pub(super) timeline_sha256: String,
+    pub(super) pcm_sha256: String,
+    pub(super) method: Value,
+    pub(super) required: bool,
+    pub(super) conditions: BTreeMap<String, String>,
+    pub(super) state: String,
+    pub(super) reason: Option<String>,
+    pub(super) value: Option<Value>,
+    pub(super) findings: Vec<CheckFinding>,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CheckFinding {
+    pub(super) id: String,
+    pub(super) fingerprint: String,
+    pub(super) severity: String,
+    pub(super) reason: String,
+}
+
+pub(super) const SCRIPT_MATCH_CHECK: &str = "voice.cutcheck.script-match";
+
+pub(super) fn required_names() -> [&'static str; 7] {
+    [
+        "mix.geometry",
+        "voice.geometry",
+        "mix.saturation",
+        "mix.true_peak",
+        "voice.cutcheck.alignment",
+        otohane_render::cutcheck::ctc_boundary::ID,
+        SCRIPT_REVIEW_CHECK,
+    ]
+}
+
+pub(super) fn script_match_enabled(options: &super::VoicePassOptions<'_>) -> bool {
+    options.recorded_script_match.is_some() || options.live_script_match.is_some()
+}
+
+pub(super) fn required_measurements(
+    options: &super::VoicePassOptions<'_>,
+) -> io::Result<BTreeMap<Id, Id>> {
+    required_names()
+        .into_iter()
+        .chain(script_match_enabled(options).then_some(SCRIPT_MATCH_CHECK))
+        .map(|name| {
+            let id = Id::parse(name.into()).map_err(|error| invalid(format!("{error:?}")))?;
+            Ok((id.clone(), id))
+        })
+        .collect()
+}
+
+pub(super) fn erase<T>(result: &MeasurementResult<T>) -> io::Result<MeasurementResult<()>> {
+    erase_with_findings(result, |_| true)
+}
+
+pub(super) fn erase_with_findings<T>(
+    result: &MeasurementResult<T>,
+    include: impl Fn(&Finding) -> bool,
+) -> io::Result<MeasurementResult<()>> {
+    let state = match result.state() {
+        MeasurementState::Measured(_) => MeasurementState::Measured(()),
+        MeasurementState::Unmeasured { reason } => MeasurementState::Unmeasured {
+            reason: reason.clone(),
+        },
+        MeasurementState::NotApplicable { reason } => MeasurementState::NotApplicable {
+            reason: reason.clone(),
+        },
+    };
+    let findings = result
+        .findings()
+        .iter()
+        .filter(|finding| include(finding))
+        .cloned()
+        .collect();
+    MeasurementResult::new(result.context().clone(), state, findings).or_invalid()
+}
+
+type EditReviews = (
+    MeasurementResult<Vec<ScriptReview>>,
+    Vec<MeasurementResult<Value>>,
+);
+
+pub(super) fn review_edit(
+    track: &otohane_io::work::PreparedTrack,
+    archived: &super::analysis::LoadedAnalysis,
+    resolved: &[otohane_plan::decisions::ResolvedSpan],
+    program: &super::se_program::PlannedSe,
+    gain: &super::work_gain::GainReceipt,
+    qc: &VoiceMeasurements,
+) -> io::Result<EditReviews> {
+    let mut notes = super::se_program::check_plan(program, &qc.physical)?;
+    notes.extend(super::work_gain::check_offset_boost(
+        track.snapshot.source_binding().track_id().as_str(),
+        gain,
+        &qc.physical,
+    )?);
+    notes.push(
+        otohane_render::cutcheck::ctc_boundary::measure(
+            qc.cutcheck.context().target(),
+            archived.analysis_id,
+            track.snapshot.bundle().extent(),
+            program
+                .ir
+                .items()
+                .iter()
+                .map(|item| item.voice().map(|clip| clip.source())),
+            archived.peaks.as_deref(),
+        )
+        .or_invalid()?,
+    );
+    let reviews = super::script_review::measure(
+        &track.script,
+        &archived.analysis,
+        &program.ir,
+        qc.cutcheck.context().target(),
+        resolved,
+        &track.project,
+    )?;
+    Ok((reviews, notes))
+}
+
+pub(super) fn check_receipts(
+    qc: &VoiceMeasurements,
+    script_reviews: &MeasurementResult<Vec<ScriptReview>>,
+    se_notes: &[MeasurementResult<Value>],
+) -> io::Result<BTreeMap<String, CheckReceipt>> {
+    macro_rules! values {
+        ($results:expr, $($field:ident $(.$get:ident())?),+ ) => {
+            $results.iter().map(|r| receipt_with_value(r, |v| json!({
+                $(stringify!($field): v.$field$(.$get())?),+
+            })))
+        }
+    }
+    qc.physical
+        .iter()
+        .map(|r| receipt_with_value(r, physical_value))
+        .chain(values!(
+            qc.seams,
+            program_frame,
+            before_db.value(),
+            after_db.value(),
+            step_db.value()
+        ))
+        .chain(qc.fade_choices.iter().map(receipt))
+        .chain(qc.seam_gaps.iter().map(receipt))
+        .chain([
+            receipt(&qc.cutcheck_script),
+            receipt(script_reviews),
+            receipt(&qc.cutcheck),
+        ])
+        .chain(values!(
+            qc.attenuation,
+            program_frame,
+            attenuation_db.value()
+        ))
+        .chain(values!(
+            qc.onsets,
+            program_frame,
+            source_cut_frame,
+            floor_db.value(),
+            sound_before_cut_frames
+        ))
+        .chain(qc.se_levels.iter().map(receipt))
+        .chain(qc.dialogue_gaps.iter().map(receipt))
+        .chain(se_notes.iter().map(receipt))
+        .collect()
+}
+
+fn physical_value(metric: &PhysicalMetric) -> Value {
+    let events = |events: &[PeakEvent]| {
+        events
+            .iter()
+            .map(|event| {
+                json!({
+                    "start_frame": event.start_frame, "end_frame": event.end_frame,
+                    "peak_frame": event.peak_frame, "peak_channel": event.peak_channel,
+                    "peak_linear": event.peak_linear, "samples": event.samples,
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    match metric {
+        PhysicalMetric::Geometry {
+            sample_rate,
+            channels,
+            encoding,
+            frames,
+            nonfinite_samples,
+            invalid_pcm24_samples,
+        } => json!({
+            "sample_rate": sample_rate,
+            "channels": channels,
+            "encoding": match encoding {
+                PcmEncoding::Pcm24 => "pcm24",
+                PcmEncoding::Float => "float",
+            },
+            "frames": frames,
+            "nonfinite_samples": nonfinite_samples,
+            "invalid_pcm24_samples": invalid_pcm24_samples,
+        }),
+        PhysicalMetric::Saturation {
+            samples,
+            sample_peak_dbfs,
+            events: detected,
+        } => json!({
+            "samples": samples,
+            "sample_peak_dbfs": sample_peak_dbfs.map(|peak| peak.value()),
+            "events": events(detected),
+        }),
+        PhysicalMetric::TruePeak {
+            linear_by_channel,
+            events: detected,
+        } => json!({
+            "linear_by_channel": linear_by_channel.iter().map(|peak| peak.value()).collect::<Vec<_>>(),
+            "events": events(detected),
+        }),
+    }
+}
+
+fn receipt<T: Serialize>(result: &MeasurementResult<T>) -> io::Result<(String, CheckReceipt)> {
+    receipt_with_value(result, |value| json!(value))
+}
+
+fn receipt_with_value<T>(
+    result: &MeasurementResult<T>,
+    value: impl FnOnce(&T) -> Value,
+) -> io::Result<(String, CheckReceipt)> {
+    use otohane_plan::decisions::Severity;
+    let context = result.context();
+    let target = context.target();
+    let scope = match target.scope() {
+        MeasurementScope::Rendered(RenderScope::Mix) => "mix".into(),
+        MeasurementScope::Rendered(RenderScope::Voice) => "voice".into(),
+        MeasurementScope::Rendered(RenderScope::Seam(index)) => format!("seam:{index}"),
+        MeasurementScope::Rendered(RenderScope::SePlacement(id)) => format!("se:{}", id.as_str()),
+        _ => return Err(invalid("unexpected measurement scope in the voice pass")),
+    };
+    let pcm_sha256 = target
+        .pcm_hash()
+        .ok_or_else(|| invalid("missing measured PCM identity"))?;
+    let (state, reason, value) = match result.state() {
+        MeasurementState::Measured(metric) => ("measured", None, Some(value(metric))),
+        MeasurementState::Unmeasured { reason } => ("unmeasured", Some(reason.clone()), None),
+        MeasurementState::NotApplicable { reason }
+            if context.check_id().as_str() == SCRIPT_MATCH_CHECK && !context.required() =>
+        {
+            ("out_of_scope", Some(reason.clone()), None)
+        }
+        MeasurementState::NotApplicable { reason } => {
+            ("not_applicable", Some(reason.clone()), None)
+        }
+    };
+    let findings = result
+        .findings()
+        .iter()
+        .map(|finding| CheckFinding {
+            id: finding.id().as_str().into(),
+            fingerprint: finding.fingerprint().to_hex(),
+            severity: match finding.severity() {
+                Severity::Report => "report",
+                Severity::Review => "review",
+                Severity::Stop => "stop",
+                Severity::Unmeasured => "unmeasured",
+            }
+            .into(),
+            reason: finding.reason().into(),
+        })
+        .collect();
+    Ok((
+        context.id().as_str().into(),
+        CheckReceipt {
+            check_id: context.check_id().as_str().into(),
+            target: scope,
+            snapshot_sha256: target.snapshot_id().to_hex(),
+            timeline_sha256: target
+                .ir_hash()
+                .ok_or_else(|| invalid("missing measured IR identity"))?
+                .to_hex(),
+            pcm_sha256: pcm_sha256.to_hex(),
+            method: method_document(context.method()),
+            required: context.required(),
+            conditions: {
+                let mut conditions = context.conditions().clone();
+                let capability = match (context.check_id().as_str(), state, context.required()) {
+                    (_, "out_of_scope", _) => "out_of_scope",
+                    (SCRIPT_MATCH_CHECK, _, _) | (_, _, false) => "optional",
+                    _ => "required",
+                };
+                conditions.insert("capability".into(), capability.into());
+                conditions
+            },
+            state: state.into(),
+            reason,
+            value,
+            findings,
+        },
+    ))
+}
+
+pub(super) fn mix_review<'a>(
+    physical: &'a [otohane_render::physical_qc::PhysicalResult],
+    review: &str,
+    name: &str,
+    parameters: BTreeMap<String, String>,
+    contract: &'static str,
+) -> io::Result<
+    impl Fn(
+            String,
+            otohane_plan::decisions::Severity,
+            String,
+            Value,
+        ) -> io::Result<MeasurementResult<Value>>
+        + 'a,
+> {
+    use otohane_plan::{
+        measurement::{FindingInput, MeasurementContext, MeasurementContextInput},
+        observation::{MethodIdentity, MethodIdentityInput},
+        snapshot::{ContentHash, VersionedContent},
+    };
+    let mix = physical
+        .iter()
+        .map(MeasurementResult::context)
+        .find(|context| context.id().as_str() == "mix.geometry")
+        .ok_or_else(|| invalid(format!("{review} has no measured mix identity")))?;
+    let target = mix.target();
+    let implementation = VersionedContent::contract(name, "v1").or_invalid()?;
+    let method = MethodIdentity::new(MethodIdentityInput {
+        parameters,
+        parameters_hash: implementation.hash(),
+        implementation,
+        models: BTreeMap::new(),
+        runtime: mix.method().runtime.clone(),
+        provider: "otohane-cli".into(),
+    })
+    .or_invalid()?;
+    Ok(move |id: String, severity, reason: String, value: Value| {
+        let context = MeasurementContext::new(MeasurementContextInput {
+            id: id.clone(),
+            check_id: id.clone(),
+            target: target.clone(),
+            method: method.clone(),
+            required: false,
+            conditions: BTreeMap::from([("contract".into(), contract.into())]),
+        })
+        .or_invalid()?;
+        let material = serde_json::to_vec(&(
+            &id,
+            &reason,
+            &value,
+            target.snapshot_id().to_hex(),
+            target.ir_hash().map(ContentHash::to_hex),
+            target.pcm_hash().map(ContentHash::to_hex),
+            method.implementation.hash().to_hex(),
+        ))
+        .or_invalid()?;
+        let finding = Finding::new(
+            FindingInput {
+                id,
+                fingerprint: super::digest(&material)?,
+                severity,
+                reason,
+            },
+            &context,
+        )
+        .or_invalid()?;
+        MeasurementResult::new(context, MeasurementState::Measured(value), vec![finding])
+            .or_invalid()
+    })
+}

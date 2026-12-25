@@ -1,0 +1,145 @@
+{
+  "description": "AI-generated general-audience two-speaker voice drama separate-take recordings (each speaker records their own lines consecutively without waiting for the other speaker) with a retake on speaker b. No recording or voice of a real person was used as input.",
+  "license": "MIT (Irodori-TTS-v5-Small; subject to model ethical restrictions and watermark retention, see THIRD_PARTY.md)",
+  "sample_rate": 48000,
+  "dialogue_order": [
+    "a1",
+    "b1",
+    "a2",
+    "b2-keep",
+    "a3"
+  ],
+  "speakers": {
+    "a": {
+      "audio": "speaker_a.flac",
+      "script": "script_a.txt",
+      "emissions": "emissions_a.ctc",
+      "frames": 526560,
+      "voice_caption": "明るく澄んだ高めの若い女性の声。可愛らしくクリアで、なめらかな質感。",
+      "segments": [
+        {
+          "id": "a1",
+          "decision": "use",
+          "text": "ねえ、さっきの映画、すごく良かったね！",
+          "frames": [
+            16800,
+            174240
+          ],
+          "speech": [
+            18480,
+            172800
+          ]
+        },
+        {
+          "id": "a2",
+          "decision": "use",
+          "text": "でしょ？よかったら、帰りに駅前のカフェ寄っていかない？",
+          "frames": [
+            193440,
+            398880
+          ],
+          "speech": [
+            194880,
+            395520
+          ]
+        },
+        {
+          "id": "a3",
+          "decision": "use",
+          "text": "やった、じゃあ行こう！",
+          "frames": [
+            418080,
+            509760
+          ],
+          "speech": [
+            420240,
+            507120
+          ]
+        }
+      ]
+    },
+    "b": {
+      "audio": "speaker_b.flac",
+      "script": "script_b.txt",
+      "emissions": "emissions_b.ctc",
+      "frames": 513840,
+      "voice_caption": "A clean, smooth young adult male voice in a low-to-mid register with warm, clear chest resonance.",
+      "segments": [
+        {
+          "id": "b1",
+          "decision": "use",
+          "text": "うん、最後のシーンはちょっとぐっときたよ。",
+          "frames": [
+            16800,
+            137040
+          ],
+          "speech": [
+            19440,
+            134160
+          ]
+        },
+        {
+          "id": "b2-false",
+          "decision": "drop",
+          "text": "いいね、甘いものでも……",
+          "frames": [
+            156240,
+            240480
+          ],
+          "speech": [
+            158640,
+            237840
+          ]
+        },
+        {
+          "id": "b2-cue",
+          "decision": "drop",
+          "text": "あ、噛んじゃった。もう一回いきます。",
+          "frames": [
+            248160,
+            336720
+          ],
+          "speech": [
+            250560,
+            333360
+          ]
+        },
+        {
+          "id": "b2-keep",
+          "decision": "use",
+          "text": "いいね、ちょうど甘いものが食べたかったんだ。",
+          "frames": [
+            363120,
+            497040
+          ],
+          "speech": [
+            365760,
+            493920
+          ]
+        }
+      ]
+    }
+  },
+  "sha256": {
+    "speaker_a.flac": "b77058b9a5711888465d0b2f0e1e605c48f72b3892d7558ef05f13df715cdb54",
+    "speaker_b.flac": "e44b2d8d918caf71c3c97909c9d165fd966b3ea65e30bec2df47ce83a01083f3",
+    "script_a.txt": "e66050e10a0bbd9ead63a8b82e09e8f9ad098d3a7028aaddf7798cb5ca72bdf8",
+    "script_b.txt": "a98a2c0cca40f0242ac0ad6c06cea283f12a1b8f80fb4f724e7865ce6860002e",
+    "emissions_a.ctc": "f7c8aa534844c21e3c8006524ee9aa73a563f26e58ccecf1b1c267edb18dfefb",
+    "emissions_b.ctc": "e1d5f29c357715a8fa82b6821a1abd1cf6c8fed49d7e0510167ea27ea9fc3707"
+  },
+  "truth": "frames: exact placement of each separately generated clip on each speaker's independent separate-take track; digital silence lies between clips. speech: first and last 5 ms window at or above -45 dBFS RMS.",
+  "generation": {
+    "code": "Aratako/Irodori-TTS@9dc7fa04dcfe7a173074939201f557f16ae93a94",
+    "model": "Aratako/Irodori-TTS-v5-Small@c3d7e80b0a139367c55c366b1b66106fed10ba06",
+    "codec": "Aratako/Semantic-DACVAE-Japanese-32dim@47376ee24834d7a05a48ebabfe3cde29b3c5e214",
+    "watermark": "sony/silentcipher@a1c4d021905e0dc5b24be5f68db5fc4dba410ee1",
+    "num_steps": 60,
+    "voice_source": "Each speaker's first clip uses voice_caption (best of 4 candidates); subsequent clips for the same speaker use that speaker's first clip as reference (best of 3 candidates each)."
+  },
+  "emissions": {
+    "producer": "otohane --internal-infer-ctc on the same samples as WAV",
+    "runtime": "ONNX Runtime 1.26.0, macOS arm64, CPU"
+  },
+  "verification": "Auditioned multiple candidates per clip, both separate-take tracks, and the edited dialogue mix directly with gemini-4-neon-medium on 2026-12-21; verified clean audio quality, natural acting, compact separate-take pacing, and no pronunciation defects."
+}

@@ -1,0 +1,578 @@
+use crate::commands::util::InvalidResultExt;
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use otohane_io::{
+    build_artifacts::{inspect_build, BuildArtifacts, BuildId, BuildInputs, QcReuse},
+    snapshot::hash_path,
+    timeline,
+    work::{PreparationContext, PreparedTrack, Work},
+};
+use otohane_plan::{
+    edit_v3::ReadyEditLedgerV3,
+    snapshot::{ContentHash, InputSnapshot},
+    timeline::TimelineIr,
+};
+use otohane_render::{
+    dialogue_qc::DialogueEvidence,
+    program::check_archived_se_levels_with_limit,
+    voice_build::{measure_published, VoiceBuildError, VoiceQcInputs},
+};
+
+use super::{
+    acceptance,
+    analysis::{load_analysis, LoadedAnalysis},
+    build_report::{verify_report, BuildReceipt, REPORT_DIGEST, REPORT_FILE},
+    checks::{check_receipts, required_names, SCRIPT_MATCH_CHECK},
+    edit::{self, CheckedEdit, EDIT_FILE},
+    identity::{build_decisions_binding, drop_proof_contract, script_match_contract},
+    invalid, post_build, publication, read,
+    script_match::{script_match_inputs, script_match_takes},
+    se_program::PlannedSe,
+    work_gain::{self, GainReceipt, PassCache},
+    ExecutableIdentity, VoicePassError, VoicePassOptions, VoicePassOutcome,
+};
+use crate::workflow::{OutcomeReason, WorkflowError};
+
+pub fn check_published_edit(
+    track: &PreparedTrack,
+    root: &Path,
+    id: ContentHash,
+    edit: CheckedEdit,
+    options: VoicePassOptions<'_>,
+    build_id: BuildId,
+    update: bool,
+) -> Result<VoicePassOutcome, VoicePassError> {
+    let context = PreparationContext::new(None);
+    let cache = PassCache::default();
+    let inputs = PublicationInputs {
+        track,
+        root,
+        id,
+        options,
+        context: &context,
+        cache: &cache,
+    };
+    check_published_edit_cached(inputs, Arc::new(edit), build_id, update)
+}
+
+pub(crate) fn check_published_edit_cached(
+    inputs: PublicationInputs<'_>,
+    edit: Arc<CheckedEdit>,
+    build_id: BuildId,
+    update: bool,
+) -> Result<VoicePassOutcome, VoicePassError> {
+    let Some(ready) = &edit.ready else {
+        return Ok(VoicePassOutcome::incomplete(edit.reasons.clone()));
+    };
+    let PreparedPublication {
+        work,
+        archived,
+        executable,
+        program,
+        gain,
+    } = PreparedPublication::load(&inputs, ready, false)?;
+    let PublicationInputs {
+        track,
+        options,
+        context,
+        ..
+    } = inputs;
+    if let Some(outcome) =
+        edit::stop_on_non_quiet_drop(edit.drop_energy.as_ref(), &work, &track.snapshot, &gain)?
+    {
+        return Ok(outcome);
+    }
+    let publication = PublicationContext::new(
+        track,
+        &work,
+        &archived,
+        &options,
+        &program,
+        &gain,
+        &executable,
+    )?;
+    let definition = publication::track_in_work(&work, &track.snapshot)?;
+    context.verify_track_audio(definition, &track.snapshot)?;
+    context.verify_se_assets(track)?;
+    verify_publication(&publication, ready, Some(build_id), update)
+}
+
+pub(super) struct PreparedPublication {
+    pub work: Work,
+    pub archived: LoadedAnalysis,
+    pub executable: ExecutableIdentity,
+    pub program: PlannedSe,
+    pub gain: GainReceipt,
+}
+
+pub(crate) struct PublicationInputs<'a> {
+    pub track: &'a PreparedTrack,
+    pub root: &'a Path,
+    pub id: ContentHash,
+    pub options: VoicePassOptions<'a>,
+    pub context: &'a PreparationContext,
+    pub cache: &'a PassCache,
+}
+
+impl PreparedPublication {
+    pub(super) fn load(
+        input: &PublicationInputs<'_>,
+        ready: &ReadyEditLedgerV3,
+        building: bool,
+    ) -> Result<Self, VoicePassError> {
+        let PublicationInputs {
+            track,
+            root,
+            id,
+            options,
+            context,
+            cache,
+        } = input;
+        let archived = load_analysis(root, &track.snapshot, *id)?;
+        let executable = ExecutableIdentity::current()?;
+        let work = track.load_build_work(options.work_root)?;
+        let (program, gain) = otohane_render::build_timing::measure(
+            otohane_render::build_timing::TimingStage::WorkGainResolve,
+            || {
+                work_gain::resolve_cached(
+                    track,
+                    &work,
+                    &archived,
+                    ready,
+                    options,
+                    building,
+                    cache,
+                    Some(context),
+                )
+            },
+        )
+        .map_err(|error| {
+            VoicePassError::Workflow(match error {
+                VoiceBuildError::NotRun(_) => WorkflowError::Build(error),
+                VoiceBuildError::Stopped { .. } => WorkflowError::BuildStopped(error),
+            })
+        })?;
+        Ok(Self {
+            work,
+            archived,
+            executable,
+            program,
+            gain,
+        })
+    }
+}
+
+pub(super) struct PublicationContext<'a> {
+    track: &'a PreparedTrack,
+    work: &'a Work,
+    archived: &'a LoadedAnalysis,
+    options: &'a VoicePassOptions<'a>,
+    program: &'a PlannedSe,
+    gain: &'a GainReceipt,
+    executable: &'a ExecutableIdentity,
+    timeline: ContentHash,
+    renderer: ContentHash,
+    output: PathBuf,
+}
+
+impl<'a> PublicationContext<'a> {
+    pub(super) fn new(
+        track: &'a PreparedTrack,
+        work: &'a Work,
+        archived: &'a LoadedAnalysis,
+        options: &'a VoicePassOptions<'a>,
+        program: &'a PlannedSe,
+        gain: &'a GainReceipt,
+        executable: &'a ExecutableIdentity,
+    ) -> io::Result<Self> {
+        let snapshot = &track.snapshot;
+        let project = publication::track_in_work(work, snapshot)?;
+        Ok(Self {
+            track,
+            work,
+            archived,
+            options,
+            program,
+            gain,
+            executable,
+            timeline: timeline::encode(snapshot, &program.ir)?.sha256,
+            renderer: hash_path(options.soundcraft_binary)?,
+            output: options.output.join(&project.project_id),
+        })
+    }
+
+    pub(super) fn reuse(
+        &self,
+        ready: &ReadyEditLedgerV3,
+    ) -> Result<Option<VoicePassOutcome>, VoicePassError> {
+        let outcome = verify_publication(self, ready, None, true)?;
+        Ok(outcome.artifact.is_some().then_some(outcome))
+    }
+}
+
+fn verify_publication(
+    context: &PublicationContext<'_>,
+    ready: &ReadyEditLedgerV3,
+    requested_build: Option<BuildId>,
+    update: bool,
+) -> Result<VoicePassOutcome, VoicePassError> {
+    let snapshot = &context.track.snapshot;
+    let analysis_id = context.archived.analysis_id;
+    let timeline = context.timeline;
+    let ir = &context.program.ir;
+    let ledger = ready.ledger();
+    let decisions_hash = edit::identity(ledger)?;
+    let settings = context.track.build_settings_sha256;
+    let binding = build_decisions_binding(decisions_hash, context.gain, settings)?;
+    let expected_id = |unmeasured, intake: Option<ContentHash>| {
+        let contract = script_match_contract(context.options, unmeasured)?;
+        let contract = post_build::intake_contract(contract, intake)?;
+        let contract = drop_proof_contract(contract, ready.drop_proofs())?;
+        Ok::<_, io::Error>(BuildId::from_inputs_bound_to_decisions(
+            BuildInputs {
+                snapshot: snapshot.identity(),
+                timeline,
+                renderer: context.renderer,
+                product_code_sha: ExecutableIdentity::product_code_sha(),
+                check_contract: contract,
+            },
+            analysis_id,
+            binding,
+        ))
+    };
+    let measured_id = expected_id(
+        None,
+        context
+            .options
+            .intake_coverage
+            .map(|coverage| coverage.sha256),
+    )?;
+    let build_id = requested_build.unwrap_or(measured_id);
+    let inspected = match inspect_build(&context.output, build_id, context.executable.checkout())? {
+        BuildArtifacts::Missing => {
+            return Ok(VoicePassOutcome::incomplete([OutcomeReason::MissingReport]))
+        }
+        BuildArtifacts::Conflict(reason) => {
+            return Err(VoicePassError::InvalidReport(invalid(reason)))
+        }
+        BuildArtifacts::Verified(existing) => existing,
+    };
+    let path = &inspected.path;
+    let qc_reuse = inspected.qc_reuse;
+    if requested_build.is_none() && qc_reuse != QcReuse::Eligible {
+        return Ok(VoicePassOutcome::incomplete([OutcomeReason::MissingReport]));
+    }
+    let report = match read(&path.join(REPORT_FILE)) {
+        Ok(report) => report,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(VoicePassOutcome::incomplete([OutcomeReason::MissingReport]));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let seal = read(&path.join(REPORT_DIGEST))?;
+    let report = verify_report(&report, &seal).map_err(VoicePassError::InvalidReport)?;
+    let same_executable = report.executable.as_ref() == Some(context.executable);
+    let reusable_qc = qc_reuse == QcReuse::Eligible && same_executable;
+    if requested_build.is_none() && !reusable_qc {
+        return Ok(VoicePassOutcome::incomplete([OutcomeReason::MissingReport]));
+    }
+    let unmeasured = report
+        .checks
+        .get(SCRIPT_MATCH_CHECK)
+        .filter(|check| check.state == "unmeasured")
+        .and_then(|check| check.reason.as_deref());
+    let report_intake = report
+        .acceptance_inspection
+        .as_ref()
+        .and_then(|inspection| inspection.binding.explicit_intake_sha256.as_deref())
+        .map(ContentHash::parse_hex)
+        .transpose()
+        .or_invalid()?;
+    if build_id != expected_id(unmeasured, report_intake)?
+        || report.build_id != build_id.to_hex()
+        || report.build_settings_sha256.as_deref() != Some(settings.to_hex().as_str())
+        || report.analysis_id != analysis_id.to_hex()
+        || report.snapshot_sha256 != snapshot.identity().to_hex()
+        || report.timeline_sha256 != timeline.to_hex()
+        || inspected.file_sha256(Path::new("timeline.json"))
+            != Some(report.timeline_sha256.as_str())
+        || report.decisions_sha256 != decisions_hash.to_hex()
+        || serde_json::to_vec(&report.gain).or_invalid()?
+            != serde_json::to_vec(context.gain).or_invalid()?
+    {
+        return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+    }
+    let published_matches =
+        match edit::read_ledger(&path.join(EDIT_FILE)).and_then(|ledger| edit::identity(&ledger)) {
+            Ok(identity) => identity == decisions_hash,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
+        };
+    if !published_matches || !inspection_binding_matches(&report, snapshot, ir) {
+        return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+    }
+    let enabled = super::checks::script_match_enabled(context.options);
+    if report.checks.get(SCRIPT_MATCH_CHECK).is_none_or(|check| {
+        let capability = check.conditions.get("capability").map(String::as_str);
+        let invalid_state = if enabled {
+            capability != Some("optional")
+                || !matches!(check.state.as_str(), "measured" | "unmeasured")
+        } else {
+            capability != Some("out_of_scope")
+                || check.state != "out_of_scope"
+                || check.reason.as_deref() != Some(otohane_render::cutcheck::script::OFF)
+                || check.value.is_some()
+                || !check.findings.is_empty()
+        };
+        check.check_id != SCRIPT_MATCH_CHECK
+            || check.required != enabled
+            || check.target != "voice"
+            || invalid_state
+    }) {
+        return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+    }
+    for id in required_names() {
+        if report
+            .checks
+            .get(id)
+            .is_none_or(|check| check.check_id != id || !check.required)
+        {
+            return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+        }
+    }
+    for placement in ir.se() {
+        let id = format!("se.placement.level.{}", placement.id().as_str());
+        let scope = format!("se:{}", placement.id().as_str());
+        if report.checks.get(&id).is_none_or(|check| {
+            check.check_id != "se.placement.level" || !check.required || check.target != scope
+        }) {
+            return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+        }
+    }
+    let pairs = context
+        .archived
+        .dialogue_gaps
+        .as_ref()
+        .map(|data| data.pairs(ir))
+        .transpose()?;
+    let dialogue = context
+        .archived
+        .dialogue_gaps
+        .as_ref()
+        .zip(pairs.as_ref())
+        .map(|(data, pairs)| data.evidence(pairs));
+    if pairs.is_none() {
+        let id = otohane_render::dialogue_qc::MISSING_EVIDENCE_CHECK;
+        if report.checks.get(id).is_none_or(|check| {
+            check.check_id != id
+                || !check.required
+                || check.target != "voice"
+                || check.state != "unmeasured"
+        }) {
+            return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+        }
+    }
+    for pair in pairs.iter().flatten() {
+        let id = pair.measurement_id();
+        if report.checks.get(&id).is_none_or(|check| {
+            check.check_id != "voice.dialogue-gap" || !check.required || check.target != "voice"
+        }) {
+            return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+        }
+    }
+    verify_measurement_bindings(&report, ir)?;
+    for bus in ["mix", "voice", "se"] {
+        let Some(expected) = report.output_wav_sha256.get(bus) else {
+            return Ok(VoicePassOutcome::incomplete([OutcomeReason::MissingReport]));
+        };
+        if inspected.file_sha256(&publication::wav_path(bus)) != Some(expected.as_str()) {
+            return Err(
+                invalid("build report WAV identity differs from the published audio").into(),
+            );
+        }
+    }
+    let mut outcome = VoicePassOutcome {
+        status: report.status,
+        reasons: report.reasons.clone(),
+        build_id: Some(build_id),
+        artifact: Some(path.clone()),
+        draft_mix_sha256: None,
+    };
+    acceptance::verify_saved(&report, ledger).map_err(VoicePassError::InvalidReport)?;
+    let update_acceptance =
+        update && (!ledger.accepted_findings().is_empty() || report.acceptance.is_some());
+    if update_acceptance {
+        if reusable_qc {
+            eprintln!("otohane: published_qc=reused");
+        } else {
+            eprintln!("otohane: published_qc=remeasure_start");
+            if !remeasured_checks_match(context, path, &report, ready, dialogue)? {
+                return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+            }
+        }
+    }
+    let verdict = acceptance::evaluate(ledger, &report)
+        .map_err(|error| VoicePassError::Workflow(WorkflowError::Decision(error)))?;
+    if update_acceptance {
+        acceptance::publish(path, verdict.as_ref(), &seal).map_err(|error| match error.kind() {
+            io::ErrorKind::InvalidData => VoicePassError::InvalidReport(error),
+            _ => VoicePassError::Publication(error),
+        })?;
+    }
+    if let Some(verdict) = verdict {
+        if update
+            || report
+                .acceptance
+                .as_ref()
+                .is_some_and(|saved| saved.verdict == verdict)
+        {
+            outcome.status = verdict.status;
+            outcome.reasons = verdict.reasons;
+        }
+    }
+    Ok(outcome)
+}
+
+fn inspection_binding_matches(
+    report: &BuildReceipt,
+    snapshot: &InputSnapshot,
+    ir: &TimelineIr,
+) -> bool {
+    let Some(inspection) = &report.acceptance_inspection else {
+        return true;
+    };
+    let binding = &inspection.binding;
+    let script = snapshot.script().to_hex();
+    let render = post_build::render_source(snapshot).map(|hash| hash.to_hex());
+    let pcm = |key: &str| {
+        report
+            .checks
+            .get(key)
+            .map(|check| check.pcm_sha256.as_str())
+    };
+    binding.editing_snapshot_sha256.as_deref() == Some(report.snapshot_sha256.as_str())
+        && binding.editing_script_sha256.as_deref() == Some(script.as_str())
+        && binding.timeline_sha256.as_deref() == Some(report.timeline_sha256.as_str())
+        && binding.decisions_sha256.as_deref() == Some(report.decisions_sha256.as_str())
+        && binding.voice_pcm_sha256.as_deref() == pcm("voice.geometry")
+        && binding.mix_pcm_sha256.as_deref() == pcm("mix.geometry")
+        && binding.render_source_sha256 == render
+        && binding.program_sample_rate == Some(u64::from(ir.clock().rate().hz()))
+}
+
+fn verify_measurement_bindings(report: &BuildReceipt, ir: &TimelineIr) -> io::Result<()> {
+    for check in report.checks.values() {
+        let bus = match check.target.as_str() {
+            "mix" => "mix.geometry",
+            "voice" => "voice.geometry",
+            scope
+                if scope
+                    .strip_prefix("seam:")
+                    .and_then(|index| index.parse::<usize>().ok())
+                    .is_some_and(|index| index < ir.seams().len()) =>
+            {
+                "voice.geometry"
+            }
+            scope
+                if scope.strip_prefix("se:").is_some_and(|id| {
+                    ir.se()
+                        .iter()
+                        .any(|placement| placement.id().as_str() == id)
+                }) =>
+            {
+                ContentHash::parse_hex(&check.pcm_sha256).or_invalid()?;
+                if check.snapshot_sha256 != report.snapshot_sha256
+                    || check.timeline_sha256 != report.timeline_sha256
+                {
+                    return Err(invalid(
+                        "published SE measurement binds a different input or IR",
+                    ));
+                }
+                continue;
+            }
+            _ => return Err(invalid("unknown scope in published measurement")),
+        };
+        if check.snapshot_sha256 != report.snapshot_sha256
+            || check.timeline_sha256 != report.timeline_sha256
+            || check.pcm_sha256 != report.checks[bus].pcm_sha256
+        {
+            return Err(invalid(
+                "published measurement binds different inputs, IR or PCM",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn remeasured_checks_match(
+    context: &PublicationContext<'_>,
+    path: &Path,
+    report: &BuildReceipt,
+    ready: &ReadyEditLedgerV3,
+    dialogue: Option<DialogueEvidence<'_>>,
+) -> Result<bool, VoicePassError> {
+    let snapshot = &context.track.snapshot;
+    let ir = &context.program.ir;
+    let timeline = context.timeline;
+    let takes = script_match_takes(
+        context.options,
+        context.track,
+        ready,
+        &context.archived.analysis,
+    )?;
+    let mut script_match = script_match_inputs(
+        context.options,
+        &context.track.script,
+        &takes,
+        &context.archived.analysis,
+    );
+    if let (Some(input), Some(runtime)) = (&mut script_match, &context.options.live_script_match) {
+        let Some(saved) = report.checks[SCRIPT_MATCH_CHECK]
+            .value
+            .as_ref()
+            .and_then(|value| value.get("cloud_response"))
+        else {
+            return Ok(false);
+        };
+        input.evidence =
+            otohane_render::cutcheck::script::ScriptMatchEvidence::Cloud(runtime, Some(saved));
+    }
+    let mix = path.join(publication::wav_path("mix"));
+    let voice = path.join(publication::wav_path("voice"));
+    let sha = |bus: &str| ContentHash::parse_hex(&report.output_wav_sha256[bus]).or_invalid();
+    let mut measured = measure_published(
+        snapshot,
+        ir,
+        timeline,
+        context.work,
+        (&mix, sha("mix")?),
+        (&voice, sha("voice")?),
+        script_match,
+        VoiceQcInputs {
+            dialogue: dialogue.as_ref(),
+            ledger: Some(ready.ledger()),
+        },
+    )
+    .map_err(VoicePassError::Publication)?;
+    measured.se_levels = check_archived_se_levels_with_limit(
+        snapshot,
+        ir,
+        &path.join("soundcraft"),
+        dialogue.as_ref(),
+        context.track.project.settings.local_voice_diff_lu,
+    )
+    .map_err(VoicePassError::Publication)?;
+    let (script_reviews, se_notes) = super::checks::review_edit(
+        context.track,
+        context.archived,
+        &edit::ledger_spans(ready.ledger()).expect("validated ready ledger"),
+        context.program,
+        context.gain,
+        &measured,
+    )?;
+    Ok(check_receipts(&measured, &script_reviews, &se_notes)? == report.checks)
+}

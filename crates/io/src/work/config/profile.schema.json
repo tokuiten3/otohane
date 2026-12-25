@@ -1,0 +1,396 @@
+{
+  "type": "object",
+  "properties": {
+    "local_voice_diff_lu": {"type":"number","minimum":-60,"maximum":60,"default":6,"description":"Maximum SE above local voice","x-unit":"LU","x-reanalysis":false},
+    "cross_track_diff_lu": {"type":"number","minimum":0,"maximum":60,"default":6,"description":"Minimum cross-track SE spread","x-unit":"LU","x-reanalysis":false},
+    "extends": {
+      "type": "string",
+      "default": "default",
+      "description": "Base preset",
+      "x-unit": "none",
+      "x-reanalysis": true,
+      "enum": [
+        "default",
+        "narration",
+        "podcast",
+        "vocal"
+      ]
+    },
+    "editing": {
+      "type": "object",
+      "properties": {
+        "silence_gap_min_seconds": {
+          "type": "number",
+          "default": 3.0,
+          "description": "Minimum pause length",
+          "x-unit": "s",
+          "x-reanalysis": true,
+          "minimum": 0,
+          "maximum": 86400000
+        },
+        "silence_gap_margin_seconds": {
+          "type": "number",
+          "default": 0.0,
+          "description": "Pause edge allowance",
+          "x-unit": "s",
+          "x-reanalysis": true,
+          "minimum": 0,
+          "maximum": 86400000
+        },
+        "silence_gap_se_margin_seconds": {
+          "type": "number",
+          "default": 0.0,
+          "description": "Pause allowance around effects",
+          "x-unit": "s",
+          "x-reanalysis": true,
+          "minimum": 0,
+          "maximum": 86400000
+        },
+        "head_margin_seconds": {
+          "type": "number",
+          "default": 0.75,
+          "description": "Leading audio margin",
+          "x-unit": "s",
+          "x-reanalysis": true,
+          "minimum": 0,
+          "maximum": 86400000
+        },
+        "tail_margin_seconds": {
+          "type": "number",
+          "default": 0.75,
+          "description": "Trailing audio margin",
+          "x-unit": "s",
+          "x-reanalysis": true,
+          "minimum": 0,
+          "maximum": 86400000
+        },
+        "trim_unobserved_edges": {
+          "type": "boolean",
+          "default": true,
+          "description": "Trim edges without observations",
+          "x-unit": "none",
+          "x-reanalysis": true
+        },
+        "cut_fade_in_ms": {
+          "type": "number",
+          "default": 48.0,
+          "description": "Fade into retained audio",
+          "x-unit": "ms",
+          "x-reanalysis": true,
+          "minimum": 0,
+          "maximum": 86400000
+        },
+        "cut_fade_out_ms": {
+          "type": "number",
+          "default": 68.0,
+          "description": "Fade out of retained audio",
+          "x-unit": "ms",
+          "x-reanalysis": true,
+          "minimum": 0,
+          "maximum": 86400000
+        },
+        "closed_crossfade_ms": {
+          "type": "number",
+          "default": 96.0,
+          "description": "Quiet join overlap",
+          "x-unit": "ms",
+          "x-reanalysis": true,
+          "minimum": 0,
+          "maximum": 86400000
+        },
+        "nondialogue_crossfade_ms": {
+          "type": "number",
+          "default": 181.0,
+          "description": "Non-dialogue join overlap",
+          "x-unit": "ms",
+          "x-reanalysis": true,
+          "minimum": 0,
+          "maximum": 86400000
+        },
+        "sounding_crossfade_ms": {
+          "type": "number",
+          "default": 7.0,
+          "description": "Voiced join overlap",
+          "x-unit": "ms",
+          "x-reanalysis": true,
+          "minimum": 0,
+          "maximum": 86400000
+        },
+        "r4_anchor_exclude_nonlexical_lines": {
+          "type": "boolean",
+          "default": true,
+          "description": "Exclude nonverbal anchors",
+          "x-unit": "none",
+          "x-reanalysis": true
+        },
+        "retake_fallback_exclude_nonlexical_lines": {
+          "type": "boolean",
+          "default": true,
+          "description": "Exclude nonverbal retake fallback",
+          "x-unit": "none",
+          "x-reanalysis": true
+        },
+        "silence_gap_repetition_min_tokens": {
+          "type": "integer",
+          "default": 4,
+          "description": "Minimum repeated token count",
+          "x-unit": "count",
+          "x-reanalysis": true,
+          "minimum": 1,
+          "maximum": 86400000
+        },
+        "silence_gap_repetition_min_share": {
+          "type": "number",
+          "default": 1.0,
+          "description": "Minimum repeated token fraction",
+          "x-unit": "ratio",
+          "x-reanalysis": true,
+          "minimum": 0,
+          "maximum": 1
+        },
+        "r4_line_loss_min_kana": {
+          "type": "integer",
+          "default": 1,
+          "description": "Minimum kana count for line loss",
+          "x-unit": "count",
+          "x-reanalysis": true,
+          "minimum": 1,
+          "maximum": 86400000
+        },
+        "min_kept_fragment_seconds": {
+          "type": "number",
+          "default": 0.8,
+          "description": "Shortest retained fragment",
+          "x-unit": "s",
+          "x-reanalysis": true,
+          "minimum": 0,
+          "maximum": 86400000
+        },
+        "neighbor_gap_close_both_deleted": {
+          "type": "boolean",
+          "default": true,
+          "description": "Close gaps between deleted neighbors",
+          "x-unit": "none",
+          "x-reanalysis": true
+        },
+        "neighbor_gap_after_deleted_keep_seconds": {
+          "type": "number",
+          "default": 0.5,
+          "description": "Gap kept after a deletion",
+          "x-unit": "s",
+          "x-reanalysis": true,
+          "minimum": 0,
+          "maximum": 86400000
+        },
+        "neighbor_gap_after_deleted_onset_bridge_seconds": {
+          "type": "number",
+          "default": 0.3,
+          "description": "Bridge gaps in sound onset detection",
+          "x-unit": "s",
+          "x-reanalysis": true,
+          "minimum": 0,
+          "maximum": 86400000
+        },
+        "neighbor_gap_after_deleted_stop_at_sound_onset": {
+          "type": "boolean",
+          "default": false,
+          "description": "Stop trimming at sound onset",
+          "x-unit": "none",
+          "x-reanalysis": true
+        },
+        "dialogue_loss_reread_window_seconds": {
+          "type": "number",
+          "default": 180.0,
+          "description": "Search window for rereads",
+          "x-unit": "s",
+          "x-reanalysis": true,
+          "minimum": 0,
+          "maximum": 86400000
+        },
+        "r4_cut_ng_word_ambiguous_runs": {
+          "type": "boolean",
+          "default": true,
+          "description": "Cut ambiguous rejected runs",
+          "x-unit": "none",
+          "x-reanalysis": true
+        },
+        "se_anchor_supplemental_slot_wiring": {
+          "type": "boolean",
+          "default": true,
+          "description": "Use supplemental effect anchors",
+          "x-unit": "none",
+          "x-reanalysis": true
+        },
+        "se_anchor_reading_normalization": {
+          "type": "boolean",
+          "default": true,
+          "description": "Normalize readings for effect anchors",
+          "x-unit": "none",
+          "x-reanalysis": true
+        },
+        "anchor_snap_max_seconds": {
+          "type": "number",
+          "default": 0.6,
+          "description": "Maximum effect anchor shift",
+          "x-unit": "s",
+          "x-reanalysis": true,
+          "minimum": 0,
+          "maximum": 86400000
+        }
+      },
+      "additionalProperties": false,
+      "description": "Project settings"
+    },
+    "structure": {
+      "type": "object",
+      "properties": {
+        "retake": {
+          "type": "object",
+          "properties": {
+            "markers": {
+              "type": "array",
+              "default": [
+                "リテイク",
+                "テイク2",
+                "テイクツー",
+                "もう一回",
+                "もういっかい",
+                "やり直し",
+                "今のなし",
+                "噛んだ",
+                "てくつ",
+                "あ、もう一回行きます"
+              ],
+              "description": "Replace retake cues",
+              "x-unit": "none",
+              "x-reanalysis": true,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          },
+          "additionalProperties": false,
+          "description": "Project settings"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Project settings"
+    },
+    "nonverbal": {
+      "type": "object",
+      "properties": {
+        "labels": {
+          "type": "array",
+          "default": [],
+          "description": "Observation label fragments",
+          "x-unit": "none",
+          "x-reanalysis": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "tokens": {
+          "type": "array",
+          "default": [],
+          "description": "Exact performance tokens",
+          "x-unit": "none",
+          "x-reanalysis": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "patterns": {
+          "type": "array",
+          "default": [],
+          "description": "Anchored token regular expressions",
+          "x-unit": "none",
+          "x-reanalysis": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "cues": {
+          "type": "array",
+          "default": [],
+          "description": "Script cue fragments",
+          "x-unit": "none",
+          "x-reanalysis": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "categories": {
+          "type": "array",
+          "default": [],
+          "description": "Additional nonverbal split categories",
+          "x-unit": "none",
+          "x-reanalysis": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "description": "Project settings"
+    },
+    "se_category_labels": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": {
+        "type": "string",
+        "default": "",
+        "description": "Display name",
+        "x-unit": "none",
+        "x-reanalysis": true,
+        "minLength": 1,
+        "pattern": "\\S"
+      },
+      "description": "Effect category display names"
+    },
+    "reading_aliases": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": {
+          "type": "string",
+          "default": "",
+          "description": "Alternate reading",
+          "x-unit": "none",
+          "x-reanalysis": true,
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "description": "Kana or wildcard to replacement"
+      },
+      "description": "Surface to kana reading alternatives"
+    },
+    "gemini_prompt": {
+      "type": "string",
+      "default": null,
+      "description": "Gemini transcription prompt",
+      "x-unit": "none",
+      "x-reanalysis": true,
+      "minLength": 1,
+      "pattern": "\\S"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Project settings",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

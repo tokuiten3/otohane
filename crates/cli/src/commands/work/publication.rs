@@ -1,0 +1,665 @@
+use super::{
+    gain_tracks, invalid, maybe_read, pass, state, unresolved_companions, write_json, Attempt,
+    BuildId, Command, ContentHash, EditReference, OutcomeReason, PendingAnalysis, Published,
+    Runner, Track, TrackResult, VoicePassError, VoicePassOutcome,
+};
+use super::{hash_path, latest_analysis};
+use crate::commands::util::InvalidResultExt;
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+};
+pub(super) struct PendingBuild {
+    pub(super) state: PathBuf,
+    pub(super) staged_artifact: Option<PathBuf>,
+    pub(super) published: Published,
+}
+
+pub(super) struct PublicationStaging {
+    run: Option<tempfile::TempDir>,
+    parent: PathBuf,
+}
+
+impl PublicationStaging {
+    pub(super) fn create(output: &Path) -> io::Result<Self> {
+        let parent = output.join(".otohane-v2/staging");
+        if fs::symlink_metadata(&parent).is_ok() {
+            fs::remove_dir_all(&parent)?;
+        }
+        fs::create_dir_all(&parent)?;
+        let run = tempfile::Builder::new()
+            .prefix("run-")
+            .tempdir_in(&parent)?;
+        Ok(Self {
+            run: Some(run),
+            parent,
+        })
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        self.run.as_ref().expect("staging is open").path()
+    }
+}
+
+impl Drop for PublicationStaging {
+    fn drop(&mut self) {
+        if let Some(run) = self.run.take() {
+            let _ = run.close();
+        }
+        let _ = fs::remove_dir(&self.parent);
+    }
+}
+
+impl Runner<'_> {
+    pub(super) fn commit_track(
+        &self,
+        track: &Track,
+        computed: super::ComputedTrack,
+    ) -> Result<TrackResult, VoicePassError> {
+        let super::ComputedTrack {
+            mut result,
+            pending_analysis,
+            pending_build,
+        } = computed;
+        for pending in pending_analysis {
+            self.commit_analysis(pending)?;
+        }
+        if let Some(pending) = pending_build {
+            if let Some((staged, published)) = self.commit_build(track, pending)? {
+                for artifact in &mut result.artifacts {
+                    if *artifact == staged {
+                        artifact.clone_from(&published);
+                    } else if let Ok(relative) = artifact.strip_prefix(&staged) {
+                        *artifact = published.join(relative);
+                    }
+                }
+            }
+        }
+        if self.args.command == Command::Build && !self.args.draft {
+            write_json(
+                &self.attempt_path(track),
+                &Attempt {
+                    status: result.status,
+                    reasons: result.reasons.clone(),
+                    error: result.error.clone(),
+                },
+            )?;
+        }
+        Ok(result)
+    }
+
+    fn commit_analysis(&self, pending: PendingAnalysis) -> Result<(), VoicePassError> {
+        let PendingAnalysis {
+            root,
+            project,
+            id,
+            intake,
+        } = pending;
+        let mut lock_targets = vec![state::normalize_output_path(
+            self.args.out.as_deref().expect("analyze output"),
+        )?];
+        if !intake {
+            lock_targets.push(state::normalize_output_path(&self.work.output)?);
+        }
+        lock_targets.sort();
+        lock_targets.dedup();
+        let _locks = lock_targets
+            .into_iter()
+            .map(|target| state::lock_work_run(&target))
+            .collect::<io::Result<Vec<_>>>()?;
+        if !intake {
+            state::register(&self.state_root(), self.work_root, &project, &root, id)?;
+        }
+        write_json(&root.join("latest.json"), &id.to_hex())?;
+        Ok(())
+    }
+
+    pub(super) fn validate_build_report_routes(
+        &self,
+        selected: &[&Track],
+    ) -> io::Result<BTreeMap<String, BuildId>> {
+        let mut routed = BTreeMap::new();
+        if self.args.check_build_reports.is_empty() {
+            return Ok(routed);
+        }
+        let output = fs::canonicalize(&self.work.output)?;
+        for path in &self.args.check_build_reports {
+            let (report, build) = report_path(path)?;
+            let mut matches = selected.iter().filter(|track| {
+                report
+                    == output
+                        .join(&track.project_id)
+                        .join(build.to_hex())
+                        .join("build-report.json")
+            });
+            let track = matches
+                .next()
+                .filter(|_| matches.next().is_none())
+                .ok_or_else(|| {
+                    invalid("--build-report が対象トラックの公開済みbuildと一致しません")
+                })?;
+            if routed.insert(track.name.clone(), build).is_some() {
+                return Err(invalid(
+                    "同じトラックに複数の --build-report が指定されています",
+                ));
+            }
+        }
+        Ok(routed)
+    }
+
+    pub(super) fn published_se_levels(
+        &self,
+        track: &Track,
+        result: &TrackResult,
+    ) -> Result<Vec<pass::PublishedSeLevel>, VoicePassError> {
+        let directory = if let Some(path) = result.artifacts.first() {
+            Some(path.clone())
+        } else if self.args.command == Command::Check && result.error.is_none() {
+            self.published(track, &self.state_path(track), false)
+                .ok()
+                .and_then(|outcome| outcome.artifact)
+        } else {
+            None
+        };
+        let Some(directory) = directory else {
+            return Ok(vec![]);
+        };
+        let script = super::Script::load(&track.script)?;
+        pass::published_se_levels(&directory, &track.name, &script)
+            .map_err(VoicePassError::InvalidReport)
+    }
+
+    pub(super) fn state_path(&self, track: &Track) -> PathBuf {
+        self.state_root().join(format!("{}.json", track.project_id))
+    }
+
+    pub(super) fn publication_result(
+        &self,
+        track: &Track,
+        state: &Path,
+        check_report: bool,
+        attempt: Option<&Attempt>,
+    ) -> Result<TrackResult, VoicePassError> {
+        let outcome = self.published(track, state, check_report)?;
+        let ambiguous = outcome
+            .reasons
+            .contains(&OutcomeReason::AmbiguousPublishedBuild);
+        let mut report = TrackResult::from_voice(track, outcome, attempt.cloned());
+        if ambiguous {
+            report.error = Some(
+                "公開済み build が複数あります。対象を check --build-report で指定するか、build を再実行してください。"
+                    .into(),
+            );
+        }
+        Ok(report)
+    }
+
+    fn commit_build(
+        &self,
+        track: &Track,
+        pending: PendingBuild,
+    ) -> Result<Option<(PathBuf, PathBuf)>, VoicePassError> {
+        let PendingBuild {
+            state,
+            staged_artifact,
+            published,
+        } = pending;
+        let build = BuildId::parse_hex(&published.build_id)?;
+        if let Some(previous) = maybe_read::<Published>(&state)? {
+            let previous_id = BuildId::parse_hex(&previous.build_id)?;
+            let reference = self.build_reference(track, previous_id);
+            if previous_id != build && !reference.exists() {
+                write_json(&reference, &previous)?;
+            }
+        }
+        let published_artifact = if let Some(staged) = staged_artifact {
+            let final_path = self
+                .work
+                .output
+                .join(&track.project_id)
+                .join(build.to_hex());
+            fs::create_dir_all(
+                final_path
+                    .parent()
+                    .ok_or_else(|| invalid("published build path has no parent directory"))?,
+            )?;
+            if final_path.exists() {
+                return Err(invalid("published build appeared before ordered commitment").into());
+            }
+            otohane_foundation::platform::rename(&staged, &final_path)?;
+            otohane_persistence::sync_directory(
+                final_path
+                    .parent()
+                    .ok_or_else(|| invalid("published build path has no parent directory"))?,
+            )?;
+            Some((staged, final_path))
+        } else {
+            None
+        };
+        write_json(&self.build_reference(track, build), &published)?;
+        write_json(&state, &published)?;
+        Ok(published_artifact)
+    }
+
+    pub(super) fn published(
+        &self,
+        track: &Track,
+        state: &Path,
+        check_report: bool,
+    ) -> Result<VoicePassOutcome, VoicePassError> {
+        let requested = &self.requested_builds;
+        if let Some(build) = requested.get(&track.name) {
+            let build = *build;
+            let published = self
+                .published_reference(track, state, build)?
+                .ok_or_else(|| invalid("指定した公開済みbuildの解析参照がありません"))?;
+            if BuildId::parse_hex(&published.build_id)? != build {
+                return Err(invalid("指定した公開済みbuildと解析参照のIDが一致しません").into());
+            }
+            return self.verify_publication(track, published, check_report);
+        }
+        if let Some(published) = maybe_read(state)? {
+            return self.verify_publication(track, published, false);
+        }
+
+        let mut matches = Vec::new();
+        let mut fallback = VoicePassOutcome::incomplete([OutcomeReason::MissingReport]);
+        for published in state::build_references(&self.build_references(track))? {
+            match self.verify_publication(track, published, false) {
+                Ok(verified) if verified.artifact.is_some() => matches.push(verified),
+                Ok(outcome)
+                    if outcome.reasons.iter().any(|reason| {
+                        matches!(reason, OutcomeReason::EditFinding { blocking: true, .. })
+                    }) =>
+                {
+                    fallback = outcome
+                }
+                Ok(outcome) if outcome.reasons.contains(&OutcomeReason::StaleInputs) => {
+                    if fallback.reasons == [OutcomeReason::MissingReport] {
+                        fallback = outcome;
+                    }
+                }
+                Ok(_) => {}
+                Err(error @ VoicePassError::InvalidReport(_)) => return Err(error),
+                Err(VoicePassError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) if fallback.reasons == [OutcomeReason::MissingReport] => {
+                    fallback = VoicePassOutcome::incomplete([error.outcome_reason()]);
+                }
+                Err(_) => {}
+            }
+        }
+        match matches.len() {
+            0 => Ok(fallback),
+            1 => Ok(matches.pop().expect("one verified build")),
+            _ => Ok(VoicePassOutcome::incomplete([
+                OutcomeReason::AmbiguousPublishedBuild,
+            ])),
+        }
+    }
+
+    pub(super) fn published_reference(
+        &self,
+        track: &Track,
+        state: &Path,
+        build: BuildId,
+    ) -> io::Result<Option<Published>> {
+        match maybe_read(&self.build_reference(track, build))? {
+            Some(published) => Ok(Some(published)),
+            None => {
+                Ok(maybe_read::<Published>(state)?
+                    .filter(|latest| latest.build_id == build.to_hex()))
+            }
+        }
+    }
+
+    pub(super) fn verify_publication(
+        &self,
+        track: &Track,
+        mut published: Published,
+        check_report: bool,
+    ) -> Result<VoicePassOutcome, VoicePassError> {
+        if !track.voices.is_empty() {
+            let build = BuildId::parse_hex(&published.build_id)?;
+            let root = self
+                .work
+                .output
+                .join(&track.project_id)
+                .join(build.to_hex());
+            let verified = pass::speaker_qa::verify(&root, track)?;
+            let config = verified.config;
+            published.locate(self.work_root)?;
+            let edit = self
+                .edit_path(track, true, &self.args.edit, "edit.json")?
+                .unwrap_or_else(|| self.work_root.join(&published.edit_ledger));
+            let active = super::Script::load(&track.script)?;
+            if config["script_sha256"] != active.sha256 {
+                return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+            }
+            if pass::speaker_qa::decision_hash(&edit, &active)?.to_hex()
+                != config["decisions_sha256"]
+            {
+                return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+            }
+            for lane in track.lanes() {
+                let speaker = lane
+                    .speaker
+                    .as_ref()
+                    .ok_or_else(|| invalid("missing voice lane speaker"))?;
+                let prepared = self.prepared(&lane)?;
+                let bound = verified
+                    .timeline
+                    .lanes
+                    .get(speaker)
+                    .ok_or_else(|| invalid("missing speaker in published timeline"))?;
+                let reference = published
+                    .companions
+                    .iter()
+                    .find(|r| &r.track == speaker && r.id == bound.analysis_id)
+                    .ok_or_else(|| invalid("missing published speaker reference"))?;
+                let paths = reference
+                    .edit
+                    .as_ref()
+                    .ok_or_else(|| invalid("missing speaker map reference"))?;
+                let map = self
+                    .edit_path(&lane, true, &self.args.map, "map.json")?
+                    .or_else(|| paths.catalog.clone())
+                    .ok_or_else(|| invalid("missing speaker map"))?;
+                let heard = self.voice_drop_heard(&lane, true, paths.drop_heard.clone())?;
+                let heard = heard
+                    .as_deref()
+                    .map(pass::facts::verified_bytes)
+                    .transpose()?
+                    .map(|b| pass::digest(&b))
+                    .transpose()?
+                    .map(ContentHash::to_hex);
+                let recorded = self.transcripts(&lane)?;
+                let live = if recorded.is_none() {
+                    self.settings
+                        .final_asr(prepared.project.settings.gemini_prompt.as_deref())?
+                } else {
+                    None
+                };
+                let transcript = pass::script_match::input_hash(recorded.as_ref(), live.as_ref())?;
+                let inputs = &config["inputs"][speaker];
+                if inputs["map"] != hash_path(&map)?.to_hex()
+                    || inputs["heard"] != serde_json::json!(heard)
+                    || inputs["script_match"] != serde_json::json!(transcript)
+                {
+                    return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+                }
+                if prepared.snapshot.identity().to_hex() != bound.snapshot_sha256
+                    || config["settings"][speaker] != prepared.build_settings_sha256.to_hex()
+                {
+                    return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+                }
+                let id = ContentHash::parse_hex(&bound.analysis_id).or_invalid()?;
+                if !self.voice_analysis_matches(
+                    &lane,
+                    &reference.root,
+                    id,
+                    prepared.snapshot.identity(),
+                    check_report,
+                )? {
+                    return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+                }
+            }
+            if let Some(inputs) = config.get("work_gain") {
+                let gain: BTreeMap<String, pass::speaker_qa::GainTrack> =
+                    serde_json::from_value(inputs.clone()).or_invalid()?;
+                if !self.voice_gain_matches(track, &gain, check_report)? {
+                    return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+                }
+            } else if self
+                .work
+                .tracks
+                .iter()
+                .filter(|track| !track.voices.is_empty())
+                .count()
+                > 1
+            {
+                return Ok(VoicePassOutcome::incomplete([
+                    OutcomeReason::RequiredUnmeasured("multi_speaker_work_gain_inputs".into()),
+                ]));
+            }
+            return Ok(verified.outcome);
+        }
+        if published.edit.is_none() {
+            return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+        }
+        let build = BuildId::parse_hex(&published.build_id)?;
+        published.locate(self.work_root)?;
+        self.override_publication_paths(
+            track,
+            true,
+            &mut published.analysis_root,
+            &mut published.edit_ledger,
+            &mut published.edit,
+        )?;
+        for reference in &mut published.companions {
+            let companion = self.companion_track(reference)?;
+            self.override_publication_paths(
+                companion,
+                false,
+                &mut reference.root,
+                &mut reference.edit_ledger,
+                &mut reference.edit,
+            )?;
+        }
+        let id = ContentHash::parse_hex(&published.analysis_id).or_invalid()?;
+        let root = &published.analysis_root;
+        if !check_report {
+            let current = |root: &Path, id: &str| -> io::Result<bool> {
+                Ok(maybe_read::<String>(&root.join("latest.json"))?.as_deref() == Some(id))
+            };
+            let mut matches = current(root, &published.analysis_id)?;
+            for companion in &published.companions {
+                matches &= current(&companion.root, &companion.id)?;
+            }
+            if !matches {
+                return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+            }
+        }
+        let prepared = self.prepared(track)?;
+        let companions = self.prepare_companions(&published.companions)?;
+        if let Some(outcome) = unresolved_companions(&companions) {
+            return Ok(outcome);
+        }
+        let transcripts = self.transcripts(track)?;
+        let gain_tracks = gain_tracks(&published.companions, &companions);
+        let options = self.options(&prepared, transcripts.as_ref(), &gain_tracks, None)?;
+        let reference = published.edit.as_ref().expect("checked published edit");
+        let paths = reference.paths(&published.edit_ledger);
+        let checked = self.checked_edit(&prepared, track, root, id, paths)?;
+        pass::check_published_edit_cached(
+            pass::PublicationInputs {
+                track: &prepared,
+                root,
+                id,
+                options,
+                context: &self.preparation,
+                cache: &self.pass_cache,
+            },
+            checked,
+            build,
+            check_report && self.args.edit.is_some(),
+        )
+    }
+
+    fn voice_analysis_matches(
+        &self,
+        lane: &Track,
+        saved_root: &Path,
+        id: ContentHash,
+        snapshot: ContentHash,
+        historical: bool,
+    ) -> Result<bool, VoicePassError> {
+        let root = self.args.analysis.as_ref().map_or_else(
+            || self.work_root.join(saved_root),
+            |_| self.analysis_root(lane),
+        );
+        if !historical && latest_analysis(&root)? != id {
+            return Ok(false);
+        }
+        let analysis = pass::SealedRevision::read(&root.join(id.to_hex()), Some(id))?;
+        Ok(analysis.snapshot == snapshot)
+    }
+
+    fn voice_gain_matches(
+        &self,
+        selected: &Track,
+        inputs: &BTreeMap<String, pass::speaker_qa::GainTrack>,
+        historical: bool,
+    ) -> Result<bool, VoicePassError> {
+        let tracks: Vec<_> = self
+            .work
+            .tracks
+            .iter()
+            .filter(|track| !track.voices.is_empty())
+            .collect();
+        if tracks.len() != inputs.len() {
+            return Ok(false);
+        }
+        for track in tracks {
+            let Some(input) = inputs.get(&track.project_id) else {
+                return Ok(false);
+            };
+            let selected = track.project_id == selected.project_id;
+            let ledger = self
+                .edit_path(track, selected, &self.args.edit, "edit.json")?
+                .unwrap_or_else(|| self.work_root.join(&input.ledger));
+            let script = super::Script::load(&track.script)?;
+            if pass::speaker_qa::decision_hash(&ledger, &script)? != input.decisions
+                || input.lanes.keys().ne(track.voices.keys())
+            {
+                return Ok(false);
+            }
+            for lane in track.lanes() {
+                let speaker = lane
+                    .speaker
+                    .as_ref()
+                    .ok_or_else(|| invalid("missing voice lane speaker"))?;
+                let saved = &input.lanes[speaker];
+                let audio = &track.voices[speaker];
+                let prepared = self.prepared(&lane)?;
+                let map = self
+                    .edit_path(&lane, selected, &self.args.map, "map.json")?
+                    .unwrap_or_else(|| self.work_root.join(&saved.map));
+                let heard = self.voice_drop_heard(
+                    &lane,
+                    selected,
+                    saved.heard.as_ref().map(|p| self.work_root.join(p)),
+                )?;
+                let heard = heard
+                    .as_deref()
+                    .map(pass::facts::verified_bytes)
+                    .transpose()?
+                    .as_deref()
+                    .map(pass::digest)
+                    .transpose()?
+                    .map(ContentHash::to_hex);
+                if saved.settings != prepared.build_settings_sha256
+                    || saved.snapshot != prepared.snapshot.identity()
+                    || saved.map_sha256 != hash_path(&map)?
+                    || saved.heard_sha256 != heard
+                    || saved.session != audio.recording_session
+                    || saved.reference_lufs != audio.reference_lufs
+                    || !self.voice_analysis_matches(
+                        &lane,
+                        &saved.archive_root,
+                        saved.analysis_id,
+                        saved.snapshot,
+                        historical,
+                    )?
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn override_publication_paths(
+        &self,
+        track: &Track,
+        selected: bool,
+        root: &mut PathBuf,
+        ledger: &mut PathBuf,
+        edit: &mut Option<EditReference>,
+    ) -> io::Result<()> {
+        if let Some(base) = &self.args.analysis {
+            *root = base.join(&track.project_id);
+        }
+        if let Some(edit) = edit {
+            let supplied = |path, filename| {
+                Ok::<_, io::Error>(
+                    self.edit_path(track, selected, path, filename)?
+                        .filter(|path| selected || path.is_file()),
+                )
+            };
+            if let Some(path) = supplied(&self.args.edit, "edit.json")? {
+                *ledger = path;
+                edit.drop_heard = supplied(&self.args.drop_heard, "drop-facts.json")?;
+            }
+            if let Some(path) = supplied(&self.args.map, "map.json")? {
+                edit.catalog = Some(path);
+            }
+        }
+        Ok(())
+    }
+
+    fn build_references(&self, track: &Track) -> PathBuf {
+        self.state_root().join("builds").join(&track.project_id)
+    }
+
+    fn build_reference(&self, track: &Track, build: BuildId) -> PathBuf {
+        self.build_references(track)
+            .join(format!("{}.json", build.to_hex()))
+    }
+
+    pub(super) fn report_build(&self, track: &Track, report: &Path) -> io::Result<BuildId> {
+        let (report, build) = report_path(report)?;
+        let expected = self
+            .work
+            .output
+            .join(&track.project_id)
+            .join(build.to_hex());
+        if report != fs::canonicalize(expected)?.join("build-report.json") {
+            return Err(invalid(
+                "--build-report が対象トラックの公開済みbuildと一致しません",
+            ));
+        }
+        Ok(build)
+    }
+}
+
+fn report_path(report: &Path) -> io::Result<(PathBuf, BuildId)> {
+    let report = fs::canonicalize(report)?;
+    let build = report
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| invalid("--build-report の親フォルダにbuild IDがありません"))
+        .and_then(BuildId::parse_hex)?;
+    Ok((report, build))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn publication_staging_replaces_stale_runs_and_is_removed_on_panic() {
+        let temp = tempfile::tempdir().unwrap();
+        let stale = temp.path().join(".otohane-v2/staging/run-crashed/project");
+        fs::create_dir_all(&stale).unwrap();
+        let result = std::panic::catch_unwind(|| {
+            let staging = PublicationStaging::create(temp.path()).unwrap();
+            assert!(!stale.exists());
+            fs::create_dir_all(staging.path().join("project/build")).unwrap();
+            panic!("expected worker panic");
+        });
+        assert!(result.is_err());
+        assert!(!temp.path().join(".otohane-v2/staging").exists());
+        assert!(temp.path().join(".otohane-v2").is_dir());
+    }
+}

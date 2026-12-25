@@ -1,0 +1,17 @@
+schema_version = "vocabulary-1"
+
+[structure.retake]
+markers = [
+  "リテイク",
+  "テイク2",
+  "テイクツー",
+  "もう一回",
+  "もういっかい",
+  "やり直し",
+  "今のなし",
+  "噛んだ",
+  "てくつ",
+  "あ、もう一回行きます",
+]
+
+[reading_aliases]

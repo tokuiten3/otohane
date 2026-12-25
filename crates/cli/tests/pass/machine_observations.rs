@@ -1,0 +1,124 @@
+use super::support::*;
+use otohane_io::work::PreparedTrack;
+use otohane_perception::{cloud_asr, observation_windows::*, replay::ReplayStore};
+use serde_json::{json, Value};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    path::Path,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+pub(super) fn check_public_machine_observations(
+    root: &Path,
+    fixture_asr: &[u8],
+    local_record: &serde_json::Value,
+    track: &PreparedTrack,
+) {
+    assert_eq!(
+        local_record["snapshot_sha256"],
+        track.snapshot.identity().to_hex()
+    );
+    assert_eq!(local_record["asr_sha256"], hash(fixture_asr).to_hex());
+    let store = ReplayStore::new(root.join("native-replay"));
+    let key = hash(fixture_asr).to_hex();
+    store
+        .publish(&key, fixture_asr, local_record.clone())
+        .unwrap();
+    assert_eq!(
+        store.restore(&key).unwrap().unwrap(),
+        (fixture_asr.to_vec(), local_record.clone())
+    );
+    let text = transcript(fixture_asr);
+    let words = otohane_perception::g2p::morphemes(&text).unwrap();
+    otohane_perception::asr_alignment::validate_morphemes(&text, &words).unwrap();
+    assert!(words.iter().any(|w| !w.phones.is_empty()));
+}
+pub(super) fn check_cloud_observations(root: &Path, asr: &[u8]) {
+    let text = transcript(asr);
+    let (base, requests) = compatible_asr_endpoint(text.clone());
+    let client = cloud_asr::Client::new(
+        &json!({"asr_provider":"openai-compatible","asr_model":"whisper","base_url":base}),
+        None,
+    )
+    .unwrap();
+    let input = ObservationInput {
+        blob_sha256: "a".repeat(64),
+        prepared_blob_sha256: "b".repeat(64),
+        preparation: ObservationPreparation {
+            schema: PREPARATION_SCHEMA.into(),
+            source_frames: 1,
+            source_sample_rate: 16000,
+            samples_16k: 1,
+            prepared_pcm_sha256: "c".repeat(64),
+            ffmpeg_sha256: "d".repeat(64),
+            filter: FILTER_MONO.into(),
+            windows_16k: vec![(0, 1)],
+            windows_source: vec![(0, 1)],
+            window_policy: WINDOW_POLICY,
+        },
+    };
+    let mut wav = [0; 46];
+    wav[..4].copy_from_slice(b"RIFF");
+
+    let response = client
+        .transcribe(
+            &ReplayStore::new(root.join("cloud-asr-responses")),
+            &input,
+            &wav[..],
+            Duration::from_secs(10),
+        )
+        .unwrap();
+    assert_eq!(response["document"]["windows"][0]["text"], text);
+    let store = ReplayStore::new(root.join("cloud-replay"));
+    let data = serde_json::to_vec(&response).unwrap();
+    let key = hash(&data).to_hex();
+    store
+        .publish(&key, &data, client.descriptor().clone())
+        .unwrap();
+    assert_eq!(store.restore(&key).unwrap().unwrap().0, data);
+    assert_eq!(requests.load(Ordering::Relaxed), 1);
+}
+fn transcript(fixture_asr: &[u8]) -> String {
+    let compact: Value = serde_json::from_slice(fixture_asr).unwrap();
+    array(&compact["segments"])
+        .iter()
+        .map(|unit| format!("{}。", unit["text"].as_str().unwrap()))
+        .collect()
+}
+
+fn compatible_asr_endpoint(text: String) -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let served = Arc::new(AtomicUsize::new(0));
+    let count = served.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(1) {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut length, mut line) = (0, String::new());
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with("POST /v1/audio/transcriptions "), "{line}");
+            while line != "\r\n" {
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+            }
+            reader.take(length).read_to_end(&mut Vec::new()).unwrap();
+            count.fetch_add(1, Ordering::Relaxed);
+            let body = json!({"text": text}).to_string();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            )
+            .unwrap();
+        }
+    });
+    (base_url, served)
+}

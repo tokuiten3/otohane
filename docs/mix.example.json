@@ -1,0 +1,14 @@
+{
+  "voice": {
+    "inserts": [
+      { "plugin": "de_esser", "params": { "freq": 6500, "threshold": -28, "range": 3 }, "bypass": true },
+      { "plugin": "compressor", "params": { "threshold": -18, "ratio": 2, "attack": 20, "release": 150 } }
+    ]
+  },
+  "se": { "gain_db": -2 },
+  "master": {
+    "inserts": [
+      { "plugin": "maximizer", "params": { "threshold": -2, "ceiling": -1 } }
+    ]
+  }
+}

@@ -1,0 +1,19 @@
+[package]
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+name = "otohane-audio"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+otohane-foundation = { path = "../foundation" }
+libc = "0.2"
+claxon = "0.4"
+tempfile = "3"
+
+[lints]
+workspace = true

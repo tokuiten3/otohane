@@ -1,0 +1,7 @@
+disallowed-methods = [
+    { path = "std::fs::copy", reason = "複製は otohane_foundation::clone_copy（同 volume の clone）を使う" },
+    { path = "std::fs::hard_link", reason = "hardlink を複製の代わりにしない。複製は otohane_foundation::clone_copy を使う" },
+    { path = "std::os::unix::fs::symlink", reason = "symlink を複製の代わりにしない。複製は otohane_foundation::clone_copy を使う" },
+]
+allow-unwrap-in-tests = true
+allow-panic-in-tests = true

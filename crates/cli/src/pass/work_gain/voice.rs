@@ -1,0 +1,272 @@
+use super::pauses::{collect_pause_targets, plan_pauses, wait_drops};
+use super::{prepare_track_timing, PassCache};
+use crate::pass::{
+    analysis::{load_analysis, LoadedAnalysis},
+    dialogue_gaps::merge_source_spans,
+    invalid,
+    se_program::{self},
+};
+use otohane_io::work::{PreparationContext, PreparedTrack, Work};
+use otohane_plan::{
+    clean_handles::derive_clean_handles_from_ranges,
+    edit_v3::{plan_voice_v3, ReadyEditLedgerV3, SegmentKindV3, VoicePlanInput},
+    interval::DisjointSpans,
+    pause_bounds::PausePlan,
+    snapshot::{ContentHash, InputSnapshot},
+    timeline::TimelineIr,
+};
+use std::{collections::BTreeSet, io, path::Path};
+
+pub(super) fn make_voice_plan(
+    snapshot: &InputSnapshot,
+    archive: &LoadedAnalysis,
+    ready: &ReadyEditLedgerV3,
+    mut input: VoicePlanInput,
+) -> io::Result<TimelineIr> {
+    let plan = |input| plan_voice_v3(snapshot, ready, input).map_err(invalid);
+    let Some(acoustics) = &archive.acoustics else {
+        return plan(input);
+    };
+    let automatic = input.seam_requests.is_empty();
+    if automatic {
+        input.clean = acoustics.confirmed_clean.clone();
+    }
+    let Some(evidence) = acoustics.clean_evidence.as_ref().filter(|_| automatic) else {
+        return plan(input);
+    };
+    let base = plan(input.clone())?;
+    let clean = derive_clean_handles_from_ranges(evidence, wait_drops(ready).collect(), &base)
+        .map_err(invalid)?;
+    if clean.spans().is_empty() {
+        return Ok(base);
+    }
+    input.clean = input.clean.union(&clean).map_err(invalid)?;
+    plan(input)
+}
+
+type LanePlan = (
+    TimelineIr,
+    Vec<[i64; 2]>,
+    Option<otohane_io::timeline_v3::EdgeEvidence>,
+);
+
+pub(crate) fn lane_plan(
+    track: &PreparedTrack,
+    work: &Work,
+    root: &Path,
+    id: ContentHash,
+    ready: &ReadyEditLedgerV3,
+    input: VoicePlanInput,
+    cache: &PassCache,
+) -> Result<LanePlan, crate::pass::VoicePassError> {
+    let archive = load_analysis(root, &track.snapshot, id)?;
+    let (plan, overlap) = plan_track(track, work, &archive, ready, input, cache, None)?;
+    let mut quiet = Vec::new();
+    if let Some(a) = &archive.acoustics {
+        let timing = prepare_track_timing(track, work, &archive, ready, cache, None, true)?;
+        let observed = timing
+            .raw_pause_quiet
+            .ok_or_else(|| invalid("missing lane quiet evidence"))?;
+        let mut safe = a
+            .quiet
+            .intersection(&a.measured)
+            .and_then(|s| s.difference(&a.protected))
+            .and_then(|s| s.intersection(&observed.pause_quiet))
+            .and_then(|s| s.difference(&observed.channel_active))
+            .map_err(invalid)?;
+        let performances=ready.ledger().resolved_segments().filter_map(|(seg,r)|matches!(&seg.kind,SegmentKindV3::Use{performance_lines,..} if !performance_lines.is_empty()).then_some(r)).collect();
+        safe = safe
+            .difference(&DisjointSpans::new(safe.clock(), performances).map_err(invalid)?)
+            .map_err(invalid)?;
+        quiet = safe
+            .spans()
+            .iter()
+            .map(|r| [r.start().value(), r.end().value()])
+            .collect();
+    }
+    Ok((
+        apply_voice_fades(plan.ir, &archive, ready, true, &overlap)?,
+        quiet,
+        archive
+            .acoustics
+            .map(|a| [a.measured, a.quiet, a.protected]),
+    ))
+}
+
+pub(super) fn apply_voice_fades(
+    ir: TimelineIr,
+    archive: &LoadedAnalysis,
+    ready: &ReadyEditLedgerV3,
+    automatic: bool,
+    overlap: &BTreeSet<String>,
+) -> io::Result<TimelineIr> {
+    let overrides = ready.ledger().crossfade_overrides();
+    match &archive.acoustics {
+        Some(acoustics) if automatic => ir
+            .with_cal10_script_joins(
+                &acoustics.measured,
+                &acoustics.quiet,
+                &acoustics.protected,
+                overrides,
+                overlap,
+            )
+            .map_err(invalid),
+        _ if !overrides.is_empty() => ir.with_seam_crossfades(overrides).map_err(invalid),
+        _ => Ok(ir),
+    }
+}
+
+pub(super) fn plan_track(
+    track: &PreparedTrack,
+    work: &Work,
+    archive: &LoadedAnalysis,
+    ready: &ReadyEditLedgerV3,
+    mut input: VoicePlanInput,
+    pause_cache: &PassCache,
+    context: Option<&PreparationContext>,
+) -> io::Result<(PausePlan, BTreeSet<String>)> {
+    let snapshot = &track.snapshot;
+    let targets = track.script.pause_targets()?;
+    let Some(acoustics) = archive
+        .acoustics
+        .as_ref()
+        .filter(|_| work.discontinuous_pause_s.is_some() || !targets.is_empty())
+    else {
+        if !targets.is_empty() {
+            return Err(invalid(
+                "script pause or transition requires measured voice timing",
+            ));
+        }
+        return Ok((
+            PausePlan {
+                ir: make_voice_plan(snapshot, archive, ready, input)?,
+                kept: vec![],
+            },
+            BTreeSet::new(),
+        ));
+    };
+    let timing = prepare_track_timing(track, work, archive, ready, pause_cache, context, true)?;
+    let (mut split_points, source_targets, overlap_starts) =
+        collect_pause_targets(&targets, ready, &archive.analysis.dialogue_positions)?;
+    input.split_points.append(&mut split_points);
+    let ir = make_voice_plan(snapshot, archive, ready, input)?;
+    let observed = timing
+        .raw_pause_quiet
+        .as_ref()
+        .ok_or_else(|| invalid("pause bounds audio.edit observation was not prepared"))?;
+    let speech = merge_source_spans(
+        observed.pause_quiet.clock(),
+        archive
+            .analysis
+            .source_asr
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|seg| seg.range)
+            .chain(
+                archive
+                    .analysis
+                    .dialogue_positions
+                    .values()
+                    .flatten()
+                    .copied(),
+            )
+            .collect(),
+    )?;
+    let pause_quiet = observed
+        .pause_quiet
+        .intersection(&acoustics.measured)
+        .and_then(|measured| measured.difference(&speech))
+        .map_err(invalid)?;
+    let overlap = ir
+        .items()
+        .iter()
+        .filter_map(|item| item.voice())
+        .filter(|clip| overlap_starts.contains(&clip.source().start().value()))
+        .map(|clip| clip.id().to_owned())
+        .collect();
+    let mut voice = plan_pauses(
+        track,
+        archive,
+        acoustics,
+        ready,
+        &ir,
+        work.discontinuous_pause_s,
+        &source_targets,
+        &pause_quiet,
+    )?;
+    if ready.ledger().binding().voice().speaker.is_some() {
+        return Ok((voice, overlap));
+    }
+    let splits = se_program::se_split_points(
+        track,
+        ready,
+        &voice.ir,
+        &archive.analysis.dialogue_positions,
+        timing.evidence(archive),
+    )?;
+    voice.split_voice_at(&splits).map_err(invalid)?;
+    Ok((voice, overlap))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The split planner uses independent authored constraints and source/program evidence"
+)]
+pub(super) fn add_program_splits(
+    track: &PreparedTrack,
+    work: &Work,
+    archive: &LoadedAnalysis,
+    ready: &ReadyEditLedgerV3,
+    input: &mut VoicePlanInput,
+    base: &TimelineIr,
+    cache: &PassCache,
+    context: Option<&PreparationContext>,
+) -> io::Result<bool> {
+    if archive.acoustics.is_some()
+        && (work.discontinuous_pause_s.is_some() || !track.script.pause_targets()?.is_empty())
+    {
+        return Ok(false);
+    }
+    let timing = prepare_track_timing(track, work, archive, ready, cache, context, false)?;
+    let splits = se_program::se_split_points(
+        track,
+        ready,
+        base,
+        &archive.analysis.dialogue_positions,
+        timing.evidence(archive),
+    )?;
+    se_program::apply_se_splits(input, base, &splits)
+}
+
+pub(in crate::pass) fn validate_crossfade_geometry_cached(
+    track: &PreparedTrack,
+    work: &Work,
+    archive: &LoadedAnalysis,
+    ready: &ReadyEditLedgerV3,
+    mut input: VoicePlanInput,
+    cache: &PassCache,
+    context: Option<&PreparationContext>,
+) -> io::Result<()> {
+    let automatic = input.seam_requests.is_empty();
+    let (base, overlap) = plan_track(track, work, archive, ready, input.clone(), cache, context)?;
+    let base = base.ir;
+    let ir = if add_program_splits(
+        track, work, archive, ready, &mut input, &base, cache, context,
+    )? {
+        make_voice_plan(&track.snapshot, archive, ready, input)?
+    } else {
+        base
+    };
+    let timing = prepare_track_timing(track, work, archive, ready, cache, context, false)?;
+    let program = se_program::plan(
+        track,
+        ready,
+        ir,
+        None,
+        &archive.analysis.dialogue_positions,
+        timing.evidence(archive),
+    )?;
+    apply_voice_fades(program.ir, archive, ready, automatic, &overlap)?;
+    Ok(())
+}

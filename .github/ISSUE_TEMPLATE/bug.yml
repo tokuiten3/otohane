@@ -1,0 +1,23 @@
+name: Bug report
+description: Report a reproducible failure with synthetic input.
+body:
+  - type: textarea
+    id: command
+    attributes:
+      label: Reproduction commands and minimal synthetic input
+      description: Remove private paths, recordings and credentials.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS, otohane revision and tool versions
+    validations:
+      required: true

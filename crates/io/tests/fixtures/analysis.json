@@ -1,0 +1,253 @@
+{
+  "schema": "otohane.analysis.v3",
+  "work_id": "SYNTHETIC",
+  "track_id": "Tr1",
+  "source": {
+    "source_id": "raw-Tr1",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sample_rate": 48000,
+    "frame_count": 624000
+  },
+  "provenance": {
+    "script_revision": "script-001",
+    "observation_revision": "observed-001",
+    "rule_revision": "rules-001",
+    "profile_revision": "profile-001"
+  },
+  "dialogue": [
+    {
+      "dialogue_id": "d-1",
+      "text": "一つ目の台詞"
+    },
+    {
+      "dialogue_id": "d-2",
+      "text": "二つ目の台詞"
+    }
+  ],
+  "observations": [
+    {
+      "observation_id": "env-1",
+      "kind": "envelope",
+      "state": "observed",
+      "start": 0,
+      "end": 624000,
+      "origin": "live",
+      "method": {
+        "provider": "synthetic",
+        "implementation": {
+          "id": "envelope-fixture",
+          "version": "v1",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "parameters": {
+          "window_samples": "960",
+          "hop_samples": "480"
+        },
+        "parameters_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+        "models": {},
+        "runtime": {
+          "id": "fixture-runtime",
+          "version": "v1",
+          "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+        }
+      },
+      "provenance": {
+        "environment": {
+          "fixture": "synthetic"
+        },
+        "output_hashes": {
+          "payload": "4444444444444444444444444444444444444444444444444444444444444444"
+        },
+        "raw_identity": "fixture-envelope"
+      }
+    },
+    {
+      "observation_id": "asr-1",
+      "kind": "asr",
+      "state": "observed",
+      "start": 0,
+      "end": 624000,
+      "origin": "live",
+      "method": {
+        "provider": "synthetic",
+        "implementation": {
+          "id": "asr-fixture",
+          "version": "v1",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "parameters": {
+          "language": "ja"
+        },
+        "parameters_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+        "models": {
+          "asr": {
+            "kind": "known",
+            "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+          },
+          "auxiliary": {
+            "kind": "unknown",
+            "reason": "合成例では完全SHAを仮定しない"
+          }
+        },
+        "runtime": {
+          "id": "fixture-runtime",
+          "version": "v1",
+          "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+        }
+      },
+      "provenance": {
+        "environment": {
+          "fixture": "synthetic"
+        },
+        "output_hashes": {
+          "payload": "4444444444444444444444444444444444444444444444444444444444444444"
+        },
+        "raw_identity": "fixture-asr"
+      },
+      "segments": [
+        {
+          "observation_id": "obs-1",
+          "start": 48000,
+          "end": 96000,
+          "text": "一つ目の台詞",
+          "classification": "speech",
+          "dialogue_id": "d-1",
+          "position_verified": true
+        },
+        {
+          "observation_id": "obs-2",
+          "start": 192000,
+          "end": 240000,
+          "text": "二つ目の台詞",
+          "classification": "speech",
+          "dialogue_id": "d-2",
+          "position_verified": true
+        },
+        {
+          "observation_id": "obs-3",
+          "start": 528000,
+          "end": 576000,
+          "text": "一つ目の台詞",
+          "classification": "speech",
+          "dialogue_id": "d-1",
+          "position_verified": true
+        }
+      ]
+    }
+  ],
+  "candidates": [
+    {
+      "candidate_id": "take-first",
+      "kind": "range",
+      "start": 48000,
+      "end": 96000
+    },
+    {
+      "candidate_id": "take-pickup",
+      "kind": "range",
+      "start": 528000,
+      "end": 576000
+    },
+    {
+      "candidate_id": "noise-1",
+      "kind": "range",
+      "start": 144000,
+      "end": 148800
+    },
+    {
+      "candidate_id": "line-2",
+      "kind": "range",
+      "start": 192000,
+      "end": 240000
+    },
+    {
+      "candidate_id": "gap-first",
+      "kind": "range",
+      "start": 245000,
+      "end": 269000
+    },
+    {
+      "candidate_id": "gap-next",
+      "kind": "range",
+      "start": 280000,
+      "end": 300000
+    }
+  ],
+  "candidate_groups": [
+    {
+      "group_id": "group-take",
+      "kind": "take",
+      "dialogue_id": "d-1",
+      "candidate_ids": [
+        "take-first",
+        "take-pickup"
+      ],
+      "reason": "同じ台詞を2回完読"
+    },
+    {
+      "group_id": "group-noise",
+      "kind": "span",
+      "candidate_ids": [
+        "noise-1"
+      ],
+      "reason": "非ASRの有音"
+    },
+    {
+      "group_id": "group-dialogue",
+      "kind": "dialogue_keep",
+      "dialogue_id": "d-2",
+      "candidate_ids": [
+        "line-2"
+      ],
+      "reason": "保持境界の確認"
+    },
+    {
+      "group_id": "group-move",
+      "kind": "move_before",
+      "candidate_ids": [
+        "take-pickup"
+      ],
+      "before_candidate_ids": [
+        "line-2"
+      ],
+      "reason": "巻末の採用テイクを本編に移す"
+    },
+    {
+      "group_id": "group-gap",
+      "kind": "span_group",
+      "candidate_ids": [
+        "gap-first",
+        "gap-next"
+      ],
+      "reason": "検証済みASRの間に独立した確認対象が二つある",
+      "evidence": {
+        "range": {
+          "start": 240000,
+          "end": 528000
+        },
+        "asr_id": "asr-1",
+        "envelope_id": "env-1",
+        "left_asr": {
+          "index": 1,
+          "range": {
+            "start": 192000,
+            "end": 240000
+          }
+        },
+        "right_asr": {
+          "index": 2,
+          "range": {
+            "start": 528000,
+            "end": 576000
+          }
+        },
+        "marker": "unavailable",
+        "alignment": "unavailable",
+        "acoustic": "disagree"
+      }
+    }
+  ],
+  "candidate_edges": [216000],
+  "candidate_ranges": [[192000, 240000], [245000, 269000]],
+  "marker": null
+}

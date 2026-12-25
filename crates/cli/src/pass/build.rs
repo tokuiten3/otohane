@@ -1,0 +1,552 @@
+use crate::commands::util::InvalidResultExt;
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use otohane_io::{
+    build_artifacts::{publish_build, BuildCheckout, BuildId, BuildInputs, BuildPublication},
+    work::{ContinuousSeOnset, PreparationContext, PreparedTrack, Work},
+};
+use otohane_plan::{
+    decisions::Id,
+    edit_v3::{DropProof, EditLedgerV3, ReadyEditLedgerV3},
+    measurement::{MeasurementResult, MeasurementState},
+    snapshot::ContentHash,
+    timeline::TimelineIr,
+};
+use otohane_render::build_cache::sha256_json;
+use otohane_render::{
+    build_cache::RenderCacheContext,
+    cutcheck::script_review::ScriptReview,
+    program::SE_TRANSITION_IN_SILENCE,
+    voice_build::{
+        render_with_work_and_qc_with_runtime, BuildStage, VoiceBuildError, VoiceBuildEvidence,
+        VoiceBuildRuntime, VoiceQcInputs,
+    },
+};
+
+use super::{
+    acceptance,
+    analysis::LoadedAnalysis,
+    build_report::{restore_report, BuildReceipt, EXECUTABLE_FILE, REPORT_DIGEST, REPORT_FILE},
+    checks::{check_receipts, erase, erase_with_findings, required_measurements},
+    digest,
+    edit::{self, DropEnergyCheck, EDIT_FILE},
+    identity::{build_decisions_binding, drop_proof_contract, script_match_contract},
+    invalid, post_build, publication,
+    script_match::{script_match_inputs, script_match_takes},
+    se_program::{self, PlannedSe},
+    verification::{PreparedPublication, PublicationContext, PublicationInputs},
+    work_gain::{GainReceipt, PassCache},
+    ExecutableIdentity, VoicePassError, VoicePassOptions, VoicePassOutcome,
+};
+use crate::workflow::{self, BuildFailure, BuildOutput, OutcomeReason, Status, WorkflowError};
+
+pub fn finish_edit(
+    track: &PreparedTrack,
+    root: &Path,
+    id: ContentHash,
+    ready: &ReadyEditLedgerV3,
+    options: VoicePassOptions<'_>,
+    warnings: Vec<workflow::OutcomeReason>,
+) -> Result<VoicePassOutcome, VoicePassError> {
+    finish_edit_with_drop_energy_cached(
+        PublicationInputs {
+            track,
+            root,
+            id,
+            options,
+            context: &PreparationContext::new(None),
+            cache: &PassCache::default(),
+        },
+        ready,
+        warnings,
+        None,
+        BuildDestination::Published { staging: None },
+    )
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum BuildDestination<'a> {
+    Draft,
+    Published { staging: Option<&'a Path> },
+}
+
+pub(crate) fn finish_edit_with_drop_energy_cached(
+    mut inputs: PublicationInputs<'_>,
+    ready: &ReadyEditLedgerV3,
+    warnings: Vec<workflow::OutcomeReason>,
+    drop_energy: Option<&DropEnergyCheck>,
+    destination: BuildDestination<'_>,
+) -> Result<VoicePassOutcome, VoicePassError> {
+    let _timing = otohane_render::build_timing::install();
+    let PublicationInputs {
+        track,
+        context,
+        cache,
+        ..
+    } = inputs;
+    let snapshot = &track.snapshot;
+    if let Some(coverage) = inputs.options.intake_coverage {
+        let binding = snapshot.source_binding();
+        let edit = snapshot
+            .audio(otohane_plan::snapshot::AudioRole::Edit)
+            .ok_or_else(|| invalid("intake coverage needs the edit audio identity"))?;
+        if coverage.work_id != binding.work_id().as_str()
+            || coverage.track_id != binding.track_id().as_str()
+            || coverage.document.source_sha256 != edit.sha256().to_hex()
+        {
+            return Err(invalid("intake coverage does not match this track's inputs").into());
+        }
+    }
+    let PreparedPublication {
+        work,
+        archived,
+        executable,
+        program,
+        gain,
+    } = PreparedPublication::load(&inputs, ready, true)?;
+    let archived = &archived;
+    let mut warnings = warnings;
+    if let Some(outcome) = edit::stop_on_non_quiet_drop(drop_energy, &work, snapshot, &gain)? {
+        if matches!(destination, BuildDestination::Published { .. }) {
+            return Ok(outcome);
+        }
+        warnings.extend(outcome.reasons);
+    }
+    if matches!(destination, BuildDestination::Published { .. })
+        && executable.checkout() == BuildCheckout::VerifiedClean
+        && inputs.options.referrals.is_empty()
+    {
+        let publication = PublicationContext::new(
+            track,
+            &work,
+            archived,
+            &inputs.options,
+            &program,
+            &gain,
+            &executable,
+        )?;
+        if let Some(outcome) = publication.reuse(ready)? {
+            cache.retained_measurements.persist();
+            return Ok(outcome);
+        }
+    }
+    let rendered = render_voice_pass(
+        track,
+        &work,
+        archived,
+        ready,
+        &mut inputs.options,
+        program,
+        gain,
+    )
+    .map_err(workflow::build_error)
+    .map_err(VoicePassError::Workflow)?;
+    let mut checked = workflow::check_rendered_output(
+        snapshot,
+        &required_measurements(&inputs.options)?,
+        rendered,
+    )
+    .map_err(VoicePassError::Workflow)?;
+    checked.1.extend(warnings);
+    let definition = publication::track_in_work(&work, snapshot)?;
+    context.verify_track_audio(definition, snapshot)?;
+    context.verify_se_assets(track)?;
+    let published = publish_voice_pass(
+        &inputs,
+        &work,
+        archived,
+        ready.ledger(),
+        executable,
+        checked,
+        destination,
+    )
+    .map_err(|error| match error {
+        VoicePassError::Io(error) => VoicePassError::Publication(error),
+        other => other,
+    })?;
+    if matches!(destination, BuildDestination::Published { .. }) {
+        cache.retained_measurements.persist();
+    }
+    Ok(published)
+}
+
+fn publish_voice_pass(
+    input: &PublicationInputs<'_>,
+    work: &Work,
+    archive: &LoadedAnalysis,
+    active: &EditLedgerV3,
+    executable: ExecutableIdentity,
+    (status, reasons, staged): (Status, Vec<OutcomeReason>, Staged),
+    destination: BuildDestination<'_>,
+) -> Result<VoicePassOutcome, VoicePassError> {
+    let _stage = otohane_render::build_timing::start(
+        otohane_render::build_timing::TimingStage::PublishReport,
+    );
+    let PublicationInputs { track, options, .. } = input;
+    let mut result = VoicePassOutcome {
+        status,
+        reasons,
+        build_id: None,
+        artifact: None,
+        draft_mix_sha256: None,
+    };
+    let snapshot = &track.snapshot;
+    let script = &track.script;
+    let definition = publication::track_in_work(work, snapshot)?;
+    let output = options.output.join(&definition.project_id);
+    let analysis_id = archive.analysis_id;
+    let evidence = &staged.evidence;
+    let renderer =
+        ContentHash::parse_hex(&evidence.soundcraft.soundcraft.binary_sha256).or_invalid()?;
+    let decisions_hash = edit::identity(active)?;
+    let contract = script_match_contract(
+        options,
+        match evidence.qc.cutcheck_script.state() {
+            MeasurementState::Unmeasured { reason } => Some(reason),
+            _ => None,
+        },
+    )?;
+    let contract = post_build::intake_contract(
+        contract,
+        options.intake_coverage.map(|coverage| coverage.sha256),
+    )?;
+    let contract = drop_proof_contract(contract, &staged.drop_proofs)?;
+    let id = BuildId::from_inputs_bound_to_decisions(
+        BuildInputs {
+            snapshot: snapshot.identity(),
+            timeline: evidence.timeline_sha256,
+            renderer,
+            product_code_sha: ExecutableIdentity::product_code_sha(),
+            check_contract: contract,
+        },
+        analysis_id,
+        build_decisions_binding(decisions_hash, &staged.gain, track.build_settings_sha256)?,
+    );
+    let checks = check_receipts(&evidence.qc, &staged.script_reviews, &staged.se_notes)?;
+    let coverage = options.intake_coverage.or(archive.coverage.as_ref());
+    let origin = if options.intake_coverage.is_some() {
+        post_build::Origin::Intake
+    } else {
+        post_build::Origin::Archive
+    };
+    let inspection = post_build::measured(
+        post_build::InspectionContext {
+            snapshot: Some(snapshot),
+            coverage,
+            origin,
+            script: Some(script),
+            reasons: &result.reasons,
+            diagnostics: &staged.input_diagnostics,
+        },
+        post_build::RenderEvidence {
+            ir: &staged.ir,
+            checks: &checks,
+            decisions: decisions_hash,
+            timeline: evidence.timeline_sha256,
+            editing_coverage: archive.coverage.as_ref(),
+        },
+    );
+    let checkout = executable.checkout();
+    let receipt = BuildReceipt {
+        speakers: None,
+        build_id: id.to_hex(),
+        snapshot_sha256: snapshot.identity().to_hex(),
+        analysis_id: analysis_id.to_hex(),
+        timeline_sha256: evidence.timeline_sha256.to_hex(),
+        decisions_sha256: decisions_hash.to_hex(),
+        build_settings_sha256: Some(track.build_settings_sha256.to_hex()),
+        executable: Some(executable),
+        gain: staged.gain,
+        status: result.status,
+        reasons: result.reasons,
+        checks,
+        se_projection: evidence
+            .se_report
+            .as_ref()
+            .map(serde_json::to_value)
+            .transpose()
+            .or_invalid()?,
+        acceptance: None,
+        report_sha256: None,
+        input_diagnostics: staged.input_diagnostics,
+        omitted_lines: active.omitted_lines().to_vec(),
+        edit_clip_ranges: staged.edit_clip_ranges,
+        drop_proofs: staged
+            .drop_proofs
+            .iter()
+            .map(|(id, proof)| (id.as_str().to_owned(), *proof))
+            .collect(),
+        acceptance_inspection: Some(inspection),
+        output_wav_sha256: evidence
+            .soundcraft
+            .wavs
+            .iter()
+            .map(|(bus, wave)| (bus.clone(), wave.wav_sha256.clone()))
+            .collect(),
+    };
+    let verdict = acceptance::evaluate(active, &receipt)
+        .map_err(|error| VoicePassError::Workflow(WorkflowError::Decision(error)))?;
+    if let Some(verdict) = &verdict {
+        result.status = verdict.status;
+        result.reasons = verdict.reasons.clone();
+    } else {
+        result.reasons = receipt.reasons.clone();
+    }
+    let BuildDestination::Published { staging } = destination else {
+        let mix_sha256 = receipt
+            .output_wav_sha256
+            .get("mix")
+            .ok_or_else(|| invalid("missing draft mix identity"))?;
+        result.artifact = Some(publication::replace_draft_mix(
+            options.output,
+            work,
+            definition,
+            &staged.path.join("soundcraft/mix.wav"),
+        )?);
+        result.draft_mix_sha256 = Some(mix_sha256.clone());
+        return Ok(result);
+    };
+    let report = serde_json::to_vec_pretty(&receipt).or_invalid()?;
+    let seal = digest(&report)?.to_hex();
+    let edit_bytes = edit::encode(active)?;
+    let publication_output = match staging {
+        Some(root) if !output.join(id.to_hex()).exists() => root.join(&definition.project_id),
+        _ => output.clone(),
+    };
+    let publication = publish_build(&publication_output, id, checkout, |stage| {
+        for entry in fs::read_dir(&staged.path)? {
+            let entry = entry?;
+            fs::rename(entry.path(), stage.join(entry.file_name()))?;
+        }
+        fs::write(stage.join(EDIT_FILE), &edit_bytes)?;
+        publication::write_public_views(
+            stage,
+            definition,
+            snapshot,
+            &archive.analysis,
+            &receipt,
+            &staged.resolved_edits,
+            &staged.se_stops,
+            evidence,
+        )?;
+        fs::write(stage.join(REPORT_FILE), &report)?;
+        fs::write(
+            stage.join(EXECUTABLE_FILE),
+            serde_json::to_vec_pretty(&receipt.executable).or_invalid()?,
+        )?;
+        fs::write(stage.join(REPORT_DIGEST), &seal)
+    })?;
+    let (path, active_seal) = match publication {
+        BuildPublication::Published { path } => (path, seal.into_bytes()),
+        BuildPublication::Reused(existing) => {
+            for (bus, wave) in &evidence.soundcraft.wavs {
+                let relative = publication::wav_path(bus);
+                if existing.file_sha256(&relative) != Some(wave.wav_sha256.as_str()) {
+                    return Err(invalid("published render differs from newly measured WAV").into());
+                }
+            }
+            if edit::identity(&edit::read_ledger(&existing.path.join(EDIT_FILE))?)?
+                != decisions_hash
+            {
+                return Err(invalid("published build has different decision choices").into());
+            }
+            let existing_seal = restore_report(&existing.path, &report)?;
+            (existing.path, existing_seal)
+        }
+    };
+    acceptance::publish(&path, verdict.as_ref(), &active_seal)?;
+    result.build_id = Some(id);
+    result.artifact = Some(path);
+    Ok(result)
+}
+
+struct Staged {
+    _scratch: tempfile::TempDir,
+    path: PathBuf,
+    evidence: VoiceBuildEvidence,
+    ir: TimelineIr,
+    gain: GainReceipt,
+    resolved_edits: Vec<publication::ResolvedEdit>,
+    se_stops: Vec<se_program::SeStopReceipt>,
+    input_diagnostics: Vec<se_program::InputDiagnostic>,
+    edit_clip_ranges: Option<crate::commands::map::ClipFrameRanges>,
+    drop_proofs: BTreeMap<Id, DropProof>,
+    se_notes: Vec<MeasurementResult<serde_json::Value>>,
+    script_reviews: MeasurementResult<Vec<ScriptReview>>,
+}
+
+fn plan_failure(error: VoiceBuildError) -> BuildFailure<VoiceBuildError> {
+    match error {
+        VoiceBuildError::NotRun(_) => BuildFailure::NotRun(error),
+        VoiceBuildError::Stopped { .. } => BuildFailure::Stopped(error),
+    }
+}
+
+fn render_voice_pass(
+    track: &PreparedTrack,
+    work: &Work,
+    archived: &LoadedAnalysis,
+    edit: &ReadyEditLedgerV3,
+    options: &mut VoicePassOptions<'_>,
+    program: PlannedSe,
+    gain: GainReceipt,
+) -> Result<BuildOutput<Staged>, BuildFailure<VoiceBuildError>> {
+    let not_run = |error| BuildFailure::NotRun(VoiceBuildError::NotRun(error));
+    fs::create_dir_all(options.output).map_err(not_run)?;
+    let scratch = tempfile::Builder::new()
+        .prefix(".otohane-voice-pass-")
+        .tempdir_in(options.output)
+        .map_err(not_run)?;
+    let path = scratch.path().join("voice");
+    let takes = script_match_takes(options, track, edit, &archived.analysis).map_err(not_run)?;
+    let script_match = script_match_inputs(options, &track.script, &takes, &archived.analysis);
+    let pairs = archived
+        .dialogue_gaps
+        .as_ref()
+        .map(|data| data.pairs(&program.ir))
+        .transpose()
+        .map_err(not_run)?;
+    let dialogue = archived
+        .dialogue_gaps
+        .as_ref()
+        .zip(pairs.as_ref())
+        .map(|(data, pairs)| data.evidence(pairs));
+    let edit_sha256 = edit::identity(edit.ledger()).map_err(not_run)?.to_hex();
+    let pause = work
+        .discontinuous_pause_s
+        .map(|bounds| (bounds.min_s, bounds.max_s));
+    let labels = track.labels.as_ref().map(|labels| labels.sha256.as_str());
+    let voice_input_sha256 = voice_input_identity(&edit_sha256, pause, labels).map_err(not_run)?;
+    let runtime = VoiceBuildRuntime {
+        cache: RenderCacheContext {
+            voice_input_sha256: Some(voice_input_sha256),
+        },
+    };
+    let evidence = render_with_work_and_qc_with_runtime(
+        track,
+        &program.ir,
+        work,
+        options.soundcraft_binary,
+        &path,
+        script_match,
+        VoiceQcInputs {
+            dialogue: dialogue.as_ref(),
+            ledger: Some(edit.ledger()),
+        },
+        Some(&runtime),
+    )
+    .map_err(plan_failure)?;
+    let quality_failure = |source| {
+        BuildFailure::Stopped(VoiceBuildError::Stopped {
+            stage: BuildStage::Quality,
+            source,
+        })
+    };
+    let resolved = edit::ledger_spans(edit.ledger()).expect("validated ready ledger");
+    let (script_reviews, se_notes) =
+        super::checks::review_edit(track, archived, &resolved, &program, &gain, &evidence.qc)
+            .map_err(quality_failure)?;
+    let qc = &evidence.qc;
+    let measurements = qc
+        .physical
+        .iter()
+        .map(erase)
+        .chain(qc.seams.iter().map(erase))
+        .chain(qc.fade_choices.iter().map(erase))
+        .chain(qc.seam_gaps.iter().map(erase))
+        .chain([erase(&qc.cutcheck), erase(&qc.cutcheck_script)])
+        .chain(qc.attenuation.iter().map(erase))
+        .chain(qc.onsets.iter().map(erase))
+        .chain(qc.se_levels.iter().map(|result| {
+            erase_with_findings(result, |finding| {
+                track.continuous_se_onset == ContinuousSeOnset::RequireVoiceOverlap
+                    || finding.id().as_str().rsplit('.').next() != Some(SE_TRANSITION_IN_SILENCE)
+            })
+        }))
+        .chain(qc.dialogue_gaps.iter().map(erase))
+        .chain(se_notes.iter().map(erase))
+        .chain([erase(&script_reviews)])
+        .collect::<io::Result<_>>()
+        .map_err(|source| {
+            BuildFailure::Stopped(VoiceBuildError::Stopped {
+                stage: BuildStage::Quality,
+                source,
+            })
+        })?;
+    let referrals = std::mem::take(&mut options.referrals);
+    Ok(BuildOutput {
+        artifact: Staged {
+            _scratch: scratch,
+            path,
+            evidence,
+            ir: program.ir,
+            gain,
+            resolved_edits: publication::resolved_edits(&resolved),
+            se_stops: program.stops,
+            input_diagnostics: program.diagnostics,
+            edit_clip_ranges: edit.known_clips().map(|clips| {
+                clips
+                    .iter()
+                    .map(|(id, ranges)| {
+                        (
+                            id.clone(),
+                            ranges
+                                .iter()
+                                .map(|range| [range.start().value(), range.end().value()])
+                                .collect(),
+                        )
+                    })
+                    .collect()
+            }),
+            drop_proofs: edit.drop_proofs().clone(),
+            se_notes,
+            script_reviews,
+        },
+        measurements,
+        referrals,
+    })
+}
+
+fn voice_input_identity(
+    edit_sha256: &str,
+    pause: Option<(f64, f64)>,
+    labels: Option<&str>,
+) -> io::Result<String> {
+    sha256_json(&serde_json::json!({
+        "schema":"otohane.voice-build-inputs.v1",
+        "edit_sha256":edit_sha256,
+        "discontinuous_pause_s":pause.map(|(min, max)| serde_json::json!({
+            "min_s_bits":min.to_bits(),
+            "max_s_bits":max.to_bits(),
+        })),
+        "se_labels_sha256":labels,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::voice_input_identity;
+
+    #[test]
+    fn voice_input_identity_covers_the_edit_pause_and_labels() {
+        let base = voice_input_identity("edit-a", Some((0.3, 0.5)), Some("labels")).unwrap();
+        assert_eq!(
+            base,
+            voice_input_identity("edit-a", Some((0.3, 0.5)), Some("labels")).unwrap()
+        );
+        for changed in [
+            voice_input_identity("edit-b", Some((0.3, 0.5)), Some("labels")).unwrap(),
+            voice_input_identity("edit-a", Some((0.3001, 0.5)), Some("labels")).unwrap(),
+            voice_input_identity("edit-a", Some((0.3, 0.5001)), Some("labels")).unwrap(),
+            voice_input_identity("edit-a", None, Some("labels")).unwrap(),
+            voice_input_identity("edit-a", Some((0.3, 0.5)), Some("other")).unwrap(),
+            voice_input_identity("edit-a", Some((0.3, 0.5)), None).unwrap(),
+        ] {
+            assert_ne!(base, changed);
+        }
+    }
+}

@@ -1,0 +1,44 @@
+name: Setup
+on:
+  workflow_dispatch:
+  push:
+    paths: &setup
+      - .github/workflows/setup.yml
+      - crates/perception/src/setup**
+      - crates/perception/src/ctc**
+      - crates/cli/src/commands/lifecycle.rs
+      - crates/cli/tests/install.rs
+  pull_request:
+    paths: *setup
+permissions:
+  contents: read
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - if: runner.os == 'macOS'
+        run: brew install ffmpeg
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: cargo build --release --bin otohane --locked
+      - run: cargo test --locked -p otohane-cli --test install
+      - run: target/release/otohane config schema --json
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: cargo +1.100.1 build --release --bin otohane --locked
+      - run: target/release/otohane.exe config schema --json

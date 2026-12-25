@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""formal/ の TLA+ モデルを TLC で検査する。
+
+各モデルのディレクトリには次を置く。
+  *.tla           PlusCal で書いたモデル（変換結果はコミットしない）
+  *.cfg           通るべき設定。先頭に `\\* EXPECT-VIOLATION: <不変条件>` がある設定は、
+                  過去の不具合を再現した破壊変種で、その不変条件が破れなければ失敗にする
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TLA_VERSION = "1.7.4"
+TLA_JAR_URL = f"https://github.com/tlaplus/tlaplus/releases/download/v{TLA_VERSION}/tla2tools.jar"
+TLA_JAR_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+EXPECT = re.compile(r"^\\\*\s*EXPECT-VIOLATION:\s*(\w+)\s*$", re.MULTILINE)
+STATE = re.compile(r"^State \d+: <(\w+)[^\n]*\n(.*?)(?=^State \d+: |\Z)", re.MULTILINE | re.DOTALL)
+PC = re.compile(r'(\w+) \|-> "(\w+)"')
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def models(names: list[str]) -> list[Path]:
+    found = {spec.parent.name: spec.parent for spec in sorted((ROOT / "formal").glob("*/*.tla"))}
+    if missing := sorted(set(names) - found.keys()):
+        sys.exit(f"formal/ にモデルがありません: {', '.join(missing)}")
+    chosen = [found[name] for name in dict.fromkeys(names)] if names else list(found.values())
+    if not chosen:
+        sys.exit("formal/ にモデルがありません")
+    return chosen
+
+
+def find_java() -> str:
+    candidates = [os.environ.get("OTOHANE_JAVA"), shutil.which("java")]
+    for prefix in ("/opt/homebrew/opt", "/usr/local/opt"):
+        candidates.extend(sorted(glob.glob(f"{prefix}/openjdk*/bin/java"), reverse=True))
+    for java in candidates:
+        if java and subprocess.run([java, "-version"], capture_output=True, check=False).returncode == 0:
+            return java
+    sys.exit("Java ランタイムがありません。JDK を入れるか OTOHANE_JAVA に java のパスを指定してください。")
+
+
+def tla_jar() -> Path:
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "otohane" / "tla"
+    jar = cache / f"tla2tools-{TLA_VERSION}.jar"
+    if not jar.is_file():
+        cache.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=cache, prefix=".tlc-") as scratch:
+            partial = Path(scratch) / jar.name
+            with urllib.request.urlopen(TLA_JAR_URL, timeout=120) as response, partial.open("xb") as handle:
+                shutil.copyfileobj(response, handle)
+            if sha256(partial) != TLA_JAR_SHA256:
+                sys.exit("ダウンロードした TLC の SHA-256 が固定値と違います。")
+            partial.replace(jar)
+    if sha256(jar) != TLA_JAR_SHA256:
+        sys.exit(f"{jar} の SHA-256 が固定値と違います。削除して取り直してください。")
+    return jar
+
+
+def model_files(model: Path) -> dict[str, bytes]:
+    return {
+        file.name: file.read_bytes()
+        for file in sorted([*model.glob("*.tla"), *model.glob("*.cfg")])
+    }
+
+
+def translate(model: Path, files: dict[str, bytes], work: Path, java: str, jar: Path) -> Path:
+    specs = [name for name in files if name.endswith(".tla")]
+    if len(specs) != 1:
+        sys.exit(f"{model.relative_to(ROOT)} には .tla を 1 つだけ置いてください。")
+    for name, data in files.items():
+        (work / name).write_bytes(data)
+    spec = work / specs[0]
+    done = subprocess.run(
+        [java, "-cp", str(jar), "pcal.trans", "-nocfg", spec.name],
+        cwd=work,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if done.returncode != 0 or "Translation completed" not in done.stdout:
+        sys.exit(f"PlusCal の変換に失敗しました: {spec.name}\n{done.stdout}{done.stderr}")
+    return spec
+
+
+def trace(output: str) -> str:
+    steps: list[str] = []
+    before: dict[str, str] = {}
+    for label, body in STATE.findall(output):
+        counters = re.search(r"^/\\ pc = \[(.*?)\]", body, re.MULTILINE | re.DOTALL)
+        after = dict(PC.findall(counters.group(1))) if counters else {}
+        at_label = [who for who, at in before.items() if at == label]
+        moved = [who for who in after if before.get(who) != after[who]]
+        who = at_label[0] if len(at_label) == 1 else next(iter(moved), "?")
+        if before:
+            steps.append(f"{who}: {label}")
+        before = after
+    return "\n".join(f"    {index:>3}. {step}" for index, step in enumerate(steps, 1))
+
+
+def run_config(spec: Path, config: Path, java: str, jar: Path) -> str | None:
+    expected = EXPECT.search(config.read_text())
+    meta = spec.parent / f"states-{config.stem}"
+    done = subprocess.run(
+        [
+            java,
+            "-XX:+UseParallelGC",
+            "-cp",
+            str(jar),
+            "tlc2.TLC",
+            "-workers",
+            "auto",
+            "-metadir",
+            str(meta),
+            "-config",
+            config.name,
+            spec.name,
+        ],
+        cwd=spec.parent,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    shutil.rmtree(meta, ignore_errors=True)
+    output = done.stdout + done.stderr
+    violated = re.search(r"Error: Invariant (\w+) is violated", output)
+    passed = done.returncode == 0 and "Model checking completed. No error has been found." in output
+    if expected:
+        if done.returncode == 12 and violated and violated.group(1) == expected.group(1):
+            return None
+        return f"破壊変種で {expected.group(1)} が破れませんでした。性質かモデルが、この不具合を捕まえられなくなっています。"
+    if passed:
+        return None
+    if violated:
+        return (
+            f"不変条件 {violated.group(1)} が破れました。反例（スレッド: ラベル。ラベルとコードの対応は .tla の冒頭）:\n"
+            f"{trace(output)}\n"
+            "  この手順を実コードで追い、起こり得るならコードの不具合です。性質やモデルを弱めて通さないでください。"
+        )
+    return f"TLC が完走しませんでした (exit {done.returncode}):\n" + "\n".join(output.splitlines()[-15:])
+
+
+def check(model: Path, files: dict[str, bytes], java: str, jar: Path, emit: Path | None) -> bool:
+    name = model.relative_to(ROOT)
+    ok = True
+    with tempfile.TemporaryDirectory(prefix="otohane-formal-") as scratch:
+        work = Path(scratch)
+        spec = translate(model, files, work, java, jar)
+        configs = sorted(work.glob("*.cfg"))
+        if not configs:
+            sys.exit(f"{name} に .cfg がありません。")
+        for config in configs:
+            failure = run_config(spec, config, java, jar)
+            print(f"{'FAIL' if failure else 'ok  '} {name}/{config.name}", flush=True)
+            if failure:
+                ok = False
+                print(f"  {failure}")
+        if emit is not None:
+            target = emit / model.name
+            target.mkdir(parents=True, exist_ok=True)
+            for produced in [spec, *configs]:
+                (target / produced.name).write_bytes(produced.read_bytes())
+    return ok
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="formal/ の TLA+ モデルを TLC で検査する")
+    parser.add_argument("models", nargs="*", help="formal/ 直下のモデル名（省略時は全部）")
+    parser.add_argument("--emit", type=Path, help="変換済みの仕様と設定をこのディレクトリへ書き出す")
+    args = parser.parse_args()
+    chosen = models(args.models)
+    java, jar = find_java(), tla_jar()
+    results = [check(model, model_files(model), java, jar, args.emit) for model in chosen]
+    return 0 if all(results) else 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (ValueError, OSError) as error:
+        sys.exit(str(error))

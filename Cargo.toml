@@ -1,0 +1,56 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/audio",
+    "crates/cli",
+    "crates/dsp",
+    "crates/foundation",
+    "crates/io",
+    "crates/perception",
+    "crates/persistence",
+    "crates/plan",
+    "crates/provenance",
+    "crates/render",
+]
+
+[profile.dev]
+debug = 0
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+trivial_casts = "deny"
+trivial_numeric_casts = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+unwrap_in_result = "deny"
+string_slice = "deny"
+unreachable = "deny"
+match_wildcard_for_single_variants = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+panic = "deny"
+panic_in_result_fn = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+get_unwrap = "deny"
+mem_forget = "deny"
+exit = "deny"
+lossy_float_literal = "deny"
+fn_to_numeric_cast_any = "deny"
+mutex_atomic = "deny"
+rc_mutex = "deny"
+rest_pat_in_fully_bound_structs = "deny"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/tokuiten3/otohane"
+authors = ["tokuiten3"]
+keywords = ["audio", "dsp", "alignment", "daw", "cli"]
+categories = ["multimedia::audio", "command-line-utilities"]

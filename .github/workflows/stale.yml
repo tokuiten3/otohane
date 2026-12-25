@@ -1,0 +1,19 @@
+name: Close inactive issues
+on:
+  schedule:
+    - cron: '21 4 * * 1'
+  workflow_dispatch:
+permissions:
+  issues: write
+jobs:
+  stale:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/stale@1e223db275d687790206a7acac4d1a11bd6fe629 # v10.4.0
+        with:
+          days-before-issue-stale: 60
+          days-before-issue-close: 14
+          days-before-pr-stale: -1
+          days-before-pr-close: -1
+          exempt-issue-labels: confirmed,security,pinned
+          stale-issue-message: This report has been inactive for 60 days. Please add a current reproduction within 14 days to keep it open.

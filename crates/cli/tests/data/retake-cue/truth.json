@@ -1,0 +1,80 @@
+{
+  "description": "AI-generated general-audience situation voice speech with a retake cue. No recording or voice of a real person was used as input.",
+  "license": "MIT (Irodori-TTS-v5-Small; subject to model ethical restrictions and watermark retention, see THIRD_PARTY.md)",
+  "sample_rate": 48000,
+  "frames": 624240,
+  "sha256": {
+    "recording.flac": "8a72598ae67df0be6d5b091ab4830f146556948e80e93634260b4b83dad9b828",
+    "script.txt": "33f4ef5ac40ec6608e47d4058a65bbf729d9e0daa27aa9db80004556f71a00f5",
+    "emissions.ctc": "5c77ce724c557bdeec336c72860e3e340355e142d34de96a906c02e944d50c96"
+  },
+  "segments": [
+    {
+      "id": "intro",
+      "decision": "use",
+      "text": "おかえりなさい。今日も一日、お疲れさま。",
+      "frames": [
+        19200,
+        199680
+      ],
+      "speech": [
+        20880,
+        199680
+      ]
+    },
+    {
+      "id": "false-start",
+      "decision": "drop",
+      "text": "冷たい紅茶を……",
+      "frames": [
+        219840,
+        284400
+      ],
+      "speech": [
+        222480,
+        278880
+      ]
+    },
+    {
+      "id": "cue",
+      "decision": "drop",
+      "text": "あ、ごめんなさい、もう一回いきます。",
+      "frames": [
+        293040,
+        377520
+      ],
+      "speech": [
+        295440,
+        374880
+      ]
+    },
+    {
+      "id": "keep",
+      "decision": "use",
+      "text": "温かい紅茶を淹れたから、少しゆっくりしていってね。",
+      "frames": [
+        415920,
+        605040
+      ],
+      "speech": [
+        418080,
+        602160
+      ]
+    }
+  ],
+  "truth": "frames: exact placement of each separately generated clip; digital silence lies between clips. speech: first and last 5 ms window at or above -45 dBFS RMS.",
+  "generation": {
+    "code": "Aratako/Irodori-TTS@9dc7fa04dcfe7a173074939201f557f16ae93a94",
+    "model": "Aratako/Irodori-TTS-v5-Small@c3d7e80b0a139367c55c366b1b66106fed10ba06",
+    "codec": "Aratako/Semantic-DACVAE-Japanese-32dim@47376ee24834d7a05a48ebabfe3cde29b3c5e214",
+    "watermark": "sony/silentcipher@a1c4d021905e0dc5b24be5f68db5fc4dba410ee1",
+    "num_steps": 60,
+    "voice_caption": "A clear, smooth young adult female voice in a mid register with warm, clean studio-like resonance and natural breath.",
+    "voice_source": "intro uses voice_caption (best of 4 candidates); the other clips use the generated intro clip as reference (best of 3 candidates each)."
+  },
+  "emissions": {
+    "producer": "otohane --internal-infer-ctc on the same samples as WAV",
+    "runtime": "ONNX Runtime 1.26.0, macOS arm64, CPU"
+  },
+  "verification": "Auditioned multiple candidates per clip directly with gemini-4-neon-medium on 2026-12-21; verified clean audio quality, natural acting, and accurate retake cue."
+}
