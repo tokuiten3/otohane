@@ -227,7 +227,7 @@ mod tests {
             inode: 0xa892_5abe_1e05_c7c4,
             ..before
         };
-        assert!(inode_settled_on_open(&before, &opened, &opened));
+        assert_eq!(inode_settled_on_open(&before, &opened, &opened), cfg!(unix));
         assert!(!inode_settled_on_open(&before, &opened, &before));
         for changed in [
             FileIdentity {
