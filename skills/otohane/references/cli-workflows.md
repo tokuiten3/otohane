@@ -49,7 +49,7 @@ otohane propose . --track Tr1 --analysis analysis --map map_dir/map.json --out e
 
 ## 3. Listening packs, attestation, and reconciliation
 
-`pack`, `attest`, and `reconcile` run offline and deterministically without spawning AI CLIs or Node.js.
+`pack`, `attest`, and `reconcile` run deterministically offline on local files and session logs.
 
 `attest` supports two independent proof paths:
 - **Human / owner review:** pass `--verdicts verdicts.json --owner-confirm` (only on explicit owner instruction).
@@ -66,7 +66,7 @@ otohane pack mix (--build-report build/.../build-report.json | --mix-report mix_
 otohane attest --pack drop_pack --log session.jsonl [--verdicts verdicts.json] --out drop-facts.json [--merge-cache old-facts.json] --json
 otohane attest --pack drop_pack --verdicts verdicts.json --owner-confirm --out drop-facts.json --json
 
-# Diagnose a log without writing evidence
+# Run read-only log diagnostics
 otohane attest --pack mix_pack --log session.jsonl --diagnose --json
 
 # Convert legacy otohane.drop-heard.v1 once (--log accepts a folder of session logs)
@@ -82,7 +82,7 @@ otohane reconcile --build-report build/.../build-report.json --findings mix-atte
 - Read one window per turn and wait for each result before starting the next. Include the tail in a longer window.
 - Parallel windows, windows shorter than 1 second, and insufficient token growth do not count toward coverage. Avoid checkpoints.
 - Return the response JSON as the terminal answer or send it to the initial sender with `send_message` (identical text if both).
-- Run `otohane attest --log transcript_full.jsonl --pack <pack_dir> --out <out.json> --json` on the full transcript, not the compact transcript.
+- Pass `transcript_full.jsonl` to `otohane attest --log transcript_full.jsonl --pack <pack_dir> --out <out.json> --json` (compact `transcript.jsonl` omits required fields).
 
 ### Attestation and reconciliation rules
 

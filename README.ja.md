@@ -16,7 +16,7 @@
 
 `otohane` は、日本語音声制作のための CLI です。収録音源の解析、台本に沿ったカット編集、効果音（SE）の同期配置、品質検査、[SoundCraft](https://github.com/storytold/soundcraft) によるミックス、完成音からの字幕タイムコード生成までを扱います。
 
-音声の聴取と編集判断は CLI の外にいる AI エージェントや人が担い、`otohane` 自体は外部 AI を起動せず、音素整列・区間台帳の検査・聴取証跡の照合・書き出しを決定論的に実行します。同梱の Agent Skill（[`skills/otohane/`](skills/otohane/SKILL.md)）を音声対応エージェントに読ませれば、クラウド音声認識（ASR）の API キーがなくても収録解析から検聴まで一通り動かせます。
+聴取や編集判断は AI エージェントや人が行い、`otohane` は音素整列、区間台帳の検査、聴取証跡の照合、書き出しを担当します。同梱の Agent Skill（[`skills/otohane/`](skills/otohane/SKILL.md)）を音声対応エージェントに読ませれば、エージェント自身の文字起こしと聴取を使って収録解析から検聴まで一貫して進められます。
 
 ## パイプライン
 
@@ -31,10 +31,10 @@ flowchart LR
   F["完成音 + 台本"] --> L["align<br/>ローカル音素整列"] --> V["alignment.json / .vtt"]
 ```
 
-- **収録解析と隙間ゼロの区間台帳。** VAD（音声区間検出）を使わずに録音全体を 12〜24 秒の窓へ分割して逐語文字起こしし、ローカルの日本語音素 CTC モデル（Beatrice v4）と内蔵辞書（`jpreprocess`）で各発話のフレーム位置を独立に検証します。原音の全フレームを隙間なく「採用・不採用・未確定」に区分するため、認識漏れや小声・吐息が無音とみなされて消えることはありません。単一話者のほか、複数話者の掛け合いや他話者の裏で持続する演技（ベッド）も扱えます。
-- **削除区間の聴取パックと公開ゲート。** 音のある区間を削除するには、その区間を実際に聴いた判定が必要です。`pack drop` が対象区間を前後文脈付きの WAV（または MP4）にまとめ、`attest` が AI エージェントの実行ログ（波形相関・メディアハッシュ・全編網羅）または本人の確認結果を照合します。必須区間の証跡が揃うまで公開用の書き出しは完了しません。証跡を揃える前の確認には、公開版と分離された試聴出力（`build --draft`）を使えます。
+- **収録解析と隙間のない区間台帳。** 録音全体を 12〜24 秒の連続した窓へ分割して逐語文字起こしし、ローカルの日本語音素 CTC モデル（Beatrice v4）と内蔵辞書（`jpreprocess`）で各発話のフレーム位置を検証します。原音の全フレームを隙間なく「採用・不採用・未確定」に区分し、認識漏れや小声・吐息も未確定区間として保持します。単一話者のほか、複数話者の掛け合いや他話者の裏で持続する演技（ベッド）も扱えます。
+- **削除区間の聴取パックと公開ゲート。** 音のある区間を削除するには、その区間を実際に聴いた判定が必要です。`pack drop` が対象区間を前後文脈付きの WAV（または MP4）にまとめ、`attest` が AI エージェントの実行ログ（波形相関・メディアハッシュ・全編網羅）または本人の確認結果を照合します。公開用の書き出し（`build`）は必須区間の証跡がすべて揃った時点で通過し、途中の確認には公開版と分離された試聴出力（`build --draft`）を使えます。
 - **台本同期 SE と SoundCraft ミックス。** 台本上の指定位置に沿って効果音を配置し、事前試聴（`audition-se`）、同一音源の重なり検査、トラック間の音量差検査を行います。書き出しと仕上げは SoundCraft を通じて実行し、内蔵エフェクトおよび AU / CLAP / VST3 プラグイン、バス・センド、サイドチェイン、ラウドネス／トゥルーピーク上限検査に対応します。SE を含む `mix.wav` と、同じマスターチェーンを通した声のみの `voice.wav` を同時に出力します。
-- **完成音の検聴突合とローカル字幕生成。** 書き出した完成音は `pack mix` で台本抜粋付きのセクション（または前回ビルドとの差分周辺）に分割でき、複数の検聴結果と機械検査の所見を `reconcile` で突合できます。編集済みの完成音に字幕タイムコードを付けるだけの用途には、設定ファイルや ASR なしでローカル完結する `align` を単体で使えます。
+- **完成音の検聴突合とローカル字幕生成。** 書き出した完成音は `pack mix` で台本抜粋付きのセクション（または前回ビルドとの差分周辺）に分割でき、複数の検聴結果と機械検査の所見を `reconcile` で突合できます。編集済みの完成音と台本から字幕タイムコードを作る用途には、ローカル単体で動作する `align` を使えます。
 
 語彙辞書・編集既定値・SE 素材庫のパスはバイナリ外の機器設定（`$OTOHANE_HOME`）と作品設定（`otohane.profile.toml`）に分離しています。公開ゲート・並行実行・音声キャッシュの不変条件は [`formal/`](formal/listening_attestation/ListeningAttestation.tla) 配下の 4 本の TLA+ 仕様で検証しています。
 
@@ -71,7 +71,7 @@ cargo build --release --locked --bin otohane
 
 ### 2. 音素整列ランタイムの登録（初回のみ）
 
-展開したリリースアーカイブ（またはリポジトリ）に含まれる `scripts/export_beatrice_onnx.py` で Beatrice v4 を ONNX へ変換し、[ONNX Runtime v1.26.0（CPU 版）](https://github.com/microsoft/onnxruntime/releases/tag/v1.26.0) の共有ライブラリとともに `otohane install` で登録します。変換時のみ Python 3.12 と約 2 GB の空き容量が必要で、登録完了後は Python 不要（実行領域 512 MiB 以上）で動作します。
+展開したリリースアーカイブ（またはリポジトリ）に含まれる `scripts/export_beatrice_onnx.py` で Beatrice v4 を ONNX へ変換し、[ONNX Runtime v1.26.0（CPU 版）](https://github.com/microsoft/onnxruntime/releases/tag/v1.26.0) の共有ライブラリとともに `otohane install` で登録します。初回の変換に Python 3.12 と約 2 GB の空き容量を使います。登録後の実行環境には 512 MiB 以上の空き容量があればよく、変換用の Python 環境は削除できます。
 
 macOS・Linux:
 
@@ -112,11 +112,11 @@ otohane.exe install --verify
 
 [`skills/otohane/`](skills/otohane/SKILL.md) をエージェントのスキルディレクトリ（`.agents/skills/otohane` や `~/.claude/skills/otohane` 等）へ配置するか、展開先アーカイブ内の `skills/otohane/SKILL.md` を直接読ませて操作します。
 
-**収録音源のオフライン解析・編集案作成（ASR API キー不要）:**
+**収録音源のオフライン解析・編集案作成:**
 
 ```text
 skills/otohane/SKILL.md を参照し、この作業ディレクトリの Tr1 を編集してください。
-文字起こしは外部 API を使わず pack asr でオフライン処理し、analyze --asr-transcript、map、propose、check まで進めて、未採用の台詞や確認が必要な削除区間があれば試聴ビルドの前に一覧で報告してください。
+文字起こしは pack asr と analyze --asr-transcript でオフライン処理し、map、propose、check まで進めて、未採用の台詞や確認が必要な削除区間があれば試聴ビルドの前に一覧で報告してください。
 ```
 
 **完成音からのローカル字幕生成:**
@@ -176,11 +176,11 @@ otohane pack mix --mix-report mix_out/mix-report.json --out mix_pack --json
 otohane reconcile --build-report build/.../build-report.json --findings mix-attestation.json --out reconcile.json --json
 ```
 
-手元に録音がない場合は、同梱の合成サンプル（[`recording.flac`](crates/cli/tests/data/retake-cue/recording.flac)・[`script.txt`](crates/cli/tests/data/retake-cue/script.txt)・[`truth.json`](crates/cli/tests/data/retake-cue/truth.json)）を使って上記の一連の動作を確認できます。
+動作確認には、同梱の合成サンプル（[`recording.flac`](crates/cli/tests/data/retake-cue/recording.flac)・[`script.txt`](crates/cli/tests/data/retake-cue/script.txt)・[`truth.json`](crates/cli/tests/data/retake-cue/truth.json)）を使えます。
 
 ### 3. 完成音から字幕を作る（`align`）
 
-編集済みの完成音と UTF-8 台本（1 行 1 セリフ、空行は無視）から、行・文単位の時刻を `alignment.json` と `alignment.vtt` に出力します。`otohane.yaml`、ASR、SoundCraft は不要です。言い直しやリテイク合図が残った未編集音源では隣接行がその区間を吸収することがあるため、カット済みの音源に対して実行してください。
+編集済みの完成音と UTF-8 台本（1 行 1 セリフ、空行はスキップ）から、行・文単位の時刻を `alignment.json` と `alignment.vtt` に直接出力します。言い直しやリテイク合図が残った未編集音源では隣接行がその区間を吸収することがあるため、カット済みの音源に対して実行してください。
 
 ```sh
 otohane align --audio finished.wav --script script.txt --out align_out --vtt --json
@@ -207,7 +207,7 @@ otohane align --audio finished.wav --script script.txt --out align_out --vtt --j
 | | `mix` | SoundCraft によるプラグイン・バス・サイドチェイン仕上げと `mix.wav` / `voice.wav` 同時出力 |
 | | `verify` | 公開ビルドに対する適用ゲイン後の削除区間再評価・完成音 ASR 被覆検査・必須クリップ切り出し |
 | | `status` | 作品全体の入力・直近のビルド試行・トラック間 SE レベル差の照合 |
-| 完成音・抜粋 | `align` | ローカル音素 CTC のみを用いた完成音と台本の強制整列・WebVTT 字幕出力 |
+| 完成音・抜粋 | `align` | ローカル音素 CTC による完成音と台本の強制整列・WebVTT 字幕出力 |
 | | `transcript` | 完成音の文字起こしと台本行への対応付け |
 | | `excerpt` | 台本行番号または選択定義に基づく原音・ビルド音・完成音からのクリップ切り出し |
 

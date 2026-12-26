@@ -2,10 +2,10 @@
 
 Use `otohane align` when you have finished Japanese audio and its Japanese script and need per-line and per-sentence-unit timestamps for subtitles, including translated subtitles.
 
-## Why use `otohane align` instead of `otohane transcript`
+## Choosing between `otohane align` and `otohane transcript`
 
 - `otohane transcript` uses configured ASR or a local `--asr-transcript` response and matches recognized segments back to script lines. Unrecognized or overlapping lines can remain `unpositioned`, and segment ranges may span multiple lines.
-- `otohane align` runs 100% locally with the installed Beatrice v4 FP32 ONNX phoneme CTC model and embedded `jpreprocess` G2P, inserting wildcard (`*`) transitions between sentence units (`。`, `？`, `！`, `?`, `!`). It requires neither a cloud ASR key nor `otohane.yaml`.
+- `otohane align` takes `--audio` and `--script` directly and force-aligns locally with the installed Beatrice v4 FP32 ONNX phoneme CTC model and embedded `jpreprocess` G2P, inserting wildcard (`*`) transitions between sentence units (`。`, `？`, `！`, `?`, `!`).
 
 Align finished audio only. If false starts or retake cues remain, a neighboring line can stretch across them and still report `aligned`.
 

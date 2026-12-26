@@ -2,9 +2,7 @@ English | [日本語](ja/setup.md)
 
 # Setup and transcription
 
-This guide covers machine home layout (`OTOHANE_HOME`), phoneme alignment runtime options, and optional transcription API configuration. You can skip the transcription API section when running `otohane align` or offline [Agent ASR](../skills/otohane/references/agent-asr.md) (`pack asr` + `--asr-transcript`).
-
-`otohane` does not download transcription models or start transcription servers.
+This guide covers machine home layout (`OTOHANE_HOME`), phoneme alignment runtime options, and optional transcription API configuration. You can skip Section 3 when running `otohane align` or offline [Agent ASR](../skills/otohane/references/agent-asr.md) (`pack asr` + `--asr-transcript`).
 
 ## 1. Machine home (`OTOHANE_HOME`) and configuration precedence
 
@@ -26,7 +24,7 @@ Configuration resolves in this order (highest precedence first):
 
 ## 2. Install the alignment runtime
 
-Neither the Beatrice v4 FP32 weights nor ONNX Runtime ships with `otohane`. Convert the [pinned revision](../THIRD_PARTY.md) in a separate Python 3.12 environment with `scripts/export_beatrice_onnx.py` by following the [README install steps](../README.md#install).
+Register the Beatrice v4 FP32 model and ONNX Runtime during installation. Convert the [pinned revision](../THIRD_PARTY.md) in a Python 3.12 environment with `scripts/export_beatrice_onnx.py` by following the [README install steps](../README.md#install), or fetch pre-built artifacts from an allowed URL below.
 
 ### Local paths
 
@@ -44,12 +42,12 @@ To fetch artifacts from an allowed host, append both `_URL` and `_SHA256` to eac
 ### Activation and verification
 
 - `otohane install` validates artifacts before activating a new generation. If validation fails, the current generation remains active.
-- Re-running `otohane install` fills missing files without overwriting invalid ones. Setting direct model and runtime paths alone does not initialize machine settings.
+- Re-running `otohane install` fills missing files without overwriting invalid ones. Run `otohane install` once to initialize machine settings even when pointing environment variables directly to model and runtime paths.
 - After installation, unset temporary override variables and run `otohane install --verify` for a read-only check of machine settings, configuration files, and runtime integrity.
 
 ## 3. Configure transcription (optional)
 
-Without `~/.otohane/perception.json`, commands that call ASR without `--asr-transcript` try these providers in order:
+For cloud or local-server transcription (`--asr-transcript` omitted), `otohane` tries these providers by default when `~/.otohane/perception.json` is absent:
 
 | Order | Provider | Model | Credentials |
 | --- | --- | --- | --- |
@@ -134,5 +132,5 @@ For local transcription, run your own OpenAI-compatible server and register its 
 ### Provider overrides
 
 - Set `OTOHANE_PERCEPTION_SERVER` to a registered server name to restrict requests to that destination.
-- Set `api_key_file` on a Gemini server entry to call the Gemini REST API instead of the `gemini-api` CLI.
+- Set `api_key_file` on a Gemini server entry to call the Gemini REST API directly.
 - Set `OTOHANE_FINAL_ASR=on` only when you have permission to send rendered voice audio during `build`.

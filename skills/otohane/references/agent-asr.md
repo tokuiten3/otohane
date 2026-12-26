@@ -1,6 +1,6 @@
 # Agent ASR for offline transcription
 
-Use this workflow when the driving agent or another listener supplies the Japanese transcript instead of a cloud ASR API. No command below calls an AI CLI or a cloud API.
+Use this workflow when the driving agent or another listener transcribes Japanese audio from local pack files.
 
 - Use a local listener for a fully offline workflow.
 - Sending audio to a hosted agent is a separate disclosure. Obtain authorization before sharing a pack.
@@ -15,7 +15,7 @@ otohane pack asr . --track Tr1 --out asr --json
 - For `voices:` tracks, run the command once per speaker with `--speaker ID` and a separate output directory (`--speaker` is optional for a single voice). For `audio:` tracks, omit `--speaker`.
 - Keep the generated pack unchanged, and use the same FFmpeg binary for both packing and analysis.
 - `pack.json` (`otohane.pack.asr.v1`) binds the work, track, speaker, source, prepared WAV and PCM hashes, preparation policy, and zero-based windows.
-- For a finished WAV, run `otohane pack asr --audio finished.wav --out final-asr`. That mode binds `input_kind: standalone_audio` instead of work, track, or speaker. Never mix lane and standalone modes or their responses, even for identical audio.
+- For a finished WAV, run `otohane pack asr --audio finished.wav --out final-asr`. That mode binds `input_kind: standalone_audio` (omitting work, track, and speaker). Never mix lane and standalone modes or their responses, even for identical audio.
 
 Optional MP4 delivery and windowing details:
 
@@ -60,7 +60,7 @@ For multiple tracks, pass either an existing directory containing `{project_id}/
 
 ### Inspect finished audio
 
-For finished audio, pass the single regular response file directly (no directory or pattern). For `excerpt`, only `--from final` accepts `--asr-transcript`. The work and track arguments select the script, not the audio identity.
+For finished audio, pass the single regular response file directly (no directory or pattern). For `excerpt`, only `--from final` accepts `--asr-transcript`. The work and track arguments select the script while `--audio` identifies the audio file.
 
 ```sh
 otohane transcript . --track Tr1 --audio finished.wav --asr-transcript final-response.json --out transcript_dir --json
@@ -70,7 +70,7 @@ otohane excerpt . --track Tr1 --from final --audio finished.wav --asr-transcript
 ### How local alignment and next steps work
 
 - Each consumer re-prepares the source and rejects mismatches before replay or inference.
-- With local alignment assets installed, Beatrice v4 ONNX CTC and embedded `jpreprocess` determine timing with no API key and no `perception.json`.
+- Beatrice v4 ONNX CTC and embedded `jpreprocess` compute timing locally from the installed runtime and the supplied transcript.
 - Editing transcript text changes the ASR replay key without invalidating reusable CTC emissions.
 - After `otohane install --verify` passes, run the source workflow above and continue with `map`, `propose`, `check`, and `build`. Use the finished-audio workflow for the rendered WAV.
 - ASR responses are not listening verdicts. For drop or mix review, confirm verdicts with `--owner-confirm` (human review) or with a supported external agent log format (for example Antigravity/Gemini single-window WAV reads verified via `attest --log transcript_full.jsonl` and `media_sha256_prefix128`), and keep the receipts through [reconciliation](cli-workflows.md).

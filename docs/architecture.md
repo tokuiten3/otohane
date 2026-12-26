@@ -53,7 +53,7 @@ A transcript can miss breaths, laughter, movement, and quiet speech. The edit le
 
 ### Observation separation and configuration identity
 
-Text recognition (from transcription APIs or offline `pack asr` transcripts), local phoneme CTC alignment, acoustic observations, and listening verification receipts are kept separate. Because external recognition cannot substitute for local alignment or listening proofs, the pipeline does not depend on a domain-specific ASR model.
+Text recognition (from transcription APIs or offline `pack asr` transcripts), local phoneme CTC alignment, acoustic observations, and listening verification receipts are kept separate. External recognition never substitutes for local alignment or listening proofs, allowing the pipeline to run with general-purpose ASR.
 
 Configuration resolution and identity follow these rules:
 
@@ -96,7 +96,7 @@ Legacy `audio` uses `otohane.edit.v3`. Multi-speaker and single-speaker `voices`
 a₀ = 0,  aᵢ < bᵢ,  bᵢ = aᵢ₊₁,  b_last = Nₛ
 ```
 
-- Source clocks never order utterances across different speakers.
+- Each speaker's source clock is independent; cross-speaker utterance order is defined by program allocations.
 - `allocations` maps retained segments to utterance IDs, and program slots are checked whenever another speaker or a standalone gap intervenes.
 - Simultaneous utterances on different lanes may share one program slot.
 - Sound effects on the source side reference a speaker, segment, and boundary, while sound effects on the program side reference a block.
@@ -197,11 +197,11 @@ stateDiagram-v2
 
 ## 2. Pack, attest, and range-keyed facts
 
-The `pack`, `attest`, and `reconcile` commands run deterministically offline. They neither launch an external listener nor send audio.
+The `pack`, `attest`, and `reconcile` commands operate deterministically offline on local files and session logs.
 
 ### 2.1 Range-keyed facts
 
-`drop-facts.json` keys listening facts by `(source_sha256, source_range, context_range, clip_wav_sha256)`, not by the ledger hash `ledger_sha256`. This tuple identifies the half-open source range, surrounding context range, and unamplified excerpt waveform. Unrelated edits, notes, and `se_anchors` leave facts valid, while changing `--context-sec` creates a new key. `unknown` results are stored but keep the drop blocked and remain in the next `pack drop`.
+`drop-facts.json` keys each listening fact by `(source_sha256, source_range, context_range, clip_wav_sha256)`. This tuple identifies the half-open source range, surrounding context range, and unamplified excerpt waveform. Unrelated edits, notes, and `se_anchors` leave facts valid, while changing `--context-sec` creates a new key. `unknown` results are stored but keep the drop blocked and remain in the next `pack drop`.
 
 Only `owner_confirmed` can override conflicting evidence of `performance`. `--merge-cache` preserves provenance (log, pack, and receipt hashes) and appends superseded evidence to `history` without duplicates.
 
@@ -230,7 +230,7 @@ Each build binds every verified proof type to the build ID through `drop_proofs`
 `otohane reconcile` aligns findings against `build-report.json`, `se-placements.json`, and `timeline.json`. It reports duplicate machine checks, measured effects, timeline positions, and agreement across runs:
 
 - Only receipt-backed listening votes toward `subjective_consensus`. Self-reports (`attested`), generic JSON, and text findings appear as non-voting `reference_inputs`.
-- Count unique evidence rather than files. Shared logs, identical sessions, or answers that match after normalization count once regardless of file copies or line endings.
+- Count votes per unique piece of evidence. Shared logs, identical sessions, or answers that match after normalization count once regardless of file copies or line endings.
 - Reject records from another build or pack, simultaneous `pass` and findings, and unparseable lines, reporting reasons and line numbers.
 - Set `complete` to `true` only when verified listening covers every section and `incomplete_sections` (`unknown`), `unmapped_findings`, and `out_of_range_findings` are all empty. List any gaps in `uncovered_ranges`.
 
@@ -243,7 +243,7 @@ Each build binds every verified proof type to the build ID through `drop_proofs`
 These checks catch missed audio, mismatches, and unsupported self-reports. They cannot stop forgery by someone who has local write access.
 
 - Unsigned rollout and transcript JSONL logs verify internal consistency with pack audio and answers, not who generated the log.
-- `--owner-confirm` is a local declaration. It authenticates neither identity nor listening, so agents and automation must never set it without owner instructions.
+- `--owner-confirm` is a local declaration with no identity or playback verification; agents and automation must never set it without owner instructions.
 - Receipt, fact, and report SHA-256 digests detect corruption and mix-ups. They are not cryptographic signatures.
 
 ## 3. Gain-aware verification
@@ -268,7 +268,7 @@ Before rendering, you can run a preliminary check with the floor-excess test alo
 
 ## 4. Version-bound manifest
 
-Extract each mandatory segment in full as unamplified 24-bit PCM. Apply `G` during playback instead of storing amplified audio.
+Extract each mandatory segment in full as unamplified 24-bit PCM and apply gain `G` during playback.
 
 Compute the manifest ID as the SHA-256 of these fields serialized in fixed order:
 
@@ -302,15 +302,15 @@ Any missing answer, `fail`, or `review` leaves verification incomplete. Even wit
 3. Split at the envelope minimum at least 12 seconds and less than 24 seconds after the previous split.
 4. Repeat until at most 24 seconds remain, covering the tail without gaps.
 
-Avoiding voice activity detection keeps whispers and breaths inside the input.
+Covering the entire timeline with contiguous windows keeps whispers and breaths in the input.
 
 ### 5.2 Verbatim ASR
 
 Transcribe each window verbatim, keeping repetitions and self-corrections. Ignore provider timestamps. OpenAI, Gemini, and OpenAI-compatible APIs share this interface.
 
-`otohane pack asr` applies Section 5.1 to a work speaker lane or standalone `--audio WAV` and writes the audio, window list, and answer template. Optional `--mp4` rounds the video duration up to whole seconds without shifting sample boundaries, and excludes movie path, digest, and duration from `pack_sha256`. With `--asr-transcript`, `analyze`, `transcript`, and `excerpt --from final` validate the response against source, preparation, and windows before aligning locally without an ASR API.
+`otohane pack asr` applies Section 5.1 to a work speaker lane or standalone `--audio WAV` and writes the audio, window list, and answer template. Optional `--mp4` rounds the video duration up to whole seconds without shifting sample boundaries, and excludes movie path, digest, and duration from `pack_sha256`. With `--asr-transcript`, `analyze`, `transcript`, and `excerpt --from final` validate the response against source, preparation, and windows, then align phonemes locally.
 
-`otohane align` skips recognition altogether. It aligns a Japanese script directly to finished audio with Beatrice v4 and embedded `jpreprocess`, writing line and sentence timings to `alignment.json` and optional WebVTT with `--vtt`.
+`otohane align` force-aligns a Japanese script directly to finished audio with Beatrice v4 and embedded `jpreprocess`, writing line and sentence timings to `alignment.json` and optional WebVTT with `--vtt`.
 
 ### 5.3 Provisional placement and search
 
@@ -388,7 +388,7 @@ NCC(k) = Σᵢ Wᵢ Xₖᵢ / sqrt(Σᵢ Wᵢ² × Σᵢ Xₖᵢ²)
 
 - Skip normalization when variance is negligible to avoid unstable peaks.
 - Choose FFT block length `B` for the probe, overlap adjacent blocks by `m−1` samples, discard invalid circular-convolution samples, and evaluate up to `B−m+1` start positions in order.
-- Compute window sums and sums of squares from differences of block prefix sums so working memory depends on `B` rather than total search length.
+- Compute window sums and sums of squares from differences of block prefix sums, keeping working memory proportional to `B`.
 - Select the earliest position within `10⁻¹²` relative difference of the maximum so ties across block boundaries never drift later.
 
 ### 7.2 Independent checks
@@ -398,7 +398,7 @@ NCC(k) = Σᵢ Wᵢ Xₖᵢ / sqrt(Σᵢ Wᵢ² × Σᵢ Xₖᵢ²)
 
 ### 7.3 Mix readback
 
-`mix` streams written PCM to update channel products and loudness without holding the full waveform in memory. It extracts 3-second short-term energies `E`, drops windows below `−70 LUFS`, and then drops windows below 1% of the remaining mean. Letting `Q` denote quantiles of the surviving energies:
+`mix` streams written PCM back in chunks to accumulate channel products and loudness incrementally. It extracts 3-second short-term energies `E`, drops windows below `−70 LUFS`, and then drops windows below 1% of the remaining mean. Letting `Q` denote quantiles of the surviving energies:
 
 ```text
 lra_lu             = 10 log₁₀(Q₀.₉₅(E) / Q₀.₁₀(E))

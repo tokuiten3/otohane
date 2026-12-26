@@ -16,7 +16,7 @@ English | [日本語](README.ja.md)
 
 `otohane` is a CLI for Japanese voice production. It covers recording analysis, script-aligned cut editing, synchronized sound effects (SE), quality checks, mixing through [SoundCraft](https://github.com/storytold/soundcraft), and local subtitle timing from finished audio.
 
-Listening and editorial decisions stay outside the CLI (with an AI agent or human editor); `otohane` never launches an external AI and runs phoneme alignment, ledger verification, listening attestation, and rendering deterministically. With the bundled Agent Skill ([`skills/otohane/`](skills/otohane/SKILL.md)) and an audio-capable agent, the workflow runs from recording analysis to review without a cloud ASR API key.
+An AI agent or human editor handles listening and editorial decisions, while `otohane` performs phoneme alignment, ledger verification, listening attestation, and rendering. With the bundled Agent Skill ([`skills/otohane/`](skills/otohane/SKILL.md)), an audio-capable agent can handle transcription and listening checks directly across the entire workflow.
 
 ## Pipeline
 
@@ -31,10 +31,10 @@ flowchart LR
   F["Finished audio + script"] --> L["align<br/>Local phoneme alignment"] --> V["alignment.json / .vtt"]
 ```
 
-- **Recording analysis and gapless edit ledgers.** Splits the full recording into 12–24 s windows without voice activity detection (VAD), transcribes verbatim, and independently verifies frame positions against a local Japanese phoneme CTC model (Beatrice v4) and embedded dictionary (`jpreprocess`). Every source frame is partitioned without gaps into `use`, `drop`, or `unreviewed`, preventing ASR gaps, whispers, and breaths from being treated as silence and deleted. Supports single-speaker tracks as well as multi-speaker dialogue and sustained background beds.
-- **Offline drop packs and publication gates.** Dropping audible audio requires a judgment from listening to that audio. `pack drop` exports candidate drops with surrounding context as WAV (or MP4), and `attest` verifies external agent execution logs (waveform correlation, media hashes, full coverage) or owner confirmation. Publishable builds stay blocked until every mandatory segment has valid evidence; `build --draft` renders isolated auditions before evidence is complete.
+- **Recording analysis and gapless edit ledgers.** Splits the entire recording into contiguous 12–24 s windows for verbatim transcription, and verifies each utterance's frame positions with a local Japanese phoneme CTC model (Beatrice v4) and embedded dictionary (`jpreprocess`). Every source frame is partitioned without gaps into `use`, `drop`, or `unreviewed`, keeping ASR misses, whispers, and breaths in the ledger for review. Supports single-speaker tracks as well as multi-speaker dialogue and sustained background beds.
+- **Offline drop packs and publication gates.** Dropping audible audio requires a judgment from listening to that audio. `pack drop` exports candidate drops with surrounding context as WAV (or MP4), and `attest` verifies external agent execution logs (waveform correlation, media hashes, full coverage) or owner confirmation. Publishable `build` runs require valid evidence for every mandatory segment, while `build --draft` renders isolated auditions during editing.
 - **Script-synchronized SE and SoundCraft mixing.** Places sound effects at script anchors with pre-auditioning (`audition-se`), same-source overlap detection, and cross-track level checks. Rendering and finishing run through SoundCraft with built-in processors, AU / CLAP / VST3 plugins, auxiliary buses, sends, sidechain routing, and loudness / true-peak ceilings, producing both `mix.wav` (with SE) and `voice.wav` (voice only through the same master chain).
-- **Mix review reconciliation and local subtitle timing.** `pack mix` splits rendered audio into overlapping sections (or diff neighborhoods against a prior build) paired with script excerpts, and `reconcile` aligns multiple listening reports against build reports, SE placements, and timeline positions. For finished audio that only needs subtitle timestamps, `align` runs standalone locally with no configuration file, ASR, or SoundCraft.
+- **Mix review reconciliation and local subtitle timing.** `pack mix` splits rendered audio into overlapping sections (or diff neighborhoods against a prior build) paired with script excerpts, and `reconcile` aligns multiple listening reports against build reports, SE placements, and timeline positions. To generate subtitle timestamps from finished audio and a script, `align` runs standalone on the local machine.
 
 Vocabulary rules, editing defaults, and the SE library path live outside the binary under `$OTOHANE_HOME` and per-work `otohane.profile.toml`. Publication gates, bounded parallel execution, and audio-cache invariants are checked by 4 TLA+ specifications under [`formal/`](formal/listening_attestation/ListeningAttestation.tla).
 
@@ -71,7 +71,7 @@ Place `target/release/otohane` (or `target\release\otohane.exe` on Windows) on `
 
 ### 2. Register the phoneme alignment runtime (one-time)
 
-Convert Beatrice v4 to ONNX using `scripts/export_beatrice_onnx.py` bundled in the release archive (or repository), then register it together with the CPU [ONNX Runtime v1.26.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.26.0) shared library via `otohane install`. Conversion requires Python 3.12 and about 2 GB of free disk space; after installation, Python is no longer required and runtime storage needs at least 512 MiB.
+Convert Beatrice v4 to ONNX using `scripts/export_beatrice_onnx.py` bundled in the release archive (or repository), then register it together with the CPU [ONNX Runtime v1.26.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.26.0) shared library via `otohane install`. The one-time conversion uses Python 3.12 and about 2 GB of free disk space; once registered, runtime storage requires at least 512 MiB and the Python environment can be removed.
 
 macOS and Linux:
 
@@ -112,11 +112,11 @@ If you host pre-converted artifacts on GitHub Releases or Hugging Face, `otohane
 
 Copy [`skills/otohane/`](skills/otohane/SKILL.md) into your agent's skills directory (such as `.agents/skills/otohane` or `~/.claude/skills/otohane`), or point your agent directly to `skills/otohane/SKILL.md` in the extracted archive.
 
-**Offline analysis and rough edit proposal (no ASR API key):**
+**Offline analysis and edit proposal:**
 
 ```text
 Follow skills/otohane/SKILL.md to edit Tr1 in this work directory.
-Use pack asr for offline transcription without calling a cloud ASR API, then run analyze --asr-transcript, map, propose, and check. Before running a draft build, list any unadopted_lines or drops that need review.
+Transcribe offline with pack asr and analyze --asr-transcript, then run map, propose, and check. Before running a draft build, list any unadopted_lines or drops that need review.
 ```
 
 **Local subtitle generation from finished audio:**
@@ -176,11 +176,11 @@ otohane pack mix --mix-report mix_out/mix-report.json --out mix_pack --json
 otohane reconcile --build-report build/.../build-report.json --findings mix-attestation.json --out reconcile.json --json
 ```
 
-To test the workflow without your own recording, use the bundled synthetic sample ([`recording.flac`](crates/cli/tests/data/retake-cue/recording.flac), [`script.txt`](crates/cli/tests/data/retake-cue/script.txt), [`truth.json`](crates/cli/tests/data/retake-cue/truth.json)).
+You can test the full workflow on the bundled synthetic sample ([`recording.flac`](crates/cli/tests/data/retake-cue/recording.flac), [`script.txt`](crates/cli/tests/data/retake-cue/script.txt), [`truth.json`](crates/cli/tests/data/retake-cue/truth.json)).
 
 ### 3. Generate subtitles from finished audio (`align`)
 
-Generates line- and sentence-level timings (`alignment.json` and `alignment.vtt`) from finished audio and a UTF-8 script (one utterance per line; blank lines ignored) with no `otohane.yaml`, ASR, or SoundCraft. Run `align` only on clean, edited audio; remaining false starts or retake cues can be absorbed into neighboring lines.
+Generates line- and sentence-level timings (`alignment.json` and `alignment.vtt`) directly from finished audio and a UTF-8 script (one utterance per line; blank lines skipped). Run `align` only on clean, edited audio; remaining false starts or retake cues can be absorbed into neighboring lines.
 
 ```sh
 otohane align --audio finished.wav --script script.txt --out align_out --vtt --json

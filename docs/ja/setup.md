@@ -2,9 +2,7 @@
 
 # 環境設定と文字起こし
 
-本書では、機器ホーム（`OTOHANE_HOME`）の構成、音素整列ランタイムの導入詳細、および任意で利用する文字起こし API の設定手順を説明します。`otohane align` のみを使う場合や、`--asr-transcript` でオフラインの[文字起こしパック回答](../../skills/otohane/references/agent-asr.md)を渡す場合は、文字起こし API の設定は不要です。
-
-`otohane` は文字起こしモデルを取得せず、文字起こしサーバーも起動しません。
+本書では、機器ホーム（`OTOHANE_HOME`）の構成、音素整列ランタイムの導入詳細、および任意で利用する文字起こし API の設定手順を説明します。`otohane align` や、オフラインの[文字起こしパック](../../skills/otohane/references/agent-asr.md)（`pack asr` + `--asr-transcript`）で運用する場合は、3 章の設定を省略できます。
 
 ## 1. 機器ホーム（`OTOHANE_HOME`）と設定の優先順位
 
@@ -26,7 +24,7 @@
 
 ## 2. 音素整列ランタイムを導入する
 
-Beatrice v4 FP32 の重みと ONNX Runtime は `otohane` に同梱しません。[README の導入手順](../../README.ja.md#導入)に従い、別環境の Python 3.12 で `scripts/export_beatrice_onnx.py` を実行して、[THIRD_PARTY.md](../../THIRD_PARTY.md) に固定されたリビジョンを変換してください。
+Beatrice v4 FP32 モデルと ONNX Runtime は導入時に登録します。[README の導入手順](../../README.ja.md#導入)に従い、Python 3.12 環境で `scripts/export_beatrice_onnx.py` を実行して [THIRD_PARTY.md](../../THIRD_PARTY.md) に固定されたリビジョンを変換するか、下記の配布 URL 指定で取得してください。
 
 ### ローカルパスを指定する
 
@@ -44,12 +42,12 @@ Beatrice v4 FP32 の重みと ONNX Runtime は `otohane` に同梱しません�
 ### 世代の有効化と検証
 
 - `otohane install` は検証に通ってから新しい世代を有効にします。検証に失敗した場合は現在の世代を維持します。
-- `otohane install` を再実行すると欠落したファイルだけを補い、不正なファイルは上書きしません。モデルとランタイムのパス指定だけでは機器設定ファイルは初期化されません。
+- `otohane install` を再実行すると欠落したファイルだけを補い、不正なファイルは上書きしません。環境変数でモデルやランタイムのパスを直接指定する場合も、機器設定ファイルを初期化するため初回の `otohane install` を実行してください。
 - 導入後は一時的な上書き環境変数を解除し、`otohane install --verify` を実行して機器設定・定義ファイル・整列ランタイムを読み取り専用で検査します。
 
 ## 3. 文字起こしを設定する（任意）
 
-`~/.otohane/perception.json` がない状態で `--asr-transcript` なしに文字起こしを行うコマンドを実行すると、次の順でプロバイダを試行します。
+外部プロバイダまたはローカル互換サーバーで文字起こしを行う場合（`--asr-transcript` 省略時）、`~/.otohane/perception.json` が未設定の環境では既定で次の順に試行します。
 
 | 順 | プロバイダ | モデル | 認証情報 |
 | --- | --- | --- | --- |
@@ -134,5 +132,5 @@ Gemini API の[無償サービス](https://ai.google.dev/gemini-api/terms#unpaid
 ### 環境変数による上書き
 
 - 送信先を 1 つに固定するには、`OTOHANE_PERCEPTION_SERVER` に登録済みのサーバー名を指定します。
-- Gemini の設定に `api_key_file` を指定すると、`gemini-api` CLI ではなく Gemini REST API を使用します。
+- Gemini のサーバー定義に `api_key_file` を指定すると、Gemini REST API を直接呼び出します。
 - `build` 時に完成した声の音声を送信する許可がある場合だけ、`OTOHANE_FINAL_ASR=on` を設定してください。
