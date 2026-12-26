@@ -560,16 +560,30 @@ pub(super) fn base_path(path: &Path) -> io::Result<std::path::PathBuf> {
 pub(super) fn load(path: &Path, text: &str, sha256: String, interpret: bool) -> io::Result<Script> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let raw: Value = serde_yaml::from_str(text).map_err(invalid)?;
+    load_parsed(Some(path), raw, sha256, interpret)
+}
+
+pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Result<Script> {
+    load_parsed(None, raw, sha256, interpret)
+}
+
+fn load_parsed(
+    path: Option<&Path>,
+    raw: Value,
+    sha256: String,
+    interpret: bool,
+) -> io::Result<Script> {
     let doc = Document::deserialize(&raw).map_err(invalid)?;
     if !raw["cast"].is_object() {
         return Err(invalid("invalid script cast"));
     }
-    if doc.schema != "voice.script.v1" {
+    if !matches!(doc.schema, txt::SCRIPT_SCHEMA_VERSION | "voice.script.v1") {
         return Err(invalid("unsupported compiled script schema"));
     }
     match doc.variant {
         "recording" if doc.base_compiled_sha256.is_none() => (),
         "editing" => {
+            let path = path.ok_or_else(|| invalid("editing script requires a source path"))?;
             let base = base_path(path)?;
             let mut bytes = Vec::new();
             open_source(&base)?.read_to_end(&mut bytes)?;

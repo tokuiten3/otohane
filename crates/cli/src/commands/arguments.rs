@@ -181,6 +181,7 @@ pub(super) struct Arguments {
     pub(super) require_se_audition: bool,
     json: bool,
     pub(super) draft: bool,
+    pub(super) final_asr: bool,
     pub(super) intake: bool,
     pub(super) intake_analysis: Option<PathBuf>,
 }
@@ -280,6 +281,7 @@ impl Arguments {
             require_se_audition: false,
             json: false,
             draft: false,
+            final_asr: false,
             intake: false,
             intake_analysis: None,
         };
@@ -291,6 +293,10 @@ impl Arguments {
                 }
                 ("--draft", Build) if !options.draft => {
                     options.draft = true;
+                    continue;
+                }
+                ("--final-asr", Build) if !options.final_asr => {
+                    options.final_asr = true;
                     continue;
                 }
                 ("--intake", Analyze) if !options.intake => {

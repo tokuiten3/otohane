@@ -1,7 +1,14 @@
-use super::Aliases;
+use super::{
+    provenance::{ConfigProvenance, ValueOrigin},
+    Aliases,
+};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use serde_json::json;
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::{Path, PathBuf},
+};
 
 pub const PROFILE_SCHEMA_VERSION: &str = "otohane.profile.v1";
 pub const WORK_SCHEMA_VERSION: &str = "otohane.work.v1";
@@ -271,6 +278,15 @@ impl ProfileDocument {
         }
         Ok(doc)
     }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        let bytes =
+            std::fs::read(path).map_err(|e| Error::value(format!("{}: {e}", path.display())))?;
+        let text = crate::diagnostics::decode_utf8(bytes)
+            .map_err(|e| Error::value(format!("{}: {e}", path.display())))?;
+        Self::parse_toml(&text)
+            .map_err(|e| Error::value(format!("{}: {}", path.display(), e.message)))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -364,6 +380,33 @@ impl ResolvedSettings {
                 "analysis.retake_markers must be non-empty, unique, non-blank strings",
             ));
         }
+        for (surface, entries) in &self.analysis.reading_aliases {
+            if surface.trim().is_empty() {
+                return Err(Error::value(
+                    "analysis.reading_aliases surface key must be non-blank",
+                ));
+            }
+            for (kana, replacement) in entries {
+                if kana.trim().is_empty() || replacement.trim().is_empty() {
+                    return Err(Error::value(
+                        "analysis.reading_aliases kana and replacement must be non-blank",
+                    ));
+                }
+            }
+        }
+        for (field, items) in [
+            ("analysis.nonverbal.labels", &self.analysis.nonverbal.labels),
+            ("analysis.nonverbal.cues", &self.analysis.nonverbal.cues),
+            ("analysis.nonverbal.tokens", &self.analysis.nonverbal.tokens),
+            (
+                "analysis.nonverbal.patterns",
+                &self.analysis.nonverbal.patterns,
+            ),
+        ] {
+            if items.iter().any(|item| item.trim().is_empty()) {
+                return Err(Error::value(format!("{field} entries must be non-blank")));
+            }
+        }
         for pattern in &self.analysis.nonverbal.patterns {
             fancy_regex::Regex::new(&format!(r"\A(?:{pattern})\z"))
                 .map_err(|error| Error::value(format!("analysis.nonverbal.patterns: {error}")))?;
@@ -409,5 +452,690 @@ impl ResolvedSettings {
             ));
         }
         Ok(())
+    }
+}
+
+fn record_defaults(settings: &ResolvedSettings, provenance: &mut ConfigProvenance) {
+    provenance.record(
+        "analysis.long_wait_s",
+        ValueOrigin::Default,
+        json!(settings.analysis.long_wait_s),
+    );
+    provenance.record(
+        "analysis.asr_prompt",
+        ValueOrigin::Default,
+        json!(settings.analysis.asr_prompt),
+    );
+    provenance.record(
+        "analysis.retake_markers",
+        ValueOrigin::Default,
+        json!(settings.analysis.retake_markers),
+    );
+    provenance.record(
+        "analysis.reading_aliases",
+        ValueOrigin::Default,
+        json!(settings.analysis.reading_aliases),
+    );
+    provenance.record(
+        "analysis.nonverbal.labels",
+        ValueOrigin::Default,
+        json!(settings.analysis.nonverbal.labels),
+    );
+    provenance.record(
+        "analysis.nonverbal.cues",
+        ValueOrigin::Default,
+        json!(settings.analysis.nonverbal.cues),
+    );
+    provenance.record(
+        "analysis.nonverbal.tokens",
+        ValueOrigin::Default,
+        json!(settings.analysis.nonverbal.tokens),
+    );
+    provenance.record(
+        "analysis.nonverbal.patterns",
+        ValueOrigin::Default,
+        json!(settings.analysis.nonverbal.patterns),
+    );
+    provenance.record(
+        "editing.pause.min_s",
+        ValueOrigin::Default,
+        json!(settings.editing.pause.min_s),
+    );
+    provenance.record(
+        "editing.pause.max_s",
+        ValueOrigin::Default,
+        json!(settings.editing.pause.max_s),
+    );
+    provenance.record(
+        "editing.fade.cut_in_ms",
+        ValueOrigin::Default,
+        json!(settings.editing.fade.cut_in_ms),
+    );
+    provenance.record(
+        "editing.fade.cut_out_ms",
+        ValueOrigin::Default,
+        json!(settings.editing.fade.cut_out_ms),
+    );
+    provenance.record(
+        "editing.fade.quiet_crossfade_ms",
+        ValueOrigin::Default,
+        json!(settings.editing.fade.quiet_crossfade_ms),
+    );
+    provenance.record(
+        "editing.fade.nondialogue_crossfade_ms",
+        ValueOrigin::Default,
+        json!(settings.editing.fade.nondialogue_crossfade_ms),
+    );
+    provenance.record(
+        "editing.fade.sounding_crossfade_ms",
+        ValueOrigin::Default,
+        json!(settings.editing.fade.sounding_crossfade_ms),
+    );
+    provenance.record(
+        "editing.voice.target_lufs",
+        ValueOrigin::Default,
+        json!(settings.editing.voice.target_lufs),
+    );
+    provenance.record(
+        "editing.voice.overlay_gain_db",
+        ValueOrigin::Default,
+        json!(settings.editing.voice.overlay_gain_db),
+    );
+    provenance.record(
+        "editing.se.continuous_onset",
+        ValueOrigin::Default,
+        json!(settings.editing.se.continuous_onset),
+    );
+    provenance.record(
+        "qc.local_voice_diff_lu",
+        ValueOrigin::Default,
+        json!(settings.qc.local_voice_diff_lu),
+    );
+    provenance.record(
+        "qc.cross_track_diff_lu",
+        ValueOrigin::Default,
+        json!(settings.qc.cross_track_diff_lu),
+    );
+}
+
+fn apply_preset(
+    preset: Preset,
+    settings: &mut ResolvedSettings,
+    provenance: &mut ConfigProvenance,
+) {
+    settings.preset = preset;
+    let origin = ValueOrigin::Preset(preset);
+    match preset {
+        Preset::Default => {}
+        Preset::Narration => {
+            settings.analysis.long_wait_s = 3.0;
+            settings.editing.pause = PauseParams {
+                min_s: Some(0.35),
+                max_s: Some(0.80),
+            };
+            settings.editing.fade.quiet_crossfade_ms = 80.0;
+            provenance.record("analysis.long_wait_s", origin.clone(), json!(3.0));
+            provenance.record("editing.pause.min_s", origin.clone(), json!(0.35));
+            provenance.record("editing.pause.max_s", origin.clone(), json!(0.80));
+            provenance.record("editing.fade.quiet_crossfade_ms", origin, json!(80.0));
+        }
+        Preset::Dialogue => {
+            settings.analysis.long_wait_s = 3.0;
+            settings.editing.pause = PauseParams {
+                min_s: Some(0.20),
+                max_s: Some(0.65),
+            };
+            settings.editing.fade.cut_in_ms = 35.0;
+            settings.editing.fade.cut_out_ms = 50.0;
+            provenance.record("analysis.long_wait_s", origin.clone(), json!(3.0));
+            provenance.record("editing.pause.min_s", origin.clone(), json!(0.20));
+            provenance.record("editing.pause.max_s", origin.clone(), json!(0.65));
+            provenance.record("editing.fade.cut_in_ms", origin.clone(), json!(35.0));
+            provenance.record("editing.fade.cut_out_ms", origin, json!(50.0));
+        }
+        Preset::Asmr => {
+            settings.editing.fade.nondialogue_crossfade_ms = 200.0;
+            provenance.record(
+                "editing.fade.nondialogue_crossfade_ms",
+                origin,
+                json!(200.0),
+            );
+        }
+    }
+}
+
+fn apply_overrides(
+    settings: &mut ResolvedSettings,
+    provenance: &mut ConfigProvenance,
+    origin: &ValueOrigin,
+    analysis: &PartialAnalysisParams,
+    editing: &PartialEditingParams,
+    qc: &PartialQcParams,
+) {
+    if let Some(long_wait_s) = analysis.long_wait_s {
+        settings.analysis.long_wait_s = long_wait_s;
+        provenance.record("analysis.long_wait_s", origin.clone(), json!(long_wait_s));
+    }
+    if let Some(asr_prompt) = &analysis.asr_prompt {
+        settings.analysis.asr_prompt = Some(asr_prompt.clone());
+        provenance.record("analysis.asr_prompt", origin.clone(), json!(asr_prompt));
+    }
+    if let Some(retake_markers) = &analysis.retake_markers {
+        settings.analysis.retake_markers = retake_markers.clone();
+        provenance.record(
+            "analysis.retake_markers",
+            origin.clone(),
+            json!(retake_markers),
+        );
+    }
+    if let Some(aliases) = &analysis.reading_aliases {
+        let mut modified = false;
+        for (surface, entries) in aliases {
+            let target = settings
+                .analysis
+                .reading_aliases
+                .entry(surface.clone())
+                .or_default();
+            for (kana, replacement) in entries {
+                target.insert(kana.clone(), replacement.clone());
+                provenance.record(
+                    format!("analysis.reading_aliases.{surface}.{kana}"),
+                    origin.clone(),
+                    json!(replacement),
+                );
+                modified = true;
+            }
+        }
+        if modified {
+            provenance.record(
+                "analysis.reading_aliases",
+                origin.clone(),
+                json!(&settings.analysis.reading_aliases),
+            );
+        }
+    }
+    if let Some(nonverbal) = &analysis.nonverbal {
+        if let Some(labels) = &nonverbal.labels {
+            settings.analysis.nonverbal.labels = labels.clone();
+            provenance.record("analysis.nonverbal.labels", origin.clone(), json!(labels));
+        }
+        if let Some(cues) = &nonverbal.cues {
+            settings.analysis.nonverbal.cues = cues.clone();
+            provenance.record("analysis.nonverbal.cues", origin.clone(), json!(cues));
+        }
+        if let Some(tokens) = &nonverbal.tokens {
+            settings.analysis.nonverbal.tokens = tokens.clone();
+            provenance.record("analysis.nonverbal.tokens", origin.clone(), json!(tokens));
+        }
+        if let Some(patterns) = &nonverbal.patterns {
+            settings.analysis.nonverbal.patterns = patterns.clone();
+            provenance.record(
+                "analysis.nonverbal.patterns",
+                origin.clone(),
+                json!(patterns),
+            );
+        }
+    }
+    if let Some(pause) = editing.pause {
+        if pause.min_s.is_none() && pause.max_s.is_none() {
+            settings.editing.pause = PauseParams {
+                min_s: None,
+                max_s: None,
+            };
+            provenance.record("editing.pause.min_s", origin.clone(), json!(null));
+            provenance.record("editing.pause.max_s", origin.clone(), json!(null));
+        } else {
+            if let Some(min_s) = pause.min_s {
+                settings.editing.pause.min_s = Some(min_s);
+                provenance.record("editing.pause.min_s", origin.clone(), json!(min_s));
+            }
+            if let Some(max_s) = pause.max_s {
+                settings.editing.pause.max_s = Some(max_s);
+                provenance.record("editing.pause.max_s", origin.clone(), json!(max_s));
+            }
+        }
+    }
+    if let Some(fade) = editing.fade {
+        if let Some(cut_in_ms) = fade.cut_in_ms {
+            settings.editing.fade.cut_in_ms = cut_in_ms;
+            provenance.record("editing.fade.cut_in_ms", origin.clone(), json!(cut_in_ms));
+        }
+        if let Some(cut_out_ms) = fade.cut_out_ms {
+            settings.editing.fade.cut_out_ms = cut_out_ms;
+            provenance.record("editing.fade.cut_out_ms", origin.clone(), json!(cut_out_ms));
+        }
+        if let Some(quiet_crossfade_ms) = fade.quiet_crossfade_ms {
+            settings.editing.fade.quiet_crossfade_ms = quiet_crossfade_ms;
+            provenance.record(
+                "editing.fade.quiet_crossfade_ms",
+                origin.clone(),
+                json!(quiet_crossfade_ms),
+            );
+        }
+        if let Some(nondialogue_crossfade_ms) = fade.nondialogue_crossfade_ms {
+            settings.editing.fade.nondialogue_crossfade_ms = nondialogue_crossfade_ms;
+            provenance.record(
+                "editing.fade.nondialogue_crossfade_ms",
+                origin.clone(),
+                json!(nondialogue_crossfade_ms),
+            );
+        }
+        if let Some(sounding_crossfade_ms) = fade.sounding_crossfade_ms {
+            settings.editing.fade.sounding_crossfade_ms = sounding_crossfade_ms;
+            provenance.record(
+                "editing.fade.sounding_crossfade_ms",
+                origin.clone(),
+                json!(sounding_crossfade_ms),
+            );
+        }
+    }
+    if let Some(voice) = editing.voice {
+        if let Some(target_lufs) = voice.target_lufs {
+            settings.editing.voice.target_lufs = Some(target_lufs);
+            provenance.record(
+                "editing.voice.target_lufs",
+                origin.clone(),
+                json!(target_lufs),
+            );
+        }
+        if let Some(overlay_gain_db) = voice.overlay_gain_db {
+            settings.editing.voice.overlay_gain_db = overlay_gain_db;
+            provenance.record(
+                "editing.voice.overlay_gain_db",
+                origin.clone(),
+                json!(overlay_gain_db),
+            );
+        }
+    }
+    if let Some(se) = editing.se {
+        if let Some(continuous_onset) = se.continuous_onset {
+            settings.editing.se.continuous_onset = continuous_onset;
+            provenance.record(
+                "editing.se.continuous_onset",
+                origin.clone(),
+                json!(continuous_onset),
+            );
+        }
+    }
+    if let Some(local_voice_diff_lu) = qc.local_voice_diff_lu {
+        settings.qc.local_voice_diff_lu = local_voice_diff_lu;
+        provenance.record(
+            "qc.local_voice_diff_lu",
+            origin.clone(),
+            json!(local_voice_diff_lu),
+        );
+    }
+    if let Some(cross_track_diff_lu) = qc.cross_track_diff_lu {
+        settings.qc.cross_track_diff_lu = cross_track_diff_lu;
+        provenance.record(
+            "qc.cross_track_diff_lu",
+            origin.clone(),
+            json!(cross_track_diff_lu),
+        );
+    }
+}
+
+pub fn resolve_settings(
+    preset: Preset,
+    profile_path_and_doc: Option<(&Path, &ProfileDocument)>,
+    work_path: Option<&Path>,
+    work_overrides: (
+        &PartialAnalysisParams,
+        &PartialEditingParams,
+        &PartialQcParams,
+    ),
+    default_retake_markers: Vec<String>,
+) -> Result<(ResolvedSettings, ConfigProvenance)> {
+    let mut settings = ResolvedSettings::from_preset(Preset::Default, default_retake_markers);
+    let mut provenance = ConfigProvenance::default();
+    record_defaults(&settings, &mut provenance);
+    apply_preset(preset, &mut settings, &mut provenance);
+
+    if let Some((profile_path, doc)) = profile_path_and_doc {
+        if doc.schema != PROFILE_SCHEMA_VERSION {
+            return Err(Error::value(format!(
+                "unsupported profile schema: {}",
+                doc.schema
+            )));
+        }
+        let origin = ValueOrigin::Profile(profile_path.to_path_buf());
+        apply_overrides(
+            &mut settings,
+            &mut provenance,
+            &origin,
+            &doc.analysis,
+            &doc.editing,
+            &doc.qc,
+        );
+    }
+
+    let work_origin = ValueOrigin::Work(
+        work_path
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("otohane.yaml")),
+    );
+    apply_overrides(
+        &mut settings,
+        &mut provenance,
+        &work_origin,
+        work_overrides.0,
+        work_overrides.1,
+        work_overrides.2,
+    );
+
+    settings.validate()?;
+    Ok((settings, provenance))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn markers() -> Vec<String> {
+        vec!["retake".into(), "again".into()]
+    }
+
+    #[test]
+    fn all_four_presets_resolve_exact_effective_values_and_provenance() {
+        let empty = (
+            PartialAnalysisParams::default(),
+            PartialEditingParams::default(),
+            PartialQcParams::default(),
+        );
+
+        let (def, def_prov) = resolve_settings(
+            Preset::Default,
+            None,
+            None,
+            (&empty.0, &empty.1, &empty.2),
+            markers(),
+        )
+        .expect("default preset");
+        assert_eq!(def.analysis.long_wait_s, 5.0);
+        assert_eq!(
+            def.editing.pause,
+            PauseParams {
+                min_s: None,
+                max_s: None
+            }
+        );
+        assert_eq!(def.editing.fade.cut_in_ms, 48.0);
+        assert_eq!(def.editing.fade.cut_out_ms, 68.0);
+        assert_eq!(def.editing.fade.quiet_crossfade_ms, 96.0);
+        assert_eq!(def.editing.fade.nondialogue_crossfade_ms, 181.0);
+        assert_eq!(def.editing.fade.protection_radius_ms(), 91.0);
+        assert_eq!(def.editing.fade.sounding_crossfade_ms, 7.0);
+        assert_eq!(def.editing.voice.overlay_gain_db, 0.0);
+        assert_eq!(
+            def_prov.origin_of("analysis.long_wait_s"),
+            Some(&ValueOrigin::Default)
+        );
+
+        let (nar, nar_prov) = resolve_settings(
+            Preset::Narration,
+            None,
+            None,
+            (&empty.0, &empty.1, &empty.2),
+            markers(),
+        )
+        .expect("narration preset");
+        assert_eq!(nar.analysis.long_wait_s, 3.0);
+        assert_eq!(nar.editing.pause.min_s, Some(0.35));
+        assert_eq!(nar.editing.pause.max_s, Some(0.80));
+        assert_eq!(nar.editing.fade.quiet_crossfade_ms, 80.0);
+        assert_eq!(
+            nar_prov.origin_of("analysis.long_wait_s"),
+            Some(&ValueOrigin::Preset(Preset::Narration))
+        );
+        assert_eq!(
+            nar_prov.origin_of("editing.fade.quiet_crossfade_ms"),
+            Some(&ValueOrigin::Preset(Preset::Narration))
+        );
+        assert_eq!(
+            nar_prov.origin_of("editing.fade.cut_in_ms"),
+            Some(&ValueOrigin::Default)
+        );
+
+        let (dlg, dlg_prov) = resolve_settings(
+            Preset::Dialogue,
+            None,
+            None,
+            (&empty.0, &empty.1, &empty.2),
+            markers(),
+        )
+        .expect("dialogue preset");
+        assert_eq!(dlg.analysis.long_wait_s, 3.0);
+        assert_eq!(dlg.editing.pause.min_s, Some(0.20));
+        assert_eq!(dlg.editing.pause.max_s, Some(0.65));
+        assert_eq!(dlg.editing.fade.cut_in_ms, 35.0);
+        assert_eq!(dlg.editing.fade.cut_out_ms, 50.0);
+        assert_eq!(
+            dlg_prov.origin_of("editing.fade.cut_in_ms"),
+            Some(&ValueOrigin::Preset(Preset::Dialogue))
+        );
+        assert_eq!(
+            dlg_prov.origin_of("editing.fade.quiet_crossfade_ms"),
+            Some(&ValueOrigin::Default)
+        );
+
+        let (asmr, asmr_prov) = resolve_settings(
+            Preset::Asmr,
+            None,
+            None,
+            (&empty.0, &empty.1, &empty.2),
+            markers(),
+        )
+        .expect("asmr preset");
+        assert_eq!(asmr.editing.fade.nondialogue_crossfade_ms, 200.0);
+        assert_eq!(asmr.editing.fade.protection_radius_ms(), 100.0);
+        assert_eq!(
+            asmr_prov.origin_of("editing.fade.nondialogue_crossfade_ms"),
+            Some(&ValueOrigin::Preset(Preset::Asmr))
+        );
+        assert_eq!(
+            asmr_prov.origin_of("analysis.long_wait_s"),
+            Some(&ValueOrigin::Default)
+        );
+    }
+
+    #[test]
+    fn resolves_four_layer_precedence_map_merge_and_array_replacement() {
+        let profile_toml = r#"
+schema = "otohane.profile.v1"
+
+[analysis]
+asr_prompt = "studio prompt"
+retake_markers = ["p1", "p2"]
+
+[analysis.reading_aliases."日本"]
+"*" = "にっぽん"
+"にほん" = "にほん"
+
+[analysis.reading_aliases."明日"]
+"*" = "あした"
+
+[analysis.nonverbal]
+labels = ["breath"]
+patterns = ["h+"]
+
+[editing.voice]
+overlay_gain_db = -8.0
+
+[editing.se]
+continuous_onset = "require_voice_overlap"
+
+[qc]
+local_voice_diff_lu = 4.5
+"#;
+        let profile = ProfileDocument::parse_toml(profile_toml).expect("parse profile");
+        let profile_path = Path::new("/studio/profile.toml");
+        let work_path = Path::new("/work/otohane.yaml");
+
+        let mut work_aliases: Aliases = BTreeMap::new();
+        work_aliases.insert(
+            "日本".into(),
+            BTreeMap::from([("*".into(), "にほんご".into())]),
+        );
+        work_aliases.insert(
+            "今日".into(),
+            BTreeMap::from([("*".into(), "きょう".into())]),
+        );
+
+        let work_analysis = PartialAnalysisParams {
+            retake_markers: Some(vec!["w1".into()]),
+            reading_aliases: Some(work_aliases),
+            nonverbal: Some(PartialNonverbalParams {
+                labels: Some(vec!["sigh".into()]),
+                ..PartialNonverbalParams::default()
+            }),
+            ..PartialAnalysisParams::default()
+        };
+        let work_editing = PartialEditingParams {
+            pause: Some(PauseParams {
+                min_s: Some(0.40),
+                max_s: None,
+            }),
+            voice: Some(PartialVoiceParams {
+                target_lufs: Some(-23.0),
+                overlay_gain_db: None,
+            }),
+            ..PartialEditingParams::default()
+        };
+        let work_qc = PartialQcParams {
+            cross_track_diff_lu: Some(3.0),
+            ..PartialQcParams::default()
+        };
+
+        let (resolved, prov) = resolve_settings(
+            Preset::Narration,
+            Some((profile_path, &profile)),
+            Some(work_path),
+            (&work_analysis, &work_editing, &work_qc),
+            markers(),
+        )
+        .expect("resolve settings");
+
+        assert_eq!(resolved.analysis.long_wait_s, 3.0);
+        assert_eq!(
+            prov.origin_of("analysis.long_wait_s"),
+            Some(&ValueOrigin::Preset(Preset::Narration))
+        );
+        assert_eq!(
+            resolved.analysis.asr_prompt.as_deref(),
+            Some("studio prompt")
+        );
+        assert_eq!(
+            prov.origin_of("analysis.asr_prompt"),
+            Some(&ValueOrigin::Profile(profile_path.to_path_buf()))
+        );
+        assert_eq!(resolved.analysis.retake_markers, vec!["w1".to_owned()]);
+        assert_eq!(
+            prov.origin_of("analysis.retake_markers"),
+            Some(&ValueOrigin::Work(work_path.to_path_buf()))
+        );
+        assert_eq!(resolved.analysis.nonverbal.labels, vec!["sigh".to_owned()]);
+        assert_eq!(resolved.analysis.nonverbal.patterns, vec!["h+".to_owned()]);
+        assert_eq!(
+            prov.origin_of("analysis.nonverbal.labels"),
+            Some(&ValueOrigin::Work(work_path.to_path_buf()))
+        );
+        assert_eq!(
+            prov.origin_of("analysis.nonverbal.patterns"),
+            Some(&ValueOrigin::Profile(profile_path.to_path_buf()))
+        );
+
+        assert_eq!(resolved.analysis.reading_aliases["日本"]["*"], "にほんご");
+        assert_eq!(
+            resolved.analysis.reading_aliases["日本"]["にほん"],
+            "にほん"
+        );
+        assert_eq!(resolved.analysis.reading_aliases["明日"]["*"], "あした");
+        assert_eq!(resolved.analysis.reading_aliases["今日"]["*"], "きょう");
+        assert_eq!(
+            prov.origin_of("analysis.reading_aliases.日本.*"),
+            Some(&ValueOrigin::Work(work_path.to_path_buf()))
+        );
+        assert_eq!(
+            prov.origin_of("analysis.reading_aliases.日本.にほん"),
+            Some(&ValueOrigin::Profile(profile_path.to_path_buf()))
+        );
+        assert_eq!(
+            prov.origin_of("analysis.reading_aliases.明日.*"),
+            Some(&ValueOrigin::Profile(profile_path.to_path_buf()))
+        );
+        assert_eq!(
+            prov.origin_of("analysis.reading_aliases.今日.*"),
+            Some(&ValueOrigin::Work(work_path.to_path_buf()))
+        );
+
+        assert_eq!(resolved.editing.pause.min_s, Some(0.40));
+        assert_eq!(resolved.editing.pause.max_s, Some(0.80));
+        assert_eq!(
+            prov.origin_of("editing.pause.min_s"),
+            Some(&ValueOrigin::Work(work_path.to_path_buf()))
+        );
+        assert_eq!(
+            prov.origin_of("editing.pause.max_s"),
+            Some(&ValueOrigin::Preset(Preset::Narration))
+        );
+        assert_eq!(resolved.editing.voice.target_lufs, Some(-23.0));
+        assert_eq!(resolved.editing.voice.overlay_gain_db, -8.0);
+        assert_eq!(
+            resolved.editing.se.continuous_onset,
+            ContinuousSeOnset::RequireVoiceOverlap
+        );
+        assert_eq!(resolved.qc.local_voice_diff_lu, 4.5);
+        assert_eq!(resolved.qc.cross_track_diff_lu, 3.0);
+        assert_eq!(
+            prov.origin_of("editing.fade.cut_out_ms"),
+            Some(&ValueOrigin::Default)
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_fields_and_invalid_values() {
+        assert!(ProfileDocument::parse_toml(
+            r#"schema = "otohane.profile.v1"
+unknown = true"#
+        )
+        .is_err());
+        assert!(ProfileDocument::parse_toml(r#"schema = "otohane.profile.v2""#).is_err());
+
+        let bad_analysis = PartialAnalysisParams {
+            long_wait_s: Some(0.1),
+            ..PartialAnalysisParams::default()
+        };
+        assert!(resolve_settings(
+            Preset::Default,
+            None,
+            None,
+            (
+                &bad_analysis,
+                &PartialEditingParams::default(),
+                &PartialQcParams::default(),
+            ),
+            markers(),
+        )
+        .is_err());
+
+        let bad_overlay = PartialEditingParams {
+            voice: Some(PartialVoiceParams {
+                target_lufs: None,
+                overlay_gain_db: Some(1.0),
+            }),
+            ..PartialEditingParams::default()
+        };
+        assert!(resolve_settings(
+            Preset::Default,
+            None,
+            None,
+            (
+                &PartialAnalysisParams::default(),
+                &bad_overlay,
+                &PartialQcParams::default(),
+            ),
+            markers(),
+        )
+        .is_err());
     }
 }

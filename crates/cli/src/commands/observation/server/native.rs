@@ -1,5 +1,6 @@
 use super::*;
 use otohane_foundation::{
+    config::{FallbackPolicy, MachineConfig},
     product_code,
     tempspace::{expand_current_user, resolve_temp_root},
 };
@@ -51,6 +52,61 @@ fn routes(prompt: Option<&str>) -> io::Result<Routes> {
     routes_from(&home, configured.as_deref(), pinned, cache, prompt)
 }
 
+fn routes_from_machine_config(
+    home: &Path,
+    machine: &MachineConfig,
+    pinned: Option<String>,
+    cache: Option<PathBuf>,
+    prompt: Option<&str>,
+) -> io::Result<Routes> {
+    let fallback = matches!(machine.asr.when_unavailable, FallbackPolicy::Next);
+    let order = match pinned {
+        Some(name) => vec![name],
+        None => machine.asr.order.clone(),
+    };
+    let mut entries = Vec::new();
+    for name in order {
+        let entry = machine
+            .asr
+            .providers
+            .get(&name)
+            .ok_or_else(|| invalid(format!("unknown ASR provider {name:?}")))?;
+        let mut launch = serde_json::Map::from_iter([
+            ("kind".into(), json!("cloud-asr")),
+            ("asr_provider".into(), json!(entry.provider.as_str())),
+            ("asr_model".into(), json!(entry.model)),
+        ]);
+        if let Some(key_path) = entry.resolve_api_key_file(home) {
+            launch.insert(
+                "api_key_file".into(),
+                json!(key_path.to_string_lossy().into_owned()),
+            );
+        }
+        if let Some(base_url) = &entry.base_url {
+            launch.insert("base_url".into(), json!(base_url));
+        }
+        if let Some(thinking_level) = &entry.thinking_level {
+            launch.insert("thinking_level".into(), json!(thinking_level));
+        }
+        let client = Client::new(&Value::Object(launch), prompt).or_invalid()?;
+        let runtime = path_var("OTOHANE_ALIGNMENT_RUNTIME");
+        entries.push(Route { client, runtime });
+        if !fallback {
+            break;
+        }
+    }
+    if entries.is_empty() {
+        return Err(invalid("no native ASR providers"));
+    }
+    let cache = cache.unwrap_or_else(|| home.join("perception-state").join("replay"));
+    let ffmpeg = machine.resolve_ffmpeg(home);
+    Ok(Routes {
+        entries,
+        cache,
+        ffmpeg,
+    })
+}
+
 fn routes_from(
     home: &Path,
     configured: Option<&Path>,
@@ -58,6 +114,11 @@ fn routes_from(
     cache: Option<PathBuf>,
     prompt: Option<&str>,
 ) -> io::Result<Routes> {
+    if configured.is_none() {
+        if let Some(machine) = MachineConfig::load_from_home(home).or_invalid()? {
+            return routes_from_machine_config(home, &machine, pinned, cache, prompt);
+        }
+    }
     let path = configured
         .map(expand_current_user)
         .transpose()?
@@ -276,9 +337,12 @@ pub(in crate::commands::observation) fn acquire(
     let isolated = isolate_source(path, edit, source.sha256())?;
     if let Some(response) = external {
         let home = expand_current_user(&crate::commands::lifecycle::default_machine_home()?)?;
+        let ffmpeg = MachineConfig::load_from_home(&home)
+            .or_invalid()?
+            .and_then(|machine| machine.resolve_ffmpeg(&home));
         let local = Routes {
             entries: vec![],
-            ffmpeg: None,
+            ffmpeg,
             cache: path_var("OTOHANE_PERCEPTION_CACHE_DIR")
                 .unwrap_or_else(|| home.join("perception-state").join("replay")),
         };
@@ -408,4 +472,119 @@ fn acquire_route(
     let (voice, emissions, readings) =
         inputs.finish(store, &raw, emission, |input| readings(input, &g2p))?;
     dialogue(voice, emissions, readings, inputs.dictionary)
+}
+
+#[cfg(test)]
+mod machine_config_tests {
+    use super::*;
+    use otohane_foundation::config::MACHINE_CONFIG_FILE;
+
+    #[test]
+    fn config_toml_takes_precedence_over_perception_json() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path();
+
+        fs::write(
+            home.join("perception.json"),
+            json!({
+                "schema_version": "otohane.perception-servers.v1",
+                "order": ["legacy"],
+                "servers": {
+                    "legacy": {
+                        "launch": {
+                            "kind": "cloud-asr",
+                            "asr_provider": "openai-compatible",
+                            "asr_model": "legacy-model",
+                            "base_url": "http://127.0.0.1:9001/v1"
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .expect("write perception.json");
+
+        let fallback =
+            routes_from(home, None, None, Some(home.join("cache")), None).expect("fallback routes");
+        assert_eq!(fallback.entries.len(), 1);
+        assert_eq!(
+            fallback.entries[0].client.descriptor()["model"],
+            "legacy-model"
+        );
+
+        let config_toml = r#"
+schema = "otohane.machine.v1"
+
+[paths]
+ffmpeg = "/opt/homebrew/bin/ffmpeg"
+
+[asr]
+order = ["primary", "backup"]
+when_unavailable = "next"
+
+[asr.providers.primary]
+provider = "openai-compatible"
+model = "toml-primary"
+base_url = "http://127.0.0.1:9002/v1"
+
+[asr.providers.backup]
+provider = "openai-compatible"
+model = "toml-backup"
+base_url = "http://127.0.0.1:9003/v1"
+"#;
+        fs::write(home.join(MACHINE_CONFIG_FILE), config_toml).expect("write config.toml");
+
+        let routes = routes_from(
+            home,
+            None,
+            None,
+            Some(home.join("cache")),
+            Some("作品固有プロンプト"),
+        )
+        .expect("config.toml routes");
+        assert_eq!(routes.entries.len(), 2);
+        assert_eq!(
+            routes.entries[0].client.descriptor()["model"],
+            "toml-primary"
+        );
+        assert_eq!(
+            routes.entries[1].client.descriptor()["model"],
+            "toml-backup"
+        );
+        assert_eq!(
+            routes.entries[0].client.prompt(),
+            Some("作品固有プロンプト")
+        );
+        assert_eq!(
+            routes.ffmpeg,
+            Some(PathBuf::from("/opt/homebrew/bin/ffmpeg"))
+        );
+    }
+
+    #[test]
+    fn invalid_config_toml_errors_instead_of_falling_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path();
+        fs::write(
+            home.join("perception.json"),
+            json!({
+                "schema_version": "otohane.perception-servers.v1",
+                "order": ["legacy"],
+                "servers": {
+                    "legacy": {
+                        "launch": {
+                            "kind": "cloud-asr",
+                            "asr_provider": "openai-compatible",
+                            "asr_model": "legacy-model",
+                            "base_url": "http://127.0.0.1:9001/v1"
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .expect("write perception.json");
+        fs::write(home.join(MACHINE_CONFIG_FILE), "schema = 'bad'").expect("write bad config");
+        assert!(routes_from(home, None, None, None, None).is_err());
+    }
 }

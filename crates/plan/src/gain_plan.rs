@@ -1,5 +1,6 @@
 use crate::{
     decisions::Id,
+    edit::GainReference,
     measurement::{
         FiniteValue, MeasurementResult, MeasurementScope, MeasurementState, RenderScope,
     },
@@ -252,6 +253,128 @@ pub fn plan(
     }))
 }
 
+pub fn freeze_gain_reference(
+    track_lufs: f64,
+    track_peak: f64,
+    target_lufs: f64,
+    peak_ceiling: f64,
+) -> Result<GainReference> {
+    let reference = GainReference::new(track_lufs, target_lufs, peak_ceiling)?;
+    let _ = reference.track_gain_db(track_lufs, track_peak)?;
+    Ok(reference)
+}
+
+pub fn plan_with_reference(
+    work_id: &Id,
+    track_id: &Id,
+    measurement: &TrackMeasurement<'_>,
+    reference: &GainReference,
+) -> Result<GainOutcome> {
+    let reference = GainReference::new(
+        reference.voice_median_lufs,
+        reference.output_lufs,
+        reference.peak_ceiling_dbfs,
+    )?;
+    let mut issues = Vec::new();
+    let binding = measurement.snapshot.source_binding();
+    let actual_track_id = binding.track_id().clone();
+    if &actual_track_id != track_id {
+        issues.push(GainInputIssue::UnexpectedTrack {
+            track_id: actual_track_id.clone(),
+        });
+        issues.push(GainInputIssue::MissingTrack {
+            track_id: track_id.clone(),
+        });
+    }
+    if binding.work_id() != work_id {
+        issues.push(GainInputIssue::WrongWork {
+            track_id: actual_track_id.clone(),
+            actual_work_id: binding.work_id().clone(),
+        });
+    }
+    let ctx = measurement.measurement.context();
+    if ctx.target().snapshot_id() != measurement.snapshot.identity()
+        || ctx.target().scope() != &MeasurementScope::Rendered(RenderScope::Voice)
+    {
+        issues.push(GainInputIssue::TargetMismatch {
+            track_id: actual_track_id.clone(),
+        });
+    }
+    if measurement.measurement.blocks_completion()
+        && matches!(
+            measurement.measurement.state(),
+            MeasurementState::Measured(_)
+        )
+    {
+        issues.push(GainInputIssue::StopFinding {
+            track_id: actual_track_id.clone(),
+        });
+    }
+    if !measurement.audible {
+        issues.push(GainInputIssue::Inaudible {
+            track_id: actual_track_id.clone(),
+        });
+    }
+    let measured = match measurement.measurement.state() {
+        MeasurementState::Measured(v) => Some(v),
+        MeasurementState::Unmeasured { reason } => {
+            issues.push(GainInputIssue::Unmeasured {
+                track_id: actual_track_id.clone(),
+                reason: reason.clone(),
+            });
+            None
+        }
+        MeasurementState::NotApplicable { reason } => {
+            issues.push(GainInputIssue::NotApplicable {
+                track_id: actual_track_id.clone(),
+                reason: reason.clone(),
+            });
+            None
+        }
+    };
+    let Some(measured) = measured.filter(|_| issues.is_empty()) else {
+        return Ok(GainOutcome::InvalidInputs { issues });
+    };
+    let _ = reference.track_gain_db(
+        measured.integrated_lufs.value(),
+        measured.sample_peak_dbfs.value(),
+    )?;
+    let common_requested = reference.output_lufs - reference.voice_median_lufs;
+    if !common_requested.is_finite() {
+        return Err(Error::Overflow);
+    }
+    let clamped = common_requested.clamp(-30.0, 30.0);
+    let common = quantize(clamped)?;
+    if !(-30.0..=30.0).contains(&common) {
+        return Err(Error::OutOfBounds);
+    }
+    if clamped != common_requested {
+        return Ok(GainOutcome::CommonOutOfRange {
+            track_id: track_id.clone(),
+            requested_db: common_requested,
+            clamped_quantized_db: common,
+        });
+    }
+    let offset_db = quantize(reference.voice_median_lufs - measured.integrated_lufs.value())?;
+    let sum = common + offset_db;
+    let voice_gain = quantize(sum)?;
+    if !(-30.0..=30.0).contains(&sum) {
+        return Ok(GainOutcome::VoiceOutOfRange {
+            track_id: track_id.clone(),
+            gain_db: sum,
+        });
+    }
+    Ok(GainOutcome::Ready(GainPlan {
+        median_lufs: reference.voice_median_lufs,
+        common_gain: GainDb::new(common)?,
+        tracks: vec![TrackGain {
+            track_id: track_id.clone(),
+            offset_db,
+            voice_gain: GainDb::new(voice_gain)?,
+        }],
+    }))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SeGainLayers {
     pub net: GainDb,
@@ -382,4 +505,259 @@ fn decimal_sum(a: f64, b: f64) -> Result<f64> {
         const { NonZeroU64::new(28).expect("nonzero constant") },
         bigdecimal::RoundingMode::HalfEven,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        bundle::{ChannelBundle, Channels, MediaAsset, MediaId, SourceMaterial},
+        decisions::{BindingInput, SourceBinding},
+        edit::DEFAULT_PEAK_CEILING_DBFS,
+        interval::{DisjointSpans, SourceRange},
+        measurement::{MeasurementContext, MeasurementContextInput, MeasurementTarget},
+        observation::{MethodIdentity, MethodIdentityInput},
+        snapshot::{AudioIdentity, AudioRole, ContentHash, InputSnapshotInput, VersionedContent},
+        time::{Clock, Program, SampleRate, Source},
+        timeline::{ClipRequest, ItemRequest, TimelineIr},
+    };
+    use std::{collections::BTreeMap, sync::Arc};
+
+    fn hash(byte: u8) -> ContentHash {
+        ContentHash::from([byte; 32])
+    }
+
+    fn parse_id(text: &str) -> Result<Id> {
+        Id::parse(text.into()).map_err(|_| Error::Invalid("invalid id"))
+    }
+
+    fn measured_track(
+        work_id: &str,
+        track_id: &str,
+        lufs: Option<f64>,
+        peak: f64,
+    ) -> Result<(InputSnapshot, MeasurementResult<RetainedVoice>)> {
+        let rate = SampleRate::new(48_000)?;
+        let clock = Clock::<Source>::new(1, rate)?;
+        let program = Clock::<Program>::new(2, rate)?;
+        let edit = MediaAsset::new(MediaId::new("edit")?, rate, 48_000, Channels::Mono)?;
+        let bundle = ChannelBundle::new(clock, edit.clone(), None, None)?;
+        let source = SourceBinding::parse(BindingInput {
+            work_id: work_id.into(),
+            track_id: track_id.into(),
+            source_id: "edit".into(),
+            sha256: hash(1).to_hex(),
+            clock,
+            frame_count: 48_000,
+        })
+        .map_err(|_| Error::Invalid("invalid binding"))?;
+        let snapshot = InputSnapshot::new(InputSnapshotInput {
+            identity: hash(3),
+            source,
+            bundle: bundle.clone(),
+            audio: vec![AudioIdentity::new(AudioRole::Edit, edit, hash(1), clock)?],
+            config: hash(4),
+            script: hash(5),
+            profile: VersionedContent::new("default".into(), "v1".into(), hash(6))?,
+            se_labels: None,
+            se_catalog: None,
+        })?;
+        let empty = DisjointSpans::empty(clock);
+        let material = Arc::new(SourceMaterial::new_with_borrowable_deletions(
+            bundle,
+            empty.clone(),
+            empty.clone(),
+            empty,
+        )?);
+        let clip = ClipRequest::new(
+            "voice",
+            material,
+            SourceRange::from_values(clock, 0, 50)?,
+            GainDb::unity(),
+        )?;
+        let ir = TimelineIr::new(program, vec![ItemRequest::Voice(clip)], vec![], vec![])?;
+        let method = MethodIdentity::new(MethodIdentityInput {
+            implementation: VersionedContent::new("lufs".into(), "v1".into(), hash(7))?,
+            parameters: BTreeMap::new(),
+            parameters_hash: hash(7),
+            models: BTreeMap::new(),
+            runtime: VersionedContent::new("runtime".into(), "v1".into(), hash(7))?,
+            provider: "synthetic".into(),
+        })?;
+        let context = MeasurementContext::new(MeasurementContextInput {
+            id: format!("voice-gain-{track_id}"),
+            check_id: "voice-gain".into(),
+            target: MeasurementTarget::rendered(
+                &snapshot,
+                &ir,
+                hash(8),
+                hash(9),
+                RenderScope::Voice,
+            )?,
+            method,
+            required: true,
+            conditions: BTreeMap::new(),
+        })?;
+        let state = match lufs {
+            Some(lufs) => MeasurementState::Measured(RetainedVoice {
+                integrated_lufs: FiniteValue::new(lufs)?,
+                sample_peak_dbfs: FiniteValue::new(peak)?,
+            }),
+            None => MeasurementState::Unmeasured {
+                reason: "no voice".into(),
+            },
+        };
+        let result = MeasurementResult::new(context, state, vec![])?;
+        Ok((snapshot, result))
+    }
+
+    #[test]
+    fn freeze_gain_reference_validates_peak_ceiling() {
+        let frozen = freeze_gain_reference(-25.0, -5.0, -23.0, DEFAULT_PEAK_CEILING_DBFS)
+            .expect("valid freeze");
+        assert_eq!(frozen.voice_median_lufs, -25.0);
+        assert_eq!(frozen.output_lufs, -23.0);
+        assert_eq!(frozen.peak_ceiling_dbfs, -1.0);
+
+        let exact = freeze_gain_reference(-25.0, -3.0, -23.0, DEFAULT_PEAK_CEILING_DBFS)
+            .expect("exact ceiling");
+        assert_eq!(exact.output_lufs, -23.0);
+
+        let unreachable = freeze_gain_reference(-25.0, -2.5, -23.0, DEFAULT_PEAK_CEILING_DBFS);
+        assert_eq!(
+            unreachable,
+            Err(Error::Invalid("gain_reference_unreachable"))
+        );
+
+        assert!(freeze_gain_reference(f64::NAN, -5.0, -23.0, -1.0).is_err());
+        assert!(freeze_gain_reference(-25.0, -5.0, -23.0, 0.5).is_err());
+    }
+
+    #[test]
+    fn plan_with_reference_matches_output_and_stops_on_peak_exceeded() {
+        let work_id = parse_id("work").expect("work id");
+        let tr1_id = parse_id("Tr1").expect("Tr1 id");
+        let tr2_id = parse_id("Tr2").expect("Tr2 id");
+        let tr3_id = parse_id("Tr3").expect("Tr3 id");
+
+        let reference = freeze_gain_reference(-25.0, -5.0, -23.0, DEFAULT_PEAK_CEILING_DBFS)
+            .expect("frozen ref");
+
+        let (snap1, meas1) = measured_track("work", "Tr1", Some(-25.0), -5.0).expect("track 1");
+        let out1 = plan_with_reference(
+            &work_id,
+            &tr1_id,
+            &TrackMeasurement {
+                snapshot: &snap1,
+                measurement: &meas1,
+                audible: true,
+            },
+            &reference,
+        )
+        .expect("plan 1");
+        let GainOutcome::Ready(plan1) = out1 else {
+            assert!(matches!(out1, GainOutcome::Ready(_)));
+            return;
+        };
+        assert_eq!(plan1.median_lufs, -25.0);
+        assert_eq!(plan1.common_gain.db(), 2.0);
+        assert_eq!(plan1.tracks[0].offset_db, 0.0);
+        assert_eq!(plan1.tracks[0].voice_gain.db(), 2.0);
+
+        let (snap2, meas2) = measured_track("work", "Tr2", Some(-27.0), -6.0).expect("track 2");
+        let out2 = plan_with_reference(
+            &work_id,
+            &tr2_id,
+            &TrackMeasurement {
+                snapshot: &snap2,
+                measurement: &meas2,
+                audible: true,
+            },
+            &reference,
+        )
+        .expect("plan 2");
+        let GainOutcome::Ready(plan2) = out2 else {
+            assert!(matches!(out2, GainOutcome::Ready(_)));
+            return;
+        };
+        assert_eq!(plan2.median_lufs, -25.0);
+        assert_eq!(plan2.common_gain.db(), 2.0);
+        assert_eq!(plan2.tracks[0].offset_db, 2.0);
+        assert_eq!(plan2.tracks[0].voice_gain.db(), 4.0);
+        assert_eq!(
+            plan1.se_gain(-6.0, 0.0).expect("se gain 1"),
+            plan2.se_gain(-6.0, 0.0).expect("se gain 2")
+        );
+
+        let (snap3, meas3) = measured_track("work", "Tr3", Some(-27.0), -3.5).expect("track 3");
+        let err = plan_with_reference(
+            &work_id,
+            &tr3_id,
+            &TrackMeasurement {
+                snapshot: &snap3,
+                measurement: &meas3,
+                audible: true,
+            },
+            &reference,
+        );
+        assert_eq!(err, Err(Error::Invalid("gain_reference_unreachable")));
+    }
+
+    #[test]
+    fn plan_with_reference_reports_invalid_inputs_and_out_of_range() {
+        let work_id = parse_id("work").expect("work id");
+        let tr1_id = parse_id("Tr1").expect("Tr1 id");
+        let reference = freeze_gain_reference(-25.0, -5.0, -23.0, DEFAULT_PEAK_CEILING_DBFS)
+            .expect("frozen ref");
+
+        let (snap_other, meas_other) =
+            measured_track("other", "Tr2", None, -5.0).expect("other track");
+        let out = plan_with_reference(
+            &work_id,
+            &tr1_id,
+            &TrackMeasurement {
+                snapshot: &snap_other,
+                measurement: &meas_other,
+                audible: false,
+            },
+            &reference,
+        )
+        .expect("invalid outcome");
+        let GainOutcome::InvalidInputs { issues } = out else {
+            assert!(matches!(out, GainOutcome::InvalidInputs { .. }));
+            return;
+        };
+        assert!(issues.contains(&GainInputIssue::MissingTrack {
+            track_id: tr1_id.clone()
+        }));
+        assert!(issues.contains(&GainInputIssue::WrongWork {
+            track_id: parse_id("Tr2").expect("Tr2"),
+            actual_work_id: parse_id("other").expect("other"),
+        }));
+        assert!(issues.contains(&GainInputIssue::Inaudible {
+            track_id: parse_id("Tr2").expect("Tr2"),
+        }));
+
+        let extreme_ref = GainReference::new(-60.0, -20.0, -1.0).expect("extreme ref");
+        let (snap_ok, meas_ok) = measured_track("work", "Tr1", Some(-60.0), -50.0).expect("ok");
+        let out = plan_with_reference(
+            &work_id,
+            &tr1_id,
+            &TrackMeasurement {
+                snapshot: &snap_ok,
+                measurement: &meas_ok,
+                audible: true,
+            },
+            &extreme_ref,
+        )
+        .expect("range outcome");
+        assert!(matches!(
+            out,
+            GainOutcome::CommonOutOfRange {
+                requested_db: 40.0,
+                clamped_quantized_db: 30.0,
+                ..
+            }
+        ));
+    }
 }

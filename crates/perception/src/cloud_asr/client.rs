@@ -53,7 +53,7 @@ fn invalid() -> Error {
 pub struct Client {
     descriptor: Value,
     endpoint: String,
-    prompt: String,
+    prompt: Option<String>,
     key: Option<PathBuf>,
     concurrency: usize,
     requests: Arc<Semaphore>,
@@ -180,15 +180,30 @@ impl Client {
             return Err(invalid());
         }
         let mut descriptor = json!({"provider":provider,"model":model,"base_url":null,"language":"ja","prompt_sha256":null,"thinking_level":null});
-        let prompt = prompt
-            .unwrap_or(PROMPT)
-            .trim_end_matches(['\r', '\n'])
-            .to_owned();
-        let (endpoint, default) = if gemini {
-            if prompt.trim().is_empty() {
+        let client_prompt = if gemini {
+            let trimmed = prompt
+                .unwrap_or(PROMPT)
+                .trim_end_matches(['\r', '\n'])
+                .to_owned();
+            if trimmed.trim().is_empty() {
                 return Err(invalid());
             }
-            descriptor["prompt_sha256"] = json!(format!("{:x}", Sha256::digest(prompt.as_bytes())));
+            Some(trimmed)
+        } else {
+            match prompt {
+                Some(raw) => {
+                    let trimmed = raw.trim_end_matches(['\r', '\n']).to_owned();
+                    if trimmed.trim().is_empty() {
+                        return Err(invalid());
+                    }
+                    Some(trimmed)
+                }
+                None => None,
+            }
+        };
+        let (endpoint, default) = if gemini {
+            let text = client_prompt.as_deref().ok_or_else(invalid)?;
+            descriptor["prompt_sha256"] = json!(format!("{:x}", Sha256::digest(text.as_bytes())));
             let default = super::accepts_thinking_level(model).then_some("low");
             descriptor["thinking_level"] = launch
                 .get("thinking_level")
@@ -231,7 +246,7 @@ impl Client {
             requests: request_limit(&endpoint, model, concurrency),
             descriptor,
             endpoint,
-            prompt,
+            prompt: client_prompt,
             key,
             concurrency,
         })
@@ -241,10 +256,20 @@ impl Client {
         &self.descriptor
     }
 
+    pub fn prompt(&self) -> Option<&str> {
+        self.prompt.as_deref()
+    }
+
     fn response_key(&self, input: &ObservationInput) -> Result<String> {
         let prep = &input.preparation;
-        let request = json!({"schema":RESPONSE_SCHEMA,"cloud_asr":self.descriptor,
+        let mut request = json!({"schema":RESPONSE_SCHEMA,"cloud_asr":self.descriptor,
             "prepared_pcm_sha256":prep.prepared_pcm_sha256,"windows_16k":prep.windows_16k});
+        if self.descriptor["provider"] != "gemini" {
+            if let Some(prompt) = &self.prompt {
+                request["prompt_sha256"] =
+                    json!(format!("{:x}", Sha256::digest(prompt.as_bytes())));
+            }
+        }
         Ok(format!(
             "{:x}",
             Sha256::digest(serde_json::to_vec(&request)?)
@@ -388,8 +413,9 @@ impl Client {
         if gemini {
             let mut key = HeaderValue::from_str(key.ok_or_else(invalid)?).map_err(|_| invalid())?;
             key.set_sensitive(true);
+            let prompt = self.prompt.as_deref().ok_or_else(invalid)?;
             let mut body = json!({
-                "contents":[{"parts":[{"text":self.prompt},{"inlineData":{"mimeType":"audio/wav","data":STANDARD.encode(wav)}}]}]
+                "contents":[{"parts":[{"text":prompt},{"inlineData":{"mimeType":"audio/wav","data":STANDARD.encode(wav)}}]}]
             });
             let level = &self.descriptor["thinking_level"];
             if !level.is_null() {
@@ -406,18 +432,21 @@ impl Client {
             if let Some(key) = key {
                 req = req.bearer_auth(key)
             }
+            let mut form = Form::new()
+                .text("model", model.to_owned())
+                .text(language, "ja")
+                .text("response_format", "json");
+            if let Some(prompt) = &self.prompt {
+                form = form.text("prompt", prompt.clone());
+            }
             req = req.multipart(
-                Form::new()
-                    .text("model", model.to_owned())
-                    .text(language, "ja")
-                    .text("response_format", "json")
-                    .part(
-                        "file",
-                        Part::bytes(wav.to_owned())
-                            .file_name("window.wav")
-                            .mime_str("audio/wav")
-                            .map_err(|_| invalid())?,
-                    ),
+                form.part(
+                    "file",
+                    Part::bytes(wav.to_owned())
+                        .file_name("window.wav")
+                        .mime_str("audio/wav")
+                        .map_err(|_| invalid())?,
+                ),
             );
         }
         let mut response = req.send().await.map_err(|e| {
@@ -590,5 +619,145 @@ mod key_tests {
         }
     }
 }
+#[cfg(test)]
+mod prompt_tests {
+    use super::*;
+    use crate::observation_windows::{
+        ObservationPreparation, FILTER_MONO, PREPARATION_SCHEMA, WINDOW_POLICY,
+    };
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    fn start_mock(body: &'static str) -> Result<(String, thread::JoinHandle<Vec<u8>>)> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let base = format!("http://{}/v1", listener.local_addr()?);
+        let handle = thread::spawn(move || {
+            let Ok((mut socket, _)) = listener.accept() else {
+                return Vec::new();
+            };
+            let mut reader = BufReader::new(&mut socket);
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                match reader.read_until(b'\n', &mut request) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            let size = String::from_utf8_lossy(&request)
+                .to_ascii_lowercase()
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("content-length: ")
+                        .and_then(|v| v.parse::<usize>().ok())
+                })
+                .unwrap_or(0);
+            let mut bytes = vec![0; size];
+            let _ = reader.read_exact(&mut bytes);
+            request.extend(bytes);
+            let _ = write!(
+                socket,
+                "HTTP/1.1 200 Mock\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            request
+        });
+        Ok((base, handle))
+    }
+
+    fn sample_input() -> ObservationInput {
+        ObservationInput {
+            blob_sha256: "a".repeat(64),
+            prepared_blob_sha256: "b".repeat(64),
+            preparation: ObservationPreparation {
+                schema: PREPARATION_SCHEMA.into(),
+                source_frames: 1,
+                source_sample_rate: 16000,
+                samples_16k: 1,
+                prepared_pcm_sha256: "c".repeat(64),
+                ffmpeg_sha256: "d".repeat(64),
+                filter: FILTER_MONO.into(),
+                windows_16k: vec![(0, 1)],
+                windows_source: vec![(0, 1)],
+                window_policy: WINDOW_POLICY,
+            },
+        }
+    }
+
+    #[test]
+    fn openai_and_compatible_send_prompt_form_field_and_bind_cache_key() {
+        let mut key_file = tempfile::NamedTempFile::new().expect("key file");
+        writeln!(key_file, "mock-openai-key").expect("write key");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(key_file.path(), fs::Permissions::from_mode(0o600))
+                .expect("chmod key");
+        }
+
+        for (provider, model, with_key) in [
+            ("openai", "gpt-transcribe", true),
+            ("openai-compatible", "whisper", false),
+        ] {
+            let (base, handle) = start_mock(r#"{"text":"文字起こし"}"#).expect("start mock");
+            let launch = if with_key {
+                json!({
+                    "asr_provider": provider,
+                    "asr_model": model,
+                    "api_key_file": key_file.path()
+                })
+            } else {
+                json!({
+                    "asr_provider": provider,
+                    "asr_model": model,
+                    "base_url": base
+                })
+            };
+
+            assert!(Client::new(&launch, Some("   \r\n")).is_err());
+
+            let unprompted = Client::new(&launch, None).expect("unprompted client");
+            let mut prompted =
+                Client::new(&launch, Some("固有語彙プロンプト\r\n")).expect("prompted client");
+            let other_prompted =
+                Client::new(&launch, Some("別プロンプト")).expect("other prompted client");
+            assert_eq!(unprompted.prompt(), None);
+            assert_eq!(prompted.prompt(), Some("固有語彙プロンプト"));
+
+            let input = sample_input();
+            assert_ne!(
+                unprompted.response_key(&input).expect("unprompted key"),
+                prompted.response_key(&input).expect("prompted key")
+            );
+            assert_ne!(
+                prompted.response_key(&input).expect("prompted key"),
+                other_prompted
+                    .response_key(&input)
+                    .expect("other prompted key")
+            );
+
+            if with_key {
+                prompted.endpoint = format!("{base}/audio/transcriptions");
+            }
+            let store_dir = tempfile::tempdir().expect("store dir");
+            let store = ReplayStore::new(store_dir.path());
+            let mut wav = [0; 46];
+            wav[..4].copy_from_slice(b"RIFF");
+            let response = prompted
+                .transcribe(&store, &input, &wav[..], Duration::from_secs(5))
+                .expect("transcribe");
+            assert_eq!(response["document"]["windows"][0]["text"], "文字起こし");
+            let request_bytes = handle.join().expect("mock server thread");
+            let request = String::from_utf8_lossy(&request_bytes);
+            assert!(
+                request.contains("name=\"prompt\"") && request.contains("固有語彙プロンプト"),
+                "{provider}: {request}"
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

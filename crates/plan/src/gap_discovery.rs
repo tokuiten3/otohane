@@ -15,7 +15,8 @@ use crate::{
     Error, Result,
 };
 
-const CAL_06_LONG_GAP_SECONDS: i64 = 5;
+const DEFAULT_LONG_WAIT_SECONDS: f64 = 5.0;
+const MIN_LONG_WAIT_SECONDS: f64 = 0.5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GapReasonKind {
@@ -108,6 +109,7 @@ pub struct GapOptions<'a> {
     pub script_segments: Option<&'a BTreeSet<usize>>,
     pub unbound_unverified: Option<&'a BTreeSet<usize>>,
     pub dialogue_ranges: &'a [DialogueGapRange],
+    pub long_wait_s: Option<f64>,
 }
 
 pub fn build(
@@ -123,9 +125,26 @@ pub fn build(
         script_segments,
         unbound_unverified,
         dialogue_ranges,
+        long_wait_s,
     } = options;
+    let long_wait_seconds = match long_wait_s {
+        Some(seconds) => {
+            if !seconds.is_finite() || seconds < MIN_LONG_WAIT_SECONDS {
+                return Err(Error::Invalid(
+                    "long_wait_s must be finite and at least 0.5 seconds",
+                ));
+            }
+            seconds
+        }
+        None => DEFAULT_LONG_WAIT_SECONDS,
+    };
     let extent = snapshot.bundle().extent();
     let clock = extent.clock();
+    let minimum_frames_f64 = (long_wait_seconds * f64::from(clock.rate().hz())).round();
+    if !minimum_frames_f64.is_finite() || minimum_frames_f64 > (i64::MAX / 2) as f64 {
+        return Err(Error::Invalid("long_wait_s overflows frame count"));
+    }
+    let minimum = minimum_frames_f64 as i64;
     check_observation(snapshot, asr, ObservationKind::Asr)?;
     check_observation(snapshot, envelope, ObservationKind::Envelope)?;
     if protected.clock() != clock {
@@ -286,7 +305,6 @@ pub fn build(
         boundaries.extend([range.start().value(), range.end().value()]);
     }
 
-    let minimum = i64::from(clock.rate().hz()) * CAL_06_LONG_GAP_SECONDS;
     let audible_present = audible.intersection(&present)?;
     let mut by_end: Vec<&AsrSegmentRef> = verified.iter().collect();
     by_end.sort_by_key(|reference| (reference.range.end().value(), reference.index));
@@ -711,4 +729,333 @@ fn coverage_from_ranges(
     ranges: impl IntoIterator<Item = SourceRange>,
 ) -> Result<DisjointSpans<Source>> {
     DisjointSpans::covering(clock, ranges.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        bundle::{ChannelBundle, Channels, MediaAsset, MediaId},
+        decisions::{BindingInput, SourceBinding},
+        observation::{
+            AcousticEnvelope, AsrSegment, ChannelEnvelope, EnvelopeWindow, MethodIdentity,
+            MethodIdentityInput, ObservationInput, ObservationSubject,
+        },
+        snapshot::{AudioIdentity, InputSnapshotInput},
+        time::SampleRate,
+    };
+    use std::collections::BTreeMap;
+
+    struct SyntheticGapFixture {
+        clock: Clock<Source>,
+        snapshot: InputSnapshot,
+        extent: SourceRange,
+    }
+
+    impl SyntheticGapFixture {
+        fn new(rate_hz: u32, frames: i64) -> Result<Self> {
+            let rate = SampleRate::new(rate_hz)?;
+            let clock = Clock::new(1, rate)?;
+            let sha = ContentHash::from([1_u8; 32]);
+            let raw = BindingInput {
+                work_id: "work".into(),
+                track_id: "Tr1".into(),
+                source_id: "edit".into(),
+                sha256: sha.to_hex(),
+                clock,
+                frame_count: frames,
+            };
+            let edit = MediaAsset::new(MediaId::new("edit")?, rate, frames, Channels::Stereo)?;
+            let audio = vec![AudioIdentity::new(
+                AudioRole::Edit,
+                edit.clone(),
+                sha,
+                clock,
+            )?];
+            let snapshot = InputSnapshot::new(InputSnapshotInput {
+                identity: ContentHash::from([3_u8; 32]),
+                source: SourceBinding::parse(raw)
+                    .map_err(|_| Error::Invalid("invalid synthetic binding"))?,
+                bundle: ChannelBundle::new(clock, edit, None, None)?,
+                audio,
+                config: ContentHash::from([4_u8; 32]),
+                script: ContentHash::from([5_u8; 32]),
+                profile: VersionedContent::new(
+                    "profile".into(),
+                    "v1".into(),
+                    ContentHash::from([6_u8; 32]),
+                )?,
+                se_labels: None,
+                se_catalog: None,
+            })?;
+            let extent = SourceRange::from_values(clock, 0, frames)?;
+            Ok(Self {
+                clock,
+                snapshot,
+                extent,
+            })
+        }
+
+        fn range(&self, start: i64, end: i64) -> Result<SourceRange> {
+            SourceRange::from_values(self.clock, start, end)
+        }
+
+        fn spans(&self, intervals: &[(i64, i64)]) -> Result<DisjointSpans<Source>> {
+            let mut ranges = Vec::with_capacity(intervals.len());
+            for &(start, end) in intervals {
+                ranges.push(self.range(start, end)?);
+            }
+            DisjointSpans::new(self.clock, ranges)
+        }
+
+        fn observation(
+            &self,
+            id: &str,
+            value: ObservationValue,
+            parameters: &[(&str, &str)],
+        ) -> Result<Observation> {
+            let hash = ContentHash::from([0xaa_u8; 32]);
+            let method = MethodIdentity::new(MethodIdentityInput {
+                implementation: VersionedContent::new("synthetic-meter".into(), "v1".into(), hash)?,
+                parameters: parameters
+                    .iter()
+                    .map(|&(k, v)| (k.to_owned(), v.to_owned()))
+                    .collect(),
+                parameters_hash: hash,
+                models: BTreeMap::new(),
+                runtime: VersionedContent::new("synthetic-runtime".into(), "v1".into(), hash)?,
+                provider: "synthetic".into(),
+            })?;
+            Observation::new(
+                ObservationInput {
+                    id: id.into(),
+                    snapshot_id: self.snapshot.identity(),
+                    subject: ObservationSubject {
+                        role: AudioRole::Edit,
+                        media_id: Some(self.snapshot.bundle().edit().id().clone()),
+                        range: self.extent,
+                    },
+                    method: Some(method),
+                    origin: Some(ObservationOrigin::Live),
+                    provenance: None,
+                    state: ObservationState::Observed(value),
+                },
+                &self.snapshot,
+            )
+        }
+
+        fn asr_and_envelope(
+            &self,
+            segments: &[(i64, i64)],
+            step: i64,
+        ) -> Result<(Observation, Observation, DisjointSpans<Source>)> {
+            let audible = self.spans(segments)?;
+            let mut asr_segments = Vec::with_capacity(segments.len());
+            for &(start, end) in segments {
+                asr_segments.push(AsrSegment {
+                    position: AsrPositionEvidence::ProviderVerified,
+                    range: self.range(start, end)?,
+                    text: "声".into(),
+                });
+            }
+            let asr = self.observation(
+                "asr",
+                ObservationValue::Asr(AsrTranscript {
+                    unplaced_ranges: None,
+                    coverage: DisjointSpans::new(self.clock, vec![self.extent])?,
+                    segments: asr_segments,
+                    unaligned: Vec::new(),
+                }),
+                &[],
+            )?;
+            let mut windows = Vec::new();
+            let mut start = 0;
+            while start < self.extent.len() {
+                let end = (start + step).min(self.extent.len());
+                let range = self.range(start, end)?;
+                let rms = if audible.intersects(range)? {
+                    0.1
+                } else {
+                    0.0001
+                };
+                windows.push(EnvelopeWindow {
+                    range,
+                    channels: vec![ChannelEnvelope { rms, peak: rms }; 2],
+                });
+                start = end;
+            }
+            let step_str = step.to_string();
+            let envelope = self.observation(
+                "env",
+                ObservationValue::Envelope(AcousticEnvelope { windows }),
+                &[("window_samples", &step_str), ("hop_samples", &step_str)],
+            )?;
+            Ok((asr, envelope, audible))
+        }
+    }
+
+    #[test]
+    fn preset_long_wait_thresholds_change_long_wait_candidates() {
+        let fixture = SyntheticGapFixture::new(1_000, 10_000).expect("fixture");
+        let (asr, envelope, audible) = fixture
+            .asr_and_envelope(&[(0, 1_000), (5_000, 6_000)], 500)
+            .expect("asr and envelope");
+        let empty = DisjointSpans::empty(fixture.clock);
+
+        let default_none = build(
+            &fixture.snapshot,
+            &asr,
+            &envelope,
+            &audible,
+            &empty,
+            GapOptions::default(),
+        )
+        .expect("default none");
+        let default_explicit = build(
+            &fixture.snapshot,
+            &asr,
+            &envelope,
+            &audible,
+            &empty,
+            GapOptions {
+                long_wait_s: Some(5.0),
+                ..Default::default()
+            },
+        )
+        .expect("default explicit");
+        let asmr = build(
+            &fixture.snapshot,
+            &asr,
+            &envelope,
+            &audible,
+            &empty,
+            GapOptions {
+                long_wait_s: Some(5.0),
+                ..Default::default()
+            },
+        )
+        .expect("asmr");
+        let narration = build(
+            &fixture.snapshot,
+            &asr,
+            &envelope,
+            &audible,
+            &empty,
+            GapOptions {
+                long_wait_s: Some(3.0),
+                ..Default::default()
+            },
+        )
+        .expect("narration");
+        let dialogue = build(
+            &fixture.snapshot,
+            &asr,
+            &envelope,
+            &audible,
+            &empty,
+            GapOptions {
+                long_wait_s: Some(3.0),
+                ..Default::default()
+            },
+        )
+        .expect("dialogue");
+
+        let long_wait_ranges = |discovery: &GapDiscovery| -> Vec<(i64, i64)> {
+            discovery
+                .reasons
+                .iter()
+                .flat_map(|reason| &reason.candidates)
+                .filter(|candidate| candidate.kind == GapReasonKind::LongWait)
+                .filter_map(|candidate| {
+                    discovery
+                        .candidates
+                        .iter()
+                        .find(|entry| entry.id == candidate.candidate_id)
+                        .map(|entry| (entry.start, entry.end))
+                })
+                .collect()
+        };
+
+        assert!(long_wait_ranges(&default_none).is_empty());
+        assert!(long_wait_ranges(&default_explicit).is_empty());
+        assert!(long_wait_ranges(&asmr).is_empty());
+        assert_eq!(
+            long_wait_ranges(&narration),
+            vec![(1_000, 5_000), (6_000, 10_000)]
+        );
+        assert_eq!(
+            long_wait_ranges(&dialogue),
+            vec![(1_000, 5_000), (6_000, 10_000)]
+        );
+    }
+
+    #[test]
+    fn long_wait_s_validates_minimum_and_rounds_to_exact_frames() {
+        let fixture = SyntheticGapFixture::new(1_000, 4_000).expect("fixture");
+        let (asr, envelope, audible) = fixture
+            .asr_and_envelope(&[(0, 1_000), (2_500, 4_000)], 500)
+            .expect("asr and envelope");
+        let empty = DisjointSpans::empty(fixture.clock);
+
+        for invalid in [0.49, 0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let err = build(
+                &fixture.snapshot,
+                &asr,
+                &envelope,
+                &audible,
+                &empty,
+                GapOptions {
+                    long_wait_s: Some(invalid),
+                    ..Default::default()
+                },
+            );
+            assert!(err.is_err());
+        }
+
+        let at_boundary = build(
+            &fixture.snapshot,
+            &asr,
+            &envelope,
+            &audible,
+            &empty,
+            GapOptions {
+                long_wait_s: Some(1.5),
+                ..Default::default()
+            },
+        )
+        .expect("at boundary");
+        assert!(at_boundary.candidates.is_empty());
+
+        let just_below = build(
+            &fixture.snapshot,
+            &asr,
+            &envelope,
+            &audible,
+            &empty,
+            GapOptions {
+                long_wait_s: Some(1.499),
+                ..Default::default()
+            },
+        )
+        .expect("just below");
+        assert_eq!(just_below.candidates.len(), 1);
+        assert_eq!(
+            just_below.reasons[0].candidates[0].kind,
+            GapReasonKind::LongWait
+        );
+
+        let min_valid = build(
+            &fixture.snapshot,
+            &asr,
+            &envelope,
+            &audible,
+            &empty,
+            GapOptions {
+                long_wait_s: Some(0.5),
+                ..Default::default()
+            },
+        )
+        .expect("min valid");
+        assert_eq!(min_valid.candidates.len(), 1);
+    }
 }

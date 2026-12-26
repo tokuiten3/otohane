@@ -148,6 +148,247 @@ pub fn profile_schema() -> Value {
     })
 }
 
+pub const SE_LIBRARY_SCHEMA_VERSION: &str = "otohane.se-library.v1";
+pub const SE_LABELS_SCHEMA_VERSION: &str = "otohane.se-labels.v1";
+
+fn spatial_role_schema() -> Value {
+    json!({
+        "oneOf": [
+            { "enum": ["center", "follow_actor"] },
+            {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["fixed"],
+                "properties": {
+                    "fixed": { "type": "number", "minimum": -1.0, "maximum": 1.0 }
+                }
+            }
+        ]
+    })
+}
+
+pub fn se_library_schema() -> Value {
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["schema", "id", "assets"],
+        "properties": {
+            "schema": { "const": SE_LIBRARY_SCHEMA_VERSION },
+            "id": { "type": "string", "minLength": 1 },
+            "loudness_reference_lufs": { "type": ["number", "null"], "x-unit": "LUFS" },
+            "categories": {
+                "type": "object",
+                "additionalProperties": { "type": "string", "minLength": 1 }
+            },
+            "assets": {
+                "oneOf": [
+                    { "type": "string", "minLength": 1 },
+                    { "type": "array", "items": { "$ref": "#/$defs/asset" } }
+                ]
+            },
+            "sounds": {
+                "oneOf": [
+                    { "type": "null" },
+                    { "type": "string", "minLength": 1 },
+                    { "type": "array", "items": { "$ref": "#/$defs/sound" } }
+                ]
+            }
+        },
+        "$defs": {
+            "spatial_role": spatial_role_schema(),
+            "asset": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "path", "sha256"],
+                "properties": {
+                    "id": { "type": "string", "minLength": 1 },
+                    "path": { "type": "string", "minLength": 1 },
+                    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                    "category": { "type": ["string", "null"], "minLength": 1 }
+                }
+            },
+            "layer": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["asset", "range_s", "at_s"],
+                "properties": {
+                    "asset": { "type": "string", "minLength": 1 },
+                    "range_s": {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "items": { "type": "number", "minimum": 0.0 }
+                    },
+                    "at_s": { "type": "number", "minimum": 0.0, "x-unit": "s" },
+                    "gain_db": { "type": ["number", "null"], "x-unit": "dB" }
+                }
+            },
+            "pattern": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["layers"],
+                "properties": {
+                    "layers": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": { "$ref": "#/$defs/layer" }
+                    }
+                }
+            },
+            "sound": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "names", "mode"],
+                "properties": {
+                    "id": { "type": "string", "minLength": 1 },
+                    "names": {
+                        "type": "array",
+                        "minItems": 1,
+                        "uniqueItems": true,
+                        "items": { "type": "string", "minLength": 1 }
+                    },
+                    "mode": { "enum": ["one_shot", "continuous"] },
+                    "asset": { "type": ["string", "null"], "minLength": 1 },
+                    "range_s": {
+                        "oneOf": [
+                            { "type": "null" },
+                            {
+                                "type": "array",
+                                "minItems": 2,
+                                "maxItems": 2,
+                                "items": { "type": "number", "minimum": 0.0 }
+                            }
+                        ]
+                    },
+                    "patterns": {
+                        "oneOf": [
+                            { "type": "null" },
+                            {
+                                "type": "array",
+                                "minItems": 1,
+                                "items": { "$ref": "#/$defs/pattern" }
+                            }
+                        ]
+                    },
+                    "gain_db": { "type": ["number", "null"], "x-unit": "dB" },
+                    "gain_reference_lufs": { "type": ["number", "null"], "x-unit": "LUFS" },
+                    "spatial_role": { "$ref": "#/$defs/spatial_role" },
+                    "after_voice_gap_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
+                    "after_se_gap_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
+                    "end_post_roll_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
+                    "default_length_s": { "type": ["number", "null"], "exclusiveMinimum": 0.0, "x-unit": "s" },
+                    "repeat_gap_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
+                    "allow_nonverbal_overlap": { "type": "boolean", "default": false },
+                    "target": { "type": ["string", "null"], "minLength": 1 },
+                    "site": { "type": ["string", "null"], "minLength": 1 },
+                    "object": { "type": ["string", "null"], "minLength": 1 },
+                    "review_state": { "enum": ["unheard", "heard", "rejected"], "default": "unheard" }
+                }
+            }
+        }
+    })
+}
+
+pub fn se_labels_schema() -> Value {
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["schema", "labels"],
+        "properties": {
+            "schema": { "const": SE_LABELS_SCHEMA_VERSION },
+            "labels": {
+                "type": "object",
+                "additionalProperties": { "$ref": "#/$defs/binding" }
+            }
+        },
+        "$defs": {
+            "spatial_role": spatial_role_schema(),
+            "layer": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["at_s"],
+                "properties": {
+                    "asset": { "type": ["string", "null"], "minLength": 1 },
+                    "path": { "type": ["string", "null"], "minLength": 1 },
+                    "range_s": {
+                        "oneOf": [
+                            { "type": "null" },
+                            {
+                                "type": "array",
+                                "minItems": 2,
+                                "maxItems": 2,
+                                "items": { "type": "number", "minimum": 0.0 }
+                            }
+                        ]
+                    },
+                    "source_start_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
+                    "source_end_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
+                    "at_s": { "type": "number", "minimum": 0.0, "x-unit": "s" },
+                    "gain_db": { "type": ["number", "null"], "x-unit": "dB" }
+                }
+            },
+            "pattern": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["layers"],
+                "properties": {
+                    "layers": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": { "$ref": "#/$defs/layer" }
+                    }
+                }
+            },
+            "binding": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "path": { "type": ["string", "null"], "minLength": 1 },
+                    "asset": { "type": ["string", "null"], "minLength": 1 },
+                    "sound": { "type": ["string", "null"], "minLength": 1 },
+                    "range_s": {
+                        "oneOf": [
+                            { "type": "null" },
+                            {
+                                "type": "array",
+                                "minItems": 2,
+                                "maxItems": 2,
+                                "items": { "type": "number", "minimum": 0.0 }
+                            }
+                        ]
+                    },
+                    "source_start_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
+                    "source_end_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
+                    "patterns": {
+                        "oneOf": [
+                            { "type": "null" },
+                            {
+                                "type": "array",
+                                "minItems": 1,
+                                "items": { "$ref": "#/$defs/pattern" }
+                            }
+                        ]
+                    },
+                    "gain_db": { "type": ["number", "null"], "x-unit": "dB" },
+                    "gain_reference_lufs": { "type": ["number", "null"], "x-unit": "LUFS" },
+                    "spatial_role": { "$ref": "#/$defs/spatial_role" },
+                    "after_voice_gap_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
+                    "after_se_gap_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
+                    "end_post_roll_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
+                    "default_length_s": { "type": ["number", "null"], "exclusiveMinimum": 0.0, "x-unit": "s" },
+                    "repeat_gap_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
+                    "allow_nonverbal_overlap": { "type": "boolean", "default": false },
+                    "target": { "type": ["string", "null"], "minLength": 1 },
+                    "site": { "type": ["string", "null"], "minLength": 1 },
+                    "object": { "type": ["string", "null"], "minLength": 1 }
+                }
+            }
+        }
+    })
+}
+
 pub fn work_schema() -> Value {
     let sections = editing_sections_schema();
     let presets: Vec<&str> = Preset::ALL.iter().map(|p| p.as_str()).collect();
@@ -189,4 +430,53 @@ pub fn work_schema() -> Value {
             "tracks": { "type": "array", "minItems": 1 }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schemas_expose_expected_versions_and_strict_objects() {
+        let machine = machine_schema();
+        assert_eq!(
+            machine["properties"]["schema"]["const"],
+            MACHINE_SCHEMA_VERSION
+        );
+        assert_eq!(machine["additionalProperties"], false);
+
+        let profile = profile_schema();
+        assert_eq!(
+            profile["properties"]["schema"]["const"],
+            PROFILE_SCHEMA_VERSION
+        );
+        assert_eq!(profile["additionalProperties"], false);
+
+        let work = work_schema();
+        assert_eq!(work["properties"]["schema"]["const"], WORK_SCHEMA_VERSION);
+        assert_eq!(
+            work["properties"]["preset"]["enum"],
+            json!(["default", "narration", "dialogue", "asmr"])
+        );
+
+        let se_lib = se_library_schema();
+        assert_eq!(
+            se_lib["properties"]["schema"]["const"],
+            SE_LIBRARY_SCHEMA_VERSION
+        );
+        assert_eq!(se_lib["additionalProperties"], false);
+        assert_eq!(
+            se_lib["$defs"]["sound"]["properties"]["review_state"]["enum"],
+            json!(["unheard", "heard", "rejected"])
+        );
+
+        let se_labels = se_labels_schema();
+        assert_eq!(
+            se_labels["properties"]["schema"]["const"],
+            SE_LABELS_SCHEMA_VERSION
+        );
+        assert_eq!(se_labels["additionalProperties"], false);
+        assert!(se_labels["$defs"]["binding"]["properties"]["path"].is_object());
+        assert!(se_labels["$defs"]["binding"]["properties"]["gain_reference_lufs"].is_object());
+    }
 }

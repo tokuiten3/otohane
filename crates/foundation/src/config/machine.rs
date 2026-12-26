@@ -1,7 +1,7 @@
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -23,6 +23,29 @@ pub enum AsrProviderKind {
     Openai,
     Gemini,
     OpenaiCompatible,
+}
+
+impl AsrProviderKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Openai => "openai",
+            Self::Gemini => "gemini",
+            Self::OpenaiCompatible => "openai-compatible",
+        }
+    }
+}
+
+pub fn resolve_machine_path(raw: &str, home: &Path) -> PathBuf {
+    let path = Path::new(raw);
+    if let Ok(suffix) = path.strip_prefix("~") {
+        crate::tempspace::home_dir()
+            .unwrap_or_default()
+            .join(suffix)
+    } else if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        home.join(path)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -47,6 +70,14 @@ pub struct AsrProviderEntry {
     pub base_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<String>,
+}
+
+impl AsrProviderEntry {
+    pub fn resolve_api_key_file(&self, home: &Path) -> Option<PathBuf> {
+        self.api_key_file
+            .as_deref()
+            .map(|raw| resolve_machine_path(raw, home))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -125,7 +156,14 @@ impl MachineConfig {
                 ));
             }
         }
+        let mut seen_order = HashSet::new();
         for name in &self.asr.order {
+            if !seen_order.insert(name.as_str()) {
+                return Err(Error::new(
+                    "invalid_machine",
+                    format!("asr.order contains duplicate provider {name:?}"),
+                ));
+            }
             if !self.asr.providers.contains_key(name) {
                 return Err(Error::new(
                     "invalid_machine",
@@ -140,17 +178,6 @@ impl MachineConfig {
                     format!("asr.providers.{name}.model must be non-empty"),
                 ));
             }
-            if entry.provider == AsrProviderKind::OpenaiCompatible
-                && entry
-                    .base_url
-                    .as_deref()
-                    .is_none_or(|url| url.trim().is_empty())
-            {
-                return Err(Error::new(
-                    "invalid_machine",
-                    format!("asr.providers.{name}.base_url is required for openai-compatible"),
-                ));
-            }
             if entry
                 .api_key_file
                 .as_deref()
@@ -161,23 +188,194 @@ impl MachineConfig {
                     format!("asr.providers.{name}.api_key_file must be non-empty"),
                 ));
             }
+            if matches!(
+                entry.provider,
+                AsrProviderKind::Openai | AsrProviderKind::Gemini
+            ) && entry.api_key_file.is_none()
+            {
+                return Err(Error::new(
+                    "invalid_machine",
+                    format!(
+                        "asr.providers.{name}.api_key_file is required for {}",
+                        entry.provider.as_str()
+                    ),
+                ));
+            }
+            if entry.provider == AsrProviderKind::OpenaiCompatible {
+                if entry
+                    .base_url
+                    .as_deref()
+                    .is_none_or(|url| url.trim().is_empty())
+                {
+                    return Err(Error::new(
+                        "invalid_machine",
+                        format!("asr.providers.{name}.base_url is required for openai-compatible"),
+                    ));
+                }
+            } else if entry.base_url.is_some() {
+                return Err(Error::new(
+                    "invalid_machine",
+                    format!("asr.providers.{name}.base_url is only allowed for openai-compatible"),
+                ));
+            }
+            if let Some(level) = entry.thinking_level.as_deref() {
+                if entry.provider != AsrProviderKind::Gemini {
+                    return Err(Error::new(
+                        "invalid_machine",
+                        format!("asr.providers.{name}.thinking_level is only allowed for gemini"),
+                    ));
+                }
+                if !matches!(level, "minimal" | "low" | "medium" | "high") {
+                    return Err(Error::new(
+                        "invalid_machine",
+                        format!(
+                            "asr.providers.{name}.thinking_level has unsupported value {level:?}"
+                        ),
+                    ));
+                }
+            }
         }
         Ok(())
     }
 
+    pub fn resolve_ffmpeg(&self, home: &Path) -> Option<PathBuf> {
+        self.paths
+            .ffmpeg
+            .as_deref()
+            .map(|raw| resolve_machine_path(raw, home))
+    }
+
+    pub fn resolve_soundcraft(&self, home: &Path) -> Option<PathBuf> {
+        self.paths
+            .soundcraft
+            .as_deref()
+            .map(|raw| resolve_machine_path(raw, home))
+    }
+
     pub fn resolve_se_library(&self, home: &Path) -> Option<PathBuf> {
-        let raw = self.paths.default_se_library.as_deref()?;
-        let path = Path::new(raw);
-        if let Ok(suffix) = path.strip_prefix("~") {
-            Some(
-                crate::tempspace::home_dir()
-                    .unwrap_or_default()
-                    .join(suffix),
-            )
-        } else if path.is_absolute() {
-            Some(path.to_path_buf())
-        } else {
-            Some(home.join(path))
+        self.paths
+            .default_se_library
+            .as_deref()
+            .map(|raw| resolve_machine_path(raw, home))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valid_machine_config_parses_and_resolves_paths() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(
+            MachineConfig::load_from_home(dir.path()).expect("load empty"),
+            None
+        );
+
+        let toml = r#"
+schema = "otohane.machine.v1"
+
+[paths]
+ffmpeg = "/opt/homebrew/bin/ffmpeg"
+soundcraft = "bin/soundcraft-cli"
+default_se_library = "se/library.yaml"
+
+[asr]
+order = ["openai", "local", "gemini"]
+when_unavailable = "next"
+
+[asr.providers.openai]
+provider = "openai"
+model = "gpt-transcribe"
+api_key_file = "secrets/openai.key"
+
+[asr.providers.local]
+provider = "openai-compatible"
+model = "whisper-large-v3"
+base_url = "http://127.0.0.1:8000/v1"
+
+[asr.providers.gemini]
+provider = "gemini"
+model = "gemini-4-carbon"
+api_key_file = "/abs/gemini.key"
+thinking_level = "low"
+"#;
+        std::fs::write(dir.path().join(MACHINE_CONFIG_FILE), toml).expect("write config");
+        let loaded = MachineConfig::load_from_home(dir.path())
+            .expect("load config")
+            .expect("expected config");
+        assert_eq!(loaded.asr.when_unavailable, FallbackPolicy::Next);
+        assert_eq!(loaded.asr.order, ["openai", "local", "gemini"]);
+        assert_eq!(
+            loaded.resolve_ffmpeg(dir.path()),
+            Some(PathBuf::from("/opt/homebrew/bin/ffmpeg"))
+        );
+        assert_eq!(
+            loaded.resolve_soundcraft(dir.path()),
+            Some(dir.path().join("bin/soundcraft-cli"))
+        );
+        assert_eq!(
+            loaded.resolve_se_library(dir.path()),
+            Some(dir.path().join("se/library.yaml"))
+        );
+        let openai = loaded.asr.providers.get("openai").expect("missing openai");
+        assert_eq!(
+            openai.resolve_api_key_file(dir.path()),
+            Some(dir.path().join("secrets/openai.key"))
+        );
+    }
+
+    #[test]
+    fn machine_config_rejects_invalid_variants_and_unknown_fields() {
+        let cases = [
+            r#"schema = "otohane.machine.v99""#,
+            r#"schema = "otohane.machine.v1"
+unknown = 1"#,
+            r#"schema = "otohane.machine.v1"
+[paths]
+ffmpeg = "   ""#,
+            r#"schema = "otohane.machine.v1"
+[asr]
+order = ["missing"]"#,
+            r#"schema = "otohane.machine.v1"
+[asr]
+order = ["local", "local"]
+[asr.providers.local]
+provider = "openai-compatible"
+model = "whisper"
+base_url = "http://127.0.0.1:8000/v1""#,
+            r#"schema = "otohane.machine.v1"
+[asr.providers.openai]
+provider = "openai"
+model = "gpt-transcribe""#,
+            r#"schema = "otohane.machine.v1"
+[asr.providers.openai]
+provider = "openai"
+model = "gpt-transcribe"
+api_key_file = "/k"
+base_url = "https://example.org""#,
+            r#"schema = "otohane.machine.v1"
+[asr.providers.openai]
+provider = "openai"
+model = "gpt-transcribe"
+api_key_file = "/k"
+thinking_level = "low""#,
+            r#"schema = "otohane.machine.v1"
+[asr.providers.local]
+provider = "openai-compatible"
+model = "whisper""#,
+            r#"schema = "otohane.machine.v1"
+[asr.providers.gemini]
+provider = "gemini"
+model = "gemini-4-carbon"
+api_key_file = "/k"
+thinking_level = "extreme""#,
+        ];
+        for case in cases {
+            assert!(
+                MachineConfig::parse_toml(case).is_err(),
+                "expected rejection for:\n{case}"
+            );
         }
     }
 }

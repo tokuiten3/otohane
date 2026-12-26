@@ -1,6 +1,6 @@
 use super::{
     placement::ResolvedLayer,
-    resources::{conflicting_resources, kind},
+    resources::{conflicting_physical_resources, conflicting_resources, kind},
     timing::{
         apply_voice_lead, crosses_continuous, extents, required_spacing_end, shifted,
         start_position, LeadAction,
@@ -326,6 +326,7 @@ pub(super) fn plan_spacing(
             existing: false,
         });
     }
+    let cue_map: BTreeMap<&str, &Cue> = cues.iter().map(|cue| (cue.id.as_str(), cue)).collect();
     let mut overlaps = BTreeMap::new();
     for single in metadata
         .iter()
@@ -342,11 +343,22 @@ pub(super) fn plan_spacing(
             {
                 continue;
             }
+            let physical_conflicts =
+                match (cue_map.get(single.cue_id), cue_map.get(continuous.cue_id)) {
+                    (Some(s_cue), Some(c_cue)) => {
+                        conflicting_physical_resources(&s_cue.physical, &c_cue.physical)
+                    }
+                    _ => Vec::new(),
+                };
             let basis = if single.placement.asset().media().id()
                 == continuous.placement.asset().media().id()
                 || single.content_hash.is_some() && single.content_hash == continuous.content_hash
             {
                 Some(OverlapBasis::SameAsset)
+            } else if !physical_conflicts.is_empty() {
+                Some(OverlapBasis::StreamConflict {
+                    resources: physical_conflicts,
+                })
             } else if continuous.lacks_existing_evidence() && single.has_new_evidence()?
                 || single.lacks_existing_evidence() && continuous.has_new_evidence()?
             {
@@ -424,4 +436,283 @@ fn extend_gap(gaps: &mut BTreeMap<i64, i64>, at: i64, amount: i64) -> Result<()>
     let length = gaps.entry(at).or_default();
     *length = length.checked_add(amount).ok_or(Error::Overflow)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        bundle::{ChannelBundle, Channels, MediaAsset, MediaId, SourceMaterial},
+        interval::{AssetRange, DisjointSpans, SourceRange},
+        se::{GainDb, Pan, SeAsset},
+        se_plan::{Anchor, Layer},
+        time::{Asset, Clock, Program, SampleRate, Source},
+        timeline::{ClipRequest, ItemRequest},
+    };
+    use std::sync::Arc;
+
+    struct Fixture {
+        ir: TimelineIr,
+        source: Clock<Source>,
+        track_id: Id,
+        asset_a: SeAsset,
+        asset_b: SeAsset,
+    }
+
+    impl Fixture {
+        fn new() -> Result<Self> {
+            let rate = SampleRate::new(100)?;
+            let source = Clock::<Source>::new(1, rate)?;
+            let program = Clock::<Program>::new(2, rate)?;
+            let voice_media = MediaAsset::new(MediaId::new("voice")?, rate, 200, Channels::Mono)?;
+            let bundle = ChannelBundle::new(source, voice_media, None, None)?;
+            let empty = DisjointSpans::empty(source);
+            let material = Arc::new(SourceMaterial::new_with_borrowable_deletions(
+                bundle,
+                empty.clone(),
+                empty.clone(),
+                empty,
+            )?);
+            let clip = ClipRequest::new(
+                "v1",
+                material,
+                SourceRange::from_values(source, 0, 200)?,
+                GainDb::unity(),
+            )?;
+            let ir = TimelineIr::new(program, vec![ItemRequest::Voice(clip)], vec![], vec![])?;
+            let clock_a = Clock::<Asset>::new(3, rate)?;
+            let clock_b = Clock::<Asset>::new(4, rate)?;
+            let asset_a = SeAsset::new(
+                clock_a,
+                MediaAsset::new(MediaId::new("se_a")?, rate, 40, Channels::Mono)?,
+            )?;
+            let asset_b = SeAsset::new(
+                clock_b,
+                MediaAsset::new(MediaId::new("se_b")?, rate, 40, Channels::Mono)?,
+            )?;
+            Ok(Self {
+                ir,
+                source,
+                track_id: Id::parse("Tr1".into())
+                    .map_err(|_| Error::Invalid("invalid track id"))?,
+                asset_a,
+                asset_b,
+            })
+        }
+
+        fn cue(
+            &self,
+            id: &str,
+            asset: &SeAsset,
+            start: i64,
+            duration: Duration,
+            physical: &[(&str, &str)],
+            allow_overlap: bool,
+        ) -> Result<Cue> {
+            Ok(Cue {
+                physical: physical
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect(),
+                id: id.into(),
+                track_id: self.track_id.clone(),
+                anchor: Anchor::Point(self.source.at(start)?),
+                duration,
+                layers: vec![Layer {
+                    id: SePlacementId::new(format!("{id}:0"))?,
+                    asset: asset.clone(),
+                    source: AssetRange::from_values(asset.clock(), 0, 20)?,
+                    semantic_offset: 0,
+                    layer_offset: 0,
+                    gain: GainDb::unity(),
+                    pan: Pan::center(),
+                    content_hash: None,
+                    vocabulary: vec![],
+                }],
+                word_gain: GainDb::unity(),
+                spacing: None,
+                spans_performed_sound: allow_overlap,
+                continuous_fades: [None; 2],
+            })
+        }
+    }
+
+    #[test]
+    fn one_shot_and_continuous_conflict_on_same_object_without_vocabulary() {
+        let f = Fixture::new().expect("fixture");
+        let continuous = f
+            .cue(
+                "cont",
+                &f.asset_a,
+                20,
+                Duration::Until {
+                    stop: Anchor::End(f.source.at(120).expect("120")),
+                    post_roll: 0,
+                },
+                &[("object", "door")],
+                false,
+            )
+            .expect("cont cue");
+        let single_same = f
+            .cue(
+                "once",
+                &f.asset_b,
+                50,
+                Duration::Once,
+                &[("object", "door")],
+                false,
+            )
+            .expect("single cue");
+        let planned = plan_spacing(
+            &f.ir,
+            &f.track_id,
+            &[single_same, continuous.clone()],
+            &BTreeMap::new(),
+            None,
+            &BTreeMap::new(),
+            |_| Ok(true),
+        )
+        .expect("plan same object");
+        assert_eq!(planned.overlaps.len(), 1);
+        assert_eq!(planned.overlaps[0].single_cue, "once");
+        assert_eq!(planned.overlaps[0].continuous_cue, "cont");
+        assert_eq!(
+            planned.overlaps[0].basis,
+            OverlapBasis::StreamConflict {
+                resources: vec!["object=door".into()],
+            }
+        );
+
+        let single_different = f
+            .cue(
+                "once",
+                &f.asset_b,
+                50,
+                Duration::Once,
+                &[("object", "window")],
+                false,
+            )
+            .expect("different cue");
+        let no_conflict = plan_spacing(
+            &f.ir,
+            &f.track_id,
+            &[single_different, continuous.clone()],
+            &BTreeMap::new(),
+            None,
+            &BTreeMap::new(),
+            |_| Ok(true),
+        )
+        .expect("plan diff object");
+        assert!(no_conflict.overlaps.is_empty());
+
+        let single_after = f
+            .cue(
+                "once",
+                &f.asset_b,
+                130,
+                Duration::Once,
+                &[("object", "door")],
+                false,
+            )
+            .expect("after cue");
+        let non_overlapping = plan_spacing(
+            &f.ir,
+            &f.track_id,
+            &[single_after, continuous.clone()],
+            &BTreeMap::new(),
+            None,
+            &BTreeMap::new(),
+            |_| Ok(true),
+        )
+        .expect("plan non-overlapping");
+        assert!(non_overlapping.overlaps.is_empty());
+
+        let single_allowed = f
+            .cue(
+                "once",
+                &f.asset_b,
+                50,
+                Duration::Once,
+                &[("object", "door")],
+                true,
+            )
+            .expect("allowed cue");
+        let allowed = plan_spacing(
+            &f.ir,
+            &f.track_id,
+            &[single_allowed, continuous],
+            &BTreeMap::new(),
+            None,
+            &BTreeMap::new(),
+            |_| Ok(true),
+        )
+        .expect("plan allowed");
+        assert!(allowed.overlaps.is_empty());
+    }
+
+    #[test]
+    fn one_shot_and_continuous_conflict_on_target_and_site() {
+        let f = Fixture::new().expect("fixture");
+        let continuous = f
+            .cue(
+                "cont",
+                &f.asset_a,
+                20,
+                Duration::Until {
+                    stop: Anchor::End(f.source.at(120).expect("120")),
+                    post_roll: 0,
+                },
+                &[("target", "cup"), ("site", "rim")],
+                false,
+            )
+            .expect("cont cue");
+        let same_site = f
+            .cue(
+                "once",
+                &f.asset_b,
+                50,
+                Duration::Once,
+                &[("target", "cup"), ("site", "rim")],
+                false,
+            )
+            .expect("same site cue");
+        let planned = plan_spacing(
+            &f.ir,
+            &f.track_id,
+            &[same_site, continuous.clone()],
+            &BTreeMap::new(),
+            None,
+            &BTreeMap::new(),
+            |_| Ok(true),
+        )
+        .expect("plan same site");
+        assert_eq!(
+            planned.overlaps[0].basis,
+            OverlapBasis::StreamConflict {
+                resources: vec!["site=rim".into(), "target=cup".into()],
+            }
+        );
+
+        let diff_site = f
+            .cue(
+                "once",
+                &f.asset_b,
+                50,
+                Duration::Once,
+                &[("target", "cup"), ("site", "handle")],
+                false,
+            )
+            .expect("diff site cue");
+        let clean = plan_spacing(
+            &f.ir,
+            &f.track_id,
+            &[diff_site, continuous],
+            &BTreeMap::new(),
+            None,
+            &BTreeMap::new(),
+            |_| Ok(true),
+        )
+        .expect("plan diff site");
+        assert!(clean.overlaps.is_empty());
+    }
 }

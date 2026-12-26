@@ -1,5 +1,8 @@
 mod cal10;
-pub use cal10::{cal10_edge_frames, cal10_overlap_frames};
+pub use cal10::{
+    cal10_edge_frames, cal10_edge_frames_with_config, cal10_overlap_frames,
+    cal10_overlap_frames_with_config, Cal10FadeConfig,
+};
 
 use crate::{
     bundle::{MediaAsset, MediaId, SourceMaterial},
@@ -711,6 +714,13 @@ impl TimelineIr {
     pub fn cal10_handle_windows(&self, clock: Clock<Source>) -> Result<DisjointSpans<Source>> {
         cal10::handle_windows(self, clock)
     }
+    pub fn cal10_handle_windows_with_config(
+        &self,
+        clock: Clock<Source>,
+        config: &Cal10FadeConfig,
+    ) -> Result<DisjointSpans<Source>> {
+        cal10::handle_windows_with_config(self, clock, config)
+    }
     pub fn with_cal10_fades_and_overrides(
         &self,
         measured: &DisjointSpans<Source>,
@@ -731,6 +741,21 @@ impl TimelineIr {
         let overrides = self.crossfade_boundaries(overrides)?;
         let seams =
             cal10::choose_cal10_fades(self, measured, quiet, protected, &overrides, overlap)?;
+        Self::new(self.clock, self.item_requests(), seams, self.se.clone())
+    }
+    pub fn with_cal10_script_joins_and_config(
+        &self,
+        measured: &DisjointSpans<Source>,
+        quiet: &DisjointSpans<Source>,
+        protected: &DisjointSpans<Source>,
+        overrides: &[SeamCrossfadeOverride],
+        overlap: &std::collections::BTreeSet<String>,
+        config: &Cal10FadeConfig,
+    ) -> Result<Self> {
+        let overrides = self.crossfade_boundaries(overrides)?;
+        let seams = cal10::choose_cal10_fades_with_config(
+            self, measured, quiet, protected, &overrides, overlap, config,
+        )?;
         Self::new(self.clock, self.item_requests(), seams, self.se.clone())
     }
     pub fn with_seam_crossfades(&self, overrides: &[SeamCrossfadeOverride]) -> Result<Self> {

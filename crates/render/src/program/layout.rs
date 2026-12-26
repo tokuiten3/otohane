@@ -1,12 +1,13 @@
 use std::{collections::BTreeMap, io};
 
-use otohane_io::{se::Asset, work::PreparedTrack};
+use otohane_io::{
+    se::{library::UNCLASSIFIED_CATEGORY, Asset},
+    work::PreparedTrack,
+};
 use otohane_plan::{bundle::Channels, se::SePlacement, timeline::TimelineIr};
 use otohane_render::projection::session::MAX_SESSION_AUDIO_TRACKS;
 
 use super::invalid;
-
-const UNCLASSIFIED: &str = "ambiguous.generic_sound";
 
 pub(super) struct Placement<'a> {
     pub effect: &'a SePlacement,
@@ -44,7 +45,10 @@ pub(super) fn assign<'a>(
                 "SE asset geometry differs from input bindings: {id}"
             )));
         }
-        let category = asset.category_id.as_deref().unwrap_or(UNCLASSIFIED);
+        let category = asset
+            .category_id
+            .as_deref()
+            .unwrap_or(UNCLASSIFIED_CATEGORY);
         groups
             .entry((
                 category,

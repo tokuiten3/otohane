@@ -1,5 +1,5 @@
 use super::super::cache::StableText;
-use super::parse_labels;
+use super::parse_extended_labels;
 use crate::{audio::AudioReader, invalid};
 use serde::Deserialize;
 use std::{
@@ -21,7 +21,7 @@ pub struct CatalogEntry {
 }
 pub fn load_catalog(path: &Path, labels: &Path) -> io::Result<Vec<CatalogEntry>> {
     let labels = StableText::read(labels)?;
-    let bindings = parse_labels(&labels.text)?;
+    let bindings = parse_extended_labels(&labels.text)?;
     let material_ids = material_inputs(&bindings);
     if material_ids.is_empty() {
         return Ok(Vec::new());
@@ -31,7 +31,7 @@ pub fn load_catalog(path: &Path, labels: &Path) -> io::Result<Vec<CatalogEntry>>
 }
 
 fn material_inputs(
-    bindings: &BTreeMap<String, super::RawBinding>,
+    bindings: &BTreeMap<String, super::ParsedBinding>,
 ) -> BTreeMap<&str, super::AssetInput<'_>> {
     let mut ids = BTreeMap::new();
     for (name, binding) in bindings {
@@ -40,8 +40,9 @@ fn material_inputs(
         }
         for (p, pattern) in binding.patterns.iter().flatten().enumerate() {
             for (i, layer) in pattern.layers.iter().enumerate() {
-                let input = layer.input(name, p, i);
-                ids.insert(input.id, input);
+                if let Some(input) = layer.asset_input(name, p, i) {
+                    ids.insert(input.id, input);
+                }
             }
         }
     }
@@ -53,7 +54,7 @@ pub(in crate::se) fn parse_catalog_for_labels(
     text: &str,
     labels: &str,
 ) -> io::Result<Vec<CatalogEntry>> {
-    let bindings = parse_labels(labels)?;
+    let bindings = parse_extended_labels(labels)?;
     parse_catalog(path, text, material_inputs(&bindings))
 }
 

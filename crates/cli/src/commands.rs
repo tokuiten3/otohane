@@ -79,8 +79,12 @@ pub fn main() -> i32 {
             let details = match command.as_str() {
                 "align" => Some((align::HELP, false)),
                 "config" => Some((config::HELP, false)),
+                "doctor" => Some((doctor::HELP, false)),
+                "init" => Some((init::HELP, false)),
                 "install" => Some((lifecycle::HELP, false)),
                 "mix" => Some((mix::HELP, false)),
+                "script" => Some((script::HELP, false)),
+                "se" => Some((se::HELP, false)),
                 "pack" => Some((pass::pack::HELP, false)),
                 "attest" => Some((pass::attest::HELP, false)),
                 "reconcile" => Some((pass::reconcile::HELP, false)),

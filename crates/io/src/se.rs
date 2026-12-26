@@ -60,7 +60,7 @@ impl Material {
         asset.into_iter().chain(patterns.iter().flatten())
     }
 }
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, Default)]
 #[serde(untagged)]
 pub enum SpatialRole {
     Named(SpatialName),
@@ -70,7 +70,7 @@ pub enum SpatialRole {
     #[default]
     Center,
 }
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpatialName {
     Center,
@@ -97,6 +97,7 @@ pub struct Binding {
     pub spatial_role: SpatialRole,
     pub material: Material,
     pub gain_db: Option<f64>,
+    pub gain_reference_lufs: Option<f64>,
     pub vocabulary_gain_db: Option<f64>,
     pub vocabulary_reference_lufs: Option<f64>,
     pub after_voice_gap_s: Option<Seconds>,
@@ -108,17 +109,40 @@ pub struct Binding {
 }
 impl Binding {
     pub fn word_gain_db(&self, voice_median_lufs: f64) -> io::Result<Option<f64>> {
-        match self.vocabulary_gain_db {
-            Some(db) => vocabulary_word_gain(
+        self.resolve_word_gain_db(voice_median_lufs)
+    }
+
+    pub fn resolve_word_gain_db(&self, voice_median_lufs: f64) -> io::Result<Option<f64>> {
+        if let Some(db) = self.vocabulary_gain_db {
+            return vocabulary_word_gain(
                 db,
                 voice_median_lufs,
                 self.vocabulary_reference_lufs
                     .unwrap_or(VOCABULARY_REFERENCE_LUFS),
             )
             .map(Some)
-            .map_err(invalid),
-            None => Ok(self.gain_db),
+            .map_err(invalid);
         }
+        resolve_word_gain_db(self.gain_db, self.gain_reference_lufs, voice_median_lufs)
+    }
+}
+
+pub fn resolve_word_gain_db(
+    gain_db: Option<f64>,
+    gain_reference_lufs: Option<f64>,
+    voice_median_lufs: f64,
+) -> io::Result<Option<f64>> {
+    match (gain_db, gain_reference_lufs) {
+        (Some(db), Some(ref_lufs)) => vocabulary_word_gain(db, voice_median_lufs, ref_lufs)
+            .map(Some)
+            .map_err(invalid),
+        (Some(db), None) => {
+            if !db.is_finite() {
+                return Err(invalid("non-finite SE gain_db"));
+            }
+            Ok(Some(db))
+        }
+        (None, _) => Ok(None),
     }
 }
 #[derive(Debug, Clone)]
@@ -165,6 +189,31 @@ impl Labels {
     }
 }
 
+pub fn se_category_display<'a>(
+    category: &'a str,
+    library_categories: &'a BTreeMap<String, String>,
+) -> &'a str {
+    let trimmed = category.trim();
+    if trimmed.is_empty() {
+        return library_categories
+            .get(library::UNCLASSIFIED_CATEGORY)
+            .map(String::as_str)
+            .filter(|label| !label.trim().is_empty())
+            .unwrap_or(library::UNCLASSIFIED_CATEGORY);
+    }
+    if let Some(label) = library_categories
+        .get(trimmed)
+        .map(String::as_str)
+        .filter(|label| !label.trim().is_empty())
+    {
+        return label;
+    }
+    if trimmed == library::UNCLASSIFIED_CATEGORY {
+        return library::UNCLASSIFIED_CATEGORY;
+    }
+    trimmed
+}
+
 pub fn se_track_use_name<'a>(
     category: &'a str,
     config: &'a otohane_foundation::config::ProjectConfig,
@@ -183,5 +232,57 @@ pub fn se_track_use_name<'a>(
         "movement_object.door_or_entry" => "ドア・出入り",
         "movement_object.furniture_or_tool" => "家具・小物",
         _ => category,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn se_category_display_uses_library_map_and_unclassified_fallback() {
+        let categories = BTreeMap::from([("ambient".to_owned(), "環境音".to_owned())]);
+        assert_eq!(se_category_display("ambient", &categories), "環境音");
+        assert_eq!(se_category_display("foley", &categories), "foley");
+        assert_eq!(
+            se_category_display("", &categories),
+            library::UNCLASSIFIED_CATEGORY
+        );
+        assert_eq!(
+            se_category_display("   ", &categories),
+            library::UNCLASSIFIED_CATEGORY
+        );
+        assert_eq!(
+            se_category_display(library::UNCLASSIFIED_CATEGORY, &categories),
+            library::UNCLASSIFIED_CATEGORY
+        );
+
+        let with_unclassified = BTreeMap::from([(
+            library::UNCLASSIFIED_CATEGORY.to_owned(),
+            "未分類".to_owned(),
+        )]);
+        assert_eq!(se_category_display("", &with_unclassified), "未分類");
+        assert_eq!(
+            se_category_display(library::UNCLASSIFIED_CATEGORY, &with_unclassified),
+            "未分類"
+        );
+    }
+
+    #[test]
+    fn resolve_word_gain_db_applies_reference_lufs_only_when_specified() {
+        assert_eq!(
+            resolve_word_gain_db(Some(-6.0), None, -24.0).expect("unadjusted"),
+            Some(-6.0)
+        );
+        let adjusted = resolve_word_gain_db(Some(-6.0), Some(-34.46), -24.46)
+            .expect("adjusted")
+            .expect("some adjusted");
+        assert!((adjusted - 4.0).abs() < 1e-12);
+        assert_eq!(
+            resolve_word_gain_db(None, Some(-34.46), -24.46).expect("none"),
+            None
+        );
+        assert!(resolve_word_gain_db(Some(f64::NAN), None, -24.0).is_err());
+        assert!(resolve_word_gain_db(Some(-6.0), Some(f64::INFINITY), -24.0).is_err());
     }
 }

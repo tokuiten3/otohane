@@ -4,10 +4,11 @@ use crate::filesystem::open_source;
 use crate::invalid;
 pub(crate) use compiled::BlockKind;
 pub use compiled::{CompiledScript, EventPlacement, UtteranceJoin};
+use otohane_foundation::config::CastMember;
 use otohane_plan::decisions::Id;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io::{self, Read},
     path::Path,
 };
@@ -62,12 +63,19 @@ fn norm(s: &str) -> String {
 }
 fn cue(s: &str) -> Option<&str> {
     let s = s.trim();
+    let s = if s.starts_with('[') && s.ends_with('}') {
+        s.rsplit_once("]{id=").map_or(s, |(head, _)| head)
+    } else {
+        s
+    };
     let body = s
         .strip_prefix('[')
-        .and_then(|inner| inner.strip_suffix(']'))
+        .map(|inner| inner.strip_suffix(']').unwrap_or(inner))
         .unwrap_or(s);
     let (key, value) = body.split_once([':', '：'])?;
-    (key.trim().eq_ignore_ascii_case("SE") || key.trim() == "ＳＥ").then_some(value)
+    let key = key.trim();
+    let key = key.strip_suffix("(間)").unwrap_or(key);
+    (key.eq_ignore_ascii_case("SE") || key == "ＳＥ").then_some(value)
 }
 fn labelled<'a>(s: &'a str, label: &str) -> Option<&'a str> {
     let inner = s.strip_prefix('[')?.strip_suffix(']')?;
@@ -232,6 +240,93 @@ impl Script {
         Self::read(path, true)
     }
 
+    pub fn load_with_cast(
+        path: &Path,
+        cast: Option<&BTreeMap<String, CastMember>>,
+    ) -> io::Result<Self> {
+        if Self::is_compiled(path) {
+            return Self::read(path, true);
+        }
+        if cast.is_some_and(|map| map.len() >= 2) {
+            let mut text = String::new();
+            open_source(path)?.read_to_string(&mut text)?;
+            let sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
+            let inspect = txt::parse_script_txt(&text, cast)?;
+            let value = txt::compile_txt_to_script_value(&inspect)?;
+            return compiled::load_value(value, sha256, true);
+        }
+        Self::read(path, true)
+    }
+
+    pub fn inspect(
+        path: &Path,
+        cast: Option<&BTreeMap<String, CastMember>>,
+    ) -> io::Result<txt::ScriptInspectDocument> {
+        let mut text = String::new();
+        open_source(path)?.read_to_string(&mut text)?;
+        if Self::is_compiled(path) {
+            let sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
+            let script = compiled::load(path, &text, sha256, true)?;
+            let doc_val = script
+                .compiled
+                .as_ref()
+                .ok_or_else(|| invalid("missing compiled script"))?;
+            let mut inspect_cast = BTreeMap::new();
+            if let Some(obj) = doc_val["cast"].as_object() {
+                for (id, member) in obj {
+                    let display_name = member["display_name"]
+                        .as_str()
+                        .or_else(|| cast.and_then(|c| c.get(id)).map(|m| m.name.as_str()))
+                        .unwrap_or(id.as_str())
+                        .to_owned();
+                    let acting = member["acting"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .or_else(|| cast.and_then(|c| c.get(id)).and_then(|m| m.acting.clone()));
+                    inspect_cast.insert(
+                        id.clone(),
+                        txt::InspectCastMember {
+                            display_name,
+                            acting,
+                        },
+                    );
+                }
+            }
+            let mode = if inspect_cast.len() >= 2 {
+                txt::ScriptMode::U2m
+            } else {
+                txt::ScriptMode::U2
+            };
+            let raw_lines = text
+                .lines()
+                .enumerate()
+                .map(|(idx, line)| txt::InspectRawLine {
+                    line_no: idx + 1,
+                    kind: "compiled".to_owned(),
+                    raw: line.to_owned(),
+                })
+                .collect();
+            let timeline = doc_val["timeline"].as_array().cloned().unwrap_or_default();
+            return Ok(txt::ScriptInspectDocument {
+                schema: txt::SCRIPT_INSPECT_SCHEMA_VERSION.to_owned(),
+                mode,
+                track: doc_val["track"].as_str().map(str::to_owned),
+                title: doc_val["title"].as_str().map(str::to_owned),
+                cast: inspect_cast,
+                raw_lines,
+                timeline,
+            });
+        }
+        txt::parse_script_txt(&text, cast)
+    }
+
+    pub fn inspect_json(
+        path: &Path,
+        cast: Option<&BTreeMap<String, CastMember>>,
+    ) -> io::Result<serde_json::Value> {
+        Self::inspect(path, cast)?.to_json()
+    }
+
     pub fn load_without_se(path: &Path) -> io::Result<Self> {
         Self::read(path, false)
     }
@@ -392,6 +487,12 @@ impl Script {
                 || (text.starts_with("【トラック") && text.ends_with('】'))
             {
                 LineKind::Other(text)
+            } else if let Some(binaural) = txt::parse_japanese_binaural(&text) {
+                LineKind::Binaural {
+                    angle: binaural.angle.to_string(),
+                    distance: binaural.distance_m.to_string(),
+                    voice: binaural.voice,
+                }
             } else if text.starts_with('【') && text.ends_with('】') {
                 LineKind::Performance(text)
             } else if text.starts_with('[') || text.ends_with(']') {
@@ -472,5 +573,121 @@ impl Script {
             readings: Default::default(),
             events: Default::default(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn two_cast() -> BTreeMap<String, CastMember> {
+        BTreeMap::from([
+            (
+                "a".to_owned(),
+                CastMember {
+                    name: "葵".to_owned(),
+                    acting: None,
+                },
+            ),
+            (
+                "b".to_owned(),
+                CastMember {
+                    name: "凛".to_owned(),
+                    acting: None,
+                },
+            ),
+        ])
+    }
+
+    #[test]
+    fn single_speaker_txt_classifies_japanese_binaural_as_binaural() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("u2.txt");
+        fs::write(
+            &path,
+            "トラック1：案内\n【右・密着・有声音囁き】\nこんにちは。\n【自由な演技メモ】\n",
+        )
+        .expect("write script");
+        let script = Script::load(&path).expect("load U2");
+        assert_eq!(
+            script.lines[1].kind,
+            LineKind::Binaural {
+                angle: "90".to_owned(),
+                distance: "0.1".to_owned(),
+                voice: "voiced_whisper".to_owned(),
+            }
+        );
+        assert_eq!(
+            script.lines[2].kind,
+            LineKind::Dialogue("こんにちは。".to_owned())
+        );
+        assert_eq!(
+            script.lines[3].kind,
+            LineKind::Performance("【自由な演技メモ】".to_owned())
+        );
+    }
+
+    #[test]
+    fn load_with_cast_compiles_multi_speaker_txt_directly() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("u2m.txt");
+        fs::write(
+            &path,
+            "\
+トラック1：駅前の挨拶
+[SE#rain: 雨音、以降]{id=rain-start}
+葵：【右・近】夜《よる》の風[＊]が気持ちいいね。
+＋(裏)凛：【左・遠・無声音囁き】うん。
+葵[接続=即]：そろそろ[SE@葵: 足音]{id=step-1}帰ろう。
+[SE#rain: 停止]{id=rain-stop}
+",
+        )
+        .expect("write U2M");
+        let cast = two_cast();
+        let mut script = Script::load_with_cast(&path, Some(&cast)).expect("load_with_cast");
+        assert!(script.compiled.is_some());
+        let speakers = script.speakers().expect("speakers");
+        assert_eq!(
+            speakers,
+            ["a".to_owned(), "b".to_owned()].into_iter().collect()
+        );
+        assert_eq!(script.readings.len(), 1);
+        let (_, (reading, _)) = script.readings.iter().next().expect("reading entry");
+        assert_eq!(reading, "よるの風が気持ちいいね。");
+        assert_eq!(script.events.len(), 3);
+        let pause_targets = script.pause_targets().expect("pause_targets");
+        assert_eq!(pause_targets.len(), 1);
+        let inspected = Script::inspect_json(&path, Some(&cast)).expect("inspect_json");
+        assert_eq!(inspected["schema"], txt::SCRIPT_INSPECT_SCHEMA_VERSION);
+        assert_eq!(inspected["mode"], "u2m");
+        assert_eq!(inspected["track"], "Tr1");
+        assert_eq!(inspected["title"], "駅前の挨拶");
+        assert!(inspected["raw_lines"].is_array());
+        script.retain_voice("a").expect("retain_voice");
+        assert_eq!(
+            script.speakers().expect("speakers after retain"),
+            ["a".to_owned()].into_iter().collect()
+        );
+    }
+
+    #[test]
+    fn compiled_loader_accepts_both_otohane_and_legacy_schema_versions() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for schema in [txt::SCRIPT_SCHEMA_VERSION, "voice.script.v1"] {
+            let path = dir.path().join(format!("{schema}.yaml"));
+            fs::write(
+                &path,
+                format!(
+                    "schema: {schema}\nvariant: recording\ncast: {{a: {{}}}}\ntimeline:\n  - {{id: b0001, kind: utterance, speaker: a, text: おはよう}}\n"
+                ),
+            )
+            .expect("write yaml");
+            let script = Script::load(&path).expect("load compiled");
+            assert!(script.compiled.is_some());
+            assert_eq!(script.lines.len(), 1);
+            let inspected = Script::inspect_json(&path, None).expect("inspect compiled");
+            assert_eq!(inspected["schema"], txt::SCRIPT_INSPECT_SCHEMA_VERSION);
+        }
     }
 }

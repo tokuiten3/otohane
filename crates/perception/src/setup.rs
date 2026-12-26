@@ -3,6 +3,7 @@ mod assets;
 mod preflight;
 use crate::{Error, Result};
 pub use assets::{digest, local_ffmpeg, require_executable};
+pub(crate) use assets::{find_executable, local_ffmpeg_for_home};
 pub(crate) use preflight::preflight;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -11,6 +12,8 @@ use std::{
     path::{Path, PathBuf},
 };
 pub const RECEIPT: &str = "install-receipt.json";
+pub const PINNED_RUNTIME_RELEASE: &str = "runtime-beatrice-v4";
+pub const PINNED_RUNTIME_REPOSITORY: &str = "tokuiten3/otohane";
 pub const PLATFORM: Option<&str> = if cfg!(all(windows, target_arch = "x86_64")) {
     Some("windows-x86_64")
 } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
@@ -39,8 +42,50 @@ pub const ORT_LIBRARY: &str = if cfg!(windows) {
 };
 const FILES: [&str; 3] = ["model.onnx", "model-manifest.json", ORT_LIBRARY];
 const RECEIPT_SCHEMA: &str = "otohane.onnx-install.v1";
-const INSTALL_HINT: &str = "set OTOHANE_CTC_ONNX_DIR and ORT_DYLIB_PATH, then run otohane install";
+const INSTALL_HINT: &str = "run otohane install --onnx-dir DIR --ort-lib LIB (or set OTOHANE_CTC_ONNX_DIR and ORT_DYLIB_PATH)";
 pub(crate) const DOWNLOAD_CACHE: &str = ".onnx-setup-cache";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PinnedAsset {
+    pub filename: &'static str,
+    pub url: &'static str,
+    pub sha256: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PinnedRuntimeRelease {
+    pub tag: &'static str,
+    pub model: Option<PinnedAsset>,
+    pub manifest: Option<PinnedAsset>,
+    pub ort: Option<PinnedAsset>,
+}
+
+impl PinnedRuntimeRelease {
+    pub fn is_complete(self) -> bool {
+        self.model.is_some() && self.manifest.is_some() && self.ort.is_some()
+    }
+}
+
+pub fn pinned_runtime_release(_platform: Option<&str>) -> PinnedRuntimeRelease {
+    PinnedRuntimeRelease {
+        tag: PINNED_RUNTIME_RELEASE,
+        model: None,
+        manifest: None,
+        ort: None,
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RuntimeSourceOverrides {
+    pub onnx_dir: Option<PathBuf>,
+    pub ort_lib: Option<PathBuf>,
+}
+
+impl RuntimeSourceOverrides {
+    pub fn has_overrides(&self) -> bool {
+        self.onnx_dir.is_some() || self.ort_lib.is_some()
+    }
+}
 
 fn path_var(name: &str) -> Option<PathBuf> {
     env::var_os(name).filter(|v| !v.is_empty()).map(Into::into)
@@ -48,9 +93,14 @@ fn path_var(name: &str) -> Option<PathBuf> {
 fn text_var(name: &str) -> Option<String> {
     env::var(name).ok().filter(|v| !v.is_empty())
 }
-pub(crate) fn model_source_configured(offline: bool) -> bool {
-    path_var("OTOHANE_CTC_ONNX_DIR").is_some()
+pub(crate) fn model_source_configured_with(
+    offline: bool,
+    sources: &RuntimeSourceOverrides,
+) -> bool {
+    sources.has_overrides()
+        || path_var("OTOHANE_CTC_ONNX_DIR").is_some()
         || (!offline && text_var("OTOHANE_CTC_ONNX_URL").is_some())
+        || (!offline && pinned_runtime_release(PLATFORM).is_complete())
 }
 pub fn model_root(configured: Option<&Path>) -> Result<PathBuf> {
     #[cfg(debug_assertions)]
@@ -116,44 +166,80 @@ pub(crate) fn verify_runtime_receipt(root: &Path) -> Result<Value> {
     }
     Ok(saved)
 }
-pub(crate) fn install(root: &Path, cache: &Path, offline: bool) -> Result<()> {
+pub(crate) fn install_with_sources(
+    root: &Path,
+    cache: &Path,
+    offline: bool,
+    sources: &RuntimeSourceOverrides,
+) -> Result<()> {
     otohane_persistence::durable_mkdirs(root, 0o700)?;
-    let model = path_var("OTOHANE_CTC_ONNX_DIR");
-    for (name, key, path) in [
+    let model = sources
+        .onnx_dir
+        .clone()
+        .or_else(|| path_var("OTOHANE_CTC_ONNX_DIR"));
+    let ort_local = sources
+        .ort_lib
+        .clone()
+        .or_else(|| path_var("ORT_DYLIB_PATH"));
+    let pinned = pinned_runtime_release(PLATFORM);
+    for (name, key, path, release_asset) in [
         (
             FILES[1],
             "OTOHANE_CTC_MANIFEST",
             model.as_ref().map(|d| d.join(FILES[1])),
+            pinned.manifest,
         ),
         (
             FILES[0],
             "OTOHANE_CTC_ONNX",
             model.map(|d| d.join(FILES[0])),
+            pinned.model,
         ),
-        (FILES[2], "OTOHANE_ORT", path_var("ORT_DYLIB_PATH")),
+        (FILES[2], "OTOHANE_ORT", ort_local, pinned.ort),
     ] {
         let pin = text_var(&format!("{key}_SHA256"));
-        let source = match path {
-            Some(path) => path,
+        let (source, effective_pin) = match path {
+            Some(path) => {
+                let expected = match pin {
+                    Some(pin) => pin,
+                    None => digest(&path)?,
+                };
+                (path, expected)
+            }
             None => {
-                let url = text_var(&format!("{key}_URL")).ok_or_else(|| Error::value(format!("provide OTOHANE_CTC_ONNX_DIR and ORT_DYLIB_PATH or {key}_URL with {key}_SHA256")))?;
-                assets::fetch_artifact(
-                    &json!({"filename":name,"sha256":pin.as_deref().ok_or_else(||Error::value(format!("missing {key}_SHA256")))?,"url":url}),
+                let (url, expected, filename) = match text_var(&format!("{key}_URL")) {
+                    Some(url) => {
+                        let sha =
+                            pin.ok_or_else(|| Error::value(format!("missing {key}_SHA256")))?;
+                        (url, sha, name)
+                    }
+                    None => match release_asset {
+                        Some(asset) => (
+                            asset.url.to_owned(),
+                            asset.sha256.to_owned(),
+                            asset.filename,
+                        ),
+                        None => {
+                            return Err(Error::value(format!(
+                                "provide --onnx-dir and --ort-lib, OTOHANE_CTC_ONNX_DIR and ORT_DYLIB_PATH, or {key}_URL with {key}_SHA256 (pinned release {PINNED_RUNTIME_RELEASE} assets are not yet bundled)"
+                            )));
+                        }
+                    },
+                };
+                let fetched = assets::fetch_artifact(
+                    &json!({"filename":filename,"sha256":expected,"url":url}),
                     cache,
                     offline,
-                )?
+                )?;
+                (fetched, expected)
             }
         };
         let target = root.join(name);
-        if key == "OTOHANE_ORT" && archive::extract(&source, &target, pin.as_deref())? {
+        if key == "OTOHANE_ORT" && archive::extract(&source, &target, Some(&effective_pin))? {
             continue;
         }
-        let expected = match pin {
-            Some(pin) => pin,
-            None => digest(&source)?,
-        };
         otohane_foundation::clone_copy::clone_copy2(source, &target, true)?;
-        if digest(&target)? != expected {
+        if digest(&target)? != effective_pin {
             return Err(Error::value(format!("{name} SHA-256 mismatch")));
         }
     }

@@ -1,4 +1,4 @@
-use super::{local_ffmpeg, PLATFORM};
+use super::{local_ffmpeg_for_home, PLATFORM};
 use crate::{Error, Result};
 use std::path::Path;
 
@@ -10,7 +10,7 @@ pub(crate) fn preflight(home: &Path) -> Result<()> {
     if PLATFORM.is_none() || !supported_system_version() {
         problems.push(UNSUPPORTED_PLATFORM.to_owned());
     }
-    if let Err(error) = local_ffmpeg() {
+    if let Err(error) = local_ffmpeg_for_home(home) {
         problems.push(error.message);
     }
     #[cfg(windows)]

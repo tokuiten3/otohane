@@ -121,3 +121,268 @@ impl Default for TrackDecisions {
         }
     }
 }
+
+impl TrackDecisions {
+    pub fn ledger_canonical_bytes(&self) -> crate::Result<Vec<u8>> {
+        let canonical = self.ledger.as_ref().map(canonicalize_json_value);
+        serde_json::to_vec(&canonical)
+            .map_err(|_| crate::Error::Invalid("failed to serialize canonical ledger"))
+    }
+
+    pub fn se_overrides_canonical_bytes(&self) -> crate::Result<Vec<u8>> {
+        let mut normalized = BTreeMap::new();
+        for (key, item) in &self.se_overrides {
+            normalized.insert(
+                key.as_str(),
+                SeOverride {
+                    label: item.label.clone(),
+                    anchor_id: item.anchor_id.clone(),
+                    context_fingerprint: item.context_fingerprint.clone(),
+                    gain_db: normalize_optional_finite(item.gain_db)?,
+                    pan: normalize_optional_finite(item.pan)?,
+                },
+            );
+        }
+        serde_json::to_vec(&normalized)
+            .map_err(|_| crate::Error::Invalid("failed to serialize canonical se_overrides"))
+    }
+
+    pub fn script_bindings_canonical_bytes(&self) -> crate::Result<Vec<u8>> {
+        serde_json::to_vec(&self.script_bindings)
+            .map_err(|_| crate::Error::Invalid("failed to serialize canonical script_bindings"))
+    }
+}
+
+fn normalize_optional_finite(value: Option<f64>) -> crate::Result<Option<f64>> {
+    match value {
+        Some(v) if !v.is_finite() => Err(crate::Error::Invalid(
+            "non-finite numeric value in se_overrides",
+        )),
+        Some(0.0) => Ok(Some(0.0)),
+        other => Ok(other),
+    }
+}
+
+fn canonicalize_json_value(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => value.clone(),
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(canonicalize_json_value).collect())
+        }
+        serde_json::Value::Object(map) => {
+            let mut entries: Vec<_> = map.iter().collect();
+            entries.sort_by_key(|(key, _)| *key);
+            let mut ordered = serde_json::Map::with_capacity(entries.len());
+            for (key, entry) in entries {
+                ordered.insert(key.clone(), canonicalize_json_value(entry));
+            }
+            serde_json::Value::Object(ordered)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Error;
+
+    #[test]
+    fn gain_reference_enforces_peak_ceiling_and_rejects_overflow() {
+        let reference =
+            GainReference::new(-26.0, -23.0, DEFAULT_PEAK_CEILING_DBFS).expect("valid reference");
+
+        assert_eq!(
+            reference
+                .track_gain_db(-26.0, -5.0)
+                .expect("safe gain below ceiling"),
+            3.0
+        );
+        assert_eq!(
+            reference
+                .track_gain_db(-26.0, -4.0)
+                .expect("exact ceiling boundary"),
+            3.0
+        );
+
+        let overflow = reference.track_gain_db(-26.0, -3.9);
+        assert_eq!(overflow, Err(Error::Invalid("gain_reference_unreachable")));
+
+        let large_overflow = reference.track_gain_db(-30.0, -5.0);
+        assert_eq!(
+            large_overflow,
+            Err(Error::Invalid("gain_reference_unreachable"))
+        );
+
+        assert!(reference.track_gain_db(f64::NAN, -5.0).is_err());
+        assert!(reference.track_gain_db(-26.0, f64::INFINITY).is_err());
+        assert!(GainReference::new(-26.0, -23.0, 0.1).is_err());
+        assert!(GainReference::new(f64::NAN, -23.0, -1.0).is_err());
+    }
+
+    #[test]
+    fn track_decisions_four_sections_produce_independent_canonical_bytes() {
+        let base = TrackDecisions {
+            schema: DECISIONS_SCHEMA_VERSION.to_owned(),
+            ledger: Some(serde_json::json!({
+                "segments": [1, 2],
+                "allocations": { "b": 2, "a": 1 }
+            })),
+            se_overrides: BTreeMap::from([(
+                "door-1".to_owned(),
+                SeOverride {
+                    label: "ドア開閉".to_owned(),
+                    anchor_id: Some("door-1".to_owned()),
+                    context_fingerprint: "fp-1".to_owned(),
+                    gain_db: Some(-0.0),
+                    pan: Some(-0.25),
+                },
+            )]),
+            script_bindings: ScriptBindings {
+                recording_dialogue_sha256: Some("a".repeat(64)),
+                line_ids: BTreeMap::from([("L001".to_owned(), "old-1".to_owned())]),
+                se_ids: BTreeMap::from([("SE001".to_owned(), "door-1".to_owned())]),
+            },
+            accepted_findings: Vec::new(),
+            heard_lines: Vec::new(),
+        };
+
+        let base_ledger = base.ledger_canonical_bytes().expect("base ledger");
+        let base_se = base.se_overrides_canonical_bytes().expect("base se");
+        let base_bindings = base
+            .script_bindings_canonical_bytes()
+            .expect("base bindings");
+
+        let mut reordered_ledger = base.clone();
+        reordered_ledger.ledger = Some(serde_json::json!({
+            "allocations": { "a": 1, "b": 2 },
+            "segments": [1, 2]
+        }));
+        assert_eq!(
+            reordered_ledger
+                .ledger_canonical_bytes()
+                .expect("reordered ledger"),
+            base_ledger
+        );
+
+        let mut with_verdict_and_attestation = base.clone();
+        with_verdict_and_attestation
+            .accepted_findings
+            .push(FindingAcceptance {
+                finding_id: "F-1".to_owned(),
+                fingerprint: "fp-finding".to_owned(),
+                reason: "reviewed".to_owned(),
+            });
+        with_verdict_and_attestation
+            .heard_lines
+            .push(HeardLineAttribution {
+                line_id: "L001".to_owned(),
+                segment_id: "seg-1".to_owned(),
+                heard: "おはよう".to_owned(),
+                note: "clear".to_owned(),
+            });
+        assert_eq!(
+            with_verdict_and_attestation
+                .ledger_canonical_bytes()
+                .expect("ledger unaffected"),
+            base_ledger
+        );
+        assert_eq!(
+            with_verdict_and_attestation
+                .se_overrides_canonical_bytes()
+                .expect("se unaffected"),
+            base_se
+        );
+        assert_eq!(
+            with_verdict_and_attestation
+                .script_bindings_canonical_bytes()
+                .expect("bindings unaffected"),
+            base_bindings
+        );
+
+        let mut se_changed = base.clone();
+        if let Some(entry) = se_changed.se_overrides.get_mut("door-1") {
+            entry.gain_db = Some(-3.0);
+        }
+        assert_eq!(
+            se_changed.ledger_canonical_bytes().expect("se ledger"),
+            base_ledger
+        );
+        assert_ne!(
+            se_changed
+                .se_overrides_canonical_bytes()
+                .expect("se changed"),
+            base_se
+        );
+        assert_eq!(
+            se_changed
+                .script_bindings_canonical_bytes()
+                .expect("se bindings"),
+            base_bindings
+        );
+
+        let mut ledger_changed = base.clone();
+        ledger_changed.ledger = Some(serde_json::json!({ "segments": [1, 2, 3] }));
+        assert_ne!(
+            ledger_changed
+                .ledger_canonical_bytes()
+                .expect("ledger changed"),
+            base_ledger
+        );
+        assert_eq!(
+            ledger_changed
+                .se_overrides_canonical_bytes()
+                .expect("ledger se"),
+            base_se
+        );
+        assert_eq!(
+            ledger_changed
+                .script_bindings_canonical_bytes()
+                .expect("ledger bindings"),
+            base_bindings
+        );
+
+        let mut bindings_changed = base.clone();
+        bindings_changed
+            .script_bindings
+            .line_ids
+            .insert("L002".to_owned(), "old-2".to_owned());
+        assert_eq!(
+            bindings_changed
+                .ledger_canonical_bytes()
+                .expect("bindings ledger"),
+            base_ledger
+        );
+        assert_eq!(
+            bindings_changed
+                .se_overrides_canonical_bytes()
+                .expect("bindings se"),
+            base_se
+        );
+        assert_ne!(
+            bindings_changed
+                .script_bindings_canonical_bytes()
+                .expect("bindings changed"),
+            base_bindings
+        );
+
+        let mut positive_zero = base.clone();
+        if let Some(entry) = positive_zero.se_overrides.get_mut("door-1") {
+            entry.gain_db = Some(0.0);
+        }
+        assert_eq!(
+            positive_zero
+                .se_overrides_canonical_bytes()
+                .expect("normalized zero"),
+            base_se
+        );
+
+        let mut non_finite = base;
+        if let Some(entry) = non_finite.se_overrides.get_mut("door-1") {
+            entry.gain_db = Some(f64::NAN);
+        }
+        assert!(non_finite.se_overrides_canonical_bytes().is_err());
+    }
+}

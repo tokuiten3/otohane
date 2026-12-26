@@ -215,6 +215,22 @@ pub fn local_ffmpeg() -> Result<PathBuf> {
     find_executable("ffmpeg").map_err(|_| Error::value("install ffmpeg or set OTOHANE_FFMPEG"))
 }
 
+pub(crate) fn local_ffmpeg_for_home(home: &Path) -> Result<PathBuf> {
+    if let Some(config) = otohane_foundation::config::MachineConfig::load_from_home(home)
+        .map_err(|e| Error::new(e.kind, e.message))?
+    {
+        if let Some(path) = config.resolve_ffmpeg(home) {
+            return find_executable(&path.to_string_lossy()).map_err(|_| {
+                Error::value(format!(
+                    "configured paths.ffmpeg is not executable: {}",
+                    path.display()
+                ))
+            });
+        }
+    }
+    local_ffmpeg()
+}
+
 pub fn require_executable(path: &Path) -> Result<()> {
     #[cfg(windows)]
     if !otohane_foundation::platform::executable(path) {
@@ -236,7 +252,7 @@ pub fn require_executable(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn find_executable(name: &str) -> Result<PathBuf> {
+pub(crate) fn find_executable(name: &str) -> Result<PathBuf> {
     let path = Path::new(name);
     let candidates: Vec<PathBuf> = if path.is_absolute() || path.components().count() > 1 {
         vec![path.to_path_buf()]

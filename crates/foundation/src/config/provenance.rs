@@ -37,4 +37,15 @@ impl ConfigProvenance {
     pub fn get(&self, key: &str) -> Option<&ProvenanceEntry> {
         self.entries.get(key)
     }
+
+    pub fn origin_of(&self, key: &str) -> Option<&ValueOrigin> {
+        self.entries.get(key).map(|entry| &entry.origin)
+    }
+
+    pub fn keys_by_origin<'a>(&'a self, origin: &'a ValueOrigin) -> Vec<&'a str> {
+        self.entries
+            .iter()
+            .filter_map(|(key, entry)| (&entry.origin == origin).then_some(key.as_str()))
+            .collect()
+    }
 }
