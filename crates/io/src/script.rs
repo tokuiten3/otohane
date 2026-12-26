@@ -1,4 +1,5 @@
 mod compiled;
+pub mod txt;
 use crate::filesystem::open_source;
 use crate::invalid;
 pub(crate) use compiled::BlockKind;

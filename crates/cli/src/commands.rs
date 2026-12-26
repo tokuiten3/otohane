@@ -8,9 +8,12 @@ use crate::pass::{self, VoicePassError};
 mod align;
 mod arguments;
 mod audition_se;
+pub mod cli_args;
 mod config;
+pub mod doctor;
 pub(crate) mod excerpt;
 mod file_set;
+pub mod init;
 mod lifecycle;
 pub(crate) mod map;
 mod mix;
@@ -19,6 +22,8 @@ pub(crate) mod probe;
 mod propose;
 mod recording;
 mod report;
+pub mod script;
+pub mod se;
 mod se_divergence;
 mod state;
 mod transcript;
@@ -117,6 +122,22 @@ fn dispatch(args: &[String], json: bool) -> Result<i32, VoicePassError> {
             return Ok(0);
         }
         Some("config") => return Ok(config::run(&args[1..])?),
+        Some("init") => {
+            print_artifacts(init::run(&args[1..])?, json);
+            return Ok(0);
+        }
+        Some("doctor") => {
+            print_artifacts(doctor::run(&args[1..])?, json);
+            return Ok(0);
+        }
+        Some("se") => {
+            print_artifacts(se::run(&args[1..])?, json);
+            return Ok(0);
+        }
+        Some("script") => {
+            print_artifacts(script::run(&args[1..])?, json);
+            return Ok(0);
+        }
         Some("pack") => {
             print_artifacts(pass::pack::run(&args[1..])?, json);
             return Ok(0);

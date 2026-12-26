@@ -1,0 +1,40 @@
+use super::params::Preset;
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, path::PathBuf};
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", content = "source", rename_all = "snake_case")]
+pub enum ValueOrigin {
+    Default,
+    Preset(Preset),
+    Profile(PathBuf),
+    Work(PathBuf),
+    Track(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ProvenanceEntry {
+    pub origin: ValueOrigin,
+    pub value: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ConfigProvenance {
+    pub entries: BTreeMap<String, ProvenanceEntry>,
+}
+
+impl ConfigProvenance {
+    pub fn record(
+        &mut self,
+        key: impl Into<String>,
+        origin: ValueOrigin,
+        value: serde_json::Value,
+    ) {
+        self.entries
+            .insert(key.into(), ProvenanceEntry { origin, value });
+    }
+
+    pub fn get(&self, key: &str) -> Option<&ProvenanceEntry> {
+        self.entries.get(key)
+    }
+}

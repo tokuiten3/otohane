@@ -1,5 +1,6 @@
 mod cache;
 mod labels;
+pub mod library;
 mod time;
 pub(crate) use cache::inspect_loop_cached;
 pub use cache::SePreparationCache;
