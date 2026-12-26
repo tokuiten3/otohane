@@ -7,6 +7,12 @@ description: Operate the otohane Rust CLI for Japanese script-to-audio alignment
 
 Use this skill when driving `otohane` to analyze Japanese voice recordings, build and verify rough edits, mix through SoundCraft, or generate line and sentence timestamps for translated subtitles.
 
+## First-time setup
+
+1. Download the archive for your OS and CPU and `SHA256SUMS.txt` from [Releases](https://github.com/tokuiten3/otohane/releases/latest). Verify the archive checksum before extracting it. Put the executable on `PATH`.
+2. Follow the [installation guide](https://github.com/tokuiten3/otohane#install) to configure FFmpeg, Beatrice v4 and ONNX Runtime. The archive does not include them.
+3. Run `otohane install --verify`. Resolve missing files before processing audio.
+
 ## Before you start
 
 - Review the [privacy checklist](references/configuration-and-privacy.md) before sending audio off the machine.

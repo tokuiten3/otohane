@@ -46,7 +46,7 @@ rc_mutex = "deny"
 rest_pat_in_fully_bound_structs = "deny"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 publish = false
 license = "MIT OR Apache-2.0"
