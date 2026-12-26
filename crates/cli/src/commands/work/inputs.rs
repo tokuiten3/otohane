@@ -373,7 +373,7 @@ fn track_pattern(value: &str) -> bool {
         .any(|pattern| value.contains(pattern))
 }
 
-fn track_file(
+pub(super) fn track_file(
     path: Option<&Path>,
     track: &Track,
     filename: &str,

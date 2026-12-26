@@ -248,12 +248,23 @@ impl Runner<'_> {
                 return Err(invalid("観測順の決定後に原音の SHA が変わりました"));
             }
         }
+        let external = inputs::track_file(
+            self.args.asr_transcript.as_deref(),
+            track,
+            "transcript.json",
+            true,
+        )?
+        .map(|path| {
+            crate::commands::observation::Acquisition::External(pass::pack::asr::Response::new(
+                path, self.work, track,
+            ))
+        });
         self.settings.input(track)?.run_analysis(
             prepared,
             self.work,
             root,
             self.settings.g2p_dictionary_sha256.as_deref(),
-            self.settings.acquisition.as_ref(),
+            external.as_ref().or(self.settings.acquisition.as_ref()),
             &track.audio.edit,
         )
     }

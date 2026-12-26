@@ -39,6 +39,16 @@ fn valid_base_url(value: &str) -> bool {
 }
 
 pub(crate) fn validate_descriptor(value: &Value) -> Result<()> {
+    if value["provider"] == "external"
+        && value["model"] == "otohane.asr-response.v1"
+        && value["language"] == "ja"
+        && value["transcript_sha256"]
+            .as_str()
+            .is_some_and(is_sha256_hex)
+        && value.as_object().is_some_and(|obj| obj.len() == 4)
+    {
+        return Ok(());
+    }
     const FIELDS: [&str; 6] = [
         "provider",
         "model",

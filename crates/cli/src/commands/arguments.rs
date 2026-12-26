@@ -7,7 +7,7 @@ use std::{
 };
 
 pub(super) const HELP: &str = r"otohane config schema --json | config init --preset NAME | config validate WORK --json
-otohane analyze <work> --out DIR [--intake] [--track ID] [--jobs N] [--json]
+otohane analyze <work> --out DIR [--asr-transcript PATH] [--intake] [--track ID] [--jobs N] [--json]
 otohane build <work> [--analysis DIR] --edit PATH --map PATH [--drop-heard PATH] [--intake-analysis DIR] [--track ID] [--jobs N] [--json] [--draft]
 otohane mix --build-report FILE --config FILE --out DIR [--range START:END] [--cache-dir DIR] [--cache-epoch ID] [--tail SEC] [--timeout SEC] [--max-true-peak DBTP] [--max-lufs LUFS] [--json]
 otohane mix --plugins builtin|au|clap|vst3 [--json]
@@ -22,6 +22,7 @@ otohane align --audio FILE --script FILE --out DIR [--vtt] [--star-logp FLOAT] [
 otohane probe <work> --track ID (--from source --analysis DIR [--speaker ID --boundary-edge start|end] [--build-report FILE] | --from build --build-report FILE) --range START:END [--mint [START:END]] [--out DIR] [--json]
 otohane map <work> --track ID [--speaker ID] --analysis DIR --out DIR [--json]
 otohane propose <work> --track ID --analysis DIR [--map [SPEAKER=]PATH ...] [--cache FILE] [--lane-draft --speaker ID] --out FILE [--json]
+otohane pack asr <work> --track ID [--speaker ID] --out DIR [--json]
 otohane pack drop <work> --track ID [--speaker ID] --edit FILE --out DIR [--cache FILE] [--context-sec SEC] [--max-reel-sec SEC] [--segment ID ...] [--mp4] [--json]
 otohane pack mix --build-report FILE --out DIR [--diff-from PREV_BUILD_REPORT] [--section-sec SEC] [--overlap-sec SEC] [--context-sec SEC] [--script FILE | --no-script] [--mp4] [--json]
 otohane attest --pack DIR (--log JSONL ... [--verdicts FILE] | --verdicts FILE [--owner-confirm]) (--out FILE [--merge-cache FILE] | --diagnose) [--waveform-ncc-min FLOAT] [--json]
@@ -31,6 +32,7 @@ otohane verify <work> --track ID --build-report FILE [--edit FILE] [--post-mix-a
 otohane audition-se <work> --out DIR [--steps DB,DB,...] [--cache FILE] [--record-verdict JSON] [--json]";
 
 pub(super) const ANALYZE_HELP: &str = r"analyze: --out DIR の下にトラック別の解析を保存します。
+  --asr-transcript PATH は pack asr の回答を原音と照合し、外部送信なしで整列します。複数レーンは DIR/{project_id}/transcript.json またはレーン別パターンを指定します。
   --json の tracks[].artifacts にトラック別の analysis.json (otohane.analysis.v3) と補助の観測ファイルを返します。
   巻末の別録りを調べた場合は tail-pickups/<analysis_id>.json も artifacts に返します。
   map/build/check の --analysis には analyze の --out DIR を渡します。";
@@ -153,6 +155,7 @@ pub(super) struct Arguments {
     pub(super) profile: Option<PathBuf>,
     pub(super) analysis: Option<PathBuf>,
     pub(super) out: Option<PathBuf>,
+    pub(super) asr_transcript: Option<PathBuf>,
     pub(super) edit: Option<PathBuf>,
     pub(super) drop_heard: Option<PathBuf>,
     pub(super) map: Option<PathBuf>,
@@ -251,6 +254,7 @@ impl Arguments {
             profile: None,
             analysis: None,
             out: None,
+            asr_transcript: None,
             edit: None,
             map: None,
             drop_heard: None,
@@ -347,6 +351,7 @@ impl Arguments {
                 }
                 ("--analysis", Build | Check | Status | Excerpt | Probe) => &mut options.analysis,
                 ("--out", Analyze | Excerpt | Probe | AuditionSe | Transcript) => &mut options.out,
+                ("--asr-transcript", Analyze) => &mut options.asr_transcript,
                 ("--cache", AuditionSe) => &mut options.cache,
                 ("--audition-cache", Check) => &mut options.audition_cache,
                 ("--record-verdict", AuditionSe) => &mut options.record_verdict,

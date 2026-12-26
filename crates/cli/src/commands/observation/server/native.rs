@@ -256,11 +256,16 @@ fn final_runtime(routes: Routes) -> CloudScriptMatch {
 #[cfg(test)]
 mod tests;
 
+enum Backend<'a> {
+    Cloud(&'a Route),
+    External(&'a crate::pass::pack::asr::Response),
+}
+
 pub(in crate::commands::observation) fn acquire(
     track: &PreparedTrack,
     edit: &Path,
+    external: Option<&crate::pass::pack::asr::Response>,
 ) -> io::Result<(Observation, RecordedDialogue)> {
-    let routes = routes(track.project.settings.gemini_prompt.as_deref())?;
     let scratch = resolve_temp_root(None)?;
     fs::create_dir_all(&scratch)?;
     let directory = tempfile::tempdir_in(scratch)?;
@@ -270,7 +275,36 @@ pub(in crate::commands::observation) fn acquire(
         .audio(AudioRole::Edit)
         .ok_or_else(|| invalid("missing edit audio"))?;
     let isolated = isolate_source(path, edit, source.sha256())?;
-    routes.attempt(|route| acquire_route(track, source, &isolated, path, &routes, route))
+    if let Some(response) = external {
+        let home = expand_current_user(Path::new(
+            &crate::commands::lifecycle::default_machine_home(),
+        ))?;
+        let local = Routes {
+            entries: vec![],
+            ffmpeg: Some(crate::pass::pack::asr::ffmpeg()?),
+            cache: path_var("OTOHANE_PERCEPTION_CACHE_DIR")
+                .unwrap_or_else(|| home.join("perception-state").join("replay")),
+        };
+        return acquire_route(
+            track,
+            source,
+            &isolated,
+            path,
+            &local,
+            Backend::External(response),
+        );
+    }
+    let routes = routes(track.project.settings.gemini_prompt.as_deref())?;
+    routes.attempt(|route| {
+        acquire_route(
+            track,
+            source,
+            &isolated,
+            path,
+            &routes,
+            Backend::Cloud(route),
+        )
+    })
 }
 
 fn acquire_route(
@@ -279,7 +313,7 @@ fn acquire_route(
     isolated: &Path,
     path: &Path,
     routes: &Routes,
-    route: &Route,
+    backend: Backend<'_>,
 ) -> io::Result<(Observation, RecordedDialogue)> {
     let snapshot = &track.snapshot;
     let store = &routes.derived();
@@ -304,12 +338,23 @@ fn acquire_route(
     )
     .map_err(|e| preparation_failed(ffmpeg, e))?;
     let prep = &prepared.input.preparation;
-    let root = setup::model_root(route.runtime.as_deref()).or_invalid()?;
+    let (asr_backend, raw, runtime) = match backend {
+        Backend::Cloud(route) => (
+            route.client.descriptor().clone(),
+            None,
+            route.runtime.clone(),
+        ),
+        Backend::External(response) => {
+            let (descriptor, raw) = response.load(&prepared.input)?;
+            (descriptor, Some(raw), path_var("OTOHANE_ALIGNMENT_RUNTIME"))
+        }
+    };
+    let root = setup::model_root(runtime.as_deref()).or_invalid()?;
     let model = Model::load(root)?;
     let ctc = &model.identity;
     let g2p = g2p::identity();
     let models = ExpectedModels {
-        asr_backend: route.client.descriptor().clone(),
+        asr_backend,
         ctc_sha256: ctc["model_file_digest"].as_str().unwrap_or_default().into(),
         g2p_sha256: g2p["g2p_dictionary_digest"]
             .as_str()
@@ -351,13 +396,18 @@ fn acquire_route(
         }
         Some(cached) => cached,
     };
-    let envelope = send(
-        &route.client,
-        &routes.responses(),
-        &prepared,
-        window.deadline,
-    )?;
-    let raw = RawTranscript::from_document(envelope["document"].clone()).or_invalid()?;
+    let raw = match backend {
+        Backend::External(_) => raw.expect("validated transcript"),
+        Backend::Cloud(route) => {
+            let envelope = send(
+                &route.client,
+                &routes.responses(),
+                &prepared,
+                window.deadline,
+            )?;
+            RawTranscript::from_document(envelope["document"].clone()).or_invalid()?
+        }
+    };
     let (voice, emissions, readings) =
         inputs.finish(store, &raw, emission, |input| readings(input, &g2p))?;
     dialogue(voice, emissions, readings, inputs.dictionary)

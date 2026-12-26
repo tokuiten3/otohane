@@ -37,6 +37,7 @@ fn unavailable(reason: &str, error: otohane_perception::Error) -> io::Error {
 pub(super) enum Acquisition {
     Configured(Box<ConfiguredAcquisition>),
     Installed,
+    External(crate::pass::pack::asr::Response),
 }
 
 impl From<Box<ConfiguredAcquisition>> for Acquisition {
@@ -86,7 +87,8 @@ impl Acquisition {
         let _turn = otohane_foundation::execution::observation_turn();
         match self {
             Self::Configured(config) => config.acquire(track),
-            Self::Installed => server::native::acquire(track, edit_path),
+            Self::Installed => server::native::acquire(track, edit_path, None),
+            Self::External(response) => server::native::acquire(track, edit_path, Some(response)),
         }
     }
 }

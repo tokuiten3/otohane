@@ -204,6 +204,16 @@ pub(super) fn run(
         )
         .into());
     }
+    if let Some(path) = &args.asr_transcript {
+        let mut paths = BTreeSet::new();
+        for lane in selected.iter().flat_map(|track| track.lanes()) {
+            let file = inputs::track_file(Some(path), &lane, "transcript.json", true)?
+                .expect("provided transcript path");
+            if !paths.insert(file) {
+                return Err(invalid("--asr-transcript requires a distinct file per lane").into());
+            }
+        }
+    }
     if selected.len() > 1
         && [&args.edit, &args.map, &args.drop_heard]
             .into_iter()

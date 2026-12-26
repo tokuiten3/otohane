@@ -36,6 +36,8 @@ Allocate the recording to `b0001`. The bed starts at the current cursor without 
 
 ## 2. Analyze, Generate Boundary Map, and Propose Coalesced Edit
 
+The first command below uses cloud ASR. For offline analysis instead, follow [Agent ASR](agent-asr.md) to prepare a pack and supply `--asr-transcript PATH`. Continue with the same map and propose commands.
+
 ```sh
 otohane analyze . --out analysis --json
 otohane map . --track Tr1 --analysis analysis --out map_dir --json

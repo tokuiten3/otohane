@@ -33,10 +33,13 @@ use crate::{
     pass::{build_report, digest, invalid, read, verify_pack},
 };
 
+pub(crate) mod asr;
+
 pub(crate) const DROP_PACK_SCHEMA: &str = "otohane.pack.drop.v1";
 pub(crate) const MIX_PACK_SCHEMA: &str = "otohane.pack.mix.v1";
 
 pub(crate) const HELP: &str = "\
+otohane pack asr <work> --track ID [--speaker ID] --out DIR [--json]
 otohane pack drop <work> --track ID [--speaker ID] --edit FILE --out DIR [--cache FILE] [--context-sec SEC] [--max-reel-sec SEC] [--segment ID ...] [--mp4] [--json]
 otohane pack mix --build-report FILE --out DIR [--diff-from PREV_BUILD_REPORT] [--section-sec SEC] [--overlap-sec SEC] [--context-sec SEC] [--script FILE | --no-script] [--mp4] [--json]
 
@@ -1469,6 +1472,7 @@ fn run_mix(args: &[String]) -> io::Result<Value> {
 pub(crate) fn run(args: &[String]) -> io::Result<Value> {
     let (sub, tail) = args.split_first().ok_or_else(|| invalid(HELP))?;
     match sub.as_str() {
+        "asr" => asr::run(tail),
         "drop" => run_drop(tail),
         "mix" => run_mix(tail),
         _ => Err(invalid(HELP)),
