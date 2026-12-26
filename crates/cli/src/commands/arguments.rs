@@ -65,7 +65,7 @@ pub(super) const RUNTIME_HELP: &str = r"実行環境:
   otohane install は機器設定・config/vocabulary.toml・config/editing-profile.v1.json の欠落を補い、整列環境を準備します。--verify は検証のみ。
   OTOHANE_HOME は絶対パス（既定 ~/.otohane、Windows は %LOCALAPPDATA%\otohane）。
   音素整列はローカル ONNX、読みは内蔵辞書を使用します。文字起こしはクラウド API・ローカルの OpenAI 互換サーバー・オフライン Agent ASR (pack asr + --asr-transcript) を選べます。
-  クラウド API やローカル互換サーバーを使う場合は OTOHANE_HOME 内の perception.json で登録します。手順は docs/perception-cloud.md。
+  クラウド API やローカル互換サーバーを使う場合は OTOHANE_HOME 内の perception.json で登録します。手順は docs/setup.md。
   OTOHANE_HOME 内の machine.json の work.se_catalog で SE 庫を指定します。
   OTOHANE_TEMP_ROOT (絶対パス、既定は OS の一時領域の otohane/、Linux で TMPDIR がなければ ~/.cache/otohane) は一時作業とキャッシュ用で、編集状態や公開物の保存先ではありません。
   開発用の検査は scripts/check --help。";

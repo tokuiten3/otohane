@@ -2,9 +2,9 @@ English | [日本語](ja/architecture.md)
 
 # Audio editing architecture
 
-This defensive publication describes the Rust implementation of `otohane`. Section 7 ends the description of the current implementation, and the variations that follow are alternatives.
+This defensive publication describes the implementation of `otohane`. Section 7 ends the description of the current implementation, and the variations that follow are alternatives.
 
-This document discloses, in enough detail to be reproduced, how `otohane` prevents speech-recognition gaps and alignment failures from being mistaken for silence and deleted. All numbers are implementation defaults, not limits of the method.
+This document discloses, in enough detail to be reproduced, how `otohane` prevents speech-recognition gaps and alignment failures from being mistaken for silence and deleted, gates publication on independent listening proofs, and verifies rendered output after gain and mixing. All numbers are implementation defaults, not limits of the method.
 
 ## Terms
 
@@ -51,29 +51,15 @@ flowchart TD
 
 A transcript can miss breaths, laughter, movement, and quiet speech. The edit ledger separates recognition gaps, failed alignment, and measured silence. Dropping audible material requires a judgment based on the sound itself.
 
-### Design principles
+### Observation separation and configuration identity
 
-- **Separation of intelligence and deterministic execution.** `otohane` never spawns external AI CLIs or embeds an agent orchestration loop. Frontier AI agents or human editors perform listening and editorial judgment outside the tool; `otohane` handles deterministic audio packing, delivery/waveform attestation, gapless ledger verification, mechanical QC, and headless rendering.
-- **Model-agnostic resilience via CTC and listening proofs.** Rather than relying on a domain-specific ASR model, `otohane` pairs full-coverage verbatim windows (from any cloud API, local server, or external agent) with independent local Japanese phoneme CTC alignment, acoustic activity detection, and verified listening receipts. Improvements in external models translate directly into better coverage without loosening safety invariants.
-- **Separation of engine and project policy.** Vocabulary, editing defaults, SE libraries, and per-work overrides (`otohane.profile.toml`) stay outside the binary and feed into configuration hashes, keeping the core engine domain-neutral while preventing stale artifact reuse.
-
-### Runtime and configuration
-
-The Rust CLI calls transcription APIs, short-lived CPU ONNX Runtime workers, FFmpeg, and SoundCraft during rendering. Audio commands need no Python, PyTorch, Node.js, resident inference service, or external AI agent. Rust handles WAV and FLAC directly without `libsndfile`. Text, acoustic observations, and verification state stay separate so external recognition cannot substitute for local alignment.
-
-`otohane install` creates `machine.json` and two default files under `config/` inside `OTOHANE_HOME` (default `~/.otohane` on Unix and `%LOCALAPPDATA%\otohane` on Windows). Exclusive creation preserves existing edits, and validation runs even when reusing an installed runtime generation. `otohane install --verify` parses all three files directly, checks installed files against the runtime receipt, and never substitutes development files.
-
-| Resource | Embedded default | Machine override |
-| --- | --- | --- |
-| Vocabulary | `crates/foundation/resources/vocabulary.toml` | `$OTOHANE_HOME/config/vocabulary.toml` |
-| Editing defaults | `crates/foundation/resources/editing-profile.v1.json` | `$OTOHANE_HOME/config/editing-profile.v1.json` |
+Text recognition (from transcription APIs or offline `pack asr` transcripts), local phoneme CTC alignment, acoustic observations, and listening verification receipts are kept separate. Because external recognition cannot substitute for local alignment or listening proofs, the pipeline does not depend on a domain-specific ASR model.
 
 Configuration resolution and identity follow these rules:
 
-- A missing machine override falls back to the embedded default, while an invalid file fails rather than falling back.
+- Embedded defaults (`crates/foundation/resources/vocabulary.toml`, `crates/foundation/resources/editing-profile.v1.json`) apply only when the corresponding file under `$OTOHANE_HOME/config/` is absent; an invalid override fails rather than falling back.
 - Vocabulary cache hits require matching paths and contents, and each work configuration retains the vocabulary it loaded.
-- The configuration hash includes edited defaults and vocabulary. Custom vocabulary also changes analysis and build identities to prevent stale reuse.
-- `otohane config init` writes per-work overrides to `otohane.profile.toml`.
+- The configuration hash includes edited defaults, per-work overrides (`otohane.profile.toml`), and vocabulary so custom rules change analysis and build identities and prevent stale reuse.
 
 ## 1. Gapless ledger and finalization gate
 
@@ -211,7 +197,7 @@ stateDiagram-v2
 
 ## 2. Pack, attest, and range-keyed facts
 
-The Rust commands `pack`, `attest`, and `reconcile` run deterministically offline. They neither launch an external listener nor send audio.
+The `pack`, `attest`, and `reconcile` commands run deterministically offline. They neither launch an external listener nor send audio.
 
 ### 2.1 Range-keyed facts
 
