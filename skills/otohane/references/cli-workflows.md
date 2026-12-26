@@ -12,7 +12,7 @@ script: script.txt
 audio: {edit: edit.wav}
 ```
 
-Then initialize and validate the directory:
+Then initialize `otohane.profile.toml` (available presets: `default`, `narration`, `podcast`, `vocal`) and validate the directory:
 
 ```sh
 otohane config init --preset narration
@@ -59,7 +59,13 @@ otohane propose . --track Tr1 --analysis analysis --map map_dir/map.json --out e
 
 ## 3. Draft auditions and publishable builds
 
-Validate an edit plan before building:
+Review `edit.proposed.json` (resolving any `unadopted_lines` or splice adjustments as needed) and save your confirmed edit ledger as `edit.json`:
+
+```sh
+cp edit.proposed.json edit.json
+```
+
+Validate the edit plan before building:
 
 ```sh
 otohane check . --analysis analysis --edit edit.json --map map_dir --json
@@ -83,6 +89,10 @@ otohane build . --analysis analysis --edit edit.json --map map_dir --json
 ## 4. Deterministic listening packs, attestation, and reconciliation
 
 `otohane` never spawns external AI CLIs or Node.js. All listening workflows run offline and deterministically.
+
+`otohane attest` supports two verification paths:
+- **Human / owner review (works with any audio player, no specific AI tool required):** pass `--verdicts verdicts.json --owner-confirm` after reviewing the pack.
+- **External AI agent session logs:** pass `--log <session-log>` for one of the supported agent log formats (currently Astra JSONL waveform-verified logs or Antigravity/Gemini `transcript_full.jsonl` logs).
 
 ### Commands
 

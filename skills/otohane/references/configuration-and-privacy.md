@@ -21,7 +21,7 @@ Re-running `otohane install` fills missing files without overwriting valid edits
 
 ## Cloud ASR configuration
 
-Follow the [transcription and local alignment guide](../../../docs/perception-cloud.md) to configure providers or restrict destinations.
+Follow the [transcription and local alignment guide](https://github.com/tokuiten3/otohane/blob/main/docs/perception-cloud.md) (also bundled at `docs/perception-cloud.md` in the repository and release archive) to configure providers or restrict destinations.
 
 ## Temporary files and caches
 

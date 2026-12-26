@@ -194,6 +194,23 @@ class CheckScriptTests(unittest.TestCase):
             self.verify(repo.check("--changed", "HEAD"), 1),
         )
 
+    def test_markdown_anchors_are_checked_for_same_and_cross_file_links(self) -> None:
+        repo = self.repo
+        repo.write(
+            "README.md",
+            "# Title\n\n## Install\n\n## AI エージェントから使う\n\n"
+            "[ok-en](#install)\n[ok-ja](#ai-エージェントから使う)\n",
+        )
+        repo.write(
+            "docs/guide.md",
+            "[ok](../README.md#install)\n[bad](../README.md#requirements)\n[bad-local](#missing)\n",
+        )
+        repo.commit()
+        output = self.verify(repo.check("--all"), 1)
+        self.assertIn("docs/guide.md:2: 見出しアンカーがありません: ../README.md#requirements", output)
+        self.assertIn("docs/guide.md:3: 見出しアンカーがありません: #missing", output)
+        self.assertNotIn("README.md:", output)
+
     def test_rust_path_expect_and_clone_policy_ignore_literals_and_test_fixtures(self) -> None:
         repo = self.repo
         repo.write("Cargo.toml", '[workspace]\nmembers = ["crates/cli"]\n')

@@ -24,7 +24,7 @@ Examples of unacceptable behavior include:
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the repository maintainer by opening a private report or contacting the maintainer via the repository's GitHub Issues or profile contact. All complaints will be reviewed and investigated promptly and fairly.
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the repository maintainer using GitHub's private reporting tools or via the maintainer's profile contact. All complaints will be reviewed and investigated promptly and fairly.
 
 ## Attribution
 

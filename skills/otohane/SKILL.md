@@ -10,8 +10,8 @@ Use this skill when driving `otohane` to analyze Japanese voice recordings, buil
 ## First-time setup
 
 1. Download the archive for your OS and CPU and `SHA256SUMS.txt` from [Releases](https://github.com/tokuiten3/otohane/releases/latest). Verify the archive checksum before extracting it. Put the executable on `PATH`.
-2. Follow the [installation guide](https://github.com/tokuiten3/otohane#install) to configure FFmpeg, Beatrice v4 and ONNX Runtime. The archive does not include them.
-3. Run `otohane install --verify`. Resolve missing files before processing audio.
+2. Follow the [installation guide](https://github.com/tokuiten3/otohane#install) to configure FFmpeg, Beatrice v4, and ONNX Runtime (the archive bundles `scripts/export_beatrice_onnx.py`, not the model weights or runtime libraries).
+3. Run `otohane install --verify` to confirm machine settings, Beatrice v4 ONNX, and ONNX Runtime integrity (and verify FFmpeg on `PATH` or `OTOHANE_FFMPEG`; `otohane install` checks FFmpeg during initial setup). Resolve missing dependencies before processing audio.
 
 ## Before you start
 

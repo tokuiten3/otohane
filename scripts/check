@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import tomllib
+import unicodedata
 from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from functools import partial
@@ -56,6 +57,9 @@ SHEBANG_SHELL = re.compile(rb"^#!.*[/ \t](sh|bash|zsh)(?:[ \t\r\n]|$)")
 MD_LINK = re.compile(
     r"""(?<!!)\[[^\]\n]*\]\(\s*(?:<([^\n>]+)>|([^\s)]+))(?:\s+["'][^"')\n]*["'])?\s*\)"""
 )
+MD_HEADING = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$")
+MD_FENCE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
+HTML_ID = re.compile(r"""\b(?:id|name)\s*=\s*["']([^"']+)["']""")
 AUDIO_EXTENSIONS = {".wav", ".mp3", ".flac", ".m4a", ".aif", ".aiff"}
 
 
@@ -450,8 +454,51 @@ def clone_policy_errors(root: Path, paths: Iterable[str]) -> list[str]:
     return errors
 
 
+def md_slug(heading: str) -> str:
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", heading)
+    text = text.replace("`", "").strip().lower()
+    out: list[str] = []
+    for ch in text:
+        if ch == " " or ch == "-":
+            out.append("-")
+        elif unicodedata.category(ch)[0] in {"L", "M", "N"} or ch == "_":
+            out.append(ch)
+    return "".join(out)
+
+
+def md_anchors(file: Path, cache: dict[Path, set[str]]) -> set[str]:
+    resolved = file.resolve()
+    if resolved in cache:
+        return cache[resolved]
+    anchors: set[str] = set()
+    counts: dict[str, int] = {}
+    fence: str | None = None
+    for line in resolved.read_text(encoding="utf-8", errors="replace").splitlines():
+        if matched := MD_FENCE.match(line):
+            marker = matched[1]
+            if fence is None:
+                fence = marker
+            elif marker[0] == fence[0] and len(marker) >= len(fence):
+                fence = None
+            continue
+        if fence is not None:
+            continue
+        for found in HTML_ID.finditer(line):
+            anchors.add(found[1].strip().lower())
+        if matched := MD_HEADING.match(line):
+            base = md_slug(matched[1])
+            if not base:
+                continue
+            seen = counts.get(base, 0)
+            counts[base] = seen + 1
+            anchors.add(base if seen == 0 else f"{base}-{seen}")
+    cache[resolved] = anchors
+    return anchors
+
+
 def md_link_errors(root: Path, paths: Iterable[str]) -> list[str]:
     errors: list[str] = []
+    anchor_cache: dict[Path, set[str]] = {}
     for path in paths:
         if not path.lower().endswith(".md"):
             continue
@@ -460,15 +507,27 @@ def md_link_errors(root: Path, paths: Iterable[str]) -> list[str]:
             continue
         text = file.read_text(encoding="utf-8", errors="replace")
         for found in MD_LINK.finditer(text):
-            target = (found[1] or found[2]).strip()
-            target = target.split("#", 1)[0].split("?", 1)[0]
-            if not target or target.startswith(("/", "//")) or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
+            raw_target = (found[1] or found[2]).strip()
+            target_no_hash, _, raw_anchor = raw_target.partition("#")
+            target = target_no_hash.split("?", 1)[0]
+            if target.startswith(("/", "//")) or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
                 continue
             target = unquote(target)
-            if (file.parent / target).exists():
-                continue
+            anchor = unquote(raw_anchor).strip().lower()
             line = text.count("\n", 0, found.start()) + 1
-            errors.append(f"{path}:{line}: リンク先がありません: {target}")
+            if not target:
+                if anchor and anchor not in md_anchors(file, anchor_cache):
+                    errors.append(f"{path}:{line}: 見出しアンカーがありません: #{raw_anchor}")
+                continue
+            dest = file.parent / target
+            if not dest.exists():
+                errors.append(f"{path}:{line}: リンク先がありません: {target}")
+                continue
+            if anchor and dest.is_file() and dest.suffix.lower() == ".md":
+                if anchor not in md_anchors(dest, anchor_cache):
+                    errors.append(
+                        f"{path}:{line}: 見出しアンカーがありません: {target}#{raw_anchor}"
+                    )
     return errors
 
 

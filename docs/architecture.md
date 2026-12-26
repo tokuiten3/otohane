@@ -226,7 +226,7 @@ Each build binds every verified proof type to the build ID through `drop_proofs`
 
 #### Attestation (`otohane attest`)
 
-`otohane attest` checks the original pack SHA-256, response coverage, and matching hashes before assigning authority:
+`otohane attest` checks the original pack SHA-256, response coverage, and matching hashes before assigning authority. Human review uses `--verdicts` with `--owner-confirm`; automated delivery attestation currently supports two external AI agent session-log formats (Astra JSONL and Antigravity/Gemini `transcript_full.jsonl`):
 
 - **Media and model checks.** Read sample rate, channel count, and frame count directly from each WAV, reject mismatches against `pack.json`, and use actual duration as the coverage denominator. Reject empty packs as `no_media`. Any response or verdict `model` must match the single model recorded in the log.
 - **Astra logs (`--log JSONL`).** Pair tool calls, time windows, and truncated audio endpoints with complete delivered WAVs by order, count, length, and both ends. Search lag at full rate for each chunk, and require normalized cross-correlation (NCC) with pack audio of at least `0.99`, 100% coverage, and `compaction == 0`. Match the same log's final `pack_sha256`, verdicts, and model to `--verdicts` so a different session cannot validate handwritten answers. Count rate-limited calls that returned no audio, but exclude them from coverage.

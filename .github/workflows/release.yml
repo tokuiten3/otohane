@@ -73,9 +73,15 @@ jobs:
           STAGE="${RUNNER_TEMP}/stage/${NAME}"
           OUT="${RUNNER_TEMP}/dist"
           mkdir -p "$STAGE" "$OUT"
-          cp "target/release/${BIN}" LICENSE-APACHE LICENSE-MIT THIRD_PARTY.md README.md README.ja.md "$STAGE/"
-          mkdir -p "$STAGE/skills"
+          cp "target/release/${BIN}" LICENSE-APACHE LICENSE-MIT THIRD_PARTY.md README.md README.ja.md CHANGELOG.md AGENTS.md rust-toolchain.toml "$STAGE/"
+          mkdir -p "$STAGE/assets" "$STAGE/docs" "$STAGE/skills" "$STAGE/scripts" "$STAGE/crates/dsp" "$STAGE/.github" "$STAGE/crates/cli/tests/data/retake-cue"
+          cp -R assets/. "$STAGE/assets/"
+          cp -R docs/. "$STAGE/docs/"
           cp -R skills/otohane "$STAGE/skills/"
+          cp scripts/export_beatrice_onnx.py "$STAGE/scripts/"
+          cp crates/dsp/LICENSE-*.txt "$STAGE/crates/dsp/"
+          cp .github/CONTRIBUTING.md .github/SECURITY.md .github/CODE_OF_CONDUCT.md "$STAGE/.github/"
+          cp crates/cli/tests/data/retake-cue/recording.flac crates/cli/tests/data/retake-cue/script.txt crates/cli/tests/data/retake-cue/truth.json "$STAGE/crates/cli/tests/data/retake-cue/"
           tar -C "${RUNNER_TEMP}/stage" -czf "${OUT}/${NAME}.tar.gz" "${NAME}"
 
       - name: Package release archive (Windows)
@@ -91,9 +97,19 @@ jobs:
           $stage = Join-Path $env:RUNNER_TEMP "stage\$name"
           $out = Join-Path $env:RUNNER_TEMP "dist"
           New-Item -ItemType Directory -Force -Path $stage, $out | Out-Null
-          Copy-Item "target\release\$env:BIN", "LICENSE-APACHE", "LICENSE-MIT", "THIRD_PARTY.md", "README.md", "README.ja.md" -Destination $stage
+          Copy-Item "target\release\$env:BIN", "LICENSE-APACHE", "LICENSE-MIT", "THIRD_PARTY.md", "README.md", "README.ja.md", "CHANGELOG.md", "AGENTS.md", "rust-toolchain.toml" -Destination $stage
+          Copy-Item "assets" -Destination $stage -Recurse
+          Copy-Item "docs" -Destination $stage -Recurse
           $skills = New-Item -ItemType Directory -Path (Join-Path $stage "skills")
           Copy-Item "skills\otohane" -Destination $skills.FullName -Recurse
+          $scripts = New-Item -ItemType Directory -Path (Join-Path $stage "scripts")
+          Copy-Item "scripts\export_beatrice_onnx.py" -Destination $scripts.FullName
+          $dsp = New-Item -ItemType Directory -Force -Path (Join-Path $stage "crates\dsp")
+          Copy-Item "crates\dsp\LICENSE-*.txt" -Destination $dsp.FullName
+          $gh = New-Item -ItemType Directory -Force -Path (Join-Path $stage ".github")
+          Copy-Item ".github\CONTRIBUTING.md", ".github\SECURITY.md", ".github\CODE_OF_CONDUCT.md" -Destination $gh.FullName
+          $sample = New-Item -ItemType Directory -Force -Path (Join-Path $stage "crates\cli\tests\data\retake-cue")
+          Copy-Item "crates\cli\tests\data\retake-cue\recording.flac", "crates\cli\tests\data\retake-cue\script.txt", "crates\cli\tests\data\retake-cue\truth.json" -Destination $sample.FullName
           Compress-Archive -Path $stage -DestinationPath (Join-Path $out "$name.zip") -Force
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

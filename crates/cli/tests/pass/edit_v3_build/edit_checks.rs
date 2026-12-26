@@ -39,6 +39,7 @@ pub(super) fn edit_v3_help_matches_map_requirements() {
     assert!(help.contains(
         "otohane check <work> --build-report FILE [--analysis DIR] [--edit PATH] [--map PATH]"
     ));
+    assert!(help.contains("otohane install [--offline] [--verify] [--machine-home DIR] [--json]"));
     assert!(help.contains("otohane check <work> [--track ID] [--json]"));
     for retired in [
         "otohane listen ",
@@ -49,6 +50,25 @@ pub(super) fn edit_v3_help_matches_map_requirements() {
     ] {
         assert!(!help.contains(retired), "{retired}");
     }
+    for flag in ["--version", "-V"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_otohane"))
+            .arg(flag)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{flag}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap().trim(),
+            format!("otohane {}", env!("CARGO_PKG_VERSION"))
+        );
+    }
+    let align_help = Command::new(env!("CARGO_BIN_EXE_otohane"))
+        .args(["align", "--help"])
+        .output()
+        .unwrap();
+    assert!(align_help.status.success());
+    let align_text = String::from_utf8(align_help.stdout).unwrap();
+    assert!(align_text.starts_with("align:"), "{align_text}");
+    assert!(!align_text.contains("作品入力:"), "{align_text}");
 }
 
 pub(super) fn check_warns_about_unconfigured_marker_audio() {

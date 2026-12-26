@@ -6,7 +6,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) const HELP: &str = r"otohane config schema --json | config init --preset NAME | config validate WORK --json
+pub(super) const HELP: &str = r"otohane --version | -V | --help | -h
+otohane install [--offline] [--verify] [--machine-home DIR] [--json]
+otohane config schema --json | config init --preset NAME | config validate WORK --json
 otohane analyze <work> --out DIR [--asr-transcript PATH] [--intake] [--track ID] [--jobs N] [--json]
 otohane build <work> [--analysis DIR] --edit PATH --map PATH [--drop-heard PATH] [--intake-analysis DIR] [--track ID] [--jobs N] [--json] [--draft]
 otohane mix --build-report FILE --config FILE --out DIR [--range START:END] [--cache-dir DIR] [--cache-epoch ID] [--tail SEC] [--timeout SEC] [--max-true-peak DBTP] [--max-lufs LUFS] [--json]

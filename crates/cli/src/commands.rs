@@ -79,30 +79,39 @@ pub fn main() -> i32 {
         };
     }
     match args.as_slice() {
+        [flag] if flag == "--version" || flag == "-V" => {
+            write_stdout(&format!("otohane {}", env!("CARGO_PKG_VERSION")));
+            return 0;
+        }
         [flag] if flag == "--help" || flag == "-h" => {
             write_stdout(&format!("{HELP}\n\n{INPUT_HELP}\n\n{ANALYZE_HELP}\n\n{OUTPUT_HELP}\n\n{}\n\n{PROBE_HELP}\n\n{TRANSCRIPT_HELP}\n\n{}\n\n{MAP_HELP}\n\n{}\n\n{}\n\n{AUDITION_SE_HELP}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{RUNTIME_HELP}", mix::HELP, align::HELP, propose::HELP, verify::HELP, pass::pack::HELP, pass::attest::HELP, pass::reconcile::HELP, lifecycle::HELP));
             return 0;
         }
         [command, flag] if flag == "--help" || flag == "-h" => {
             let details = match command.as_str() {
-                "align" => Some(align::HELP),
-                "analyze" => Some(ANALYZE_HELP),
-                "config" => Some(config::HELP),
-                "mix" => Some(mix::HELP),
-                "pack" => Some(pass::pack::HELP),
-                "attest" => Some(pass::attest::HELP),
-                "reconcile" => Some(pass::reconcile::HELP),
-                "propose" => Some(propose::HELP),
-                "build" | "check" | "status" | "excerpt" => Some(OUTPUT_HELP),
-                "probe" => Some(PROBE_HELP),
-                "transcript" => Some(TRANSCRIPT_HELP),
-                "map" => Some(MAP_HELP),
-                "verify" => Some(verify::HELP),
-                "audition-se" => Some(AUDITION_SE_HELP),
+                "align" => Some((align::HELP, false)),
+                "config" => Some((config::HELP, false)),
+                "install" => Some((lifecycle::HELP, false)),
+                "mix" => Some((mix::HELP, false)),
+                "pack" => Some((pass::pack::HELP, false)),
+                "attest" => Some((pass::attest::HELP, false)),
+                "reconcile" => Some((pass::reconcile::HELP, false)),
+                "analyze" => Some((ANALYZE_HELP, true)),
+                "propose" => Some((propose::HELP, true)),
+                "build" | "check" | "status" | "excerpt" => Some((OUTPUT_HELP, true)),
+                "probe" => Some((PROBE_HELP, true)),
+                "transcript" => Some((TRANSCRIPT_HELP, true)),
+                "map" => Some((MAP_HELP, true)),
+                "verify" => Some((verify::HELP, true)),
+                "audition-se" => Some((AUDITION_SE_HELP, true)),
                 _ => None,
             };
-            if let Some(details) = details {
-                write_stdout(&format!("{HELP}\n\n{INPUT_HELP}\n\n{details}"));
+            if let Some((details, include_work_input)) = details {
+                if include_work_input {
+                    write_stdout(&format!("{details}\n\n{INPUT_HELP}"));
+                } else {
+                    write_stdout(details);
+                }
                 return 0;
             }
         }
