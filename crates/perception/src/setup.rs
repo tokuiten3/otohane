@@ -66,12 +66,55 @@ impl PinnedRuntimeRelease {
     }
 }
 
-pub fn pinned_runtime_release(_platform: Option<&str>) -> PinnedRuntimeRelease {
+const PINNED_MODEL: PinnedAsset = PinnedAsset {
+    filename: "model.onnx",
+    url: "https://github.com/tokuiten3/otohane/releases/download/runtime-beatrice-v4/model.onnx",
+    sha256: "22971272d7c09a10af439801f74c565a34e0ef67d16e2cd3c64b0503cce2ef69",
+};
+
+const PINNED_MANIFEST: PinnedAsset = PinnedAsset {
+    filename: "model-manifest.json",
+    url: "https://github.com/tokuiten3/otohane/releases/download/runtime-beatrice-v4/model-manifest.json",
+    sha256: "642a7c08655de6c17d88e23b962ff51c2a7780f45212b753b79ab23627c53333",
+};
+
+const PINNED_ORT_MACOS_ARM64: PinnedAsset = PinnedAsset {
+    filename: "onnxruntime-osx-arm64-1.26.0.tgz",
+    url: "https://github.com/microsoft/onnxruntime/releases/download/v1.26.0/onnxruntime-osx-arm64-1.26.0.tgz",
+    sha256: "7a1280bbb1701ea514f71828765237e7896e0f2e1cd332f1f70dbd5c3e33aca3",
+};
+
+const PINNED_ORT_LINUX_X86_64: PinnedAsset = PinnedAsset {
+    filename: "onnxruntime-linux-x64-1.26.0.tgz",
+    url: "https://github.com/microsoft/onnxruntime/releases/download/v1.26.0/onnxruntime-linux-x64-1.26.0.tgz",
+    sha256: "1254da24fb389cf39dc0ff3451ab48301740ffbfcbaf646849df92f80ee92c57",
+};
+
+const PINNED_ORT_LINUX_AARCH64: PinnedAsset = PinnedAsset {
+    filename: "onnxruntime-linux-aarch64-1.26.0.tgz",
+    url: "https://github.com/microsoft/onnxruntime/releases/download/v1.26.0/onnxruntime-linux-aarch64-1.26.0.tgz",
+    sha256: "34ff1c2d0f12e2cf3d33a0c5f82e39792e1d581fbd6968fd7c30d173654be01a",
+};
+
+const PINNED_ORT_WINDOWS_X86_64: PinnedAsset = PinnedAsset {
+    filename: "onnxruntime-win-x64-1.26.0.zip",
+    url: "https://github.com/microsoft/onnxruntime/releases/download/v1.26.0/onnxruntime-win-x64-1.26.0.zip",
+    sha256: "6ebe99b5564bf4d029b6e93eac9ff423682b6212eade769e9ca3f685eaf500b4",
+};
+
+pub fn pinned_runtime_release(platform: Option<&str>) -> PinnedRuntimeRelease {
+    let ort = match platform {
+        Some("macos-arm64") => Some(PINNED_ORT_MACOS_ARM64),
+        Some("linux-x86_64") => Some(PINNED_ORT_LINUX_X86_64),
+        Some("linux-aarch64") => Some(PINNED_ORT_LINUX_AARCH64),
+        Some("windows-x86_64") => Some(PINNED_ORT_WINDOWS_X86_64),
+        _ => None,
+    };
     PinnedRuntimeRelease {
         tag: PINNED_RUNTIME_RELEASE,
-        model: None,
-        manifest: None,
-        ort: None,
+        model: Some(PINNED_MODEL),
+        manifest: Some(PINNED_MANIFEST),
+        ort,
     }
 }
 

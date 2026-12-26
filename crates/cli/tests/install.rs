@@ -134,7 +134,7 @@ fn install_json_keeps_runtime_setup_diagnostics_on_stderr() {
     let runtime = PathBuf::from(report["runtime"].as_str().unwrap());
     fs::write(runtime.join("onnxruntime"), b"tampered").unwrap();
     assert!(!installed().arg("--verify").status().unwrap().success());
-    assert!(!installed().status().unwrap().success());
+    assert!(!installed().arg("--offline").status().unwrap().success());
     assert!(command().status().unwrap().success());
     assert!(installed().arg("--verify").status().unwrap().success());
 }
