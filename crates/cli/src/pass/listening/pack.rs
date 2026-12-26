@@ -39,7 +39,7 @@ pub(crate) const DROP_PACK_SCHEMA: &str = "otohane.pack.drop.v1";
 pub(crate) const MIX_PACK_SCHEMA: &str = "otohane.pack.mix.v1";
 
 pub(crate) const HELP: &str = "\
-otohane pack asr <work> --track ID [--speaker ID] --out DIR [--json]
+otohane pack asr (<work> --track ID [--speaker ID] | --audio WAV) --out DIR [--mp4] [--json]
 otohane pack drop <work> --track ID [--speaker ID] --edit FILE --out DIR [--cache FILE] [--context-sec SEC] [--max-reel-sec SEC] [--segment ID ...] [--mp4] [--json]
 otohane pack mix --build-report FILE --out DIR [--diff-from PREV_BUILD_REPORT] [--section-sec SEC] [--overlap-sec SEC] [--context-sec SEC] [--script FILE | --no-script] [--mp4] [--json]
 
@@ -195,6 +195,7 @@ fn matches_declared(what: &str, declared: Declared, actual: AudioInfo) -> io::Re
 fn media_spec(
     id: &str,
     wav: &str,
+    wav_sha256: &str,
     mp4: Option<&str>,
     declared: Declared,
     mp4_duration_seconds: Option<f64>,
@@ -207,6 +208,7 @@ fn media_spec(
     let actual = AudioReader::open(&path)?.info();
     matches_declared(id, declared, actual)?;
     Ok(MediaSpec {
+        wav_sha256: wav_sha256.into(),
         id: id.into(),
         wav: path,
         names: [Some(wav), mp4]
@@ -246,6 +248,7 @@ impl DropPack {
                 media_spec(
                     &reel.reel_id,
                     &reel.wav,
+                    &reel.wav_sha256,
                     reel.mp4.as_deref(),
                     (reel.sample_rate, reel.channels, reel.frames),
                     reel.mp4_duration_seconds,
@@ -335,6 +338,7 @@ impl MixPack {
                 media_spec(
                     &section.section_id,
                     &section.wav,
+                    &section.wav_sha256,
                     section.mp4.as_deref(),
                     (self.sample_rate, self.channels, end - start),
                     section.mp4_duration_seconds,
@@ -363,7 +367,7 @@ fn encode_movie(
     }
     let relative = format!("{}.mp4", wav.trim_end_matches(".wav"));
     let path = stage.join(&relative);
-    let seconds = encode_wav_mp4(&stage.join(wav), &path)?;
+    let seconds = encode_wav_mp4(Path::new(&super::ffmpeg()), &stage.join(wav), &path)?;
     Ok((
         Some(relative),
         Some(hash_path(&path)?.to_hex()),

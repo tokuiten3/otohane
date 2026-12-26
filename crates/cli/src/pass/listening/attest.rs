@@ -247,7 +247,7 @@ fn verification(min_ncc: f64, reports: &[LogReport]) -> io::Result<Value> {
     }))
 }
 
-fn answer_json(answer: &str) -> &str {
+pub(super) fn answer_json(answer: &str) -> &str {
     let body = answer.trim();
     body.strip_prefix("```json")
         .or_else(|| body.strip_prefix("```"))
@@ -331,7 +331,11 @@ fn verify_logs(logs: &[PathBuf], media: &[MediaSpec], min_ncc: f64) -> io::Resul
     logs.iter()
         .map(|path| {
             let report = verify_log(path, media, min_ncc)?;
-            if !seen.insert(report.log_sha256.clone()) {
+            if report
+                .listener_keys()
+                .filter(|key| report.first_event.is_some() || key.starts_with("log:"))
+                .any(|key| !seen.insert(key))
+            {
                 return Err(invalid("the same --log was supplied twice"));
             }
             Ok(report)

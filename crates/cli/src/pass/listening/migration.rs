@@ -179,6 +179,7 @@ pub(super) fn derive<'a>(
         let clip = &manifest.clips[index];
         let [start, end] = clip.source_range;
         let target = MediaSpec {
+            wav_sha256: String::new(),
             id: names[index].clone(),
             wav: wavs[&names[index]].clone(),
             names: Vec::new(),

@@ -1,12 +1,12 @@
 ----------------------- MODULE ListeningAttestation -----------------------
 \* 聴取記録の照合（attest）・矛盾する事実の統合・受領記録の再検証・固有演技保護の確定ゲートモデル。
-\*   attest    crates/cli/src/pass/listening/attest.rs, log_check.rs  音声・網羅・compaction・最終回答の照合
+\*   attest    crates/cli/src/pass/listening/attest.rs, log_check.rs, rollout/antigravity.rs  音声・網羅・compaction・最終回答の照合
 \*   merge     crates/cli/src/pass/listening/facts.rs                 同じ区間の事実の統合
 \*   evidence  crates/cli/src/pass/listening/receipt.rs               受領記録からの再導出（手書きの heard は試聴用でも地図の short-* でも証跡なし）
 \*   gate      crates/plan/src/edit_v3/checks.rs                      区間ごとの証明・replaced_by / unique_performance と確定ゲート
 EXTENDS Naturals
 
-CONSTANTS AllowSelfAttested, AllowCompaction, AllowUnboundAnswer, AllowHandwritten,
+CONSTANTS AllowUndeliveredAudio, AllowSelfAttested, AllowCompaction, AllowUnboundAnswer, AllowHandwritten,
           AllowMapClip, AllowNoiseOverride, AllowUniquePerfDrop, AllowPartialReplacement,
           AllowUnknownClear, AllowDirectorCutWithoutOwner
 
@@ -19,6 +19,7 @@ variables
   authority = "none",
   compaction = 0,
   coverageFull = FALSE,
+  delivered = FALSE,
   waveformOk = FALSE,
   answerBound = FALSE,
   heard = "none",
@@ -41,12 +42,13 @@ begin
     or
       authority := "owner_confirmed";
     or
-      with c \in {0, 1}, cov \in BOOLEAN, wav \in BOOLEAN, bound \in BOOLEAN do
+      with c \in {0, 1}, cov \in BOOLEAN, wav \in BOOLEAN, bound \in BOOLEAN, audio \in BOOLEAN do
         compaction := c;
         coverageFull := cov;
         waveformOk := wav;
         answerBound := bound;
-        if cov /\ wav /\ (c = 0 \/ AllowCompaction) /\ (bound \/ AllowUnboundAnswer) then
+        delivered := audio;
+        if cov /\ wav /\ (audio \/ AllowUndeliveredAudio) /\ (c = 0 \/ AllowCompaction) /\ (bound \/ AllowUnboundAnswer) then
           authority := "log_verified";
         else
           authority := "rejected";
@@ -112,7 +114,7 @@ HandwrittenEvidenceNeverPublishes ==
 
 LogVerifiedProvesTheAnswer ==
   (authority = "log_verified") =>
-    (compaction = 0 /\ coverageFull /\ waveformOk /\ answerBound)
+    (compaction = 0 /\ coverageFull /\ delivered /\ waveformOk /\ answerBound)
 
 OnlyTheOwnerErasesPerformance ==
   (factClass # "none" /\ earlier = "performance" /\ factClass # "performance")

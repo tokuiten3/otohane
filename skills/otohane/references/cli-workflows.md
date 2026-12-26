@@ -85,7 +85,7 @@ otohane pack drop . --track Tr1 --edit edit.json --out drop_pack [--cache drop-f
 # Pack published mix into overlapping sections (12 min max, 30 s overlap) + script excerpts
 otohane pack mix --build-report build/.../build-report.json --out mix_pack [--diff-from prev/.../build-report.json] [--mp4] --json
 
-# Independently attest verdicts against execution logs (waveform NCC, 100% coverage, compaction == 0) or --owner-confirm
+# Independently attest verdicts against execution logs (waveform NCC or media hash and delivery checks, 100% coverage, compaction == 0) or --owner-confirm
 otohane attest --pack drop_pack --log session.jsonl [--verdicts verdicts.json] --out drop-facts.json [--merge-cache old-facts.json] --json
 otohane attest --pack drop_pack --verdicts verdicts.json --owner-confirm --out drop-facts.json --json
 
@@ -102,6 +102,8 @@ otohane check . --analysis analysis --edit edit.json --map map_dir --drop-heard 
 otohane reconcile --build-report build/.../build-report.json --findings mix-attestation.json --out reconcile.json --json
 ```
 
+- Antigravity (Gemini): in a fresh session, use `read_file` on the pack WAV with `AudioOptions.StartTime` and `EndTime` in milliseconds. Read one window per turn, waiting for each result. Include the tail in a longer window. Parallel windows, windows under one second and insufficient token growth do not count. Use a client reporting total duration and all token counts. Avoid checkpoints. Return the JSON as the terminal response or send it to the initial sender via `send_message` (if both, use identical text).
+- Run `otohane attest --log transcript_full.jsonl --pack drop_pack --out drop-facts.json --json` (not the compact transcript). For mix review substitute the mix pack and attestation output. `media_sha256_prefix128` checks the logged media filename against the first 32 hex digits of the pack WAV SHA-256, without opening logged paths. Token growth estimates delivery; neither it nor the unsigned log authenticates a session.
 - The listener's final answer must be only the response JSON, including `pack_sha256`. `attest --log` reads the verdicts and model name from that answer; a separately written `--verdicts` must match it, and any `model` it states must be the single model the log recorded.
 - Listening facts are keyed by `(source_sha256, source_range, context_range, clip_wav_sha256)` — unrelated edits or `se_anchors` changes never invalidate them, but another `--context-sec` does. Migrated v1 facts have no context, so reuse them with `--context-sec 0`. `unknown` stays unresolved and is packed again.
 - Keep `<out>.receipts/` next to the facts or attestation file. `check`, `build`, and `reconcile` re-derive every `log_verified` / `owner_confirmed` fact from it. It contains audio and logs, so never commit it to a public repository.
@@ -121,5 +123,13 @@ otohane reconcile --build-report build/.../build-report.json --findings mix-atte
 - **Excerpt clips by script line numbers**: `otohane excerpt . --track Tr1 --from build --lines 1-10 --out clips --json`
 - **Probe audio ranges / mint quiet boundaries**: `otohane probe . --track Tr1 --from source --analysis analysis --range 0:48000 --out probe_dir --json`
 - **Audition SE placements**: `otohane audition-se . --out se_out --steps -6,0,6 --json`
-- **Finished-audio ASR transcript**: `otohane transcript . --track Tr1 --audio finished.wav --out transcript_dir --json`
+- **Offline finished audio**: use [Agent ASR](agent-asr.md) to fill `final-response.json` outside the pack between the first and second commands. Optional `--mp4` also works on lane packs.
+
+```sh
+otohane pack asr --audio finished.wav --out final-asr --mp4 --json
+otohane transcript . --track Tr1 --audio finished.wav --asr-transcript final-response.json --out transcript_dir --json
+otohane excerpt . --track Tr1 --from final --audio finished.wav --asr-transcript final-response.json --lines 1-3 --out clips --json
+```
+
+- **Finished-audio ASR transcript (cloud)**: `otohane transcript . --track Tr1 --audio finished.wav --out transcript_dir --json`
 - **Local CTC forced alignment (subtitles)**: `otohane align --audio finished.wav --script script.txt --out align_dir --vtt --json`

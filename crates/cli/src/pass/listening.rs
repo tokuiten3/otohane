@@ -3,7 +3,7 @@ use std::{
     ffi::{OsStr, OsString},
     fs,
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::Path,
     process::Command,
 };
 
@@ -47,8 +47,7 @@ fn ffmpeg() -> OsString {
         .unwrap_or_else(|| otohane_foundation::platform::resolve("ffmpeg"))
 }
 
-fn probe_duration(media: &Path) -> io::Result<f64> {
-    let encoder = PathBuf::from(ffmpeg());
+fn probe_duration(encoder: &Path, media: &Path) -> io::Result<f64> {
     let sibling = encoder.with_file_name(format!("ffprobe{}", std::env::consts::EXE_SUFFIX));
     let program = if encoder.is_absolute() && sibling.is_file() {
         sibling.into_os_string()
@@ -79,13 +78,13 @@ fn probe_duration(media: &Path) -> io::Result<f64> {
 }
 
 /// Video-indexed listeners drop audio past the last whole second, so the picture always covers it.
-pub(super) fn encode_wav_mp4(wav: &Path, mp4: &Path) -> io::Result<f64> {
+pub(super) fn encode_wav_mp4(encoder: &Path, wav: &Path, mp4: &Path) -> io::Result<f64> {
     let info = AudioReader::open(wav)?.info();
     let seconds = info.frames.div_ceil(u64::from(info.sample_rate));
-    let program = ffmpeg();
+    let program = encoder.as_os_str();
     let mut source = OsString::from("file:");
     source.push(wav);
-    let status = Command::new(&program)
+    let status = Command::new(program)
         .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"])
         .arg(format!("color=black:s=320x180:r=1:d={seconds}"))
         .args(["-protocol_whitelist", "file", "-i"])
@@ -94,12 +93,15 @@ pub(super) fn encode_wav_mp4(wav: &Path, mp4: &Path) -> io::Result<f64> {
         .args(["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "320k"])
         .arg(mp4)
         .spawn()
-        .map_err(|error| launch_error(&program, error))?
+        .map_err(|error| launch_error(program, error))?
         .wait()?;
     if !status.success() {
         return Err(invalid("ffmpeg mp4 encoding failed"));
     }
-    let measured = probe_duration(mp4)?;
+    check_duration(encoder, mp4, seconds)
+}
+fn check_duration(encoder: &Path, mp4: &Path, seconds: u64) -> io::Result<f64> {
+    let measured = probe_duration(encoder, mp4)?;
     if (measured - seconds as f64).abs() > 0.1 {
         return Err(invalid(format!(
             "encoded movie lasts {measured}s instead of {seconds}s"

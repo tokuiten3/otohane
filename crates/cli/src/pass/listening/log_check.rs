@@ -21,6 +21,7 @@ const TAIL_TOLERANCE_NS: i64 = 5_000_000;
 pub(super) struct MediaSpec {
     pub id: String,
     pub wav: PathBuf,
+    pub wav_sha256: String,
     pub names: Vec<String>,
     pub duration_seconds: f64,
     pub mp4_duration_seconds: Option<f64>,
@@ -44,6 +45,8 @@ impl MediaCoverage {
 #[derive(Debug, Serialize)]
 pub(super) struct LogReport {
     pub log_sha256: String,
+    #[serde(skip)]
+    pub(super) first_event: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub models: BTreeSet<String>,
@@ -67,6 +70,13 @@ pub(super) struct LogReport {
 }
 
 impl LogReport {
+    pub(super) fn listener_keys(&self) -> impl Iterator<Item = String> + '_ {
+        self.session_id
+            .iter()
+            .map(|id| format!("session:{id}"))
+            .chain(self.first_event.iter().map(|hash| format!("event:{hash}")))
+            .chain([format!("log:{}", self.log_sha256)])
+    }
     pub(super) fn problems(&self) -> Vec<String> {
         let mut out = Vec::new();
         if self.compaction_count > 0 {
@@ -258,6 +268,37 @@ pub(super) fn verify_rollout(
     }
     let mut scores: Vec<f64> = verified.iter().filter_map(|chunk| chunk.wave.ncc).collect();
     scores.sort_by(f64::total_cmp);
+    let hash_basis = log.first_event.is_some();
+    let silent_chunks = verified.len() - scores.len();
+    for window in &log.windows {
+        let mut matches = media
+            .iter()
+            .filter(|m| m.wav_sha256.starts_with(&window.prefix));
+        let (Some(target), None) = (matches.next(), matches.next()) else {
+            rejected.push(Rejection::new(
+                "media_hash_mismatch",
+                None,
+                "expected one pack WAV",
+            ));
+            continue;
+        };
+        if (target.duration_seconds * 1000.0 - window.total as f64).abs() > 1.0 + 1e-8 {
+            rejected.push(Rejection::new(
+                "duration_mismatch",
+                Some(&target.id),
+                "TOTAL differs from pack WAV",
+            ));
+            continue;
+        }
+        verified.push(Verified {
+            media_id: target.id.clone(),
+            range: (window.start as f64 / 1000., window.end as f64 / 1000.),
+            wave: WaveformMatch {
+                ncc: None,
+                lag_seconds: 0.,
+            },
+        });
+    }
     let media = media
         .iter()
         .map(|item| {
@@ -271,15 +312,16 @@ pub(super) fn verify_rollout(
         .collect();
     Ok(LogReport {
         log_sha256: log.sha256,
+        first_event: log.first_event,
         session_id: log.session_id,
         models: log.models,
         compaction_count: log.compactions,
         rate_limited_calls: log.rate_limited_calls,
         failed_calls: log.failed_calls,
         undelivered_views: log.undelivered_views,
-        delivered_chunks: log.heard.len(),
+        delivered_chunks: log.heard.len() + log.windows.len(),
         verified_chunks: verified.len(),
-        silent_chunks: verified.len() - scores.len(),
+        silent_chunks,
         rejected_chunks: rejected,
         ncc_min: scores.first().copied(),
         ncc_median: scores.get(scores.len() / 2).copied(),
@@ -287,7 +329,11 @@ pub(super) fn verify_rollout(
             .iter()
             .map(|chunk| chunk.wave.lag_seconds.abs())
             .fold(0.0, f64::max),
-        waveform_basis: "mono_downmix",
+        waveform_basis: if hash_basis {
+            "media_sha256_prefix128"
+        } else {
+            "mono_downmix"
+        },
         media,
         final_answer: log.final_answer,
     })

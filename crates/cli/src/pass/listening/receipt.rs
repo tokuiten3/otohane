@@ -329,11 +329,11 @@ pub(super) fn verify_mix(
     let listeners = if accepted.reports.is_empty() {
         BTreeSet::from(["owner".to_owned()])
     } else {
-        let logs = accepted.reports.iter().flat_map(|report| {
-            let session = report.session_id.iter().map(|id| format!("session:{id}"));
-            session.chain([format!("log:{}", report.log_sha256)])
-        });
-        logs.collect()
+        accepted
+            .reports
+            .iter()
+            .flat_map(|report| report.listener_keys())
+            .collect()
     };
     Ok(MixProof {
         listeners,

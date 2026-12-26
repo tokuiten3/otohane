@@ -17,6 +17,12 @@ pub(crate) struct Response {
 }
 
 impl Response {
+    pub(crate) fn standalone(path: PathBuf) -> Self {
+        Self {
+            path,
+            lane: json!({"input_kind":"standalone_audio"}),
+        }
+    }
     pub(crate) fn new(path: PathBuf, work: &Work, track: &Track) -> Self {
         Self {
             path,
@@ -114,11 +120,18 @@ pub(crate) fn ffmpeg() -> io::Result<PathBuf> {
 
 pub(super) fn run(args: &[String]) -> io::Result<Value> {
     let mut cursor = ArgCursor::new(args);
-    let base = cursor.value().ok_or_else(|| invalid(HELP))?;
+    let base = cursor.value();
+    let mut audio = None;
+    let mut mp4 = false;
     let (mut track, mut speaker, mut out) = (None, None, None);
     while let Some(flag) = cursor.next() {
         let slot = match flag {
             "--track" => &mut track,
+            "--audio" => &mut audio,
+            "--mp4" if !mp4 => {
+                mp4 = true;
+                continue;
+            }
             "--speaker" => &mut speaker,
             "--out" => &mut out,
             "--json" => continue,
@@ -131,66 +144,95 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
             return Err(invalid(format!("duplicate {flag}")));
         }
     }
-    let id = track.ok_or_else(|| invalid(HELP))?;
+
     let out = Path::new(out.ok_or_else(|| invalid(HELP))?);
-    let work = Work::load(&fs::canonicalize(base)?)?;
-    let track = work
-        .tracks
-        .iter()
-        .find(|t| t.name == id)
-        .ok_or_else(|| invalid("unknown track"))?;
-    let lanes = track.lanes();
-    let lane = lanes
-        .iter()
-        .find(|l| match speaker {
-            None => lanes.len() == 1,
-            Some(s) => l.speaker.as_deref() == Some(s),
-        })
-        .ok_or_else(|| invalid("missing or unknown --speaker"))?;
-    let source = &lane.audio.edit;
+    let (source, response) = match (base, track, audio) {
+        (None, None, Some(path)) if speaker.is_none() => {
+            (PathBuf::from(path), Response::standalone(PathBuf::new()))
+        }
+        (Some(base), Some(id), None) => {
+            let work = Work::load(&fs::canonicalize(base)?)?;
+            let track = work
+                .tracks
+                .iter()
+                .find(|t| t.name == id)
+                .ok_or_else(|| invalid("unknown track"))?;
+            let lanes = track.lanes();
+            let lane = lanes
+                .iter()
+                .find(|l| match speaker {
+                    None => lanes.len() == 1,
+                    Some(s) => l.speaker.as_deref() == Some(s),
+                })
+                .ok_or_else(|| invalid("missing or unknown --speaker"))?;
+            (
+                lane.audio.edit.clone(),
+                Response::new(PathBuf::new(), &work, lane),
+            )
+        }
+        _ => return Err(invalid(HELP)),
+    };
+    let source = source.as_path();
+    let encoder = ffmpeg()?;
     let info = sound_info(source).map_err(invalid)?;
     let prepared = prepare_observation_input(
         source,
         &hash_path(source)?.to_hex(),
         info.samplerate as u64,
         info.frames as u64,
-        &ffmpeg()?,
+        &encoder,
         &resolve_temp_root(None)?,
     )
     .map_err(invalid)?;
-    let (pack, template) = Response::new(PathBuf::new(), &work, lane).documents(&prepared.input)?;
+    let (mut pack, template) = response.documents(&prepared.input)?;
     let out = verify_pack::pack_destination(out, None)?;
-    let files = [
-        ("pack.json", serde_json::to_vec_pretty(&pack)?),
-        (
-            "response.template.json",
-            serde_json::to_vec_pretty(&template)?,
-        ),
-    ];
+    let template = serde_json::to_vec_pretty(&template)?;
+    let movie = "audio_16k.mp4";
+    let delivery = |pack: &mut Value, path: &Path, seconds: f64| -> io::Result<()> {
+        pack["mp4"] = json!(movie);
+        pack["mp4_sha256"] = json!(hash_path(path)?.to_hex());
+        pack["mp4_duration_seconds"] = json!(seconds);
+        Ok(())
+    };
     if out.try_exists()? {
+        let regular = |name: &str| out.join(name).symlink_metadata().is_ok_and(|m| m.is_file());
         if !out.symlink_metadata()?.is_dir()
-            || fs::read_dir(&out)?.count() != 3
-            || !out.join(AUDIO).symlink_metadata()?.is_file()
+            || fs::read_dir(&out)?.count() != 3 + usize::from(mp4)
+            || !regular(AUDIO)
+            || !regular("pack.json")
+            || !regular("response.template.json")
+            || (mp4 && !regular(movie))
             || hash_path(&out.join(AUDIO))?.to_hex() != prepared.input.prepared_blob_sha256
-            || files.iter().any(|(name, bytes)| {
-                let path = out.join(name);
-                !path.symlink_metadata().is_ok_and(|m| m.is_file())
-                    || fs::read(path).as_ref().ok() != Some(bytes)
-            })
+            || fs::read(out.join("response.template.json"))? != template
         {
+            return Err(invalid("existing ASR pack differs"));
+        }
+        if mp4 {
+            let path = out.join(movie);
+            let seconds = super::super::check_duration(
+                &encoder,
+                &path,
+                prepared.input.preparation.samples_16k.div_ceil(16000),
+            )?;
+            delivery(&mut pack, &path, seconds)?;
+        }
+        if fs::read(out.join("pack.json"))? != serde_json::to_vec_pretty(&pack)? {
             return Err(invalid("existing ASR pack differs"));
         }
     } else {
         publish_directory(&out, |stage| {
+            let wav = stage.join(AUDIO);
             otohane_io::filesystem::clone_or_copy(
                 &prepared.wav_path,
-                &stage.join(AUDIO),
+                &wav,
                 otohane_persistence::CopyStrategy::Auto,
             )?;
-            for (name, bytes) in files {
-                fs::write(stage.join(name), bytes)?;
+            if mp4 {
+                let path = stage.join(movie);
+                delivery(&mut pack, &path, encode_wav_mp4(&encoder, &wav, &path)?)?;
             }
-            Ok(())
+            fs::write(stage.join("response.template.json"), template)?;
+            fs::write(stage.join("pack.json"), serde_json::to_vec_pretty(&pack)?)
         })?;
     }
     Ok(
@@ -246,6 +288,66 @@ mod tests {
     }
 
     #[test]
+    fn standalone_delivery_preserves_response_across_second_boundaries() {
+        let temp = tempfile::tempdir().unwrap();
+        for frames in [15999, 16000, 16001] {
+            let dir = temp.path().join(frames.to_string());
+            fs::create_dir(&dir).unwrap();
+            let audio = dir.join("final.wav");
+            let mut bytes =
+                otohane_audio::output::wav::float_wave_header(1, 16000, frames).unwrap();
+            bytes.resize(bytes.len() + 4 * frames as usize, 0);
+            fs::write(&audio, bytes).unwrap();
+            let wav = dir.join("wav");
+            let out = dir.join("movie");
+            let mut args = vec![
+                "--audio".into(),
+                audio.display().to_string(),
+                "--out".into(),
+                wav.display().to_string(),
+            ];
+            let first = run(&args).unwrap();
+            args.push("--mp4".into());
+            assert!(run(&args).is_err());
+            args[3] = out.display().to_string();
+            let second = run(&args).unwrap();
+            assert_eq!(second, run(&args).unwrap());
+            assert_eq!(first["pack_sha256"], second["pack_sha256"]);
+            assert_eq!(
+                fs::read(wav.join("response.template.json")).unwrap(),
+                fs::read(out.join("response.template.json")).unwrap()
+            );
+            assert!(run(&args[..4]).is_err());
+            let manifest = out.join("pack.json");
+            let original = fs::read(&manifest).unwrap();
+            let mut pack: Value = serde_json::from_slice(&original).unwrap();
+            assert_eq!(pack["input_kind"], "standalone_audio");
+            assert!(pack.get("track_id").is_none() && pack.get("work_id").is_none());
+            assert_eq!(
+                pack["mp4_duration_seconds"],
+                if frames > 16000 { 2.0 } else { 1.0 }
+            );
+            pack["mp4_duration_seconds"] = json!(9.0);
+            fs::write(&manifest, serde_json::to_vec_pretty(&pack).unwrap()).unwrap();
+            assert!(run(&args).is_err());
+            fs::write(&manifest, original).unwrap();
+            let movie = out.join("audio_16k.mp4");
+            let mut bytes = fs::read(&movie).unwrap();
+            bytes.extend(b"extra");
+            fs::write(&movie, &bytes).unwrap();
+            assert!(run(&args).is_err());
+            #[cfg(unix)]
+            {
+                let target = dir.join("copy.mp4");
+                fs::write(&target, &bytes[..bytes.len() - 5]).unwrap();
+                fs::remove_file(&movie).unwrap();
+                #[expect(clippy::disallowed_methods, reason = "検査対象の symlink を作る")]
+                std::os::unix::fs::symlink(target, movie).unwrap();
+                assert!(run(&args).is_err());
+            }
+        }
+    }
+    #[test]
     fn external_windows_bind_audio_lane_and_replay() {
         let input = ObservationInput {
             blob_sha256: "a".repeat(64),
@@ -274,6 +376,12 @@ mod tests {
         let answer =
             otohane_persistence::strict_json_loads(serde_json::to_vec(&answer).unwrap()).unwrap();
         let (first, _) = response.validate(&input, answer.clone()).unwrap();
+        let standalone = Response::standalone(PathBuf::new());
+        assert!(standalone.validate(&input, answer.clone()).is_err());
+        let (_, mut final_answer) = standalone.documents(&input).unwrap();
+        final_answer["windows"] = answer["windows"].clone();
+        assert!(standalone.validate(&input, final_answer.clone()).is_ok());
+        assert!(response.validate(&input, final_answer).is_err());
         for pointer in [
             "/source_sha256",
             "/prepared_pcm_sha256",

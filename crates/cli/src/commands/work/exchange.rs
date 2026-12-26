@@ -17,10 +17,15 @@ impl Runner<'_> {
         otohane_plan::observation::Observation,
         Option<crate::pass::dialogue::RecordedDialogue>,
     )> {
+        let external = self.args.asr_transcript.as_ref().map(|path| {
+            crate::commands::observation::Acquisition::External(
+                pass::pack::asr::Response::standalone(path.clone()),
+            )
+        });
         self.settings.input(track)?.dialogue_observations(
             prepared,
             self.settings.g2p_dictionary_sha256.as_deref(),
-            self.settings.acquisition.as_ref(),
+            external.as_ref().or(self.settings.acquisition.as_ref()),
             &track.audio.edit,
         )
     }
@@ -113,6 +118,7 @@ impl Runner<'_> {
             return Err(invalid("指定の script_sha256 が作品入力の台本と違います").into());
         }
         let mut protected = vec![track.script.clone(), track.audio.edit.clone()];
+        protected.extend(self.args.asr_transcript.iter().cloned());
         protected.extend(self.args.selection.iter().cloned());
         let gaps = |root: &Path, id: ContentHash| -> io::Result<_> {
             let archive = pass::SealedRevision::read(&root.join(id.to_hex()), Some(id))?;

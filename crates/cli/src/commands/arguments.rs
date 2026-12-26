@@ -16,13 +16,13 @@ otohane check <work> [--track ID] [--json] [--jobs N] [--audition-cache FILE] [-
 otohane check <work> [--analysis DIR] --edit PATH --map PATH [--drop-heard PATH] [--track ID] [--jobs N] [--json] [--audition-cache FILE] [--require-se-audition]
 otohane check <work> --build-report FILE [--analysis DIR] [--edit PATH] [--map PATH] [--track ID] [--jobs N] [--json]
 otohane status <work> [--analysis DIR] [--edit PATH] [--map PATH] [--track ID] [--jobs N] [--json]
-otohane excerpt <work> --track ID (--from build [--build-report FILE] | --from source [--analysis DIR] | --from final --audio WAV) (--selection FILE | --lines FROM-TO) --out DIR [--json]
-otohane transcript <work> --track ID --audio WAV --out DIR [--json]
+otohane excerpt <work> --track ID (--from build [--build-report FILE] | --from source [--analysis DIR] | --from final --audio WAV [--asr-transcript FILE]) (--selection FILE | --lines FROM-TO) --out DIR [--json]
+otohane transcript <work> --track ID --audio WAV [--asr-transcript FILE] --out DIR [--json]
 otohane align --audio FILE --script FILE --out DIR [--vtt] [--star-logp FLOAT] [--json]
 otohane probe <work> --track ID (--from source --analysis DIR [--speaker ID --boundary-edge start|end] [--build-report FILE] | --from build --build-report FILE) --range START:END [--mint [START:END]] [--out DIR] [--json]
 otohane map <work> --track ID [--speaker ID] --analysis DIR --out DIR [--json]
 otohane propose <work> --track ID --analysis DIR [--map [SPEAKER=]PATH ...] [--cache FILE] [--lane-draft --speaker ID] --out FILE [--json]
-otohane pack asr <work> --track ID [--speaker ID] --out DIR [--json]
+otohane pack asr (<work> --track ID [--speaker ID] | --audio WAV) --out DIR [--mp4] [--json]
 otohane pack drop <work> --track ID [--speaker ID] --edit FILE --out DIR [--cache FILE] [--context-sec SEC] [--max-reel-sec SEC] [--segment ID ...] [--mp4] [--json]
 otohane pack mix --build-report FILE --out DIR [--diff-from PREV_BUILD_REPORT] [--section-sec SEC] [--overlap-sec SEC] [--context-sec SEC] [--script FILE | --no-script] [--mp4] [--json]
 otohane attest --pack DIR (--log JSONL ... [--verdicts FILE] | --verdicts FILE [--owner-confirm]) (--out FILE [--merge-cache FILE] | --diagnose) [--waveform-ncc-min FLOAT] [--json]
@@ -351,7 +351,7 @@ impl Arguments {
                 }
                 ("--analysis", Build | Check | Status | Excerpt | Probe) => &mut options.analysis,
                 ("--out", Analyze | Excerpt | Probe | AuditionSe | Transcript) => &mut options.out,
-                ("--asr-transcript", Analyze) => &mut options.asr_transcript,
+                ("--asr-transcript", Analyze | Transcript | Excerpt) => &mut options.asr_transcript,
                 ("--cache", AuditionSe) => &mut options.cache,
                 ("--audition-cache", Check) => &mut options.audition_cache,
                 ("--record-verdict", AuditionSe) => &mut options.record_verdict,
@@ -391,6 +391,9 @@ impl Arguments {
             Command::Check => options.analysis.is_none(),
             Command::Excerpt => {
                 let from = options.from.as_deref().and_then(Path::to_str);
+                if options.asr_transcript.is_some() && from != Some("final") {
+                    return Err(invalid("excerpt --asr-transcript requires --from final"));
+                }
                 options.out.is_some()
                     && options.tracks.len() == 1
                     && options.selection.is_some() != options.lines.is_some()
@@ -490,6 +493,13 @@ mod tests {
         )
     }
 
+    #[test]
+    fn external_excerpt_requires_final() {
+        for from in ["build", "source"] {
+            let err=parse(&format!("excerpt work --track Tr1 --from {from} --lines 1-2 --out clips --asr-transcript response.json")).err().unwrap();
+            assert!(err.to_string().contains("requires --from final"));
+        }
+    }
     #[test]
     fn profile_flag_accepts_one_override() {
         let input = parse("analyze work --out out --profile custom.json").unwrap();
