@@ -395,7 +395,7 @@ mod tests {
         fs::set_permissions(&tracked, fs::Permissions::from_mode(0o644)).unwrap();
 
         fs::remove_file(&tracked).unwrap();
-        #[expect(clippy::disallowed_methods, reason = "検査対象の symlink を作る")]
+        #[expect(clippy::disallowed_methods, reason = "Create the symlink under test")]
         std::os::unix::fs::symlink("elsewhere", &tracked).unwrap();
         assert!(!clean(&f));
         fs::remove_file(&tracked).unwrap();

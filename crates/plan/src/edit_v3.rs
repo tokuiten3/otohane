@@ -247,7 +247,6 @@ segment_kinds! {
         heard: Option<Id>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         replaced_by: Option<Id>,
-        /// Silences the range in place instead of removing its time.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         in_place: bool,
         #[serde(default)]
@@ -372,7 +371,6 @@ pub struct EditLedgerV3 {
     annotations: Vec<SegmentAnnotationV3>,
 }
 
-// The ledger stores only validated, finite durations.
 impl Eq for EditLedgerV3 {}
 
 fn clip_covers(clips: &BTreeMap<String, Vec<SourceRange>>, id: &str, range: SourceRange) -> bool {

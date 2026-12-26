@@ -191,8 +191,6 @@ impl<'a> Check<'a> {
         if kana.len() < 3 || !self.input.utterances[u].lexical {
             return None;
         }
-        // 固定した組の数は最長共通部分列の長さを、それは文字数の共通部分を超えない。上界の
-        // 大きい台詞から正確に数え、上界が最良の 9 割に届かない台詞は選ばれ得ないので数えない。
         let counts = kana_counts(kana);
         let mut bounds: Vec<(usize, usize)> = self
             .line_counts

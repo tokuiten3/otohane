@@ -150,7 +150,6 @@ struct IncompleteSection {
     section_id: String,
 }
 
-/// What a verified receipt proves about one input. Reference inputs have none and never vote.
 struct Independence {
     evidence: BTreeSet<String>,
     models: BTreeSet<String>,
@@ -167,7 +166,6 @@ struct ParsedFile {
 }
 
 impl ParsedFile {
-    /// Identity of the answer itself, so re-spaced or re-serialized copies stay one answer.
     fn claims(&self) -> io::Result<String> {
         let mut findings: Vec<_> = self
             .findings
@@ -205,7 +203,6 @@ impl ParsedFile {
     }
 }
 
-/// Group index per input; inputs that share any key, even through another input, are one listener.
 fn group_listeners(keys: &[BTreeSet<String>]) -> Vec<usize> {
     let mut groups: Vec<usize> = (0..keys.len()).collect();
     for later in 0..keys.len() {
@@ -453,7 +450,6 @@ struct Build<'a> {
     pack_sha256: Option<String>,
 }
 
-/// Half-open program ranges by section ID, plus `partN` aliases for the text format.
 fn section_ranges(
     pack: Option<&MixPack>,
     offsets: &BTreeMap<usize, f64>,

@@ -36,8 +36,6 @@ fn program_finding(
     duplicate
 }
 
-/// 継ぎ目を跨ぐ 1 発話では、反復の切れ目が継ぎ目に一致する位置の裏付けがないため
-/// 候補に留める。
 pub fn detect_from_program(
     lines: &[Line<'_>],
     utterances: &[ProgramUtterance<'_>],

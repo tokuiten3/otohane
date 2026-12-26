@@ -14,8 +14,6 @@ use otohane_plan::{
 use super::{invalid, levels, range, Bus, MeasurementWindows, HOP, OUTPUT_RATE, WINDOW};
 use crate::dialogue_qc::DialogueEvidence;
 
-// Match the floor quantile and headroom for present sound in the gap
-// detector. Here the floor comes from retained non-speech voice PCM.
 const FLOOR_HEADROOM_DB: f64 = 18.0;
 const LOCAL_RADIUS: i64 = 5 * OUTPUT_RATE as i64;
 const TRANSITION_MARGIN: i64 = 8 * HOP;
@@ -102,7 +100,6 @@ impl VoiceActivity {
         } else {
             retained
         };
-        // A fixed floor preserves quiet performance near louder scenes.
         let floor = levels::power(levels::ACTIVE_FLOOR_LUFS);
         let active = blocks
             .iter()

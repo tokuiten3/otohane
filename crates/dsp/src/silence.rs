@@ -77,7 +77,6 @@ fn intersect_pause_quiet_channel(
             rms * rms
         })
         .collect();
-    // Sum windows locally to retain very low energy after loud audio.
     let window_db = |chunk: &[f64]| {
         let mean = chunk.iter().sum::<f64>() / k as f64;
         (10.0 * mean.max(1e-20).log10()) as f32

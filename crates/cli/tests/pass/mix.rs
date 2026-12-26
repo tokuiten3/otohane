@@ -170,8 +170,6 @@ fn mixes_se_and_voice_through_separate_inserts_and_a_shared_master() {
     assert!(result["report"]["render"]["wavs"]["voice"]["insert_cache"].is_object());
     #[cfg(target_os = "macos")]
     {
-        // The system EQ needs no commercial license. A voice insert must be
-        // reusable after removing SE in the same SoundCraft process.
         write_json(
             &config,
             &json!({"voice":{"inserts":[{"plugin":"au:aufx:greq:appl"}]},"se":{"inserts":[{"plugin":"compressor","sidechain":{"track_source":"voice","tap":"post"}}]}}),

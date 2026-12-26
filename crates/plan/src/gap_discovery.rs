@@ -355,7 +355,6 @@ pub fn build(
             let shown = if pieces.is_empty() {
                 source_evidence.clone()
             } else {
-                // join_short_gaps は gap 内しか見ないので、gap に掛かる区間だけを足す。
                 source_evidence.union(&overlapping(audible, gap)?)?
             };
             (
@@ -513,11 +512,6 @@ fn short_gap_frames(clock: Clock<Source>) -> i64 {
     i64::from(clock.rate().hz() / 2)
 }
 
-/// Inside a long wait, faint sound near the recording's floor is heard as dead
-/// air, not as performance. In one recording the half-second level of
-/// the silent head and tail of a nonverbal passage stayed within 14.5 dB of the
-/// track floor (90th percentile) while the performance was 21.6 dB or more above it
-/// (10th percentile) and breaths 25 dB or more.
 const PRESENT_SOUND_ABOVE_FLOOR_DB: f64 = 18.0;
 const FLOOR_QUANTILE: f64 = 0.1;
 

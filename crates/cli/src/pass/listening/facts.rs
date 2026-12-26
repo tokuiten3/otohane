@@ -77,7 +77,6 @@ pub(crate) struct FactKey {
     pub clip_wav_sha256: String,
 }
 
-/// What an earlier attestation of the same range said and where its evidence is kept.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PastFact {
@@ -165,7 +164,6 @@ impl DropFact {
         Ok(())
     }
 
-    /// Every receipt this fact or its history still refers to.
     pub(crate) fn receipts(&self) -> impl Iterator<Item = &String> {
         self.receipt_sha256.iter().chain(
             self.history
@@ -189,7 +187,6 @@ impl DropFact {
         }
     }
 
-    /// Settles two facts about the same key; the one that no longer decides is kept as history.
     fn merged_with(mut self, mut incoming: Self) -> Self {
         let mut history = std::mem::take(&mut self.history);
         let later = std::mem::take(&mut incoming.history);
@@ -259,7 +256,6 @@ pub(crate) fn load_store(path: &Path) -> io::Result<(Vec<u8>, FactStore)> {
     Ok((bytes, store))
 }
 
-/// Points at `migrate-v1` when only the retired file exists where `path` was expected.
 pub(crate) fn refuse_legacy(path: &Path) -> io::Result<()> {
     let retired = path.with_file_name("drop-heard.json");
     if !path.try_exists()? && retired != path && retired.is_file() {
@@ -285,7 +281,6 @@ pub(crate) fn merge_facts(existing: Vec<DropFact>, incoming: Vec<DropFact>) -> V
     merged.into_values().collect()
 }
 
-/// Picks the fact that may decide this audio. Owner confirmation wins; otherwise any performance does.
 fn deciding<'a>(facts: impl IntoIterator<Item = &'a DropFact>) -> Option<&'a DropFact> {
     facts.into_iter().reduce(
         |known, fact| {
@@ -298,8 +293,6 @@ fn deciding<'a>(facts: impl IntoIterator<Item = &'a DropFact>) -> Option<&'a Dro
     )
 }
 
-/// Re-derives an independent fact from its listening receipt. The stored class and authority are
-/// only an index, so an edited or unreceipted fact is refused.
 fn confirm(fact: &DropFact, receipts: &Path, source: &Path) -> io::Result<()> {
     let receipt = fact.receipt_sha256.as_deref().ok_or_else(|| {
         invalid(format!(
@@ -438,8 +431,6 @@ fn by_clip<'a>(store: &'a FactStore, source_sha256: &str) -> ClipFacts<'a> {
     clips
 }
 
-/// Facts that may replace another listening pass: independent, settled, and still proven by their
-/// receipts. Every other entry is a cache miss.
 pub(crate) fn reusable_facts(
     path: &Path,
     source_audio: &Path,

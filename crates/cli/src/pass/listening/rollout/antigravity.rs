@@ -133,7 +133,6 @@ impl Parser {
             return Err(invalid("batch_count_mismatch: missing result"));
         }
         let seconds = self.pending.iter().map(Window::seconds).sum::<f64>();
-        // The previous turn's audio leaves the token context as the new window enters it.
         let delivered = self.audio_requests == 1
             && seconds >= 1.
             && self

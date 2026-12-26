@@ -84,7 +84,6 @@ pub fn measure(
         .and_then(|n| n.checked_add(160))
         .filter(|&n| i64::try_from(n).is_ok())
         .ok_or("PCM too long")?;
-    // taps[t - 8i] は位相 t % 8 ごとの 1 本の列 taps[p + 8m]（m = t / 8 - i）を逆順にたどる。
     let phases: [Vec<f64>; 8] =
         std::array::from_fn(|p| taps.iter().skip(p).step_by(8).copied().collect());
     let measure = |range: std::ops::Range<usize>| {
@@ -96,7 +95,6 @@ pub fn measure(
             let end = q.min(frames - 1);
             for (ch, peak) in peaks.iter_mut().enumerate() {
                 let magnitude = if p == 0 {
-                    // 位相 0 の係数は中央の 1.0 以外すべて 0 なので、元の標本そのものになる。
                     t.checked_sub(80)
                         .map(|k| k / 8)
                         .filter(|&i| i < frames)

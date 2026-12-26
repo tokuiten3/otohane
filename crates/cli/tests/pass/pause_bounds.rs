@@ -236,8 +236,6 @@ fn render_pauses(fixture: PauseFixture) -> RenderedPauses {
             panic!("expected an observed envelope");
         };
         let mut windows = envelope.windows.clone();
-        // Recorded analysis requires its envelope to report zero outside the
-        // audible spans. Keep the actual 20 ms ranges and legacy activity mask.
         for window in &mut windows {
             if !audible.contains(window.range).unwrap() {
                 window.channels.fill(ChannelEnvelope {

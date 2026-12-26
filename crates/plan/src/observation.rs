@@ -163,7 +163,6 @@ pub enum AsrPositionEvidence {
     Unverified,
 }
 pub const ASR_MIN_CTC_SCORE: f64 = 0.20;
-/// Minimum lexical support for blind line reading, calibrated on 10 tracks / 2,018 utterances.
 pub const LINE_READING_MIN_CTC_SCORE: f64 = 0.60;
 pub const ASR_MAX_MORA_PER_SECOND: u32 = 14;
 

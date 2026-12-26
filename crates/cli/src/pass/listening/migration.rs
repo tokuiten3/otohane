@@ -132,9 +132,6 @@ pub(super) struct Derived<'a> {
     pub rejected: Vec<RejectedLog<'a>>,
 }
 
-/// Facts for every clip. A clip is `log_verified` only when a supplied log is its own session,
-/// heard the whole clip and ended with the recorded answer. A log that fails leaves only its own
-/// clip `attested`, with the reason in the note.
 pub(super) fn derive<'a>(
     manifest_bytes: &[u8],
     source: &Path,

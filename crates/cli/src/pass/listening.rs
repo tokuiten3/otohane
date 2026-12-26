@@ -77,7 +77,7 @@ fn probe_duration(encoder: &Path, media: &Path) -> io::Result<f64> {
         .ok_or_else(|| invalid("ffprobe could not measure the encoded movie"))
 }
 
-/// Video-indexed listeners drop audio past the last whole second, so the picture always covers it.
+// Video-indexed listeners drop audio past the last whole second, so the picture always covers it.
 pub(super) fn encode_wav_mp4(encoder: &Path, wav: &Path, mp4: &Path) -> io::Result<f64> {
     let info = AudioReader::open(wav)?.info();
     let seconds = info.frames.div_ceil(u64::from(info.sample_rate));
@@ -169,7 +169,6 @@ pub(super) fn write_audio_ranges(
     out.flush()
 }
 
-/// Lists every regular file below `root` with its SHA-256; links and devices are refused.
 pub(super) fn inventory(root: &Path) -> io::Result<BTreeMap<String, String>> {
     let mut files = BTreeMap::new();
     let mut pending = vec![root.to_path_buf()];

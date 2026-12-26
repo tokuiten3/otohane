@@ -79,8 +79,6 @@ pub(super) fn retained_boundary(
     end: bool,
 ) -> io::Result<Option<(SourceFrame, ProgramFrame)>> {
     let ranges = dialogue_ranges(ready.ledger(), &line.id, ordinary)?;
-    // If the positioned reading was dropped, the v3 range is the authored Use.
-    // Its leading silence can still provide room between the cue and the voice.
     let use_audible_start = !end
         && ordinary.get(&line.id).is_some_and(|readings| {
             !readings.is_empty()

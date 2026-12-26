@@ -161,7 +161,6 @@ impl Routes {
         ReplayStore::new(self.cache.join("cloud-asr-responses"))
     }
 
-    /// Alignment, CTC and G2P results are recomputed locally whenever the product code changes.
     fn derived(&self) -> ReplayStore {
         ReplayStore::new(self.cache.join("derived").join(product_code::current()))
     }

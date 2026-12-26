@@ -157,8 +157,6 @@ fn with_local_input<T>(
             )
         })
         .collect();
-    // Kana, not CTC labels: the reading-speed bound is stated per kana and
-    // must agree with line coverage's own CTC length check.
     let script_kana_counts: Vec<_> = script_readings
         .iter()
         .map(|(id, _)| {
@@ -428,7 +426,6 @@ pub(super) fn refine(
                 "lexical": read.lexical.map(range), "retained": read.retained.map(range),
                 "alignment_observation_id": read.alignment_index.map(|index| result.alignments[index].id().as_str()),
             });
-            // Absent rather than null, so evidence without recoveries keeps its bytes.
             if let Some(recovery) = &read.marker_recovery {
                 value["marker_recovery"] = json!({
                 "kind": match recovery.kind {

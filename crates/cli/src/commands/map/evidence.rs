@@ -135,7 +135,6 @@ pub(crate) fn edit_evidence(
             "--map boundary catalog differs from the product-issued catalog",
         ));
     }
-    // The issued ID prefixes preserve clip kind in the checked and archived catalog.
     let known_clips = planned_clip_ranges(&plan, source);
     let questions = review::review(&archive, script, ledger, &envelope.audible, &plan.short)
         .questions(track.speaker.as_deref());

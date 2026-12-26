@@ -360,8 +360,6 @@ fn measure_outputs(
             )
         };
 
-        // Consume worker results in the original QC order so that competing
-        // errors have the same priority regardless of which worker finishes first.
         let physical = physical.join().expect("physical QC panicked")?;
         let (seams, fade_choices) = seams.join().expect("seam QC panicked")?;
         let (attenuation, onsets, cutcheck, cutcheck_script) = cuts?;
@@ -418,8 +416,6 @@ fn measure_cuts(
         "voice_pcm_sha256":voice_pcm_sha256,
         "source_media_sha256":audio.sha256().to_hex(),
         "source_media_id":audio.media().id().as_str(),
-        // The alignment reads the timeline's seams, so a measurement without
-        // the Voice timeline identity is bound to the whole timeline instead.
         "voice_identity_sha256":runtime
             .and_then(|runtime| runtime.cache.voice_input_sha256.clone())
             .unwrap_or_else(|| ir_sha256.to_hex()),

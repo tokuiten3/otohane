@@ -25,19 +25,13 @@ use super::{invalid, Span};
 use crate::commands::wav;
 
 const LISTEN_PEAK_DBFS: f64 = -1.0;
-// Calibrated against a -44.2 dBFS unvoiced splice and normal inhaled breaths
-// of -63 to -57 dBFS (20 ms RMS). The existing quiet cutoff and a +20 dB noise-floor margin
-// can only raise this source-RMS threshold.
 pub(crate) const SPLICE_ABSOLUTE_DBFS: f32 = -48.0;
 pub(crate) const SPLICE_FLOOR_MARGIN_DB: f32 = 20.0;
 pub(crate) const SPLICE_VALLEY_SEARCH_MS: i64 = 1_000;
 
-/// A cut needs three complete 20 ms windows. Single-window consonant dips are
-/// not valleys, while a real pause remains discoverable at other sample rates.
 const VALLEY_MIN_WINDOWS: usize = 3;
 const VALLEY_CONTEXT_WINDOWS: usize = 25;
 const VALLEY_LOCAL_DROP_DB: f32 = 18.0;
-/// A single click must not become the local reference peak.
 const VALLEY_PEAK_WINDOWS: usize = 3;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,7 +181,6 @@ impl Envelope {
         }
     }
 
-    /// Legacy preserves the original single-window search for issued catalogs.
     fn legacy_valley(&self, [start, end]: Span) -> Option<i64> {
         let middle = start + (end - start) / 2;
         self.quiet_windows([start, end])
@@ -431,8 +424,6 @@ pub(super) struct Rendered {
     pub transients: Vec<Transient>,
 }
 
-// A desk or microphone impact has a 10 ms RMS within 6 dB of full scale that
-// rises 12 dB over the previous 100 ms; speech does not meet both conditions.
 const IMPULSE_RMS_DBFS: f64 = -6.0;
 const IMPULSE_RISE_DB: f64 = 12.0;
 const OVERLOAD_DBFS: f64 = -0.1;

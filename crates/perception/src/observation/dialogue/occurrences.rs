@@ -105,8 +105,6 @@ impl ReadDiscovery {
             }
         }
 
-        // Refine body reads first: a word-level split may supply the anchor
-        // even when the coarse alignment had no occurrence for that line.
         let occurrences = input.occurrences.iter().enumerate();
         let tail = |occurrence: &DialogueOccurrence<'_>| {
             is_tail_pickup(occurrence.segments, input.pickup_segments)

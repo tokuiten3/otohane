@@ -362,13 +362,10 @@ pub(crate) fn quantize(value: f64) -> Result<f64> {
     if exponent < -5 {
         return Ok(0.0);
     }
-    // At larger magnitudes one binary ULP can cover multiple hundredths.
     if exponent > 45 {
         return rounded_tenth(decimal(value)?);
     }
     let significand = (1 << 52) | (bits & ((1 << 52) - 1));
-    // A decimal half-tenth belongs to this float when it lies inside its
-    // rounding interval. Its upper endpoint is open for an odd significand.
     let upper_twentieths = ((2 * significand + 1) * 10 - (significand & 1)) >> (52 - exponent);
     let tenths = upper_twentieths.div_ceil(2);
     Ok(if tenths == 0 {

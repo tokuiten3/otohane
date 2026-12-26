@@ -30,7 +30,6 @@ pub struct CheckEvidence {
 pub enum DropProof {
     LogVerified,
     OwnerConfirmed,
-    /// A listener reported performance or could not tell, and nothing independent settled it.
     Unresolved,
 }
 

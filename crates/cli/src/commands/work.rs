@@ -58,7 +58,6 @@ use super::{
     },
 };
 
-// Two concurrent 20-minute tracks fit in 16 GiB; four need about 14 GiB before OS overhead.
 const DEFAULT_JOBS: usize = 2;
 
 type ObservationSources = BTreeMap<PathBuf, ContentHash>;

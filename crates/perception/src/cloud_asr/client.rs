@@ -220,8 +220,6 @@ impl Client {
         &self.descriptor
     }
 
-    /// The key names only what the provider receives. Hashing any product code into it would make
-    /// source edits resend paid requests.
     fn response_key(&self, input: &ObservationInput) -> Result<String> {
         let prep = &input.preparation;
         let request = json!({"schema":RESPONSE_SCHEMA,"cloud_asr":self.descriptor,

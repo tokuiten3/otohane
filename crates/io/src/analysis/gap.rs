@@ -218,7 +218,6 @@ pub fn from_observations(
         observations.push(observation_summary(observation));
     }
     let mut observation_revision = Sha256::new();
-    // Analyses without recoveries keep their revision.
     if !recovered_dialogue_positions.is_empty() {
         observation_revision.update(b"otohane.recovered-dialogue-positions.v1\0");
         observation_revision
@@ -478,7 +477,6 @@ fn observation_payload_hash(
         }
         hash.update((asr.segments.len() as u64).to_le_bytes());
         for _ in &asr.segments {
-            // gap-evidence.v2 reserves the absent confidence and empty token count.
             hash.update([0]);
             hash.update(0_u64.to_le_bytes());
         }

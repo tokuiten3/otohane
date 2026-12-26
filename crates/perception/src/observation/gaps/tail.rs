@@ -66,8 +66,6 @@ pub(super) fn ask_hidden_retake(
         .chain(&dialogue.candidates)
         .map(|candidate| (candidate.start, candidate.end))
         .collect();
-    // A CTC-recovered reading has already been judged against this audio. A
-    // second hidden-retake pass must not cut it again or claim its tail.
     for read in &dialogue.reads {
         if let (true, Some(retained)) = (read.marker_recovery.is_some(), read.retained) {
             asked.push((retained.start().value(), retained.end().value()));

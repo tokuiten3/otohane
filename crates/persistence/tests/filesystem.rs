@@ -85,7 +85,7 @@ fn stable_hash_and_publication() {
     assert!(create_immutable_bytes(&path, b"other", FilePublicationOptions::default()).is_err());
     assert_eq!(fs::read(&path).unwrap(), b"abc");
 }
-#[expect(clippy::disallowed_methods, reason = "検査対象の symlink を作る")]
+#[expect(clippy::disallowed_methods, reason = "Create the symlink under test")]
 #[test]
 fn copy_and_lock_reject_symlinks() {
     let d = tempfile::tempdir().unwrap();
@@ -152,7 +152,7 @@ fn directory_publishes_staged_root() {
     assert_eq!(fs::read(p.join("sub/other")).unwrap(), b"y");
     assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
 }
-#[expect(clippy::disallowed_methods, reason = "検査対象の symlink を作る")]
+#[expect(clippy::disallowed_methods, reason = "Create the symlink under test")]
 #[test]
 fn directory_lock_follows_a_linked_directory() {
     let d = tempfile::tempdir().unwrap();
@@ -173,7 +173,7 @@ fn lock_busy_and_release() {
     drop(first);
     assert!(try_exclusive_lock(&p).unwrap().is_some());
 }
-#[expect(clippy::disallowed_methods, reason = "検査対象の symlink を作る")]
+#[expect(clippy::disallowed_methods, reason = "Create the symlink under test")]
 #[test]
 fn mkdir_modes_and_rejection() {
     let d = tempfile::tempdir().unwrap();

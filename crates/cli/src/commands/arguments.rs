@@ -42,7 +42,8 @@ pub(super) const PROBE_HELP: &str = r"probe: --range START:END は指定音声�
   --mint は原音の最も静かな窓から境界 ID を発行します。窓を絞るには --mint START:END を渡します。
   --out DIR は指定区間を PCM24 の probe.wav に保存します。--json は 20 ms ごとの測定値、活動区間、座標対応を返します。";
 pub(super) const TRANSCRIPT_HELP: &str = r"transcript: 指定した完成音源を文字起こしし、台本行との対応と完成音上の範囲を transcript.json に保存します。
-  --audio の WAV と作品の台本だけを入力にし、原音・編集状態・SE 素材庫・公開 build は使いません。
+  --asr-transcript FILE を指定すると pack asr --audio の回答を完成音源と照合し、外部送信なしで整列します。
+  --audio の WAV と作品の台本を使い、原音・編集状態・SE 素材庫・公開 build は使いません。
   時刻は整数フレームの半開区間で、未整列の発話には時刻を割り当てません。ASR の本文と台本の本文は区別します。
   --out DIR に既に同じ内容があれば冪等に成功し、異なる内容があれば拒否します。";
 pub(super) const MAP_HELP: &str = r"map: analyze の --out DIR または個別の解析版を読みます。
@@ -113,6 +114,7 @@ status: 現在の入力と公開物を照合します。--track 省略時は作�
   analyze / build / check / status の --jobs N はトラック実行の上限です (既定 2、利用可能 CPU 数で上限。並列 build は 12 分のトラック 1 本あたり約 2 GiB を使います)。ASR などの重い推論は別枠で直列化し、待機時間は推論 timeout に含めません。
 
 excerpt: 台本の行番号 (1 始まり) で区間を選び、<clip id>.wav (PCM24) と excerpt-report.json を出力します。
+  --from final に限り --asr-transcript FILE で pack asr --audio の回答を使い、外部送信なしで整列できます。
   build: 検証済み complete の mix.wav。source: 現在の原音とそれに対応する解析。final: 指定 WAV を新たに解析 (事前の analyze は不要)。
   複数話者は --from build --build-report voice-draft.json --lines b0001-b0003 または正規化台本の行番号で指定します。
   --lines FROM-TO は 1 区間。--selection は YAML/JSON (schema: otohane.excerpt-selection.v1、script_sha256 (入力台本の SHA-256)、clips: [{id, from, to, note (任意)}])。

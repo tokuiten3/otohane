@@ -1,9 +1,4 @@
 ----------------------- MODULE ListeningAttestation -----------------------
-\* 聴取記録の照合（attest）・矛盾する事実の統合・受領記録の再検証・固有演技保護の確定ゲートモデル。
-\*   attest    crates/cli/src/pass/listening/attest.rs, log_check.rs, rollout/antigravity.rs  音声・網羅・compaction・最終回答の照合
-\*   merge     crates/cli/src/pass/listening/facts.rs                 同じ区間の事実の統合
-\*   evidence  crates/cli/src/pass/listening/receipt.rs               受領記録からの再導出（手書きの heard は試聴用でも地図の short-* でも証跡なし）
-\*   gate      crates/plan/src/edit_v3/checks.rs                      区間ごとの証明・replaced_by / unique_performance と確定ゲート
 EXTENDS Naturals
 
 CONSTANTS AllowUndeliveredAudio, AllowSelfAttested, AllowCompaction, AllowUnboundAnswer, AllowHandwritten,
@@ -57,7 +52,6 @@ begin
     end either;
 
   merge:
-    \* 同じ区間に以前のログ検証済みの事実がある場合、演技を消せるのは本人確認だけ
     with old \in Classes \cup {"none"} do
       earlier := old;
       if old = "performance" /\ heard # "performance"
@@ -69,15 +63,12 @@ begin
     end with;
 
   evidence:
-    \* 平文の authority や台帳の heard は、受領記録から同じ事実を再導出できなければ証跡にならない
-    \* clip は台帳の heard が指す ID の種類。地図の short-* は位置の参照で、証明にはならない
     with kind \in Clips, valid \in BOOLEAN do
       clip := kind;
       receipted := valid;
     end with;
 
   edit:
-    \* tagged は、捨てた区間の中で実際に読まれた台詞を lines が指していること
     with r \in {"wait", "staff", "cue", "retake", "director_cut"},
          t \in BOOLEAN, some \in BOOLEAN, all \in BOOLEAN do
       reason := r;

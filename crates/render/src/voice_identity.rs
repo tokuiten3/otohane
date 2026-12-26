@@ -172,8 +172,6 @@ struct Identity<'a> {
     voice_settings_sha256: &'a str,
 }
 
-/// SE placements affect only the SE and Mix buses. The render key separately binds the
-/// SoundCraft binary, and voice QC binds the rendered PCM.
 pub(crate) fn voice_timeline_identity(
     snapshot: &InputSnapshot,
     ir: &TimelineIr,
@@ -199,7 +197,6 @@ pub(crate) fn voice_timeline_identity(
             .collect(),
         voice_settings_sha256,
     };
-    // The v1 digest uses JSON object key order.
     let document = serde_json::to_value(identity).map_err(io::Error::other)?;
     let bytes = serde_json::to_vec(&document).map_err(io::Error::other)?;
     Ok(ContentHash::from(<[u8; 32]>::from(Sha256::digest(bytes))))

@@ -151,9 +151,6 @@ fn verify_entry<T: DeserializeOwned>(
     Ok(manifest)
 }
 
-/// Readers already holding payload files keep their open descriptors;
-/// a concurrent quarantine of the same entry makes the rename fail with
-/// `NotFound`, which means the other process already did the work.
 fn quarantine(directory: &Path) -> io::Result<()> {
     let parent = directory
         .parent()

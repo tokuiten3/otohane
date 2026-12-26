@@ -125,7 +125,6 @@ fn read_converted_range(layer: &Layer, converted_dir: &Path) -> io::Result<Vec<f
     let asset = &layer.asset;
     let input = SampleRate::new(asset.rate).map_err(invalid)?;
     let target = SampleRate::new(PATTERN_RATE).map_err(invalid)?;
-    // Production floors the converted source offset and rounds the duration up independently.
     let start = resampled_offset(i64::try_from(layer.start).map_err(invalid)?, input, target)
         .map_err(invalid)? as u64;
     let length = resampled_length(
@@ -357,7 +356,6 @@ fn write_wav(
     let mut block = [0.0; 4096];
     for input in samples.chunks(block.len()) {
         for (v, sample) in block.iter_mut().zip(input) {
-            // A zero input stays silent even for gains larger than f64 can represent.
             *v = if *sample == 0.0 { 0.0 } else { sample * gain };
         }
         append_pcm24(&block[..input.len()], &mut bytes);

@@ -191,10 +191,6 @@ pub(crate) fn build(
     let ObservationState::Observed(ObservationValue::Asr(transcript)) = asr.state() else {
         return Err(invalid("finished transcript needs an ASR observation"));
     };
-    // A retained read may span a retake fragment whose ASR position was not
-    // verified.  Such a read would publish frames over speech that this file
-    // keeps untimed, so it neither confirms a binding nor becomes a reading;
-    // its verified segments fall back to their coarse positions.
     let refined = verified_reads(transcript, evidence.refined);
 
     let mut confirmed: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();

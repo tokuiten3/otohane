@@ -23,8 +23,6 @@ pub enum MarkerRecoveryKind {
     EntireReading,
 }
 
-/// Scores are stored as integers so analyses stay byte-for-byte reproducible
-/// and `DialogueRead` keeps its `Eq` implementation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkerRecoveryEvidence {
     pub kind: MarkerRecoveryKind,

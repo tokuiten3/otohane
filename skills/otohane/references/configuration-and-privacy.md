@@ -1,42 +1,41 @@
-# Configuration, Machine Setup, and Privacy
+# Configuration, machine setup, and privacy
 
-## Machine Home (`OTOHANE_HOME`)
+## Machine home (`OTOHANE_HOME`)
 
-`OTOHANE_HOME` defaults to `~/.otohane` (or `%LOCALAPPDATA%\otohane` on Windows) and must be an absolute path when set.
+`OTOHANE_HOME` defaults to `~/.otohane` on Unix and `%LOCALAPPDATA%\otohane` on Windows. When set, it must be an absolute path.
 
-`otohane install` populates and verifies:
-- `machine.json`: machine-level settings (including `work.se_catalog` for the SE library path)
-- `config/vocabulary.toml`: vocabulary rules
-- `config/editing-profile.v1.json`: default editing profile
-- `secrets/`: private directory for ASR API keys (e.g., `openai.key`)
-- `runtime/`: SHA-256 verified Beatrice v4 FP32 ONNX model and CPU ONNX Runtime shared library
+`otohane install` creates and verifies these paths under `OTOHANE_HOME`:
 
-Re-running `otohane install` fills missing files without overwriting valid edits. `otohane install --verify` checks all files and runtime integrity read-only.
+- `machine.json` stores machine-level settings, including `work.se_catalog` for the sound effect library path.
+- `config/vocabulary.toml` stores vocabulary and reading rules.
+- `config/editing-profile.v1.json` stores the default editing profile.
+- `secrets/` holds private ASR API keys, for example `openai.key`.
+- `runtime/` holds the SHA-256 verified Beatrice v4 FP32 ONNX model and CPU ONNX Runtime shared library.
 
-### Resolution Order
+Re-running `otohane install` fills missing files without overwriting valid edits. `otohane install --verify` performs a read-only check of all settings files and runtime integrity.
 
-1. `$OTOHANE_HOME/config/` (populated by `otohane install`, customizable per machine)
+### Configuration resolution order
+
+1. `$OTOHANE_HOME/config/` (initialized by `otohane install` and customizable per machine)
 2. Embedded defaults compiled into the `otohane` binary (`crates/foundation/resources/`)
 
-## Cloud ASR Configuration
+## Cloud ASR configuration
 
-Configure providers in `$OTOHANE_HOME/perception.json` (see [docs/perception-cloud.md](../../../docs/perception-cloud.md)).
+Follow the [transcription and local alignment guide](../../../docs/perception-cloud.md) to configure providers or restrict destinations.
 
-- Default order: OpenAI (`secrets/openai.key`), then Gemini.
-- OpenAI-compatible local or remote servers are also supported via `perception.json`.
-- To restrict audio to a single provider, set `OTOHANE_PERCEPTION_SERVER` or configure `order` and `when_unavailable: "fail"` in `perception.json`.
+## Temporary files and caches
 
-## Temporary Files and Caches
+- Set `OTOHANE_TEMP_ROOT` to an absolute path to override the default temporary and cache root (`$TMPDIR/otohane`, or `~/.cache/otohane` on Linux when `TMPDIR` is unset).
+- Set `OTOHANE_BUILD_CACHE=off` to disable rendered voice and measurement caching.
+- `$OTOHANE_HOME/perception-state/replay/cloud-asr-responses` caches provider responses by audio and request so updating `otohane` does not invalidate paid responses. The adjacent `derived` cache stores local alignment results that updates can recompute.
+- To clear local data, remove `perception-state` under `OTOHANE_HOME`, remove `build-cache` and `cache` under the temporary root, and remove work output directories. Never remove a shared temporary root itself.
 
-- `OTOHANE_TEMP_ROOT` (absolute path) overrides the default temp/cache root (`$TMPDIR/otohane`, or `~/.cache/otohane` on Linux when `TMPDIR` is unset).
-- Set `OTOHANE_BUILD_CACHE=off` to disable rendered voice/measurement caching.
-- Replay cache: `$OTOHANE_HOME/perception-state/replay`
+## Privacy checklist before running commands
 
-## Privacy Checklist Before Running Commands
-
-| Command | Sends Audio Off-Machine? |
+| Command | Sends audio off the machine? |
 | --- | --- |
 | `align`, `install`, `config`, `map`, `propose`, `pack`, `attest`, `reconcile`, `check`, `status`, `probe`, `audition-se`, `verify`, `mix` | No |
 | `build` (default) | No |
-| `build` with `OTOHANE_FINAL_ASR=on` | Yes (to configured ASR provider) |
-| `analyze`, `transcript`, `excerpt --from final` | Yes (to configured ASR provider) |
+| `build` with `OTOHANE_FINAL_ASR=on` | Yes (to the configured ASR provider) |
+| `analyze`, `transcript`, `excerpt --from final` with `--asr-transcript FILE` | No. These commands validate the supplied response locally. Sharing a pack separately requires permission. |
+| The same commands without `--asr-transcript` | May send audio to the configured ASR provider |

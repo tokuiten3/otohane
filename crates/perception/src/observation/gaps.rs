@@ -51,8 +51,6 @@ pub fn analyze_with_gaps_excluding(
         };
         Some((observation, frames))
     });
-    // An argmax can be a breath or a mouth sound. Beatrice only supplies
-    // alignment and frame coverage. Preserve recorded policies on replay.
     let use_winners = emission
         .and_then(|(observation, _)| observation.method())
         .map(crate::conditions::framewise_gap_evidence)
@@ -283,7 +281,6 @@ fn ask_between_takes(
 fn split_long_waits(gaps: &mut GapDiscovery) -> Result<()> {
     use otohane_dsp::dialogue_gap::{LINE_GAP_KEEP_AFTER_SECONDS, LINE_GAP_KEEP_BEFORE_SECONDS};
     use otohane_plan::gap_discovery::GapReasonKind;
-    // 同じ id は挿入順で最初の生きている候補を引き、Vec の position/remove と同じ結果にする。
     let mut entries: Vec<Option<CandidateInput>> = std::mem::take(&mut gaps.candidates)
         .into_iter()
         .map(Some)

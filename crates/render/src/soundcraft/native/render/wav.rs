@@ -123,7 +123,6 @@ pub fn verify_bus_sum(bus: &Path, stems: &[PathBuf]) -> Result<(), SoundcraftErr
     let mut block = vec![0.; 8192];
     let mut stem = vec![0.; 8192];
     let mut sum = vec![0.; 8192];
-    // Each independently quantized PCM24 input and output can round by half an LSB.
     let tolerance = (1 + readers.len()) as f64 / (2. * 8388608.) + f64::from(f32::EPSILON);
     loop {
         let n = output

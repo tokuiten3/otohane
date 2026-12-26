@@ -293,7 +293,6 @@ pub(crate) fn ctc_method_conditions(method: &MethodIdentity) -> Result<Value> {
     validate_ctc_conditions(&serde_json::from_str(raw)?)
 }
 
-/// Older recordings use their stored frame winners, including any stored wildcard.
 pub(crate) fn framewise_gap_evidence(method: &MethodIdentity) -> Result<bool> {
     if !method.parameters.contains_key(CTC_CONDITION_PARAMETER) {
         return Ok(true);

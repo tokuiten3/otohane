@@ -41,8 +41,6 @@ impl CutPlan<'_, '_, '_> {
         self.geometry_ok
     }
 
-    /// Cache hits skip the alignment but must still prove the current source
-    /// matches the snapshot.
     pub(crate) fn verify_source_geometry(&self, reader: &AudioReader) -> io::Result<()> {
         if !self.geometry_ok {
             return Err(io::Error::other(

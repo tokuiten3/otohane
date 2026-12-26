@@ -133,7 +133,6 @@ pub(super) fn measure(
                 let v = main.finish()?.blocks;
                 for (check, bus) in [("se_qc", fx), ("voice_masks_voice", other)] {
                     for (main, other) in v.iter().zip(bus.finish()?.blocks) {
-                        // CAL-22 local-voice activity floor and excess level.
                         if main.weighted_energy > 10f64.powf((-65. + 0.691) / 10.)
                             && other.weighted_energy > main.weighted_energy * 10f64.powf(6. / 10.)
                         {

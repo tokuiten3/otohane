@@ -2,7 +2,6 @@ use super::{invalid, io, Path};
 use otohane_io::audio::AudioReader;
 use std::collections::VecDeque;
 
-// scipy.signal.firwin(61, 1/3, window=("kaiser", 5.0)), through the centre tap.
 const FIR: [f32; 31] = [
     -4.7730705e-19,
     -0.0005075758,

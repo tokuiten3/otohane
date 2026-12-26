@@ -61,7 +61,6 @@ struct Activity {
 
 impl Activity {
     fn add_window(&mut self, samples: &[f64]) -> io::Result<Option<f64>> {
-        // Square interleaved samples before averaging so channel polarity cannot cancel.
         let signal = Signal::measure(samples)?;
         let peak = signal.peak_dbfs();
         if peak > self.peak_dbfs {

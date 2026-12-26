@@ -3,24 +3,24 @@ name: otohane-dev
 description: Develop, test, and verify changes to the otohane Rust workspace, Python check harness, formal models, and cross-platform builds.
 ---
 
-# otohane Development Skill
+# Develop otohane
 
 Use this skill when modifying `otohane` source code, tests, CLI commands, or documentation.
 
-## Architecture & Layout
+## Workspace layout
 
-- `crates/`: Rust workspace members (`cli`, `dsp`, `audio`, `foundation`, `io`, `perception`, `persistence`, `plan`, `provenance`, `render`). Audio commands run purely in Rust (cloud ASR, short-lived CPU ONNX Runtime workers for Beatrice v4 FP32 CTC, embedded `jpreprocess` `naist-jdic`, and embedded default configs in `crates/foundation/resources/`).
-- `scripts/`: Developer checks (`scripts/check`, Python 3.11+ stdlib only), public hygiene scanner (`scripts/check_public_hygiene.py`), formal checker (`scripts/formal-check`), model export (`scripts/export_beatrice_onnx.py`), SoundCraft test runner (`scripts/run_case.sh`).
-- `formal/`: TLA+ / TLC formal specifications checked by `scripts/formal-check`.
-- `skills/otohane/`: User-facing skill for operating `otohane`.
-- `.agents/skills/`: Repository-local developer skills (this directory).
+- `crates/` contains the Rust workspace members (`cli`, `dsp`, `audio`, `foundation`, `io`, `perception`, `persistence`, `plan`, `provenance`, `render`). Audio commands run purely in Rust with cloud ASR, short-lived CPU ONNX Runtime workers for Beatrice v4 FP32 CTC, embedded `jpreprocess` `naist-jdic`, and embedded default configs under `crates/foundation/resources/`.
+- `scripts/` contains developer checks (`scripts/check`, Python 3.11+ stdlib only), the public hygiene scanner (`scripts/check_public_hygiene.py`), the formal checker (`scripts/formal-check`), the model exporter (`scripts/export_beatrice_onnx.py`), and the SoundCraft test runner (`scripts/run_case.sh`).
+- `formal/` holds TLA+ formal specifications checked by `scripts/formal-check`.
+- `skills/otohane/` contains the user-facing skill for operating `otohane`.
+- `.agents/skills/` contains repository-local developer skills (this directory).
 
-## Build & Verification Commands
+## Build and verification commands
 
-Run from repository root:
+Run these commands from the repository root:
 
 ```sh
-# Fast Rust unit tests for a specific crate/module
+# Fast Rust unit tests for a specific crate or module
 cargo test --locked -p otohane-cli
 
 # Format (checked by scripts/check)
@@ -29,10 +29,10 @@ cargo fmt --all
 # Clippy (strict: warnings denied)
 cargo clippy --locked --all-targets -- -D warnings
 
-# Full repository verification suite (Rust tests, stdlib unittest, formal-check, markdown links, hygiene, etc.)
+# Full repository verification suite (Rust tests, stdlib unittest, formal-check, markdown links, hygiene)
 python3 scripts/check --all --with-tests
 
-# Include SoundCraft integration tests when DSP/render/build paths change
+# Include SoundCraft integration tests when DSP, render, or build paths change
 python3 scripts/check --all --with-tests --soundcraft
 
 # License and dependency audit
@@ -42,17 +42,17 @@ cargo deny check
 python3 scripts/check_public_hygiene.py --require-local-rules --git-history
 ```
 
-## Coding & Compatibility Rules
+## Coding and compatibility rules
 
-1. **Synthetic inputs only**: Never commit real recordings, private work IDs, or non-public assets in tests.
-2. **Identity stability**: Never hash source files into an identity. The product code hash (`otohane_foundation::product_code`) belongs only in keys of on-disk caches that are recomputed locally. Paid ASR responses are keyed by the audio and the request alone. Name methods with `VersionedContent::contract(name, version)`; observations, findings and approvals must not change when only source text changes.
-3. **No symlinks**: `check_public_hygiene.py` rejects symlinks in tracked files.
-4. **DCO 1.1 required**: Sign every commit with `git commit -s` (see [CONTRIBUTING.md](../../../.github/CONTRIBUTING.md)).
-5. **Minimal comments**: Keep code self-explanatory; only comment non-obvious invariants or numerical/compatibility constraints.
+1. **Synthetic inputs only.** Never commit real recordings, private work IDs, or non-public assets in tests.
+2. **Identity stability.** Never hash source files into an identity. Use the product code hash (`otohane_foundation::product_code`) only in keys of on-disk caches that are recomputed locally. Key paid ASR responses by the audio and the request alone. Name methods with `VersionedContent::contract(name, version)` so observations, findings, and approvals stay stable when only source text changes.
+3. **No symlinks.** `check_public_hygiene.py` rejects symlinks in tracked files.
+4. **DCO 1.1 required.** Sign every commit with `git commit -s` (see [CONTRIBUTING.md](../../../.github/CONTRIBUTING.md)).
+5. **Comments.** Keep only legal notices and attribution, immutable external constraints, `SAFETY:` justifications and scoped lint reasons, public API contracts, or issue and RFC links. Write all comments in English.
 
-## Optional External Engineering Skill Packs (e.g., `pstack`)
+## Optional engineering plugins
 
-Third-party engineering skill packs such as `pstack` (`cursor/plugins`) are intentionally **not** vendored into this repository to keep licensing and upstream updates clean. Install them in your agent environment if desired:
+Third-party engineering skill packs such as `pstack` (`cursor/plugins`) are intentionally not vendored into this repository to keep licensing and upstream updates clean. Install them in your agent environment if desired:
 
-- **Claude Code**: `/plugin marketplace add cursor/plugins` then `/plugin install pstack@cursor-plugins`
-- **Cursor**: `/add-plugin pstack`
+- **Claude Code.** Run `/plugin marketplace add cursor/plugins`, then `/plugin install pstack@cursor-plugins`.
+- **Cursor.** Run `/add-plugin pstack`.

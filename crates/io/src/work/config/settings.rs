@@ -94,8 +94,6 @@ pub(crate) fn hash_analysis_config(path: &Path) -> io::Result<ContentHash> {
 
 const WORK_SETTINGS_DOMAIN: &[u8] = b"otohane-build-work-settings-v1\0";
 const BUILD_SETTINGS_DOMAIN: &[u8] = b"otohane-build-settings-v2\0";
-// Intake and final-excerpt inputs skip SE and marker settings, so their builds
-// conservatively bind the raw work file instead of a per-track projection.
 const INPUT_ONLY_SETTINGS_DOMAIN: &[u8] = b"otohane-build-settings-input-only-v2\0";
 
 fn project_build_work(raw: &RawWork, track_name: &str) -> io::Result<RawWork> {

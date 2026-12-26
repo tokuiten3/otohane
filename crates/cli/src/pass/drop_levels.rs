@@ -4,7 +4,6 @@ use otohane_io::audio::AudioReader;
 
 use crate::commands::wav::{read_exact_frames, seek_range};
 
-// Four confirmed performance cuts peaked above −38 dBFS. The 12 dB margin matches the silence detector.
 const NON_QUIET_PEAK_DBFS: f64 = -38.0;
 const NON_QUIET_FLOOR_EXCESS_DB: f64 = 12.0;
 

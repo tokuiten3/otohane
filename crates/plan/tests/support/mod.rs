@@ -1,4 +1,7 @@
-#![allow(dead_code, reason = "取り込む結合テストごとに使う部分が違う")]
+#![allow(
+    dead_code,
+    reason = "Integration tests use different subsets of these helpers"
+)]
 use otohane_plan::{
     bundle::{ChannelBundle, Channels, MediaAsset, MediaId},
     decisions::{BindingInput, SourceBinding},

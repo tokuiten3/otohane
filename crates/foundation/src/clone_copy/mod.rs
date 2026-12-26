@@ -202,7 +202,7 @@ pub fn clone_copy2(
     if !follow_symlinks && src_link.file_type().is_symlink() {
         #[expect(
             clippy::disallowed_methods,
-            reason = "symlink を複製元と同じ symlink として写す"
+            reason = "Copy the link itself rather than its target"
         )]
         symlink(fs::read_link(src)?, &dst)?;
         copystat_link(src, &dst)?;

@@ -1,10 +1,10 @@
-# Security Policy
+# Security policy
 
-## Supported Versions
+## Supported versions
 
 Only the latest release on the `main` branch receives security updates.
 
-## Reporting a Vulnerability
+## Reporting a vulnerability
 
 Please do **not** open a public GitHub issue for security vulnerabilities.
 

@@ -398,8 +398,6 @@ fn legacy(layout: &Layout, root: &Path, pending: &Path, bytes: &[u8]) -> io::Res
     for path in old.retire {
         let dest = layout.destination(root, &path)?;
         if let Some(sha256) = existing_hash(&dest)? {
-            // The legacy report was published before retirement. Once replaced,
-            // only the legacy journal still records ownership of the old clips.
             if (layout.order)(&path) != Some(0)
                 || (!report_published
                     && previous_inventory

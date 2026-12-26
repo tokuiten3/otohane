@@ -231,7 +231,6 @@ fn chapter_ranges(frames: i64, rate: i64) -> impl Iterator<Item = Span> {
     };
     let overlap = match count {
         1 => 0,
-        // A 91–111 s recording needs extra overlap to fit two 60 s chapters.
         2 => normal_overlap.max(120 * rate - frames),
         _ => normal_overlap,
     };

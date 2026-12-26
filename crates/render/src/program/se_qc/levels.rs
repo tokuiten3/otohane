@@ -98,8 +98,6 @@ pub(super) fn active_lufs(energies: impl IntoIterator<Item = f64>) -> Option<f64
     (!values.is_empty()).then(|| median(values))
 }
 
-// BS.1770's relative integrated gate, without an absolute gate so the
-// track reference and the ratios based on it track common gain.
 pub(super) fn voice_reference(blocks: &[LoudnessBlock]) -> Option<f64> {
     let mean_above = |threshold| {
         let (sum, count) = blocks
@@ -182,8 +180,6 @@ pub(super) fn assess(
             }
         } else {
             active_without += usize::from(audible);
-            // Include quiet portions of the authored sound in the solo ratio.
-            // Discarding them here would hide se_quiet_alone below the activity gate.
             if expect_sound || audible {
                 without.push(se);
             }
@@ -278,8 +274,6 @@ pub(super) fn assess(
                 "se_masks_voice",
                 format!("同時刻の声より SE が {:.1} LU 大きいです", value.lu),
             ));
-        // A one-shot heard primarily between lines can overlap a louder
-        // syllable without disappearing. Repeats must sustain the action.
         } else if value.lu < min && !continuity_buried && (repeat || with.len() >= active_without) {
             findings.push((
                 "se_buried",
@@ -305,8 +299,6 @@ pub(super) fn assess(
     Assessment { metric, findings }
 }
 
-// Keep JSON ratios finite when a group's measured power is digital zero. The
-// relative lower bound is below every audibility threshold.
 fn finite_lufs(energy: f64, reference: f64) -> f64 {
     lufs(energy).max(reference - 100.0)
 }

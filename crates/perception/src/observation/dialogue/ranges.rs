@@ -220,8 +220,6 @@ pub(super) fn resolve(
         if phrases.len() < 2 || owner.is_some_and(|line| !phrases.iter().any(|p| p.line == line)) {
             continue;
         }
-        // Full readings and performed tails establish ownership. Two partial
-        // text matches alone can also be accidental repetitions of particles.
         if !phrases.iter().any(|p| p.kind != Match::Partial)
             || !phrases.windows(2).all(|pair| pair[0].line <= pair[1].line)
         {

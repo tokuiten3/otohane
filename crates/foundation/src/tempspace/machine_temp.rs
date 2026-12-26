@@ -219,7 +219,7 @@ fn directory_ancestors(path: &Path) -> io::Result<Vec<DirectoryAncestor<'_>>> {
 mod tests {
     use super::*;
     #[cfg(unix)]
-    #[expect(clippy::disallowed_methods, reason = "検査対象の symlink を作る")]
+    #[expect(clippy::disallowed_methods, reason = "Create the symlink under test")]
     #[test]
     fn disjoint_missing_paths_and_symlink_prefixes() {
         let root = tempfile::tempdir().unwrap();

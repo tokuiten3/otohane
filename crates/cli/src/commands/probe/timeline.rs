@@ -115,7 +115,6 @@ struct Effect {
     source: Span,
     program: Span,
     period_frames: i64,
-    /// Timelines sealed before loop rotation existed never rotate.
     #[serde(default)]
     loop_offset_frames: i64,
     gain_db: f64,

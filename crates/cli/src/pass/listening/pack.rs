@@ -44,6 +44,7 @@ otohane pack drop <work> --track ID [--speaker ID] --edit FILE --out DIR [--cach
 otohane pack mix --build-report FILE --out DIR [--diff-from PREV_BUILD_REPORT] [--section-sec SEC] [--overlap-sec SEC] [--context-sec SEC] [--script FILE | --no-script] [--mp4] [--json]
 
 pack は 100% オフライン・決定論的に聴取パック（WAV / 任意 MP4・時刻表・マニフェスト・回答スキーマ）を出力します。外部送信は行いません。
+  pack asr   作品の指定レーンまたは --audio WAV を 16 kHz モノラルに変換し、全尺の窓と回答ひな形を出力。--mp4 で動画も追加。
   pack drop  対象 drop 区間を前後文脈（既定 3 秒）付きのリールへまとめ、区間キャッシュ未ヒット分だけを抽出。
              --cache は受領記録で証明し直せた区間だけをヒットとし、証明できない記録は未ヒットとして出力
   pack mix   完成音を重複付きセクション（既定 12 分以下・30 秒重複）＋対応台本抜粋へ分割。--diff-from で変更箇所周辺のみ抽出";
@@ -178,7 +179,6 @@ fn file_name(relative: &str) -> String {
     relative.rsplit('/').next().unwrap_or_default().to_owned()
 }
 
-/// Sample rate, channels and frames as `pack.json` declares them.
 type Declared = (u32, u32, i64);
 
 fn matches_declared(what: &str, declared: Declared, actual: AudioInfo) -> io::Result<()> {
@@ -191,7 +191,6 @@ fn matches_declared(what: &str, declared: Declared, actual: AudioInfo) -> io::Re
     Ok(())
 }
 
-/// Coverage is measured against the length of the WAV itself, never the declared one.
 fn media_spec(
     id: &str,
     wav: &str,
@@ -265,7 +264,6 @@ impl DropPack {
             .collect()
     }
 
-    /// Source ranges of each reel, after checking that every item sits where the reel plays it.
     pub(super) fn layout(&self) -> io::Result<Vec<Vec<Frames>>> {
         let items: BTreeMap<_, _> = self.items.iter().map(|i| (&i.item_id, i)).collect();
         let mut placed = 0;
@@ -356,7 +354,6 @@ impl MixPack {
     }
 }
 
-/// Encodes the optional movie next to a pack WAV: relative path, SHA-256 and measured duration.
 fn encode_movie(
     stage: &Path,
     wav: &str,
@@ -1163,8 +1160,6 @@ fn diff_ranges(
     Ok(merge_ranges(changed))
 }
 
-/// Compares how unchanged clips follow one another. Returns the program frames where the audio
-/// between two of them was removed, inserted or moved, and the gaps that kept their length.
 fn compare_joins(
     mut kept: Vec<(Frames, Frames)>,
     prev_total: i64,

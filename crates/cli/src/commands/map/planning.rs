@@ -465,7 +465,6 @@ pub(super) struct ProposalInputs<'a> {
     pub cached: &'a BTreeMap<Span, FactClass>,
 }
 
-/// Whether `heard` reads the whole line: its first and last characters, and most of what is between.
 fn spoken_completely(line: &str, heard: &str) -> bool {
     let line: Vec<char> = line.chars().collect();
     let heard: Vec<char> = heard.chars().collect();
@@ -632,7 +631,6 @@ fn line_takes(archive: &Archive, script: &Script) -> io::Result<BTreeMap<String,
     Ok(takes)
 }
 
-/// Takes shared by every longest run that follows the script order.
 fn in_script_order(starts: &[i64]) -> Vec<bool> {
     let count = starts.len();
     let mut before = vec![1usize; count];

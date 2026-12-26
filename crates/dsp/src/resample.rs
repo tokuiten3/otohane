@@ -63,8 +63,6 @@ pub fn resample_poly(
     Ok(output)
 }
 
-/// Modified Bessel function of the first kind, order zero: the sum over k of
-/// ((x / 2)^k / k!)^2. Every term is positive, so the series has no cancellation.
 fn bessel_i0(x: f64) -> f64 {
     let quarter_square = x * x / 4.0;
     let (mut term, mut sum, mut k) = (1.0, 1.0, 1.0);

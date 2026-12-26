@@ -7,8 +7,6 @@ use serde_json::{json, Value};
 const RETURN_RATE: u32 = 24_000;
 const KEPT: usize = 400;
 
-/// A synthetic session in the two-layer shape agents record: the tool result keeps an
-/// abbreviated copy of the audio and the enclosing call output carries the delivered WAV.
 pub(crate) struct Rollout {
     lines: Vec<Value>,
     calls: usize,

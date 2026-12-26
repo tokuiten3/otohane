@@ -670,7 +670,6 @@ fn rendered_click_measurement(
         return Some(downmix);
     }
 
-    // A downmix can cancel a transient. Measure each channel against its own floor.
     let strongest = [0, 1]
         .into_iter()
         .filter_map(|channel| {
@@ -783,8 +782,6 @@ fn aligned_cut_metrics(
         let mut click = click_at(rendered, t, ta, tb, false)?
             .ok_or_else(|| Error::value("invalid click measurement range"))?;
         if !click.qualifies() {
-            // Periodic material can put the inferred transition away from the edit.
-            // Check rendered channels at timeline seams that agree with the source offsets.
             let transition_window = (a.end - W) * 6..=(b.start + W) * 6;
             for seam in edited_seams(ir)
                 .filter(|seam| transition_window.contains(&(seam.at.value() as usize)))

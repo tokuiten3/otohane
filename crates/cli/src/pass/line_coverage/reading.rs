@@ -207,8 +207,6 @@ fn classify(expected: &str, observed: &str) -> Status {
     if expected == observed {
         return Status::Covered;
     }
-    // `kana_axes.pronunciation` must not be used here: it strips dakuten and
-    // handakuten, hiding real distinctions such as おんど vs おんと.
     let expected_key = coverage_reading_key(expected);
     if !expected_key.is_empty() && expected_key == coverage_reading_key(observed) {
         return Status::Covered;

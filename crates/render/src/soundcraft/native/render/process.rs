@@ -20,7 +20,6 @@ pub(super) fn run_configured(
 ) -> Result<String, SoundcraftError> {
     let (program, rest) = args.split_first().ok_or("empty command")?;
     let mut command = Command::new(program);
-    // A shell's experimental cache must not affect sealed builds or QC.
     command
         .env_remove("SOUNDCRAFT_INSERT_CACHE")
         .env_remove("SOUNDCRAFT_INSERT_EPOCH");
@@ -80,7 +79,7 @@ pub(super) fn run_configured(
         }
         if start.elapsed() >= timeout {
             #[cfg(unix)]
-            #[expect(unsafe_code, reason = "killpg は libc 経由でしか呼べない")]
+            #[expect(unsafe_code, reason = "killpg requires libc")]
             // SAFETY: The child still owns the process group ID. If try_wait had reaped
             // the leader, the loop would already have returned its status.
             unsafe {

@@ -22,10 +22,6 @@ pub struct VerifiedFileStamp {
     baseline: otohane_persistence::Metadata,
 }
 
-/// An opened source whose identity was recorded before any byte was read.
-/// `stamp` is the only way to make a `VerifiedFileStamp`: it hands out that
-/// recorded identity once it still holds, so a stamp can only identify the
-/// bytes that were read through `file` in between.
 pub(crate) struct StableSource {
     path: PathBuf,
     file: File,

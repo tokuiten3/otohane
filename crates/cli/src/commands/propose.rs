@@ -77,7 +77,6 @@ fn parse(cursor: &mut ArgCursor<'_>) -> io::Result<Args> {
     Ok(args)
 }
 
-/// Creates `out` in one step; whatever already holds that name, even since the start, is kept.
 fn publish_new(out: &Path, encoded: &[u8]) -> io::Result<()> {
     otohane_persistence::create_immutable_bytes(out, encoded, Default::default())
         .map(drop)
@@ -252,7 +251,7 @@ mod tests {
         #[cfg(unix)]
         {
             let (missing, link) = (root.path().join("missing.json"), root.path().join("link"));
-            #[expect(clippy::disallowed_methods, reason = "検査対象の symlink を作る")]
+            #[expect(clippy::disallowed_methods, reason = "Create the symlink under test")]
             std::os::unix::fs::symlink(&missing, &link).unwrap();
             publish_new(&link, b"new").unwrap_err();
             assert!(!missing.exists());

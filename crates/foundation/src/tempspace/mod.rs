@@ -120,7 +120,7 @@ fn configured_tempdirs() -> impl Iterator<Item = PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Linux accounts share `/tmp`, where the first account would own the cache of every other one.
+// Linux accounts share `/tmp`, where the first account would own the cache of every other one.
 #[cfg(unix)]
 fn user_cache_dir(xdg_cache_home: Option<&OsStr>) -> io::Result<PathBuf> {
     match xdg_cache_home

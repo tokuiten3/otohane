@@ -148,7 +148,6 @@ struct Segment {
     program_start_ms: Option<f64>,
     #[serde(alias = "end_ms")]
     program_end_ms: Option<f64>,
-    // Retain recorded-ASR input compatibility across both position states.
     #[serde(rename = "position_verified")]
     _position_verified: Option<bool>,
 }
@@ -206,7 +205,6 @@ fn cue_clauses(text: &str) -> impl Iterator<Item = &str> {
 }
 
 fn cue_axes(text: &str) -> KanaAxes {
-    // Keep the full vowels of spoken take numbers on the pronunciation axis.
     let text = text
         .replace("ツー", "つう")
         .replace("つー", "つう")
@@ -270,7 +268,6 @@ fn exact_strong_cue(reading: &str) -> Option<&'static str> {
 }
 
 fn embedded_strong_cues(surface: &str, matched: &mut BTreeSet<&str>) {
-    // Use the written loanword to distinguish embedded cues from verbs such as 降りていく.
     if surface.contains("リテイク") {
         matched.insert("リテイク");
     }
@@ -423,7 +420,6 @@ fn scan_program_cues(
                         .iter()
                         .find_map(|suffix| lookup(clause.strip_suffix(suffix.as_str())?))
                 });
-                // Ordinary uses such as カット した髪 can also contain spaces.
                 matched.extend(phrase.filter(|phrase| {
                     clause == normalized || !matches!(*phrase, "カット" | "頭から")
                 }));
@@ -1042,13 +1038,11 @@ impl MechanicalChecks {
         }
         let (dialogue_lines, performance_lines) = script.line_ids();
         let known_clips = if has_drop || !ledger.heard_lines().is_empty() {
-            // Chapter geometry is reproducible for builds published before clip evidence was archived.
             let clips = clip_ranges.unwrap_or_else(|| chapter_clip_ranges(source));
             Some(bind_clip_ranges(clips, source)?)
         } else {
             None
         };
-        // Only the kind of proof the build verified counts; a drop it did not record stays unproven.
         let drop_proofs = ledger
             .segments()
             .iter()
@@ -1190,8 +1184,6 @@ fn retained_source_changes(
         {
             return Err(retained_source_mismatch());
         }
-        // A quiet chain can be trimmed away after borrowing closes the Wait
-        // gap to the preceding chain. An attributed chain must still match.
         previous_end = Some(end);
     }
     if !remaining.is_empty() {
@@ -1229,8 +1221,6 @@ fn matching_clips(
         return None;
     }
     let mut count = 1;
-    // A fully borrowed Wait can join two chains in source coordinates. Stop
-    // coalescing when the next clip draws on the next chain's adopted frames.
     for &[next_start, next_end] in rest {
         if next_start != timeline_end || next_end > max_end {
             break;

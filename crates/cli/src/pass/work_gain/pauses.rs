@@ -159,8 +159,6 @@ pub(super) fn plan_pauses(
         .iter()
         .map(|&line| {
             let mut ranges = adopted_dialogue_ranges(adopted.get(line).copied(), line, positioned)?;
-            // A v3 line belongs to one Use segment. Its verified reading
-            // can cross into another Use across an excised part of the line.
             if let Some(readings) = positioned.get(line) {
                 let crossing = readings
                     .iter()

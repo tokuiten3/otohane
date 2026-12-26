@@ -655,7 +655,7 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::disallowed_methods, reason = "検査対象の symlink を作る")]
+    #[expect(clippy::disallowed_methods, reason = "Create the symlink under test")]
     fn soundcraft_search_resolves_symlinks_to_the_executable() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();

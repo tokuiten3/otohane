@@ -149,7 +149,6 @@ pub(super) fn bounce_components(
             Some(document) => write_stem(root, component, document)?,
             None => s.session_path.clone(),
         };
-        // Stable across cold builds and warm SE-gain-only rebuilds.
         commands.push(Bounce::new("", 0, extent).manifest_command(component));
         jobs.push((component, stage, document, path));
     }

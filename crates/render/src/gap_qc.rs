@@ -27,7 +27,6 @@ const SHORT_FADE: usize = RATE / 200;
 const QUIET_WINDOW: usize = RATE / 20;
 const ACTIVE_WINDOW: usize = RATE / 5;
 const ADJACENT_ACTIVE_DB: f64 = -42.0;
-// Rendered 50 ms windows have a fixed output level, so an absolute cutoff is valid.
 const QUIET_DB: f64 = -48.0;
 const MIN_SEAM_GAP: usize = RATE / 2;
 const MIN_ZERO_RUN: usize = RATE / 10;
@@ -179,7 +178,6 @@ fn rms_db(energy: f64, frames: usize) -> f64 {
     if energy > 0.0 {
         10.0 * (energy / frames as f64).log10()
     } else {
-        // Keep exact silence finite in the report without flooring nonzero PCM.
         -200.0
     }
 }
@@ -472,7 +470,6 @@ fn intra_take_pause_noise(
     let speech = if dialogue.pairs.is_empty() {
         dialogue.vocal
     } else {
-        // Touching readings can be absent from the gap pairs.
         dialogue.readings
     };
     let protected = speech.union(dialogue.nonlexical)?;

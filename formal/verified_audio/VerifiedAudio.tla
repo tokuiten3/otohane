@@ -1,61 +1,16 @@
 --------------------------- MODULE VerifiedAudio ---------------------------
-(***************************************************************************)
-(* 原音の検証と single-flight のモデル。                                   *)
-(*                                                                         *)
-(* 約束: with_verified_audio_with_registry /                               *)
-(* read_verified_levels_with_registry が成功で返す内容は、その呼び出しが   *)
-(* 渡した expected SHA のバイト列から読んだものである。                    *)
-(* 害: 記録した SHA と違う音を検証済みとして読み、その測定が元の SHA の鍵  *)
-(* で永続キャッシュに残る。                                                *)
-(*                                                                         *)
-(* ラベルは次のコードの不可分な 1 手に対応する（syscall 1 回、または       *)
-(* Mutex を握ったままのメモリ操作 1 区間）。                               *)
-(*   v_* g_*  crates/io/src/snapshot.rs  VerifiedAudioRegistry::{verify,get}*)
-(*   f_*      旧実装のレジストリ内 SingleFlight の復元（破壊変種）          *)
-(*   i_*      snapshot.rs の verify が渡す初期化クロージャと               *)
-(*            crates/io/src/audio.rs  StableSource                         *)
-(*   w_*      audio.rs  with_verified_audio_with_registry                  *)
-(*   Pcm24File::open/scan は i_open～i_hash と同じ固定 fd で照合する。    *)
-(*   scan の測定値は SHA と VerifyStable の成功後にのみ使用する。         *)
-(*   read は同じ fd と baseline を保持して w_stable1～w_stable2 を反復。 *)
-(*   VerifyStable は fd とパスの両方を調べ、登録や再オープンはしない。   *)
-(*   p_*      snapshot.rs  read_audio と OpenedAudio::{open,finish}、      *)
-(*            VerifiedAudioRegistry::register_known                         *)
-(*            （crates/io/src/se/cache.rs の SE 素材とラベルも             *)
-(*            StableSource で同じ手順を踏む）                              *)
-(*   vs_*     crates/persistence/src/filesystem/source.rs verify_stable_file*)
-(*   vc_*     audio.rs  VerifiedFileStamp::verify_current                  *)
-(*   env      他プロセスによるファイルの書き換え                           *)
-(*   a_*      crates/io/src/envelope_levels.rs  read_verified_levels_*     *)
-(*            crates/io/src/observation_cache.rs                          *)
-(*            load_or_measure_envelope / store_envelope_nonfatal            *)
-(*            single_flight.rs  get_or_try_init                            *)
-(*   a_change 測定元の in-place 書き換え                                    *)
-(*                                                                         *)
-(* a_* は独立した構成。呼び出しごとの検証が同一 SHA のパスを 2 つ確認した   *)
-(* 時点から始める。他のキー項目と音声の形状は固定して、測定値は読んだ        *)
-(* バイト列で表す。ディスクへの書き込みは成功する公開だけを表す。            *)
-(* 測定を実行した側は発行前に照合し、再利用側は返す前に照合する。            *)
-(*                                                                         *)
-(* 仮定: ファイルの識別（dev・ino・size・mtime・ctime）が等しければバイト  *)
-(* 列も等しい。時刻の粗いファイルシステムで同じ刻みの中に同サイズで上書き  *)
-(* される場合は範囲外。内容の読取（ハッシュ・PCM）は 1 時点の読取として    *)
-(* 扱う（途中で書かれた読取は、直後の verify_stable_file が必ず落とす）。  *)
-(* 範囲外: 複数プロセスでのレジストリ共有、ファイルの削除、クラッシュ、    *)
-(* SHA-256 と WAV decoder の中身。                                          *)
-(***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
 CONSTANTS
-    RegistryUsesPathLock,  \* TRUE = パス単位の proof mutex で検証と登録を直列化
-    Callers,               \* 同じパスを同時に検証して読むスレッド
-    Preparers,             \* 同じパスを準備してレジストリへ登録するスレッド
-    MaxWrites,             \* 他プロセスが書き換える回数の上限
-    StampFromBaseline,     \* FALSE = 旧手順: stamp を file.metadata() で取り直す
-    CallerChecksExpected,  \* FALSE = 旧手順: flight の結果を呼び出しごとに照合しない
-    GetVerifiesCurrent,    \* FALSE = 登録済みの項目を現物と照合せずに返す
-    EnvelopePaths,         \* 同じ SHA で検証済みの別パス。各パスに 1 呼び出し
-    VerifyBeforeShare      \* FALSE = 検証より先に測定結果を SingleFlight に発行
+    RegistryUsesPathLock,
+    Callers,
+    Preparers,
+    MaxWrites,
+    StampFromBaseline,
+    CallerChecksExpected,
+    GetVerifiesCurrent,
+    EnvelopePaths,
+    VerifyBeforeShare
 
 Contents == {"A", "B"}
 Inodes == 1..(MaxWrites + 1)
@@ -67,14 +22,14 @@ EnvelopeSha == "A"
 
 (*--algorithm VerifiedAudio
 variables
-    pathIno = 1,                \* パスが指す inode
+    pathIno = 1,
     inode = [i \in Inodes |-> [content |-> "A", ver |-> 0]],
     nextIno = 2,
     hist = [id \in Identities |-> IF id = <<1, 0>> THEN "A" ELSE "none"],
     writes = 0,
-    files = NoEntry,            \* AudioPath.proof
+    files = NoEntry,
     filesLocked = FALSE,
-    curFlight = 0,              \* SingleFlight.entries[path]。0 は未登録
+    curFlight = 0,
     nextFlight = 1,
     ready = [f \in FlightIds |-> NoEntry],
     flightLocked = [f \in FlightIds |-> FALSE],
@@ -96,16 +51,13 @@ define
     Read(desc) == inode[desc].content
     PathContent == inode[pathIno].content
 
-    \* 成功で返した内容は、その呼び出しの expected のバイト列である。
     ReadsExpectedBytes ==
         \A c \in Callers : ret[c] \in Contents => ret[c] = expected[c]
 
-    \* レジストリと flight が持つ SHA は、stamp が識別するバイト列の SHA である。
     RegistryBindsBytes ==
         /\ files # NoEntry => hist[files.stamp] = files.sha
         /\ \A f \in FlightIds : ready[f] # NoEntry => hist[ready[f].stamp] = ready[f].sha
 
-    \* verify が成功したなら、その呼び出しの間にパスの内容が expected だった時点がある。
     VerifyWitnessed ==
         \A c \in Callers : verifyRet[c] = "ok" => witness[c]
 
@@ -143,11 +95,9 @@ begin
         while Threads # {} /\ writes < MaxWrites do
             with c \in Contents do
                 either
-                    \* 同じ inode への上書き
                     hist[<<pathIno, inode[pathIno].ver + 1>>] := c;
                     inode[pathIno] := [content |-> c, ver |-> inode[pathIno].ver + 1];
                 or
-                    \* rename による置換
                     hist[<<nextIno, 0>>] := c;
                     inode[nextIno] := [content |-> c, ver |-> 0];
                     pathIno := nextIno;

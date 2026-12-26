@@ -171,9 +171,6 @@ fn finding(
     let source = [pair[0].source[1], pair[1].source[0]];
     let program = [pair[0].program[1], pair[1].program[0]];
     ShortDuplicate {
-        // 1 つの継ぎ目からは経路ごとに高々 1 件しか出さない。原音側は読み正規化器の、
-        // 完成音側は表層の読みを使うため、読みを ID に含めると同じ事象が割れる。同じ
-        // 原音の接合を二度再生しても衝突しないよう、完成音の継ぎ目位置を加える。
         id: format!(
             "{KIND_SHORT_DUPLICATE}.{}.{}.{}",
             source[0], source[1], program[0]

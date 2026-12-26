@@ -15,14 +15,8 @@ use crate::commands::util::InvalidResultExt;
 use crate::pass::dialogue::RecordedDialogue;
 use crate::pass::source_frames;
 
-// Half the slow Japanese reading rate (3.8 mora/s) reported by SpeedSpeech-JA-2022:
-// https://ast-astrec.nict.go.jp/release/speedspeech_ja_2022/download_en.html
-// Count kana (including small kana) conservatively and allow one second for pauses.
 const CTC_MIN_KANA_PER_SECOND: f64 = 1.9;
 const CTC_READING_PAUSE_ALLOWANCE_SECONDS: f64 = 1.0;
-/// Below this many CTC labels a reading is found by chance as often as when it
-/// is spoken: reversed labels of 4–5-label lines pass the score and length
-/// gates about as often as the real readings, and rarely from 6 labels up.
 const CTC_MIN_READING_LABELS: usize = 6;
 
 fn ctc_reading_rejection(

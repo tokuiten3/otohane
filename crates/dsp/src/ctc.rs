@@ -87,8 +87,6 @@ fn forced_align(
         ))
     })?;
     back.resize(cells, 0);
-    // The wildcard can be an existing class (legacy matrix) or one virtual
-    // class after the final model logit. Its score always comes from the aligner.
     let mut row = [0f32; 257];
     let mut gathered = vec![0f32; s];
     let load = |t: usize, row: &mut [f32; 257]| {

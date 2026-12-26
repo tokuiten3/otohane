@@ -61,7 +61,6 @@ pub(super) fn find_with_limit(levels: &[PublishedSeLevel], limit: Option<f64>) -
             continue;
         }
         let rows = || indices.iter().map(|&index| &levels[index]);
-        // Published ratios are measured to 0.1 LU.
         let Some(spread_lu) = cross_track_spread(rows())
             .map(|lu| (10.0 * lu).round() / 10.0)
             .filter(|&lu| lu >= limit.unwrap_or(MIN_DIVERGENCE_LU))
@@ -104,8 +103,6 @@ fn cross_track_spread<'a>(rows: impl Iterator<Item = &'a PublishedSeLevel>) -> O
     readings.sort_by(|(_, left), (_, right)| left.total_cmp(right));
     let &(low_track, low) = readings.first()?;
     let &(high_track, high) = readings.last()?;
-    // If both extremes are from one track, one end of the largest valid
-    // comparison must still be an extreme from that track.
     if low_track != high_track {
         return Some(high - low);
     }

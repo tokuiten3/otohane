@@ -236,7 +236,6 @@ pub(crate) fn covering_clip(map: &Value, start: i64, end: i64) -> Value {
         .clone()
 }
 
-/// Packs every drop of a saved edit and has the owner confirm the content the edit declares.
 pub(crate) fn owner_confirm_drops(
     root: &Path,
     track: &str,

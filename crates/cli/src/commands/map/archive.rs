@@ -321,8 +321,6 @@ impl Archive {
                 }
             }
         }
-        // Older analyses can identify takes without an indexed dialogue read.
-        // Only an exact verified ASR range can supply words in that case.
         if self.refined.is_empty() {
             let candidates = super::dialogue_take_ranges(&self.discovery);
             for segment in self

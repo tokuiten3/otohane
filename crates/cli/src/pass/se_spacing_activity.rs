@@ -12,9 +12,7 @@ use otohane_plan::{
 
 use super::{acoustics::LoadedAcoustics, invalid};
 
-/// Two 20 ms envelope windows cover a spike that straddles a window edge.
 const MAX_IGNORED_SPIKE_WINDOWS: usize = 2;
-/// Five 20 ms windows require a real quiet shoulder on both sides.
 const MIN_QUIET_SHOULDER_WINDOWS: usize = 5;
 
 pub(super) struct SpacingActivity {

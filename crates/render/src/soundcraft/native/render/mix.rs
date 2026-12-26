@@ -332,8 +332,6 @@ fn attach_stems(
     Ok(())
 }
 
-// A range bounce starts with fresh plug-ins. Let gain smoothing, filters and
-// dynamics settle before the requested start, then keep the exact PCM bytes.
 const PREROLL: i64 = 48_000;
 
 mod meters;
@@ -398,8 +396,6 @@ impl Job<'_> {
                 .filter(|t| t.se)
                 .map(|t| t.name.as_str()),
         );
-        // Retain insert latency so both bounces have identical block boundaries.
-        // A direct pre-fader tap bypasses static mute, so remove SE in that case.
         let pre_key = self
             .config
             .strips()

@@ -52,7 +52,6 @@ pub fn propose(
     if protected.clock() != extent.clock() {
         return Err(Error::ClockMismatch);
     }
-    // 区間は整列済みで重ならないので、最後の区間の終端が最大になる。
     if protected
         .spans()
         .last()
@@ -111,7 +110,6 @@ pub fn propose(
             previous_source_end = range.end().value();
         }
     }
-    // 台本の正規化は、発話側の早期判定を抜けた時だけ 1 行ずつ行う。
     let Some((cut, second)) =
         detect_text_cut(&segment.text, script.iter().map(|line| kana_axes(line)))
     else {

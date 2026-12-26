@@ -236,7 +236,6 @@ impl RetainedRamp {
         let requested = usable(edge.len().min(available));
         let start = edge.start().value();
         let end = edge.end().value();
-        // 保護区間は整列済みで重ならないので、効くのは端に最も近い 1 区間だけになる。
         let spans = protected.spans();
         let free = match direction {
             FadeDirection::Out => spans[..spans.partition_point(|s| s.start().value() < end)]

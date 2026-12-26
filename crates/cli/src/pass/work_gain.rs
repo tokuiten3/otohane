@@ -132,7 +132,6 @@ pub(super) fn resolve_cached(
         ir: selected.ir,
         analysis: archived.analysis_id,
         decisions: selected_identity,
-        // The published receipt keeps the historical selected-track null.
         publish_decisions: false,
         kept_pauses: pause_receipts(selected.kept),
     }];

@@ -36,7 +36,6 @@ pub(super) fn script_match_contract(
     digest(&contract.or_invalid()?)
 }
 
-/// Binds what proved each drop, so stronger or weaker proof makes another build.
 pub(super) fn drop_proof_contract(
     existing: ContentHash,
     proofs: &BTreeMap<Id, DropProof>,

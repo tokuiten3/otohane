@@ -265,7 +265,6 @@ impl Case {
         self.root.path().join(format!("facts-{n}.json"))
     }
 
-    /// Has the owner confirm every drop of the saved ledger as the content it declares.
     pub(super) fn listen(&self, n: u32) {
         owner_confirm_drops(
             self.root.path(),
@@ -374,14 +373,12 @@ impl Case {
         self.check_with_map(ledger, Some(TRACK_MAP), expected)
     }
 
-    /// Checks a ledger whose drops the owner has just confirmed.
     pub(super) fn check_heard(&self, ledger: &Value, expected: i32) -> Value {
         write(self.ledger(1), ledger);
         self.listen(1);
         self.check(ledger, expected)
     }
 
-    /// Checks a ledger that has nothing but its own text to say what was heard.
     pub(super) fn check_unproven(&self, ledger: &Value, expected: i32) -> Value {
         let facts = self.facts(1);
         let kept = facts.with_extension("kept");

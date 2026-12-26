@@ -1,7 +1,7 @@
 mod links;
 #[expect(
     dead_code,
-    reason = "共用の WAV fixture のうち CLI が使う部分はテストごとに異なる"
+    reason = "Tests use different subsets of shared WAV fixtures"
 )]
 mod wave;
 

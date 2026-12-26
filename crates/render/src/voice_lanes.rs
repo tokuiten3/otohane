@@ -274,7 +274,6 @@ fn voice_geometry(
         }
     }
     let frames = program_end.value() - program_start.value();
-    // The incoming region can consist entirely of the source read by the preceding crossfade.
     if frames < 0 || (frames == 0 && !previous.is_some_and(|seam| seam.explicit_crossfade)) {
         return Err(invalid(format!(
             "voice region for {} has no carrier frames",

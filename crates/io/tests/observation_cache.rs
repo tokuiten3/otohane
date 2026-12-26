@@ -71,7 +71,7 @@ fn envelope_cache_roundtrip_preserves_bits_and_recovers_from_corruption() {
     );
 
     let entry = envelope_entry(&root);
-    assert_eq!(entry.file_name().unwrap().len(), 68); // 64 hex digits + ".bin"
+    assert_eq!(entry.file_name().unwrap().len(), 68);
     let loaded = cache.load_envelope(cold.key()).expect("valid cache entry");
     for (cached, original) in loaded.windows().iter().zip(cold.windows().iter()) {
         assert_eq!(

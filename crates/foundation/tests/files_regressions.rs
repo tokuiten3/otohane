@@ -2,7 +2,7 @@
 use otohane_foundation::clone_copy::*;
 use std::{fs, os::unix::fs::symlink};
 
-#[expect(clippy::disallowed_methods, reason = "検査対象の symlink を作る")]
+#[expect(clippy::disallowed_methods, reason = "Create the symlink under test")]
 #[test]
 fn nofollow_source_link_still_checks_samefile_before_creating_link() {
     let t = tempfile::tempdir().unwrap();
@@ -41,7 +41,7 @@ fn directory_source_does_not_create_or_truncate_a_destination_file() {
     assert_eq!(fs::read(&dest).unwrap(), b"keep");
 }
 
-#[expect(clippy::disallowed_methods, reason = "検査対象の symlink を作る")]
+#[expect(clippy::disallowed_methods, reason = "Create the symlink under test")]
 #[test]
 fn nofollow_links_to_fifos_are_rejected_before_link_creation() {
     use std::os::unix::ffi::OsStrExt;

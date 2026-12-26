@@ -56,7 +56,7 @@ mod script_review;
 mod se_boundaries;
 #[expect(
     clippy::unreachable,
-    reason = "se_program/speaker.rs は Script::se_cues() が返す LineKind::Se の行だけを let-else で開く。se_program は SE 手法の識別子で、見た目だけの変更をしない"
+    reason = "Script::se_cues yields only SE lines to the let-else pattern"
 )]
 mod se_program;
 pub(crate) mod speaker_qa;
@@ -65,7 +65,7 @@ pub(crate) use se_program::{speaker_effects, standalone_lengths};
     test,
     expect(
         clippy::unwrap_in_result,
-        reason = "テストの fixture が固定区間の difference を unwrap する。ファイルは work gain の手法識別子で、見た目だけの変更をしない"
+        reason = "The fixture unwraps a known interval difference"
     )
 )]
 mod se_spacing_activity;

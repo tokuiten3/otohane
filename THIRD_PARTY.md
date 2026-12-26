@@ -1,50 +1,48 @@
-# ライセンスと外部依存
+# Licenses and dependencies
 
-本体は [MIT](LICENSE-MIT) または [Apache-2.0](LICENSE-APACHE) を選択できます。以下の外部ソフトウェア、移植コード、重みには、それぞれの権利者の条件が適用されます。
+Choose [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE) for `otohane`. The following terms apply separately to external software, ported code, and model weights.
 
-## ONNX 音素整列
+## ONNX phoneme alignment
 
-[ort](https://github.com/pykeio/ort)（MIT OR Apache-2.0）から [ONNX Runtime](https://github.com/microsoft/onnxruntime)（MIT、別途入手）の共有ライブラリを動的に読み込みます。固定版の音素 CTC（prj-beatrice、基盤モデル rinna、Apache-2.0）は `scripts/export_beatrice_onnx.py SNAPSHOT OUTPUT` で外部ディレクトリに変換できます。`OTOHANE_CTC_ONNX_DIR=OUTPUT`、`ORT_DYLIB_PATH`（共有ライブラリの絶対パス）で CPU 版を選びます。重みとライブラリは同梱しません。
+[ort](https://github.com/pykeio/ort) (MIT OR Apache-2.0) dynamically loads [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT). Convert the pinned `prj-beatrice` phoneme CTC model (rinna base, Apache-2.0) with `scripts/export_beatrice_onnx.py SNAPSHOT OUTPUT`. Set `OTOHANE_CTC_ONNX_DIR=OUTPUT` and set `ORT_DYLIB_PATH` to the absolute CPU library path. Neither model weights nor the runtime are bundled.
 
-## リポジトリに含む移植コード
+## Ported code
 
-| 実装 | 移植元 | ライセンス全文 |
+| Implementation | Source | License text |
 | --- | --- | --- |
-| [ctc.rs](crates/dsp/src/ctc.rs) の強制整列 | [torchaudio v2.8.0 `compute.cpp`](https://github.com/pytorch/audio/blob/v2.8.0/src/libtorchaudio/forced_align/cpu/compute.cpp) | [BSD-2-Clause](crates/dsp/LICENSE-TORCHAUDIO.txt) |
-| [ctc.rs](crates/dsp/src/ctc.rs) の指数関数 | [SLEEF `xexpf`](https://github.com/shibatch/sleef) | [BSL-1.0](crates/dsp/LICENSE-SLEEF.txt) |
-| [ctc.rs](crates/dsp/src/ctc.rs) の総和 | [PyTorch v2.10.0 `SumKernel.cpp`](https://github.com/pytorch/pytorch/blob/v2.10.0/aten/src/ATen/native/cpu/SumKernel.cpp) | [BSD-3-Clause](crates/dsp/LICENSE-PYTORCH.txt) |
-| [loudness.rs](crates/dsp/src/loudness.rs) の K 特性フィルター | [libebur128 v1.2.6 `ebur128.c`](https://github.com/jiixyj/libebur128/blob/v1.2.6/ebur128/ebur128.c) | [MIT](crates/dsp/LICENSE-LIBEBUR128.txt) |
-| [numeric.rs](crates/dsp/src/numeric.rs) の pairwise sum | [NumPy](https://github.com/numpy/numpy) | [BSD-3-Clause](crates/dsp/LICENSE-NUMPY.txt) |
+| [ctc.rs](crates/dsp/src/ctc.rs) forced alignment | [torchaudio v2.8.0 `compute.cpp`](https://github.com/pytorch/audio/blob/v2.8.0/src/libtorchaudio/forced_align/cpu/compute.cpp) | [BSD-2-Clause](crates/dsp/LICENSE-TORCHAUDIO.txt) |
+| [ctc.rs](crates/dsp/src/ctc.rs) exponential | [SLEEF `xexpf`](https://github.com/shibatch/sleef) | [BSL-1.0](crates/dsp/LICENSE-SLEEF.txt) |
+| [ctc.rs](crates/dsp/src/ctc.rs) summation | [PyTorch v2.10.0 `SumKernel.cpp`](https://github.com/pytorch/pytorch/blob/v2.10.0/aten/src/ATen/native/cpu/SumKernel.cpp) | [BSD-3-Clause](crates/dsp/LICENSE-PYTORCH.txt) |
+| [loudness.rs](crates/dsp/src/loudness.rs) K-weighting filter | [libebur128 v1.2.6 `ebur128.c`](https://github.com/jiixyj/libebur128/blob/v1.2.6/ebur128/ebur128.c) | [MIT](crates/dsp/LICENSE-LIBEBUR128.txt) |
+| [numeric.rs](crates/dsp/src/numeric.rs) pairwise sum | [NumPy](https://github.com/numpy/numpy) | [BSD-3-Clause](crates/dsp/LICENSE-NUMPY.txt) |
 
-WAV の読み書きは Rust で実装し、FLAC の読み取りには [Claxon](https://github.com/ruuda/claxon)（Apache-2.0）を使用します。外部の音声 I/O 共有ライブラリは不要です。
+Rust handles WAV input and output, and [Claxon](https://github.com/ruuda/claxon) (Apache-2.0) reads FLAC. Neither format requires a separate native audio library.
 
-Rust の依存クレートは [Cargo.lock](Cargo.lock) で固定し、[deny.toml](deny.toml) の許可一覧で検査します。
+[Cargo.lock](Cargo.lock) pins Rust dependencies. [deny.toml](deny.toml) lists allowed licenses.
 
-## 内蔵の日本語辞書と読み生成
+## Embedded Japanese dictionary and readings
 
-[jpreprocess 0.17.0](https://github.com/jpreprocess/jpreprocess/tree/v0.17.0) および [jpreprocess-naist-jdic 0.17.0](https://github.com/jpreprocess/jpreprocess/tree/v0.17.0)（辞書基盤 `naist-jdic`・`lindera-dictionary 7.0.0`）は BSD-3-Clause / MIT。バイナリを再配布する際は下記の LICENSE・COPYING・辞書の NOTICE を同梱してください。Python 推論パッケージは不要です。ONNX 変換用の開発ツールは別環境で PyTorch・Transformers を使用します。
+[jpreprocess 0.17.0](https://github.com/jpreprocess/jpreprocess/tree/v0.17.0) and [jpreprocess-naist-jdic 0.17.0](https://github.com/jpreprocess/jpreprocess/tree/v0.17.0) use `naist-jdic` and `lindera-dictionary 7.0.0` (BSD-3-Clause and MIT). Include the `LICENSE`, `COPYING`, and dictionary `NOTICE` texts below with redistributed binaries. Only the separate ONNX conversion environment requires PyTorch and Transformers.
 
-## 外部で実行するソフトウェアと API
+## External software and APIs
 
-いずれもリポジトリや導入処理に同梱しません。
+Neither the repository nor the installer bundles the tools below.
 
-- [FFmpeg](https://ffmpeg.org/legal.html)：利用者が導入した実行ファイルを別プロセスとして呼び出します。探索順は `OTOHANE_FFMPEG`、PATH です。基本は LGPL-2.1 以降ですが、ビルド構成により GPL 等が適用されます。`ffmpeg -L` で確認してください。`pack --mp4` は、同じ場所または PATH にある `ffprobe` で書き出した動画の長さも測ります。
-- [SoundCraft](https://github.com/storytold/soundcraft)（MIT OR Apache-2.0）：書き出し（`build`）とミックス（`mix`）の外部実行先です。利用者が導入した `soundcraft-cli` を `OTOHANE_SOUNDCRAFT_BINARY`、PATH の順に探します。
-- 文字起こし API：[OpenAI API](https://openai.com/policies/)、[Gemini API](https://ai.google.dev/gemini-api/terms)（[gemini-api CLI](https://github.com/google-gemini/gemini-api-cli) 経由）、または利用者が指定した OpenAI 互換 API。音声の送信先ごとの規約が適用されます。互換サーバーとそのモデルの条件は利用者が確認してください。
+- [FFmpeg](https://ffmpeg.org/legal.html) runs as an external process resolved from `OTOHANE_FFMPEG`, then `PATH`. Most builds use LGPL-2.1 or later, though some use GPL or other terms. Run `ffmpeg -L` to inspect your build. With `--mp4`, `pack` measures duration using `ffprobe` next to FFmpeg or on `PATH`.
+- [SoundCraft](https://github.com/storytold/soundcraft) (MIT OR Apache-2.0) renders builds and mixes. The CLI finds `soundcraft-cli` from `OTOHANE_SOUNDCRAFT_BINARY`, then `PATH`.
+- Transcription uses the [OpenAI API](https://openai.com/policies/), the [Gemini API](https://ai.google.dev/gemini-api/terms) (through the [Gemini API CLI](https://github.com/google-gemini/gemini-api-cli) or REST), or an OpenAI-compatible server. Check the provider, server, and model terms before sending audio.
 
-外部の AI CLI や Node.js は起動しません。`attest --log` は利用者が渡した実行ログを読むだけで、送信しません。
+`attest --log` reads supplied logs locally without launching listeners or Node.js.
 
-## 外部取得する重み
+## External weights
 
-| 用途 | 固定した取得元 | 配布元の表示 |
+| Use | Pinned source | Declared license |
 | --- | --- | --- |
-| 音素 CTC | [prj-beatrice/japanese-hubert-base-phoneme-ctc-v4](https://huggingface.co/prj-beatrice/japanese-hubert-base-phoneme-ctc-v4/tree/f5fe07043bcb0b77a86faf72ac6d8fc1ae558f99) | Apache-2.0 |
+| Phoneme CTC | [prj-beatrice/japanese-hubert-base-phoneme-ctc-v4](https://huggingface.co/prj-beatrice/japanese-hubert-base-phoneme-ctc-v4/tree/f5fe07043bcb0b77a86faf72ac6d8fc1ae558f99) | Apache-2.0 |
 
-重みはリポジトリに同梱しません。
+## Test audio
 
-## テスト用の音声
-
-[retake-cue](crates/cli/tests/data/retake-cue/truth.json) および [dialogue-duet](crates/cli/tests/data/dialogue-duet/truth.json) の音声は、[Irodori-TTS-v5-Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small)（MIT、追加の倫理制限あり）で生成した AI 音声です。実在の人物の音声は入力に使わず、生成時の電子透かしを残しています。生成条件と正解データはそれぞれの `truth.json` に記録しています。
+[retake-cue](crates/cli/tests/data/retake-cue/truth.json) and [dialogue-duet](crates/cli/tests/data/dialogue-duet/truth.json) contain synthetic speech generated with [Irodori-TTS-v5-Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) (MIT with additional ethical restrictions). No real person's voice served as input, and the original watermark remains intact. Each `truth.json` records generation settings and ground truth.
 
 ### jpreprocess LICENSE
 

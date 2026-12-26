@@ -170,7 +170,6 @@ pub fn pause_quiet_from_levels(
         return Err(invalid("edit audio contains no windows"));
     }
 
-    // Evaluate each channel against its own floor so a quiet downmix cannot hide sound.
     let group = ((PAUSE_WINDOW_SECONDS / WINDOW_SECONDS).round() as usize).max(1);
     let slices: Vec<&[f32]> = rms_by_channel
         .iter()

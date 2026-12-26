@@ -232,7 +232,6 @@ impl SePlacement {
         let length = self.program.len();
         let tail = length % self.period_frames;
         if length > self.period_frames && tail > 0 {
-            // Rotate the loop only when its last clip cannot hold the exit fade.
             (self.fade_out_frames - tail).max(0)
         } else {
             0

@@ -21,7 +21,6 @@ pub(crate) fn overlaps(a: [i64; 2], b: [i64; 2]) -> bool {
     a[0] < b[1] && b[0] < a[1]
 }
 
-/// Half-open ranges must be disjoint and sorted in frame order.
 pub(crate) fn intersects(ranges: &[[i64; 2]], with: [i64; 2]) -> bool {
     ranges
         .get(ranges.partition_point(|&[_, end]| end <= with[0]))

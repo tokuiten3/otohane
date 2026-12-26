@@ -32,7 +32,9 @@ otohane attest --pack DIR --log JSONL [--log JSONL ...] --diagnose [--waveform-n
 otohane attest migrate-v1 --manifest drop-heard.json --source WAV [--log PATH ...] --out FILE [--json]
 
 attest は聴取パックと回答を照合して証跡を保存します。外部送信は行いません。
-  --log FILE           実行基盤ログ。返却された音声の全レート波形照合、全編の網羅、compaction == 0 に加え、
+  --log FILE           Astra は全レートの波形と compaction == 0 を検証します。
+                       Antigravity は波形の代わりに WAV の media_sha256_prefix128、尺、トークン増分を照合します。
+                       どちらも全編の網羅を確認し、
                        同じログの最終回答（pack_sha256 を含む JSON）と判定の一致を検証し log_verified を付与。
                        回答や判定に model があれば、ログに記録された唯一のモデル名と一致する必要があります
   --verdicts FILE      判定 JSON。--log 指定時は省略でき、省略時はログの最終回答から組み立てます

@@ -164,7 +164,6 @@ pub fn apply(
                 && !edits[left].has_fade
                 && !edits[right].has_fade
         };
-        // An in-place drop keeps the program length, so its pause is not resized.
         let in_place = ir.items()[left_idx + 1..right_idx].iter().any(|item| {
             matches!(item, TimelineItem::Silence { gap, .. } if gap.purpose() == GapPurpose::InPlaceDrop)
         });
@@ -212,8 +211,6 @@ pub fn apply(
             .continuous_se_program_spans
             .iter()
             .any(|&(start, stop)| start <= seam && seam <= stop);
-        // A measured pause can contain protected audio even if the envelope
-        // labels it quiet. A protected sample can also end the pure edge run.
         let breath = protected_edge(protected, left_chain, tail, true)?
             || protected_edge(protected, right_chain, head, false)?;
         for reason in [
@@ -304,8 +301,6 @@ pub fn apply(
                 edits[right_idx].source = Some(SourceRange::new(new_right_start, right.end())?);
                 changed = true;
             }
-            // Restoring the entire dropped wait reconnects a continuous source
-            // take, so inserting synthetic silence would split unbroken audio.
             let reconnected = target.is_none() && existing == 0 && new_left_end == new_right_start;
             let fill = need - ext_left - ext_right;
             if needs_fill && fill > 0 && !reconnected {

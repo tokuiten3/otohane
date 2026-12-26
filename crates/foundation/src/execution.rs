@@ -1,6 +1,3 @@
-//! Lock order: observation turn → persistent cache key lock → inference
-//! permit.  A holder of a later item never waits for an earlier one.
-
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeSet,

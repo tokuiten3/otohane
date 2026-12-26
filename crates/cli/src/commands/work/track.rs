@@ -12,8 +12,6 @@ impl Runner<'_> {
                 let mut artifacts = Vec::new();
                 let mut pending_analysis = Vec::new();
                 let lanes = track.lanes();
-                // Each lane observes; one turn around them keeps a later track
-                // from observing between this track's lanes.
                 let _turn = (lanes.len() > 1 && self.settings.acquisition.is_some())
                     .then(otohane_foundation::execution::observation_turn);
                 for lane in lanes {

@@ -121,7 +121,6 @@ impl Bus {
         if !(1..=WINDOW).contains(&frames) {
             return Err(invalid("short SE event exceeds one loudness window"));
         }
-        // Pad only before the event. Rescale the mean power to the exact span.
         let prefix = vec![0.0; (WINDOW - frames) as usize * OUTPUT_CHANNELS];
         let pcm = self.samples.read(self.range([start, end]))?;
         let measured =
@@ -475,7 +474,6 @@ fn measure(
         .unzip();
     starts.sort_unstable();
     ends.sort_unstable();
-    // A measurement window can extend beyond the placement at either end.
     let clear = |[start, end]: [i64; 2], own: [i64; 2]| {
         let overlaps = starts.partition_point(|&s| s < end) - ends.partition_point(|&e| e <= start);
         overlaps == usize::from(own[0] < end && start < own[1])

@@ -29,7 +29,7 @@ fn publication_survives_open_readers_and_read_only_files() {
     assert_eq!(fs::read(&file).unwrap(), b"x");
     #[expect(
         clippy::permissions_set_readonly_false,
-        reason = "Windows だけの後片付け"
+        reason = "Cleanup runs only on Windows"
     )]
     {
         let mut permissions = fs::metadata(&file).unwrap().permissions();

@@ -31,7 +31,6 @@ const WIN_MAX_S: f64 = 240.0;
 const CTC_ALIGNER: &str = "otohane-dsp/v1";
 const CTC_THREADS: usize = 1;
 
-/// Legacy emissions can store the wildcard anywhere in their alphabet.
 pub(crate) fn wildcard_index(labels: &[String]) -> usize {
     labels
         .iter()

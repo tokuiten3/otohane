@@ -14,7 +14,6 @@ pub(super) fn morae(kana: &[char]) -> Vec<char> {
     kana.iter().copied().filter(|c| !ignorable(*c)).collect()
 }
 
-/// 漢字が残る表層読みは文字数がモーラ数にならないので扱わない。
 pub(super) fn kana_reading(reading: &[char]) -> bool {
     !reading.is_empty() && reading.iter().all(|c| ('ぁ'..='ゖ').contains(c))
 }

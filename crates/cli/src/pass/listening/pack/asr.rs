@@ -341,7 +341,7 @@ mod tests {
                 let target = dir.join("copy.mp4");
                 fs::write(&target, &bytes[..bytes.len() - 5]).unwrap();
                 fs::remove_file(&movie).unwrap();
-                #[expect(clippy::disallowed_methods, reason = "検査対象の symlink を作る")]
+                #[expect(clippy::disallowed_methods, reason = "Create the symlink under test")]
                 std::os::unix::fs::symlink(target, movie).unwrap();
                 assert!(run(&args).is_err());
             }

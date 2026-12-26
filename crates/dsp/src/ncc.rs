@@ -296,7 +296,6 @@ impl Workspace {
                         }
                         let scale = var.sqrt();
                         let avg = (after.sum - before.sum) / width as f64;
-                        // Unit-vector squared distance is 2(1-NCC). Allow for prefix-sum cancellation.
                         let budget = 2. * (1. - bound + 1e-10) * var
                             + 2. * avg.abs() * scale * residual
                             + 16. * f64::EPSILON * width as f64 * after.squares;

@@ -17,7 +17,6 @@ pub struct StableHashCache {
     entries: Mutex<HashMap<PathBuf, (FileIdentity, String)>>,
 }
 
-/// Coarsest timestamp granularity the cache tolerates (FAT/exFAT, SMB).
 const TIMESTAMP_TICK_NS: i128 = 2_000_000_000;
 
 fn unix_ns(time: SystemTime) -> i128 {
