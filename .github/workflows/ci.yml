@@ -1,5 +1,11 @@
 name: CI
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -37,7 +43,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-26
           - os: ubuntu-24.04
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -64,6 +70,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: choco install ffmpeg -y --no-progress
       - run: cargo +1.100.1 check --workspace --locked
-      - run: cargo +1.100.1 test --locked -p otohane-foundation -p otohane-dsp -p otohane-plan -p otohane-audio -p otohane-io -p otohane-perception -p otohane-render
+      - run: cargo +1.100.1 test --locked -p otohane-foundation -p otohane-dsp -p otohane-plan -p otohane-audio -p otohane-io -p otohane-perception -p otohane-provenance -p otohane-render -p otohane-cli
       - run: cargo +1.100.1 test --locked -p otohane-persistence --lib --test windows

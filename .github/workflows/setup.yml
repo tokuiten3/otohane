@@ -2,6 +2,7 @@ name: Setup
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     paths: &setup
       - .github/workflows/setup.yml
       - crates/perception/src/setup**
@@ -10,6 +11,9 @@ on:
       - crates/cli/tests/install.rs
   pull_request:
     paths: *setup
+concurrency:
+  group: setup-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -17,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+        os: [macos-26, ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:

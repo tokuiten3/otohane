@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-26
             target: aarch64-apple-darwin
             archive: tar.gz
             bin: otohane
@@ -55,6 +55,7 @@ jobs:
         shell: bash
         env:
           RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/src"
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: |
           set -euo pipefail
           cargo +1.100.1 build --release --bin otohane --locked
