@@ -27,6 +27,7 @@ use cache::retained_plan;
 pub(crate) use cache::PassCache;
 use otohane_io::work::{PreparationContext, PreparedTrack, Work};
 use otohane_plan::{
+    edit::GainReference,
     edit_v3::{ReadyEditLedgerV3, VoicePlanInput},
     gain_plan::{GainInputIssue, GainOutcome},
     measurement::MeasurementState,
@@ -35,7 +36,10 @@ use otohane_plan::{
     timeline::TimelineIr,
 };
 use otohane_render::{
-    gain::{measure_work_gain_for_work_cached, RetainedGainCache, RetainedTrack},
+    gain::{
+        measure_track_gain_with_reference_cached, measure_work_gain_for_work_cached,
+        RetainedGainCache, RetainedTrack,
+    },
     voice_build::{BuildStage, VoiceBuildError},
 };
 pub(super) use review::check_offset_boost;
@@ -108,6 +112,13 @@ struct RetainedPlan<'a> {
     clippy::too_many_arguments,
     reason = "Gain resolution binds separate authored policy, timeline and measured level evidence"
 )]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Preserved for existing pause_bounds test caller alongside resolve_cached_with_reference"
+    )
+)]
 pub(super) fn resolve_cached(
     track: &PreparedTrack,
     work: &Work,
@@ -118,6 +129,33 @@ pub(super) fn resolve_cached(
     cache: &PassCache,
     context: Option<&PreparationContext>,
 ) -> Result<(PlannedSe, GainReceipt), VoiceBuildError> {
+    let (program, receipt, _) = resolve_cached_with_reference(
+        track,
+        work,
+        archived,
+        ready,
+        options,
+        publish_summary,
+        cache,
+        context,
+    )?;
+    Ok((program, receipt))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Gain resolution binds separate authored policy, timeline and measured level evidence"
+)]
+pub(super) fn resolve_cached_with_reference(
+    track: &PreparedTrack,
+    work: &Work,
+    archived: &LoadedAnalysis,
+    ready: &ReadyEditLedgerV3,
+    options: &VoicePassOptions<'_>,
+    publish_summary: bool,
+    cache: &PassCache,
+    context: Option<&PreparationContext>,
+) -> Result<(PlannedSe, GainReceipt, Option<GainReference>), VoiceBuildError> {
     let snapshot = &track.snapshot;
     let not_run = VoiceBuildError::NotRun;
     let stop = |source| VoiceBuildError::Stopped {
@@ -135,29 +173,32 @@ pub(super) fn resolve_cached(
         publish_decisions: false,
         kept_pauses: pause_receipts(selected.kept),
     }];
-    for extra in options.work_gain_tracks {
-        let snapshot = &extra.track.snapshot;
-        let archive = load_analysis(extra.analysis_root, snapshot, extra.analysis_id)
-            .map_err(|error| not_run(invalid(error)))?;
-        let voice = retained_plan(
-            extra.track,
-            work,
-            &archive,
-            extra.edit,
-            &extra.plan,
-            cache,
-            context,
-        )
-        .map_err(not_run)?;
-        let identity = edit::identity(extra.edit.ledger()).map_err(not_run)?;
-        plans.push(RetainedPlan {
-            snapshot,
-            ir: voice.ir,
-            analysis: extra.analysis_id,
-            decisions: identity,
-            publish_decisions: true,
-            kept_pauses: pause_receipts(voice.kept),
-        });
+    let target_lufs = work.resolved_settings.editing.voice.target_lufs;
+    if target_lufs.is_none() {
+        for extra in options.work_gain_tracks {
+            let snapshot = &extra.track.snapshot;
+            let archive = load_analysis(extra.analysis_root, snapshot, extra.analysis_id)
+                .map_err(|error| not_run(invalid(error)))?;
+            let voice = retained_plan(
+                extra.track,
+                work,
+                &archive,
+                extra.edit,
+                &extra.plan,
+                cache,
+                context,
+            )
+            .map_err(not_run)?;
+            let identity = edit::identity(extra.edit.ledger()).map_err(not_run)?;
+            plans.push(RetainedPlan {
+                snapshot,
+                ir: voice.ir,
+                analysis: extra.analysis_id,
+                decisions: identity,
+                publish_decisions: true,
+                kept_pauses: pause_receipts(voice.kept),
+            });
+        }
     }
     let tracks: Vec<_> = plans
         .iter()
@@ -183,19 +224,64 @@ pub(super) fn resolve_cached(
         })
         .collect::<io::Result<BTreeMap<_, _>>>()
         .map_err(not_run)?;
-    let evidence = measure_work_gain_for_work_cached(
-        work,
-        &tracks,
-        Some(RetainedGainCache {
-            root: &options.output.join(".otohane-retained-gain"),
-            editorial_binding: &editorial_binding,
-            publish: publish_summary,
-        }),
-        &cache.retained_measurements,
-        context.map(|context| context.verified_sources()),
-    )
-    .map_err(stop)?;
-    let gain = match evidence.outcome {
+    let gain_cache_root = if work.is_v1() {
+        options
+            .output
+            .join(work.state_dir_name())
+            .join("retained-gain")
+    } else {
+        options.output.join(".otohane-retained-gain")
+    };
+    let (outcome, measurements, frozen_reference) = if let Some(target) = target_lufs {
+        let reference_path = options
+            .output
+            .join(work.state_dir_name())
+            .join("gain-reference.json");
+        let existing_reference =
+            otohane_io::work::load_gain_reference(&reference_path).map_err(not_run)?;
+        if let Some(existing) = existing_reference {
+            if (existing.output_lufs - target).abs() > 1e-6 {
+                return Err(stop(invalid(format!(
+                    "editing.voice.target_lufs ({target}) differs from frozen gain-reference.json ({})",
+                    existing.output_lufs
+                ))));
+            }
+        }
+        let evidence = measure_track_gain_with_reference_cached(
+            work,
+            &tracks[0],
+            target,
+            existing_reference.as_ref(),
+            Some(RetainedGainCache {
+                root: &gain_cache_root,
+                editorial_binding: &editorial_binding,
+                publish: publish_summary,
+            }),
+            &cache.retained_measurements,
+            context.map(|context| context.verified_sources()),
+        )
+        .map_err(stop)?;
+        let pending_freeze = existing_reference
+            .is_none()
+            .then_some(evidence.reference)
+            .flatten();
+        (evidence.outcome, evidence.measurements, pending_freeze)
+    } else {
+        let evidence = measure_work_gain_for_work_cached(
+            work,
+            &tracks,
+            Some(RetainedGainCache {
+                root: &gain_cache_root,
+                editorial_binding: &editorial_binding,
+                publish: publish_summary,
+            }),
+            &cache.retained_measurements,
+            context.map(|context| context.verified_sources()),
+        )
+        .map_err(stop)?;
+        (evidence.outcome, evidence.measurements, None)
+    };
+    let gain = match outcome {
         GainOutcome::Ready(gain) => gain,
         GainOutcome::InvalidInputs { issues }
             if !issues.iter().any(|issue| {
@@ -214,9 +300,8 @@ pub(super) fn resolve_cached(
     };
     let mut applied = None;
     let mut receipt = BTreeMap::new();
-    for (input, (voice, applied_track)) in plans
-        .into_iter()
-        .zip(evidence.measurements.iter().zip(&gain.tracks))
+    for (input, (voice, applied_track)) in
+        plans.into_iter().zip(measurements.iter().zip(&gain.tracks))
     {
         let target = voice.context().target();
         let MeasurementState::Measured(value) = voice.state() else {
@@ -284,6 +369,7 @@ pub(super) fn resolve_cached(
     .map_err(not_run)?;
     program.ir = apply_voice_fades(
         program.ir,
+        work,
         archived,
         ready,
         options.plan.seam_requests.is_empty(),
@@ -303,6 +389,7 @@ pub(super) fn resolve_cached(
             common_gain_db: gain.common_gain.db(),
             tracks: receipt,
         },
+        frozen_reference,
     ))
 }
 

@@ -8,7 +8,7 @@ impl Runner<'_> {
     }
 
     pub(super) fn state_root(&self) -> PathBuf {
-        self.work.output.join(".otohane-v2")
+        self.work.output.join(self.work.state_dir_name())
     }
 
     pub(super) fn attempt_path(&self, track: &Track) -> PathBuf {
@@ -84,6 +84,16 @@ impl Runner<'_> {
         &self,
         selected: &Track,
     ) -> io::Result<Vec<AnalysisReference>> {
+        if self
+            .work
+            .resolved_settings
+            .editing
+            .voice
+            .target_lufs
+            .is_some()
+        {
+            return Ok(Vec::new());
+        }
         let mut refs = Vec::new();
         for track in self
             .work
@@ -260,8 +270,12 @@ impl Runner<'_> {
             referrals: vec![],
             recorded_script_match,
             live_script_match: if recorded_script_match.is_none() {
-                self.settings
-                    .final_asr(prepared.project.settings.gemini_prompt.as_deref())?
+                let prompt = if self.work.is_v1() {
+                    self.work.resolved_settings.analysis.asr_prompt.as_deref()
+                } else {
+                    prepared.project.settings.gemini_prompt.as_deref()
+                };
+                self.settings.final_asr(self.args.final_asr, prompt)?
             } else {
                 None
             },
@@ -492,6 +506,42 @@ mod tests {
         assert_eq!(
             track_file(Some(&flat), tr3, "map.json", true).unwrap(),
             Some(nested)
+        );
+    }
+
+    #[test]
+    fn work_v1_uses_state_dir_and_n1_target_lufs() {
+        let dir = tempfile::tempdir().unwrap();
+        let work_dir = dir.path().join("work");
+        std::fs::create_dir(&work_dir).unwrap();
+        std::fs::write(
+            work_dir.join("otohane.yaml"),
+            concat!(
+                "schema: otohane.work.v1\n",
+                "work_id: demo\n",
+                "editing:\n",
+                "  voice:\n",
+                "    target_lufs: -23.0\n",
+                "script: '{track}.txt'\n",
+                "audio: { edit: '{track}.wav' }\n",
+                "tracks: [{ id: Tr1 }, { id: Tr2 }]\n",
+            ),
+        )
+        .unwrap();
+        for track in ["Tr1", "Tr2"] {
+            std::fs::write(work_dir.join(format!("{track}.txt")), "hello\n").unwrap();
+            std::fs::write(work_dir.join(format!("{track}.wav")), b"").unwrap();
+        }
+        let work = Work::load(&work_dir).unwrap();
+        assert!(work.is_v1());
+        assert_eq!(work.state_dir_name(), ".otohane");
+        assert_eq!(
+            work.gain_reference_path(),
+            work.output.join(".otohane/gain-reference.json")
+        );
+        assert_eq!(
+            work.resolved_settings.editing.voice.target_lufs,
+            Some(-23.0)
         );
     }
 }

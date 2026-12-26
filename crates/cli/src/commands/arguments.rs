@@ -1,4 +1,8 @@
-use super::{invalid, util::ArgCursor};
+use super::{
+    cli_args::{extract_json_flag, parse_step_offsets},
+    invalid,
+    util::ArgCursor,
+};
 use crate::commands::util::InvalidResultExt;
 use std::{
     io,
@@ -7,8 +11,12 @@ use std::{
 };
 
 pub(super) const HELP: &str = r"otohane --version | -V | --help | -h
-otohane install [--offline] [--verify] [--machine-home DIR] [--json]
-otohane config schema --json | config init --preset NAME | config validate WORK --json
+otohane install [--offline] [--verify] [--machine-home DIR] [--onnx-dir DIR] [--ort-lib FILE] [--json]
+otohane doctor [--machine-home DIR] [--json]
+otohane init [DIR] [--work-id ID] [--preset default|narration|dialogue|asmr] [--example] [--json]
+otohane config schema [--kind work|profile|machine|se-library|se-labels] [--json] | config show <WORK> [--json] | config explain <WORK> [KEY] [--json] | config validate <WORK> --json
+otohane se index <DIR> --out <FILE> [--json] | se check <LIBRARY> [--json] | se resolve <WORK> [--out <FILE>] [--json] | se audition <WORK> --out <DIR> [--build-report FILE] [--steps DB,...] [--cache FILE] [--record-verdict JSON] [--json]
+otohane script inspect <FILE> [--work WORK | --cast JSON] [--json]
 otohane analyze <work> --out DIR [--asr-transcript PATH] [--intake] [--track ID] [--jobs N] [--json]
 otohane build <work> [--analysis DIR] --edit PATH --map PATH [--drop-heard PATH] [--intake-analysis DIR] [--track ID] [--jobs N] [--json] [--draft]
 otohane mix --build-report FILE --config FILE --out DIR [--range START:END] [--cache-dir DIR] [--cache-epoch ID] [--tail SEC] [--timeout SEC] [--max-true-peak DBTP] [--max-lufs LUFS] [--json]
@@ -205,21 +213,17 @@ fn push_id(ids: &mut Vec<String>, args: &mut ArgCursor<'_>, label: &str) -> io::
 
 impl MapArguments {
     pub(super) fn parse(args: &[String]) -> io::Result<Self> {
-        let mut args = ArgCursor::new(args);
+        let (_, rest) = extract_json_flag(args)?;
+        let mut args = ArgCursor::new(&rest);
         let work = args.value().ok_or_else(|| invalid(HELP))?;
         let (mut track, mut analysis, mut out) = (None, None, None);
         let mut speaker = None;
-        let mut json = false;
         while let Some(flag) = args.next() {
             let slot = match flag {
                 "--speaker" => &mut speaker,
                 "--track" => &mut track,
                 "--analysis" => &mut analysis,
                 "--out" => &mut out,
-                "--json" if !json => {
-                    json = true;
-                    continue;
-                }
                 _ => return Err(invalid(format!("未対応の引数 {flag}\n{HELP}"))),
             };
             if slot.is_some() {
@@ -242,7 +246,8 @@ impl MapArguments {
 
 impl Arguments {
     pub(super) fn parse(raw: &[String]) -> io::Result<Self> {
-        let mut args = ArgCursor::new(raw);
+        let (json, rest) = extract_json_flag(raw)?;
+        let mut args = ArgCursor::new(&rest);
         use Command::*;
         let name = args.next().ok_or_else(|| invalid(HELP))?;
         let command = [
@@ -279,7 +284,7 @@ impl Arguments {
             steps: Vec::new(),
             audition_cache: None,
             require_se_audition: false,
-            json: false,
+            json,
             draft: false,
             final_asr: false,
             intake: false,
@@ -457,23 +462,7 @@ fn parse_jobs(value: Option<&str>) -> io::Result<NonZeroUsize> {
 }
 
 fn step_offsets(value: Option<&str>) -> io::Result<Vec<f64>> {
-    let mut offsets = Vec::new();
-    for part in value.unwrap_or_default().split(',') {
-        let offset = part
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|offset| offset.is_finite())
-            .ok_or_else(|| invalid("--steps には有限の dB 差をカンマ区切りで指定してください"))?
-            + 0.0;
-        if offsets.contains(&offset) {
-            return Err(invalid(format!(
-                "--steps の dB 差が重複しています: {offset}"
-            )));
-        }
-        offsets.push(offset);
-    }
-    Ok(offsets)
+    parse_step_offsets(value)
 }
 
 pub(super) fn frame_range(flag: &str, value: Option<&str>) -> io::Result<[i64; 2]> {

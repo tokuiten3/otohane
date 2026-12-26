@@ -1,9 +1,122 @@
-use super::invalid;
+use super::{
+    cli_args::ScriptInspectArgs,
+    config::{extract_work_cast, parse_cast_value},
+    invalid,
+    util::InvalidResultExt,
+};
+use otohane_foundation::config::CastMember;
+use otohane_io::script::Script;
 use serde_json::Value;
-use std::io;
+use std::{collections::BTreeMap, io};
 
 pub const HELP: &str = "script: 台本ファイルを解析し、話者・定位・発話・SE構造を JSON で出力します。\n  otohane script inspect <FILE> [--work WORK | --cast JSON] [--json]";
 
-pub fn run(_args: &[String]) -> io::Result<Value> {
-    Err(invalid("script command is pending W2C implementation"))
+pub fn run(args: &[String]) -> io::Result<Value> {
+    let parsed = ScriptInspectArgs::parse(args)?;
+    let cast: Option<BTreeMap<String, CastMember>> = match (&parsed.work, &parsed.cast_json) {
+        (Some(work_dir), None) => extract_work_cast(work_dir)?,
+        (None, Some(raw_json)) => {
+            let value: Value = serde_json::from_str(raw_json)
+                .map_err(|err| invalid(format!("invalid --cast JSON: {err}")))?;
+            let map = parse_cast_value(&value)?;
+            (!map.is_empty()).then_some(map)
+        }
+        (None, None) => None,
+        (Some(_), Some(_)) => {
+            return Err(invalid("--work と --cast は同時に指定できません"));
+        }
+    };
+    Script::inspect_json(&parsed.script, cast.as_ref()).or_invalid()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use otohane_io::script::txt::SCRIPT_INSPECT_SCHEMA_VERSION;
+    use std::fs;
+
+    fn words(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn script_inspect_handles_u2_and_u2m_with_work_cast_or_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+
+        let u2_path = root.join("u2.txt");
+        fs::write(
+            &u2_path,
+            "トラック1：案内\n【右・密着・有声音囁き】\nこんにちは。\n[SE: クリック]\n",
+        )
+        .expect("write u2");
+        let u2_str = u2_path.to_string_lossy().into_owned();
+        let u2 = run(&words(&["inspect", &u2_str, "--json"])).expect("inspect u2");
+        assert_eq!(u2["schema"], SCRIPT_INSPECT_SCHEMA_VERSION);
+        assert_eq!(u2["mode"], "u2");
+        assert_eq!(u2["track"], "Tr1");
+        assert_eq!(u2["title"], "案内");
+        assert_eq!(u2["cast"]["solo"]["display_name"], "solo");
+        assert_eq!(u2["cast"].as_object().expect("cast object").len(), 1);
+
+        let u2m_path = root.join("u2m.txt");
+        fs::write(
+            &u2m_path,
+            "\
+トラック1：駅前
+葵：おはようございます。
+凛：おはよう！
+",
+        )
+        .expect("write u2m");
+        let u2m_str = u2m_path.to_string_lossy().into_owned();
+
+        let without_cast = run(&words(&["inspect", &u2m_str])).expect("inspect without cast");
+        assert_eq!(without_cast["mode"], "u2");
+        assert_eq!(without_cast["cast"]["solo"]["display_name"], "solo");
+        assert!(without_cast["cast"].get("a").is_none());
+        assert!(without_cast["cast"].get("b").is_none());
+
+        let cast_json = r#"{"a":{"name":"葵","acting":"落ち着いた声"},"b":{"name":"凛"}}"#;
+        let with_cast = run(&words(&[
+            "inspect", "--json", &u2m_str, "--cast", cast_json,
+        ]))
+        .expect("inspect with --cast");
+        assert_eq!(with_cast["mode"], "u2m");
+        assert_eq!(with_cast["cast"]["a"]["display_name"], "葵");
+        assert_eq!(with_cast["cast"]["a"]["acting"], "落ち着いた声");
+        assert_eq!(with_cast["cast"]["b"]["display_name"], "凛");
+
+        let work = root.join("work");
+        fs::create_dir_all(&work).expect("mkdir work");
+        fs::write(
+            work.join("otohane.yaml"),
+            r#"
+schema: otohane.work.v1
+work_id: duet
+cast:
+  a: { name: "葵", acting: "落ち着いた声" }
+  b: { name: "凛" }
+tracks:
+  - id: Tr1
+    script: script.txt
+    audio:
+      edit: recording/Tr1.wav
+"#,
+        )
+        .expect("write work yaml");
+        let work_str = work.to_string_lossy().into_owned();
+        let with_work = run(&words(&[
+            "inspect", &u2m_str, "--work", &work_str, "--json",
+        ]))
+        .expect("inspect with --work");
+        assert_eq!(with_work["mode"], "u2m");
+        assert_eq!(with_work["cast"], with_cast["cast"]);
+        assert_eq!(with_work["timeline"], with_cast["timeline"]);
+
+        assert!(run(&words(&[
+            "inspect", &u2m_str, "--work", &work_str, "--cast", cast_json
+        ]))
+        .is_err());
+    }
 }

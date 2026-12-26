@@ -10,11 +10,19 @@ pub(super) struct SessionLevels {
     pub levels: BTreeMap<Session, f64>,
 }
 
+#[cfg(test)]
 pub(super) fn session_levels(tracks: &[(&Track, Timeline)]) -> io::Result<SessionLevels> {
+    session_levels_with_cast(tracks, None)
+}
+
+pub(super) fn session_levels_with_cast(
+    tracks: &[(&Track, Timeline)],
+    cast: Option<&BTreeMap<String, otohane_foundation::config::CastMember>>,
+) -> io::Result<SessionLevels> {
     let mut measurements = BTreeMap::<Session, Vec<f64>>::new();
     let mut references = BTreeMap::new();
     for (track, timeline) in tracks {
-        let full = Script::load(&track.script)?;
+        let full = Script::load_with_cast(&track.script, cast)?;
         for (speaker, lane) in &timeline.lanes {
             let audio = &track.voices[speaker];
             let key = (speaker.clone(), audio.recording_session.clone());

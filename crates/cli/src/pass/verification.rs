@@ -12,6 +12,7 @@ use otohane_io::{
     work::{PreparationContext, PreparedTrack, Work},
 };
 use otohane_plan::{
+    edit::GainReference,
     edit_v3::ReadyEditLedgerV3,
     snapshot::{ContentHash, InputSnapshot},
     timeline::TimelineIr,
@@ -74,6 +75,7 @@ pub(crate) fn check_published_edit_cached(
         executable,
         program,
         gain,
+        frozen_gain_reference: _,
     } = PreparedPublication::load(&inputs, ready, false)?;
     let PublicationInputs {
         track,
@@ -107,6 +109,7 @@ pub(super) struct PreparedPublication {
     pub executable: ExecutableIdentity,
     pub program: PlannedSe,
     pub gain: GainReceipt,
+    pub frozen_gain_reference: Option<GainReference>,
 }
 
 pub(crate) struct PublicationInputs<'a> {
@@ -135,10 +138,10 @@ impl PreparedPublication {
         let archived = load_analysis(root, &track.snapshot, *id)?;
         let executable = ExecutableIdentity::current()?;
         let work = track.load_build_work(options.work_root)?;
-        let (program, gain) = otohane_render::build_timing::measure(
+        let (program, gain, frozen_gain_reference) = otohane_render::build_timing::measure(
             otohane_render::build_timing::TimingStage::WorkGainResolve,
             || {
-                work_gain::resolve_cached(
+                work_gain::resolve_cached_with_reference(
                     track,
                     &work,
                     &archived,
@@ -162,6 +165,7 @@ impl PreparedPublication {
             executable,
             program,
             gain,
+            frozen_gain_reference,
         })
     }
 }
@@ -403,8 +407,17 @@ fn verify_publication(
         draft_mix_sha256: None,
     };
     acceptance::verify_saved(&report, ledger).map_err(VoicePassError::InvalidReport)?;
-    let update_acceptance =
-        update && (!ledger.accepted_findings().is_empty() || report.acceptance.is_some());
+    let track_decisions = otohane_io::work::load_track_decisions(
+        context.options.work_root,
+        snapshot.source_binding().track_id().as_str(),
+    )?;
+    let has_decision_accepts = track_decisions
+        .as_ref()
+        .is_some_and(|decisions| !decisions.accepted_findings.is_empty());
+    let update_acceptance = update
+        && (!ledger.accepted_findings().is_empty()
+            || has_decision_accepts
+            || report.acceptance.is_some());
     if update_acceptance {
         if reusable_qc {
             eprintln!("otohane: published_qc=reused");
@@ -415,7 +428,7 @@ fn verify_publication(
             }
         }
     }
-    let verdict = acceptance::evaluate(ledger, &report)
+    let verdict = acceptance::evaluate_with_decisions(ledger, track_decisions.as_ref(), &report)
         .map_err(|error| VoicePassError::Workflow(WorkflowError::Decision(error)))?;
     if update_acceptance {
         acceptance::publish(path, verdict.as_ref(), &seal).map_err(|error| match error.kind() {
@@ -558,12 +571,17 @@ fn remeasured_checks_match(
         },
     )
     .map_err(VoicePassError::Publication)?;
+    let local_voice_diff_lu = if context.work.is_v1() {
+        Some(context.work.resolved_settings.qc.local_voice_diff_lu)
+    } else {
+        context.track.project.settings.local_voice_diff_lu
+    };
     measured.se_levels = check_archived_se_levels_with_limit(
         snapshot,
         ir,
         &path.join("soundcraft"),
         dialogue.as_ref(),
-        context.track.project.settings.local_voice_diff_lu,
+        local_voice_diff_lu,
     )
     .map_err(VoicePassError::Publication)?;
     let (script_reviews, se_notes) = super::checks::review_edit(

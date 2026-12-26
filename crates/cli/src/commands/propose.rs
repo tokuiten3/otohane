@@ -9,19 +9,21 @@ use otohane_plan::edit_v4::VoiceLedger;
 use serde_json::{json, Value};
 
 use super::{invalid, map, util::ArgCursor};
+use crate::pass::destinations::{speaker_map_manifest, WorkPaths};
 
 pub(super) const HELP: &str = "\
-otohane propose <work> --track ID --analysis DIR [--map [SPEAKER=]PATH ...] [--cache drop-facts.json]
-  [--lane-draft --speaker ID] --out FILE [--json]
+otohane propose <work> --track ID [--analysis DIR] [--map [SPEAKER=]PATH ...] [--cache drop-facts.json]
+  [--lane-draft --speaker ID] [--out FILE] [--json]
 
 propose は台詞全体を読み切った最後のテイクを採用候補とし、先行テイクを replaced_by 付き retake にして、
 隣接する同じ操作を連続区間へ統合した編集案を新しいファイルへ書きます。既存の --out は上書きしません。
 最後の読みが不完全、台本順に合わない、または冒頭に孤立する台詞は採用せず unadopted_lines に理由を出します。
 --cache は受領記録と原音から同じ事実を導き直せた区間だけを使い、他の区間と統合しません。
 証明できない記録（attested・受領記録なし・別の音声）は、記録がないものとして扱います。
-audio: の作品は otohane.edit.v3 を出力します。voices: の作品は全話者を otohane.edit.v4 へまとめ、
-未採用の台詞が残る間は出力しません。話者ごとの途中案は --lane-draft --speaker ID で書き出します
-（otohane.edit.v3 の話者別下書きで、check・build へ直接渡す台帳ではありません）。";
+--analysis 省略時は <output>/tracks/<track>/analysis、--out 省略時は <output>/tracks/<track>/edit.proposed.json を使います。
+audio: の作品は otohane.edit.v3 を出力します。voices: の作品で --map DIR（話者接頭辞なしのディレクトリ）を渡すと
+<DIR>/<speaker>/map.json を全話者分自動探索し、未採用の台詞が残る場合も未採用箇所を unreviewed 区間として残した
+統合 otohane.edit.v4 を出力します。話者ごとの途中案は --lane-draft --speaker ID で書き出します。";
 
 #[derive(Default)]
 struct Args {
@@ -77,6 +79,107 @@ fn parse(cursor: &mut ArgCursor<'_>) -> io::Result<Args> {
     Ok(args)
 }
 
+fn resolve_lane_maps(
+    lanes: &[otohane_io::work::Track],
+    has_voices: bool,
+    maps: &BTreeMap<Option<String>, PathBuf>,
+) -> io::Result<Vec<Option<PathBuf>>> {
+    for key in maps.keys().flatten() {
+        if !lanes
+            .iter()
+            .any(|lane| lane.speaker.as_deref() == Some(key.as_str()))
+        {
+            return Err(invalid(format!("--map の話者を特定できません: {key}")));
+        }
+    }
+    let unprefixed = maps.get(&None);
+    if !has_voices {
+        return Ok(vec![unprefixed.cloned()]);
+    }
+    if let Some(base) = unprefixed {
+        if !base.is_dir() && lanes.len() != 1 {
+            return Err(invalid(
+                "--map の話者を特定できません: SPEAKER=PATH または話者別ディレクトリを指定します",
+            ));
+        }
+    }
+    let mut resolved = Vec::with_capacity(lanes.len());
+    for lane in lanes {
+        let speaker = lane
+            .speaker
+            .as_deref()
+            .ok_or_else(|| invalid("voices: の話者がありません"))?;
+        if let Some(explicit) = maps.get(&Some(speaker.to_owned())) {
+            resolved.push(Some(explicit.clone()));
+            continue;
+        }
+        let Some(base) = unprefixed else {
+            resolved.push(None);
+            continue;
+        };
+        if base.is_dir() {
+            let candidate = speaker_map_manifest(base, speaker)?;
+            if candidate.is_file() {
+                resolved.push(Some(candidate));
+            } else if lanes.len() == 1 && base.join("map.json").is_file() {
+                resolved.push(Some(base.join("map.json")));
+            } else {
+                return Err(invalid(format!(
+                    "--map ディレクトリに話者 {speaker} の map.json が見つかりません: {}",
+                    candidate.display()
+                )));
+            }
+        } else {
+            resolved.push(Some(base.clone()));
+        }
+    }
+    Ok(resolved)
+}
+
+fn encode_partial_v4(
+    work_id: &str,
+    track_id: &str,
+    lanes: &[otohane_io::work::Track],
+    proposals: &[map::LaneProposal],
+) -> io::Result<Vec<u8>> {
+    let mut voices = serde_json::Map::new();
+    for (lane, proposal) in lanes.iter().zip(proposals) {
+        let speaker = lane
+            .speaker
+            .as_deref()
+            .ok_or_else(|| invalid("voices: の話者がありません"))?;
+        let edit_text = otohane_io::edit_v3::encode_edit_v3(&proposal.ledger)?;
+        otohane_io::edit_v3::decode_edit_v3(&edit_text)?;
+        let edit: Value = serde_json::from_str(&edit_text).map_err(invalid)?;
+        let allocations: Vec<Value> = proposal
+            .allocations
+            .iter()
+            .map(|a| {
+                json!({
+                    "segment": a.segment.as_str(),
+                    "utterance_id": a.utterance_id.as_str(),
+                    "src_start": a.source.start().value(),
+                    "src_end": a.source.end().value(),
+                })
+            })
+            .collect();
+        voices.insert(
+            speaker.to_owned(),
+            json!({
+                "edit": edit,
+                "allocations": allocations,
+            }),
+        );
+    }
+    serde_json::to_vec_pretty(&json!({
+        "schema": otohane_plan::edit_v4::SCHEMA,
+        "work_id": work_id,
+        "track": track_id,
+        "voices": voices,
+    }))
+    .map_err(invalid)
+}
+
 fn publish_new(out: &Path, encoded: &[u8]) -> io::Result<()> {
     otohane_persistence::create_immutable_bytes(out, encoded, Default::default())
         .map(drop)
@@ -97,14 +200,15 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
     let work_dir = cursor.value().ok_or_else(|| invalid(HELP))?;
     let args = parse(&mut cursor)?;
     let track_name = args.track.ok_or_else(|| invalid(HELP))?;
-    let analysis = args.analysis.ok_or_else(|| invalid(HELP))?;
-    let out = args.out.ok_or_else(|| invalid(HELP))?;
     let work = Work::load(Path::new(work_dir))?;
+    let paths = WorkPaths::from_work(&work)?;
     let track = work
         .tracks
         .iter()
         .find(|t| t.name == track_name)
         .ok_or_else(|| invalid(format!("unknown track {track_name}")))?;
+    let analysis = paths.resolve_analysis_dir(&track.name, args.analysis.as_deref());
+    let out = paths.resolve_proposed_edit(&track.name, args.out.as_deref());
     let has_voices = !track.voices.is_empty();
     if args.lane_draft != args.speaker.is_some() || (args.lane_draft && !has_voices) {
         return Err(invalid(
@@ -123,32 +227,21 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
     if lanes.is_empty() {
         return Err(invalid("--speaker が voices: にありません"));
     }
-    if let Some(unknown) = args.maps.keys().find(|key| match key {
-        Some(name) => !lanes.iter().any(|lane| lane.speaker.as_ref() == Some(name)),
-        None => lanes.len() != 1,
-    }) {
-        return Err(invalid(format!(
-            "--map の話者を特定できません: {}",
-            unknown.as_deref().unwrap_or("SPEAKER=PATH で指定します")
-        )));
-    }
+    let lane_maps = resolve_lane_maps(&lanes, has_voices, &args.maps)?;
 
     let mut proposals = Vec::with_capacity(lanes.len());
-    for lane in &lanes {
-        let map_path = args
-            .maps
-            .get(&lane.speaker)
-            .or_else(|| args.maps.get(&None));
+    for (lane, map_path) in lanes.iter().zip(&lane_maps) {
         proposals.push(map::propose_lane(
             &work,
             lane,
             &analysis,
-            map_path.map(PathBuf::as_path),
+            map_path.as_deref(),
             args.cache.as_deref(),
         )?);
     }
 
     let single = !has_voices || args.lane_draft;
+    let has_unadopted = proposals.iter().any(|proposal| proposal.unadopted > 0);
     let summaries: Vec<Value> = lanes
         .iter()
         .zip(&proposals)
@@ -165,22 +258,9 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
         let encoded = otohane_io::edit_v3::encode_edit_v3(&proposal.ledger)?;
         otohane_io::edit_v3::decode_edit_v3(&encoded)?;
         encoded.into_bytes()
+    } else if has_unadopted {
+        encode_partial_v4(&work.work_id, &track.name, &lanes, &proposals)?
     } else {
-        let incomplete: Vec<_> = summaries
-            .iter()
-            .zip(&proposals)
-            .filter(|(_, proposal)| proposal.unadopted > 0)
-            .map(|(summary, _)| {
-                json!({"speaker": summary["speaker"], "unadopted_lines": summary["unadopted_lines"]})
-                    .to_string()
-            })
-            .collect();
-        if !incomplete.is_empty() {
-            return Err(invalid(format!(
-                "未採用の台詞があるため otohane.edit.v4 を出力しません。--lane-draft --speaker ID で話者別下書きを書き出してください: {}",
-                incomplete.join(" ")
-            )));
-        }
         let slots = Script::load(&track.script)?.voice_slots()?;
         let mut voices = BTreeMap::new();
         for (lane, proposal) in lanes.iter().zip(proposals) {
@@ -215,6 +295,7 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
         "track_id": track.name,
         "speaker": args.speaker,
         "out": out,
+        "has_unadopted": has_unadopted,
         "output": match (has_voices, args.lane_draft) {
             (false, _) => "edit_v3",
             (true, true) => "lane_draft",
@@ -235,27 +316,146 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::arguments::MapArguments;
+    use crate::commands::map::tests::multi_speaker_fixture;
+
+    #[test]
+    fn propose_auto_discovers_speaker_map_dir_and_uses_work_paths_defaults() {
+        let fixture = multi_speaker_fixture(
+            &[([48_000, 96_000], "はじめのことばです")],
+            &[([48_000, 96_000], "つぎのことばです")],
+        )
+        .expect("multi_speaker_fixture");
+        let maps_dir = fixture.root.path().join("maps");
+        map::run(MapArguments {
+            speaker: None,
+            work: fixture.root.path().to_path_buf(),
+            track: "Tr1".into(),
+            analysis: fixture.analysis_dir.clone(),
+            out: maps_dir.clone(),
+        })
+        .expect("batch map");
+
+        let report = run(&[
+            fixture.root.path().display().to_string(),
+            "--track".into(),
+            "Tr1".into(),
+            "--map".into(),
+            maps_dir.display().to_string(),
+        ])
+        .expect("propose with map dir");
+        assert_eq!(report["output"], json!("edit_v4"));
+        assert_eq!(report["has_unadopted"], json!(false));
+
+        let expected_out = fixture
+            .root
+            .path()
+            .join("build")
+            .join("tracks")
+            .join("Tr1")
+            .join("edit.proposed.json");
+        assert!(expected_out.is_file());
+        let written: Value =
+            serde_json::from_slice(&fs::read(&expected_out).expect("read proposed"))
+                .expect("parse proposed");
+        assert_eq!(written["schema"], json!("otohane.edit.v4"));
+        for speaker in ["a", "b"] {
+            assert_eq!(
+                written["voices"][speaker]["allocations"]
+                    .as_array()
+                    .map(Vec::len),
+                Some(1)
+            );
+        }
+
+        let single_file = maps_dir.join("a").join("map.json");
+        let alt_out = fixture.root.path().join("ambiguous.json");
+        assert!(run(&[
+            fixture.root.path().display().to_string(),
+            "--track".into(),
+            "Tr1".into(),
+            "--map".into(),
+            single_file.display().to_string(),
+            "--out".into(),
+            alt_out.display().to_string(),
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn propose_writes_integrated_v4_with_unreviewed_segments_when_unadopted_lines_remain() {
+        let fixture = multi_speaker_fixture(
+            &[([48_000, 96_000], "はじめのことばです")],
+            &[([48_000, 96_000], "つぎのこ")],
+        )
+        .expect("multi_speaker_fixture");
+        let out = fixture.root.path().join("edit.proposed.json");
+        let report = run(&[
+            fixture.root.path().display().to_string(),
+            "--track".into(),
+            "Tr1".into(),
+            "--analysis".into(),
+            fixture.analysis_dir.display().to_string(),
+            "--out".into(),
+            out.display().to_string(),
+        ])
+        .expect("propose with unadopted");
+        assert_eq!(report["output"], json!("edit_v4"));
+        assert_eq!(report["has_unadopted"], json!(true));
+        let voices = report["voices"].as_array().expect("voices summary");
+        let speaker_b = voices
+            .iter()
+            .find(|row| row["speaker"] == json!("b"))
+            .expect("speaker b summary");
+        assert_eq!(
+            speaker_b["unadopted_lines"].as_array().map(Vec::len),
+            Some(1)
+        );
+        assert!(speaker_b["unreviewed_segments"].as_u64().unwrap_or(0) >= 1);
+
+        let written: Value =
+            serde_json::from_slice(&fs::read(&out).expect("read proposed")).expect("parse");
+        assert_eq!(written["schema"], json!("otohane.edit.v4"));
+        assert_eq!(
+            written["voices"]["a"]["allocations"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(
+            written["voices"]["b"]["allocations"]
+                .as_array()
+                .map(Vec::len),
+            Some(0)
+        );
+        let b_segments = written["voices"]["b"]["edit"]["segments"]
+            .as_array()
+            .expect("speaker b segments");
+        assert!(b_segments
+            .iter()
+            .any(|seg| seg["kind"] == json!("unreviewed")));
+    }
 
     #[test]
     fn publishing_never_replaces_whatever_holds_the_name() {
-        let root = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().expect("tempdir");
         let out = root.path().join("edit.json");
-        publish_new(&out, b"first").unwrap();
+        publish_new(&out, b"first").expect("publish first");
         for next in [&b"second"[..], b"first"] {
-            let error = publish_new(&out, next).unwrap_err();
+            let error = publish_new(&out, next).expect_err("expected AlreadyExists");
             assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
             assert!(error.to_string().contains("--out"));
         }
-        assert_eq!(fs::read(&out).unwrap(), b"first");
+        assert_eq!(fs::read(&out).expect("read first"), b"first");
 
         #[cfg(unix)]
         {
             let (missing, link) = (root.path().join("missing.json"), root.path().join("link"));
             #[expect(clippy::disallowed_methods, reason = "Create the symlink under test")]
-            std::os::unix::fs::symlink(&missing, &link).unwrap();
-            publish_new(&link, b"new").unwrap_err();
+            std::os::unix::fs::symlink(&missing, &link).expect("create symlink");
+            assert!(publish_new(&link, b"new").is_err());
             assert!(!missing.exists());
-            assert_eq!(fs::read_link(&link).unwrap(), missing);
+            assert_eq!(fs::read_link(&link).expect("read_link"), missing);
         }
     }
 }

@@ -7,8 +7,18 @@ use crate::pass::{
 };
 use otohane_io::{
     script::{CueMode, LineKind},
-    work::{PauseBoundsConfig, PreparedTrack},
+    work::{PauseBoundsConfig, PreparedTrack, Work},
 };
+
+pub(super) fn pause_bounds_from_work(work: &Work) -> Option<PauseBoundsConfig> {
+    match (
+        work.resolved_settings.editing.pause.min_s,
+        work.resolved_settings.editing.pause.max_s,
+    ) {
+        (Some(min_s), Some(max_s)) => Some(PauseBoundsConfig { min_s, max_s }),
+        _ => work.discontinuous_pause_s,
+    }
+}
 use otohane_plan::{
     decisions::{PointEdge, SourcePoint},
     edit_v3::{DropReasonV3, ReadyEditLedgerV3, SegmentKindV3},

@@ -5,16 +5,17 @@ use std::{
 };
 
 use super::util::sha256_hex;
+use otohane_foundation::config::STATE_DIR;
 use otohane_io::{
     build_artifacts::BuildId,
-    se::{self, Binding, Labels, Layer, Material},
+    se::{self, library::LoadedSeLibrary, Binding, Labels, Layer, Material},
     work::AuditionWork,
 };
 use otohane_plan::gain_plan::{se_mix_gain, VOCABULARY_REFERENCE_LUFS};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{arguments::Arguments, invalid, recording, state};
+use super::{arguments::Arguments, config::extract_work_se_info, invalid, recording, state};
 
 mod cache;
 mod levels;
@@ -25,12 +26,24 @@ pub(super) use cache::Cache;
 const MANIFEST: &str = "audition-manifest.json";
 const SCHEMA: &str = "otohane.se-audition.v1";
 
+pub(super) struct AuditionRequest {
+    pub(super) work: PathBuf,
+    pub(super) out: PathBuf,
+    pub(super) build_report: Option<PathBuf>,
+    pub(super) steps: Vec<f64>,
+    pub(super) cache: Option<PathBuf>,
+    pub(super) record_verdict: Option<PathBuf>,
+}
+
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum MixOrigin {
     PublishedBuild {
         project_id: String,
         build_id: String,
+    },
+    FrozenGainReference {
+        path: PathBuf,
     },
     StandardVoice,
 }
@@ -41,6 +54,12 @@ struct MixReference {
     origin: MixOrigin,
     voice_median_lufs: f64,
     common_gain_db: f64,
+}
+
+#[derive(Deserialize)]
+struct GainReferenceFile {
+    voice_median_lufs: f64,
+    output_lufs: f64,
 }
 
 impl MixReference {
@@ -62,28 +81,108 @@ impl MixReference {
         }
         builds.sort_unstable();
         if let Some((_, project, path)) = builds.pop() {
-            let publication: state::Published = state::read_json(&path)?;
-            let build = BuildId::parse_hex(&publication.build_id)?;
-            let dir = work.output.join(project).join(build.to_hex());
-            if !dir.join("mix.wav").is_file() {
-                return Err(invalid("公開済みの mix.wav がありません"));
-            }
-            let (build, voice_median_lufs, common_gain_db) =
-                crate::pass::published_gain(&dir.join("build-report.json"))?;
-            return Ok(Self {
-                origin: MixOrigin::PublishedBuild {
-                    project_id: project.clone(),
-                    build_id: build.to_hex(),
-                },
-                voice_median_lufs,
-                common_gain_db,
-            });
+            return Self::from_published_pointer(&work.output, project, &path);
         }
+        Ok(Self::standard_voice())
+    }
+
+    fn load_explicit(
+        output: &Path,
+        projects: &[String],
+        build_report: Option<&Path>,
+    ) -> io::Result<Self> {
+        if let Some(report_path) = build_report {
+            return Self::from_build_report(report_path);
+        }
+
+        for project in projects {
+            for state_dir in [STATE_DIR, ".otohane-v2"] {
+                let pointer = output.join(state_dir).join(format!("{project}.json"));
+                match fs::symlink_metadata(&pointer) {
+                    Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+                        return Self::from_published_pointer(output, project, &pointer);
+                    }
+                    Ok(_) => return Err(invalid("公開状態ファイルの形式が不正です")),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+
+        let frozen = output.join(STATE_DIR).join("gain-reference.json");
+        match fs::symlink_metadata(&frozen) {
+            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+                let data: GainReferenceFile = state::read_json(&frozen)?;
+                if !data.voice_median_lufs.is_finite() || !data.output_lufs.is_finite() {
+                    return Err(invalid("gain-reference.json に非有限の音量値があります"));
+                }
+                return Ok(Self {
+                    origin: MixOrigin::FrozenGainReference { path: frozen },
+                    voice_median_lufs: data.voice_median_lufs,
+                    common_gain_db: data.output_lufs - data.voice_median_lufs,
+                });
+            }
+            Ok(_) => return Err(invalid("gain-reference.json の形式が不正です")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+
+        Ok(Self::standard_voice())
+    }
+
+    fn from_build_report(report_path: &Path) -> io::Result<Self> {
+        let canonical = fs::canonicalize(report_path)?;
+        let dir = canonical
+            .parent()
+            .ok_or_else(|| invalid("--build-report の親ディレクトリがありません"))?;
+        if !dir.join("mix.wav").is_file() {
+            return Err(invalid(
+                "指定された --build-report の隣に mix.wav がありません",
+            ));
+        }
+        let (build, voice_median_lufs, common_gain_db) = crate::pass::published_gain(&canonical)?;
+        let project_id = dir
+            .parent()
+            .and_then(|parent| parent.file_name())
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("explicit")
+            .to_owned();
         Ok(Self {
+            origin: MixOrigin::PublishedBuild {
+                project_id,
+                build_id: build.to_hex(),
+            },
+            voice_median_lufs,
+            common_gain_db,
+        })
+    }
+
+    fn from_published_pointer(output: &Path, project: &str, pointer: &Path) -> io::Result<Self> {
+        let publication: state::Published = state::read_json(pointer)?;
+        let build = BuildId::parse_hex(&publication.build_id)?;
+        let dir = output.join(project).join(build.to_hex());
+        if !dir.join("mix.wav").is_file() {
+            return Err(invalid("公開済みの mix.wav がありません"));
+        }
+        let (build, voice_median_lufs, common_gain_db) =
+            crate::pass::published_gain(&dir.join("build-report.json"))?;
+        Ok(Self {
+            origin: MixOrigin::PublishedBuild {
+                project_id: project.to_owned(),
+                build_id: build.to_hex(),
+            },
+            voice_median_lufs,
+            common_gain_db,
+        })
+    }
+
+    fn standard_voice() -> Self {
+        Self {
             origin: MixOrigin::StandardVoice,
             voice_median_lufs: VOCABULARY_REFERENCE_LUFS,
             common_gain_db: 0.0,
-        })
+        }
     }
 }
 
@@ -349,10 +448,89 @@ fn reject_protected(path: &Path, protected: &[PathBuf]) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) fn run_explicit(request: AuditionRequest) -> io::Result<Value> {
+    let info = extract_work_se_info(&request.work)?;
+    if info.is_v1 {
+        let mut protected = vec![info.root.clone(), destination(&info.output)?];
+        let labels = if let Some(labels_path) = &info.se_labels {
+            protected.push(labels_path.clone());
+            let lib_paths = super::se::resolve_library_paths(&info.se_libraries, None)?;
+            let libraries = lib_paths
+                .iter()
+                .map(|path| LoadedSeLibrary::load(path))
+                .collect::<io::Result<Vec<_>>>()?;
+            for library in &libraries {
+                protected.push(library.root_dir.clone());
+            }
+            Some(Labels::load_with_libraries(
+                labels_path,
+                &info.root,
+                &libraries,
+            )?)
+        } else {
+            None
+        };
+        let projects: Vec<String> = info
+            .tracks
+            .iter()
+            .map(|track| format!("{}_{}", info.work_id, track.id))
+            .collect();
+        let reference =
+            MixReference::load_explicit(&info.output, &projects, request.build_report.as_deref())?;
+        return execute_audition(
+            &info.work_id,
+            labels.as_ref(),
+            reference,
+            protected,
+            &request.out,
+            &request.steps,
+            request.cache.as_deref(),
+            request.record_verdict.as_deref(),
+        );
+    }
+
+    let root = fs::canonicalize(&request.work)?;
+    let (work, labels, protected) = load_legacy_work(&root)?;
+    let reference = MixReference::load_explicit(
+        &work.output,
+        &work.projects,
+        request.build_report.as_deref(),
+    )?;
+    execute_audition(
+        &work.work_id,
+        labels.as_ref(),
+        reference,
+        protected,
+        &request.out,
+        &request.steps,
+        request.cache.as_deref(),
+        request.record_verdict.as_deref(),
+    )
+}
+
 pub(super) fn run(args: Arguments) -> io::Result<Value> {
     let root = fs::canonicalize(&args.work)?;
-    let work = AuditionWork::load(&root)?;
-    let mut protected = vec![root, destination(&work.output)?];
+    let (work, labels, protected) = load_legacy_work(&root)?;
+    let reference = MixReference::load(&work)?;
+    let out = args
+        .out
+        .as_deref()
+        .ok_or_else(|| invalid("--out が必要です"))?;
+    execute_audition(
+        &work.work_id,
+        labels.as_ref(),
+        reference,
+        protected,
+        out,
+        &args.steps,
+        args.cache.as_deref(),
+        args.record_verdict.as_deref(),
+    )
+}
+
+fn load_legacy_work(root: &Path) -> io::Result<(AuditionWork, Option<Labels>, Vec<PathBuf>)> {
+    let work = AuditionWork::load(root)?;
+    let mut protected = vec![root.to_path_buf(), destination(&work.output)?];
     let labels = if let Some(path) = &work.se_labels {
         protected.push(fs::canonicalize(path)?);
         let (catalog, embedded) = recording::audition_catalog()?;
@@ -373,9 +551,25 @@ pub(super) fn run(args: Arguments) -> io::Result<Value> {
     } else {
         None
     };
-    let reference = MixReference::load(&work)?;
+    Ok((work, labels, protected))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Audition execution binds independent work, label, reference, cache, and output inputs"
+)]
+fn execute_audition(
+    work_id: &str,
+    labels: Option<&Labels>,
+    reference: MixReference,
+    mut protected: Vec<PathBuf>,
+    out_arg: &Path,
+    steps: &[f64],
+    cache_arg: Option<&Path>,
+    record_verdict_arg: Option<&Path>,
+) -> io::Result<Value> {
     let common_gain_db = reference.common_gain_db;
-    let uses = label_uses(labels.as_ref());
+    let uses = label_uses(labels);
     let paths: BTreeSet<_> = uses
         .iter()
         .flat_map(|usage| usage.layers)
@@ -406,12 +600,12 @@ pub(super) fn run(args: Arguments) -> io::Result<Value> {
             }
         })
         .collect();
-    let generation = if args.steps.is_empty() {
+    let generation = if steps.is_empty() {
         digest(&json!([SCHEMA, common_gain_db, gains]))
     } else {
-        digest(&json!([SCHEMA, common_gain_db, gains, args.steps]))
+        digest(&json!([SCHEMA, common_gain_db, gains, steps]))
     };
-    let out = destination(args.out.as_deref().expect("validated --out"))?;
+    let out = destination(out_arg)?;
     let audio_rel = format!("audio-{generation}");
     let audio_dir = out.join(&audio_rel);
     let manifest = out.join(MANIFEST);
@@ -426,9 +620,7 @@ pub(super) fn run(args: Arguments) -> io::Result<Value> {
         return Err(invalid("試聴パックの出力先に別の場所への参照があります"));
     }
 
-    let verdicts = args
-        .record_verdict
-        .as_deref()
+    let verdicts = record_verdict_arg
         .map(|path| {
             let path = fs::canonicalize(path)?;
             if path == manifest || path.starts_with(&audio_dir) {
@@ -438,7 +630,7 @@ pub(super) fn run(args: Arguments) -> io::Result<Value> {
             Ok((path.clone(), cache::read_verdicts(&path, &keys)?))
         })
         .transpose()?;
-    let cache_path = args.cache.as_deref().map(destination).transpose()?;
+    let cache_path = cache_arg.map(destination).transpose()?;
     if let Some(path) = &cache_path {
         if path == &manifest
             || path.starts_with(&audio_dir)
@@ -499,7 +691,7 @@ pub(super) fn run(args: Arguments) -> io::Result<Value> {
                     common_gain_db,
                     label_gain_db,
                     converted_dir,
-                    &args.steps,
+                    steps,
                     &mut assets,
                 )
                 .map_err(|error| {
@@ -519,8 +711,11 @@ pub(super) fn run(args: Arguments) -> io::Result<Value> {
         .flatten()
         .collect();
     let result = json!({
-        "schema": SCHEMA, "work_id": work.work_id, "mix_reference": reference,
-        "entries": entries, "warnings": warnings,
+        "schema": SCHEMA,
+        "work_id": work_id,
+        "mix_reference": reference,
+        "entries": entries,
+        "warnings": warnings,
     });
     if !uses.is_empty() {
         publish_generation(&audio_dir, &staged_audio)?;
@@ -580,4 +775,42 @@ fn publish_generation(out: &Path, staged: &Path) -> io::Result<()> {
         return Err(invalid("SE 試聴の既存世代の WAV が生成結果と一致しません"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_mix_reference_uses_frozen_gain_reference_without_mtime() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let output = dir.path().join("build");
+        let state_dir = output.join(STATE_DIR);
+        fs::create_dir_all(&state_dir).expect("mkdir state");
+        fs::write(
+            state_dir.join("gain-reference.json"),
+            r#"{"voice_median_lufs":-30.0,"output_lufs":-23.0,"peak_ceiling_dbfs":-1.0}"#,
+        )
+        .expect("write gain-reference");
+
+        let reference = MixReference::load_explicit(&output, &["demo_Tr1".to_owned()], None)
+            .expect("load explicit reference");
+        assert!((reference.voice_median_lufs - (-30.0)).abs() < 1e-12);
+        assert!((reference.common_gain_db - 7.0).abs() < 1e-12);
+        assert!(matches!(
+            reference.origin,
+            MixOrigin::FrozenGainReference { .. }
+        ));
+    }
+
+    #[test]
+    fn explicit_mix_reference_rejects_missing_mix_next_to_build_report() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let report = dir.path().join("build-report.json");
+        fs::write(&report, "{}").expect("write report");
+        let err = MixReference::load_explicit(dir.path(), &[], Some(&report))
+            .err()
+            .expect("missing mix.wav must fail");
+        assert!(err.to_string().contains("mix.wav"), "{err}");
+    }
 }

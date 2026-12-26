@@ -268,8 +268,19 @@ impl Settings {
         let profile = otohane_foundation::config::Resource::EditingProfile
             .resolve()
             .map_err(invalid)?;
+        let machine_soundcraft = otohane_foundation::config::machine_home()
+            .ok()
+            .and_then(|home| {
+                otohane_foundation::config::MachineConfig::load_from_home(&home)
+                    .ok()
+                    .flatten()
+                    .and_then(|cfg| cfg.resolve_soundcraft(&home))
+            });
+        let explicit_soundcraft = env::var_os("OTOHANE_SOUNDCRAFT_BINARY")
+            .filter(|value| !value.is_empty())
+            .or_else(|| machine_soundcraft.map(PathBuf::into_os_string));
         let soundcraft = find_soundcraft(
-            env::var_os("OTOHANE_SOUNDCRAFT_BINARY").as_deref(),
+            explicit_soundcraft.as_deref(),
             env::var_os("PATH").as_deref(),
         )
         .unwrap_or_else(|| PathBuf::from(SOUNDCRAFT));
@@ -319,8 +330,16 @@ impl Settings {
 
     pub fn final_asr(
         &self,
+        enabled: bool,
         prompt: Option<&str>,
     ) -> io::Result<Option<otohane_render::cutcheck::script::CloudScriptMatch>> {
+        if enabled {
+            return if matches!(self.acquisition, Some(Acquisition::Installed)) {
+                super::observation::final_asr(prompt).map(Some)
+            } else {
+                Err(invalid("--final-asr requires an installed ASR route"))
+            };
+        }
         match env::var("OTOHANE_FINAL_ASR").as_deref() {
             Err(env::VarError::NotPresent) | Ok("off") => Ok(None),
             Ok("on") if matches!(self.acquisition, Some(Acquisition::Installed)) => {
@@ -369,6 +388,8 @@ impl Settings {
         };
         let catalog = if work.is_intake() {
             None
+        } else if work.is_v1() {
+            work.se_libraries.first().cloned()
         } else if installed && work.se_labels.is_some() {
             installed_catalog()?
         } else {
@@ -394,7 +415,7 @@ impl Settings {
         context: &PreparationContext,
     ) -> io::Result<PreparedTrack> {
         let installed_assets;
-        let assets: &[CatalogEntry] = if work.is_intake() {
+        let assets: &[CatalogEntry] = if work.is_intake() || work.is_v1() {
             &[]
         } else if policy.installed && work.se_labels.is_some() {
             installed_assets = policy

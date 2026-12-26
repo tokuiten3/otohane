@@ -44,8 +44,13 @@ fn check_non_symlink_dir(path: &Path) -> io::Result<Option<fs::Metadata>> {
 }
 
 impl PublicationStaging {
+    #[cfg(test)]
     pub(super) fn create(output: &Path) -> io::Result<Self> {
-        let state_dir = output.join(".otohane-v2");
+        Self::create_in(output, ".otohane-v2")
+    }
+
+    pub(super) fn create_in(output: &Path, state_dir_name: &str) -> io::Result<Self> {
+        let state_dir = output.join(state_dir_name);
         check_non_symlink_dir(&state_dir)?;
         let parent = state_dir.join("staging");
         if check_non_symlink_dir(&parent)?.is_some() {
@@ -128,9 +133,10 @@ impl Runner<'_> {
         }
         lock_targets.sort();
         lock_targets.dedup();
+        let state_dir_name = self.work.state_dir_name();
         let _locks = lock_targets
             .into_iter()
-            .map(|target| state::lock_work_run(&target))
+            .map(|target| state::lock_work_run_in(&target, state_dir_name))
             .collect::<io::Result<Vec<_>>>()?;
         if !intake {
             state::register(&self.state_root(), self.work_root, &project, &root, id)?;
@@ -189,7 +195,8 @@ impl Runner<'_> {
         let Some(directory) = directory else {
             return Ok(vec![]);
         };
-        let script = super::Script::load(&track.script)?;
+        let cast = (!self.work.cast.is_empty()).then_some(&self.work.cast);
+        let script = super::Script::load_with_cast(&track.script, cast)?;
         pass::published_se_levels(&directory, &track.name, &script)
             .map_err(VoicePassError::InvalidReport)
     }
@@ -356,7 +363,8 @@ impl Runner<'_> {
             let edit = self
                 .edit_path(track, true, &self.args.edit, "edit.json")?
                 .unwrap_or_else(|| self.work_root.join(&published.edit_ledger));
-            let active = super::Script::load(&track.script)?;
+            let cast = (!self.work.cast.is_empty()).then_some(&self.work.cast);
+            let active = super::Script::load_with_cast(&track.script, cast)?;
             if config["script_sha256"] != active.sha256 {
                 return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
             }
@@ -399,8 +407,12 @@ impl Runner<'_> {
                     .map(ContentHash::to_hex);
                 let recorded = self.transcripts(&lane)?;
                 let live = if recorded.is_none() {
-                    self.settings
-                        .final_asr(prepared.project.settings.gemini_prompt.as_deref())?
+                    let prompt = if self.work.is_v1() {
+                        self.work.resolved_settings.analysis.asr_prompt.as_deref()
+                    } else {
+                        prepared.project.settings.gemini_prompt.as_deref()
+                    };
+                    self.settings.final_asr(self.args.final_asr, prompt)?
                 } else {
                     None
                 };
@@ -495,6 +507,10 @@ impl Runner<'_> {
         let reference = published.edit.as_ref().expect("checked published edit");
         let paths = reference.paths(&published.edit_ledger);
         let checked = self.checked_edit(&prepared, track, root, id, paths)?;
+        let has_decision_accepts = self
+            .work
+            .load_track_decisions(&track.name)?
+            .is_some_and(|decisions| !decisions.accepted_findings.is_empty());
         pass::check_published_edit_cached(
             pass::PublicationInputs {
                 track: &prepared,
@@ -506,7 +522,7 @@ impl Runner<'_> {
             },
             checked,
             build,
-            check_report && self.args.edit.is_some(),
+            check_report && (self.args.edit.is_some() || has_decision_accepts),
         )
     }
 
@@ -535,15 +551,26 @@ impl Runner<'_> {
         inputs: &BTreeMap<String, pass::speaker_qa::GainTrack>,
         historical: bool,
     ) -> Result<bool, VoicePassError> {
-        let tracks: Vec<_> = self
+        let tracks: Vec<_> = if self
             .work
-            .tracks
-            .iter()
-            .filter(|track| !track.voices.is_empty())
-            .collect();
+            .resolved_settings
+            .editing
+            .voice
+            .target_lufs
+            .is_some()
+        {
+            vec![selected]
+        } else {
+            self.work
+                .tracks
+                .iter()
+                .filter(|track| !track.voices.is_empty())
+                .collect()
+        };
         if tracks.len() != inputs.len() {
             return Ok(false);
         }
+        let cast = (!self.work.cast.is_empty()).then_some(&self.work.cast);
         for track in tracks {
             let Some(input) = inputs.get(&track.project_id) else {
                 return Ok(false);
@@ -552,7 +579,7 @@ impl Runner<'_> {
             let ledger = self
                 .edit_path(track, selected, &self.args.edit, "edit.json")?
                 .unwrap_or_else(|| self.work_root.join(&input.ledger));
-            let script = super::Script::load(&track.script)?;
+            let script = super::Script::load_with_cast(&track.script, cast)?;
             if pass::speaker_qa::decision_hash(&ledger, &script)? != input.decisions
                 || input.lanes.keys().ne(track.voices.keys())
             {

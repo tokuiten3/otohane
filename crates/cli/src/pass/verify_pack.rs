@@ -31,7 +31,6 @@ use crate::{commands::probe::timeline::Timeline, workflow::Status};
 mod clips;
 mod dropped;
 mod mechanical;
-pub(super) use mechanical::short_repeats;
 
 use clips::{Clip, Section};
 use mechanical::MechanicalChecks;

@@ -15,6 +15,7 @@ use otohane_io::{
 use otohane_plan::{
     bundle::Channels,
     decisions::Id,
+    edit::{GainReference, DEFAULT_PEAK_CEILING_DBFS},
     gain_plan::{self, GainOutcome, RetainedVoice, TrackMeasurement},
     interval::SourceRange,
     measurement::{
@@ -60,6 +61,65 @@ pub struct RetainedTrack<'a> {
 pub struct WorkGainEvidence {
     pub outcome: GainOutcome,
     pub measurements: Vec<MeasurementResult<RetainedVoice>>,
+}
+
+#[derive(Debug)]
+pub struct ReferenceGainOutcome {
+    pub outcome: GainOutcome,
+    pub measurements: Vec<MeasurementResult<RetainedVoice>>,
+    pub reference: Option<GainReference>,
+}
+
+pub fn measure_track_gain_with_reference_cached(
+    work: &Work,
+    track: &RetainedTrack<'_>,
+    target_lufs: f64,
+    existing_reference: Option<&GainReference>,
+    cache: Option<RetainedGainCache<'_>>,
+    session: &RetainedMeasurementCache,
+    verified: Option<&VerifiedAudioRegistry>,
+) -> io::Result<ReferenceGainOutcome> {
+    let work_id = Id::parse(work.work_id.clone()).map_err(|error| invalid(format!("{error:?}")))?;
+    let track_id = track.snapshot.source_binding().track_id().clone();
+    let method = method_identity("retained-voice-gain").map_err(invalid)?;
+    let measurement = measure(track, work, &method, cache.as_ref(), session, verified)?;
+    let audible = matches!(measurement.state(), MeasurementState::Measured(_));
+    let input = TrackMeasurement {
+        snapshot: track.snapshot,
+        measurement: &measurement,
+        audible,
+    };
+    let (reference, outcome) = match measurement.state() {
+        MeasurementState::Measured(value) => {
+            let reference = match existing_reference {
+                Some(frozen) => *frozen,
+                None => gain_plan::freeze_gain_reference(
+                    value.integrated_lufs.value(),
+                    value.sample_peak_dbfs.value(),
+                    target_lufs,
+                    DEFAULT_PEAK_CEILING_DBFS,
+                )
+                .map_err(invalid)?,
+            };
+            let outcome = gain_plan::plan_with_reference(&work_id, &track_id, &input, &reference)
+                .map_err(invalid)?;
+            (Some(reference), outcome)
+        }
+        MeasurementState::Unmeasured { .. } | MeasurementState::NotApplicable { .. } => {
+            let probe_ref = existing_reference.copied().unwrap_or(
+                GainReference::new(target_lufs, target_lufs, DEFAULT_PEAK_CEILING_DBFS)
+                    .map_err(invalid)?,
+            );
+            let outcome = gain_plan::plan_with_reference(&work_id, &track_id, &input, &probe_ref)
+                .map_err(invalid)?;
+            (None, outcome)
+        }
+    };
+    Ok(ReferenceGainOutcome {
+        outcome,
+        measurements: vec![measurement],
+        reference,
+    })
 }
 
 pub fn measure_work_gain_for_work_cached(
@@ -270,4 +330,176 @@ fn consume_ranges(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use otohane_audio::media::wave::write_pcm24;
+    use otohane_io::snapshot::ProfileInput;
+    use otohane_io::work::{PrepareOptions, Work};
+    use otohane_plan::{
+        bundle::SourceMaterial,
+        interval::DisjointSpans,
+        se::GainDb,
+        time::{Clock, Program},
+        timeline::{ClipRequest, ItemRequest},
+    };
+    use std::path::Path;
+
+    fn write_tone_wav(path: &Path, frames: usize, amp: i32, spike_amp: Option<i32>) {
+        let mut samples: Vec<i32> = (0..frames)
+            .map(|i| {
+                let phase = (i as f64) * std::f64::consts::TAU * 440.0 / 48_000.0;
+                (phase.sin() * f64::from(amp)).round() as i32
+            })
+            .collect();
+        if let Some(spike) = spike_amp {
+            if frames > 100 {
+                samples[100] = spike;
+            }
+        }
+        write_pcm24(path, &samples, 48_000, 1).unwrap();
+    }
+
+    fn full_ir(snapshot: &InputSnapshot) -> TimelineIr {
+        let bundle = snapshot.bundle().clone();
+        let clock = bundle.clock();
+        let program = Clock::<Program>::new(9, clock.rate()).unwrap();
+        let empty = DisjointSpans::empty(clock);
+        let material = Arc::new(
+            SourceMaterial::new_with_borrowable_deletions(
+                bundle.clone(),
+                empty.clone(),
+                empty.clone(),
+                empty,
+            )
+            .unwrap(),
+        );
+        let clip = ClipRequest::new("voice", material, bundle.extent(), GainDb::unity()).unwrap();
+        TimelineIr::new(program, vec![ItemRequest::Voice(clip)], vec![], vec![]).unwrap()
+    }
+
+    #[test]
+    fn measure_track_gain_with_reference_freezes_and_stops_on_peak_overflow() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_tone_wav(&root.join("Tr1.wav"), 48_000, i32::MAX / 16, None);
+        write_tone_wav(&root.join("Tr2.wav"), 48_000, i32::MAX / 20, None);
+        write_tone_wav(
+            &root.join("Tr3.wav"),
+            48_000,
+            i32::MAX / 32,
+            Some((i32::MAX / 4) * 3),
+        );
+        for track in ["Tr1", "Tr2", "Tr3"] {
+            std::fs::write(root.join(format!("{track}.txt")), "あいうえお\n").unwrap();
+        }
+        std::fs::write(
+            root.join("otohane.yaml"),
+            concat!(
+                "schema: otohane.work.v1\n",
+                "work_id: n1demo\n",
+                "editing:\n",
+                "  voice:\n",
+                "    target_lufs: -23.0\n",
+                "script: '{track}.txt'\n",
+                "audio: { edit: '{track}.wav' }\n",
+                "tracks:\n",
+                "  - id: Tr1\n",
+                "  - id: Tr2\n",
+                "  - id: Tr3\n",
+            ),
+        )
+        .unwrap();
+        let profile_path = root.join("editing-profile.v1.json");
+        std::fs::write(
+            &profile_path,
+            otohane_foundation::config::Resource::EditingProfile.embedded(),
+        )
+        .unwrap();
+        let profile = ProfileInput {
+            id: "default".into(),
+            version: "otohane.editing-profile.v1".into(),
+            path: profile_path,
+        };
+        let work = Work::load(root).unwrap();
+        let prep = |name: &str, clock_id: u64| {
+            work.prepare_track(
+                name,
+                PrepareOptions {
+                    clock_id,
+                    profile: profile.clone(),
+                    catalog_path: None,
+                    catalog: &[],
+                    sync_profile: None,
+                },
+            )
+            .unwrap()
+        };
+        let tr1 = prep("Tr1", 1);
+        let ir1 = full_ir(&tr1.snapshot);
+        let session = RetainedMeasurementCache::default();
+
+        let first = measure_track_gain_with_reference_cached(
+            &work,
+            &RetainedTrack {
+                snapshot: &tr1.snapshot,
+                ir: &ir1,
+            },
+            -23.0,
+            None,
+            None,
+            &session,
+            None,
+        )
+        .unwrap();
+        let frozen = first.reference.expect("frozen reference");
+        assert_eq!(frozen.output_lufs, -23.0);
+        assert_eq!(frozen.peak_ceiling_dbfs, -1.0);
+        work.save_gain_reference(&frozen).unwrap();
+        let loaded = work.load_gain_reference().unwrap().expect("reloaded ref");
+        assert_eq!(loaded, frozen);
+
+        let tr2 = prep("Tr2", 2);
+        let ir2 = full_ir(&tr2.snapshot);
+        let second = measure_track_gain_with_reference_cached(
+            &work,
+            &RetainedTrack {
+                snapshot: &tr2.snapshot,
+                ir: &ir2,
+            },
+            -23.0,
+            Some(&loaded),
+            None,
+            &session,
+            None,
+        )
+        .unwrap();
+        let GainOutcome::Ready(plan2) = second.outcome else {
+            assert!(matches!(second.outcome, GainOutcome::Ready(_)));
+            return;
+        };
+        assert_eq!(plan2.median_lufs, loaded.voice_median_lufs);
+
+        let tr3 = prep("Tr3", 3);
+        let ir3 = full_ir(&tr3.snapshot);
+        let overflow = measure_track_gain_with_reference_cached(
+            &work,
+            &RetainedTrack {
+                snapshot: &tr3.snapshot,
+                ir: &ir3,
+            },
+            -23.0,
+            Some(&loaded),
+            None,
+            &session,
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            overflow.to_string().contains("gain_reference_unreachable"),
+            "unexpected error: {overflow}"
+        );
+    }
 }

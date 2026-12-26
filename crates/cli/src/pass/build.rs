@@ -11,6 +11,7 @@ use otohane_io::{
 };
 use otohane_plan::{
     decisions::Id,
+    edit::GainReference,
     edit_v3::{DropProof, EditLedgerV3, ReadyEditLedgerV3},
     measurement::{MeasurementResult, MeasurementState},
     snapshot::ContentHash,
@@ -107,6 +108,7 @@ pub(crate) fn finish_edit_with_drop_energy_cached(
         executable,
         program,
         gain,
+        frozen_gain_reference,
     } = PreparedPublication::load(&inputs, ready, true)?;
     let archived = &archived;
     let mut warnings = warnings;
@@ -162,6 +164,7 @@ pub(crate) fn finish_edit_with_drop_energy_cached(
         ready.ledger(),
         executable,
         checked,
+        frozen_gain_reference,
         destination,
     )
     .map_err(|error| match error {
@@ -174,6 +177,10 @@ pub(crate) fn finish_edit_with_drop_energy_cached(
     Ok(published)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Publication receives independent prepared context, verified render outputs, optional gain reference and destination"
+)]
 fn publish_voice_pass(
     input: &PublicationInputs<'_>,
     work: &Work,
@@ -181,6 +188,7 @@ fn publish_voice_pass(
     active: &EditLedgerV3,
     executable: ExecutableIdentity,
     (status, reasons, staged): (Status, Vec<OutcomeReason>, Staged),
+    frozen_gain_reference: Option<GainReference>,
     destination: BuildDestination<'_>,
 ) -> Result<VoicePassOutcome, VoicePassError> {
     let _stage = otohane_render::build_timing::start(
@@ -288,7 +296,9 @@ fn publish_voice_pass(
             .map(|(bus, wave)| (bus.clone(), wave.wav_sha256.clone()))
             .collect(),
     };
-    let verdict = acceptance::evaluate(active, &receipt)
+    let track_decisions =
+        otohane_io::work::load_track_decisions(options.work_root, &definition.name)?;
+    let verdict = acceptance::evaluate_with_decisions(active, track_decisions.as_ref(), &receipt)
         .map_err(|error| VoicePassError::Workflow(WorkflowError::Decision(error)))?;
     if let Some(verdict) = &verdict {
         result.status = verdict.status;
@@ -359,6 +369,15 @@ fn publish_voice_pass(
         }
     };
     acceptance::publish(&path, verdict.as_ref(), &active_seal)?;
+    if let Some(reference) = frozen_gain_reference {
+        let ref_path = options
+            .output
+            .join(work.state_dir_name())
+            .join("gain-reference.json");
+        if !ref_path.exists() {
+            otohane_io::work::save_gain_reference(&ref_path, &reference)?;
+        }
+    }
     result.build_id = Some(id);
     result.artifact = Some(path);
     Ok(result)
@@ -416,11 +435,27 @@ fn render_voice_pass(
         .zip(pairs.as_ref())
         .map(|(data, pairs)| data.evidence(pairs));
     let edit_sha256 = edit::identity(edit.ledger()).map_err(not_run)?.to_hex();
-    let pause = work
-        .discontinuous_pause_s
-        .map(|bounds| (bounds.min_s, bounds.max_s));
+    let pause = match (
+        work.resolved_settings.editing.pause.min_s,
+        work.resolved_settings.editing.pause.max_s,
+    ) {
+        (Some(min_s), Some(max_s)) => Some((min_s, max_s)),
+        _ => work
+            .discontinuous_pause_s
+            .map(|bounds| (bounds.min_s, bounds.max_s)),
+    };
     let labels = track.labels.as_ref().map(|labels| labels.sha256.as_str());
-    let voice_input_sha256 = voice_input_identity(&edit_sha256, pause, labels).map_err(not_run)?;
+    let voice_input_sha256 = if work.is_v1() {
+        voice_input_identity_with_fade(
+            &edit_sha256,
+            pause,
+            labels,
+            work.resolved_settings.editing.fade,
+        )
+        .map_err(not_run)?
+    } else {
+        voice_input_identity(&edit_sha256, pause, labels).map_err(not_run)?
+    };
     let runtime = VoiceBuildRuntime {
         cache: RenderCacheContext {
             voice_input_sha256: Some(voice_input_sha256),
@@ -523,6 +558,30 @@ fn voice_input_identity(
             "min_s_bits":min.to_bits(),
             "max_s_bits":max.to_bits(),
         })),
+        "se_labels_sha256":labels,
+    }))
+}
+
+fn voice_input_identity_with_fade(
+    edit_sha256: &str,
+    pause: Option<(f64, f64)>,
+    labels: Option<&str>,
+    fade: otohane_foundation::config::FadeParams,
+) -> io::Result<String> {
+    sha256_json(&serde_json::json!({
+        "schema":"otohane.voice-build-inputs.v2",
+        "edit_sha256":edit_sha256,
+        "discontinuous_pause_s":pause.map(|(min, max)| serde_json::json!({
+            "min_s_bits":min.to_bits(),
+            "max_s_bits":max.to_bits(),
+        })),
+        "fade_ms_bits":[
+            fade.cut_in_ms.to_bits(),
+            fade.cut_out_ms.to_bits(),
+            fade.quiet_crossfade_ms.to_bits(),
+            fade.nondialogue_crossfade_ms.to_bits(),
+            fade.sounding_crossfade_ms.to_bits(),
+        ],
         "se_labels_sha256":labels,
     }))
 }

@@ -30,7 +30,11 @@ use super::{
 };
 use crate::{
     commands::util::{sha256_hex, write_json, ArgCursor},
-    pass::{build_report, digest, invalid, read, verify_pack},
+    pass::{
+        build_report,
+        destinations::{pack_destination, WorkPaths},
+        digest, invalid, read,
+    },
 };
 
 pub(crate) mod asr;
@@ -39,8 +43,8 @@ pub(crate) const DROP_PACK_SCHEMA: &str = "otohane.pack.drop.v1";
 pub(crate) const MIX_PACK_SCHEMA: &str = "otohane.pack.mix.v1";
 
 pub(crate) const HELP: &str = "\
-otohane pack asr (<work> --track ID [--speaker ID] | --audio WAV) --out DIR [--mp4] [--json]
-otohane pack drop <work> --track ID [--speaker ID] --edit FILE --out DIR [--cache FILE] [--context-sec SEC] [--max-reel-sec SEC] [--segment ID ...] [--mp4] [--json]
+otohane pack asr (<work> --track ID [--speaker ID] [--out DIR] | --audio WAV --out DIR) [--mp4] [--json]
+otohane pack drop <work> --track ID [--speaker ID] --edit FILE [--out DIR] [--cache FILE] [--context-sec SEC] [--max-reel-sec SEC] [--segment ID ...] [--mp4] [--json]
 otohane pack mix (--build-report FILE | --mix-report FILE) --out DIR [--diff-from PREV_BUILD_REPORT] [--section-sec SEC] [--overlap-sec SEC] [--context-sec SEC] [--script FILE | --no-script] [--mp4] [--json]
 
 pack は 100% オフライン・決定論的に聴取パック（WAV / 任意 MP4・時刻表・マニフェスト・回答スキーマ）を出力します。外部送信は行いません。
@@ -594,7 +598,6 @@ fn run_drop(args: &[String]) -> io::Result<Value> {
 
     let track_name = track_name.ok_or_else(|| invalid(HELP))?;
     let edit_path = edit_path.ok_or_else(|| invalid(HELP))?;
-    let out_dir = out_dir.ok_or_else(|| invalid(HELP))?;
     let base = fs::canonicalize(work_dir)?;
     let work = Work::load(&base)?;
     let track = work
@@ -603,6 +606,11 @@ fn run_drop(args: &[String]) -> io::Result<Value> {
         .find(|t| t.name == track_name)
         .ok_or_else(|| invalid(format!("unknown track {track_name}")))?;
     let (ledger, lane) = load_drop_ledger(&work, track, speaker.as_deref(), &edit_path)?;
+    let out_dir = WorkPaths::from_work(&work)?.resolve_drop_pack_dir(
+        &track.name,
+        lane.speaker.as_deref(),
+        out_dir.as_deref(),
+    );
     let binding = ledger.binding();
     if binding.work_id().as_str() != work.work_id
         || binding.track_id().as_str() != lane.name
@@ -619,7 +627,7 @@ fn run_drop(args: &[String]) -> io::Result<Value> {
         _ => BTreeMap::new(),
     };
 
-    let out = verify_pack::pack_destination(&out_dir, None)?;
+    let out = pack_destination(&out_dir, None)?;
     if out.try_exists()? {
         return Err(invalid("pack output directory must be new"));
     }
@@ -1309,7 +1317,7 @@ fn run_mix(args: &[String]) -> io::Result<Value> {
 
     let current = load_sealed_mix(&build_report_path)?;
     let previous = diff_from.as_deref().map(load_sealed_mix).transpose()?;
-    let out = verify_pack::pack_destination(&out_dir, Some(&current.dir))?;
+    let out = pack_destination(&out_dir, Some(&current.dir))?;
     if out.try_exists()? {
         return Err(invalid("pack output directory must be new"));
     }

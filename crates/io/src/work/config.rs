@@ -4,13 +4,20 @@ mod settings;
 use super::paths::input;
 use super::{AudioPaths, ContinuousSeOnset, PauseBoundsConfig, ReferenceKind, Role};
 use crate::{filesystem::open_source, invalid};
+use otohane_foundation::config::{
+    params::{
+        resolve_settings, PartialAnalysisParams, PartialEditingParams, PartialQcParams,
+        ProfileDocument,
+    },
+    CastMember, ConfigProvenance, MachineConfig, Preset, ResolvedSettings, WORK_SCHEMA_VERSION,
+};
 use otohane_plan::se::GainDb;
 use serde::{Deserialize, Serialize};
 pub(crate) use settings::hash_analysis_config;
 use std::{
     collections::BTreeMap,
     io::{self, Read},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 fn read(path: &Path) -> io::Result<String> {
@@ -272,6 +279,7 @@ fn normalize_overlay_gain(scope: &str, db: Option<f64>) -> io::Result<Option<f64
     .transpose()
 }
 
+#[cfg(test)]
 fn parse_work(text: &str) -> io::Result<RawWork> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let syntax: serde_yaml::Value = serde_yaml::from_str(text).map_err(invalid)?;
@@ -499,4 +507,388 @@ fn overlays(root: &Path, raw: &RawWork) -> io::Result<[Option<String>; 3]> {
         load(&raw.nonverbal_rules)?,
         load(&raw.se_category_labels)?,
     ])
+}
+
+fn default_v1_output() -> String {
+    "build".to_owned()
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+struct SeSpec {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    libraries: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    labels: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+struct RecordingSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mute: Option<Vec<Role>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    marker_detection: Option<crate::observations::MarkerSettings>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(untagged)]
+enum TrackSpecV1 {
+    Name(String),
+    Detailed(Box<TrackOverridesV1>),
+}
+
+impl TrackSpecV1 {
+    fn name(&self) -> &str {
+        match self {
+            Self::Name(id) => id,
+            Self::Detailed(track) => &track.id,
+        }
+    }
+
+    fn into_overrides(self) -> TrackOverridesV1 {
+        match self {
+            Self::Name(id) => TrackOverridesV1 {
+                id,
+                ..TrackOverridesV1::default()
+            },
+            Self::Detailed(track) => *track,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TrackOverridesV1 {
+    id: String,
+    #[serde(default, skip_serializing_if = "TextOverride::is_inherited")]
+    script: TextOverride,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    audio: Option<AudioOverrides>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    voices: Option<BTreeMap<String, AudioOverrides>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    voices_template: Option<AudioOverrides>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    overlay_gain_db: Option<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RawWorkV1 {
+    schema: String,
+    work_id: String,
+    #[serde(default = "default_v1_output")]
+    output: String,
+    #[serde(default)]
+    preset: Preset,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    extends: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    cast: BTreeMap<String, CastMember>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    script: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    audio: Option<AudioSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    se: Option<SeSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recording: Option<RecordingSpec>,
+    #[serde(default)]
+    analysis: PartialAnalysisParams,
+    #[serde(default)]
+    editing: PartialEditingParams,
+    #[serde(default)]
+    qc: PartialQcParams,
+    tracks: Vec<TrackSpecV1>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    references: Vec<ReferenceSpec>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum ParsedWork {
+    Legacy(Box<RawWork>),
+    V1(Box<RawWorkV1>),
+}
+
+pub(super) fn parse_work_document(text: &str) -> io::Result<ParsedWork> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let syntax: serde_yaml::Value = serde_yaml::from_str(text).map_err(invalid)?;
+    let mapping = syntax
+        .as_mapping()
+        .ok_or_else(|| invalid("expected YAML mapping"))?;
+    if let Some(schema_val) = mapping.get(serde_yaml::Value::String("schema".into())) {
+        let schema = schema_val
+            .as_str()
+            .ok_or_else(|| invalid("schema must be a YAML string"))?;
+        if schema != WORK_SCHEMA_VERSION {
+            return Err(invalid(format!("unsupported work schema: {schema}")));
+        }
+        return parse_work_v1(syntax).map(|raw| ParsedWork::V1(Box::new(raw)));
+    }
+    validate_work_shape(&syntax)?;
+    let mut raw: RawWork = serde_yaml::from_value(syntax).map_err(invalid)?;
+    raw.overlay_gain_db = normalize_overlay_gain("work", raw.overlay_gain_db)?;
+    if let Some(names) = &mut raw.speakers {
+        for name in names.iter() {
+            identifier(name)?;
+        }
+        names.sort();
+        if names.is_empty() || names.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(invalid("empty or duplicate speakers"));
+        }
+    }
+    for spec in &mut raw.tracks {
+        if let TrackSpec::Detailed(track) = spec {
+            if let Some(voices) = &track.voices {
+                if voices.is_empty() {
+                    return Err(invalid("empty voices"));
+                }
+                for speaker in voices.keys() {
+                    identifier(speaker)?;
+                    if raw
+                        .speakers
+                        .as_ref()
+                        .is_some_and(|names| names.binary_search(speaker).is_err())
+                    {
+                        return Err(invalid("unknown voice speaker"));
+                    }
+                }
+            } else if track.voices_template.is_some() && raw.speakers.is_none() {
+                return Err(invalid("voices_template requires speakers or voices"));
+            }
+            track.se_label_gain_adjustments_db = normalize_label_gain_adjustments(
+                &track.track,
+                std::mem::take(&mut track.se_label_gain_adjustments_db),
+            )?;
+            track.overlay_gain_db =
+                normalize_overlay_gain(&format!("track {}", track.track), track.overlay_gain_db)?;
+        }
+    }
+    Ok(ParsedWork::Legacy(Box::new(raw)))
+}
+
+fn validate_finite_ref(scope: &str, reference_lufs: Option<f64>) -> io::Result<()> {
+    if reference_lufs.is_some_and(|v| !v.is_finite()) {
+        return Err(invalid(format!("{scope}: reference_lufs must be finite")));
+    }
+    Ok(())
+}
+
+fn parse_work_v1(syntax: serde_yaml::Value) -> io::Result<RawWorkV1> {
+    let mut raw: RawWorkV1 = serde_yaml::from_value(syntax).map_err(invalid)?;
+    if raw.schema != WORK_SCHEMA_VERSION {
+        return Err(invalid(format!("unsupported work schema: {}", raw.schema)));
+    }
+    identifier(&raw.work_id)?;
+    for (key, member) in &raw.cast {
+        identifier(key)?;
+        if member.name.trim().is_empty() {
+            return Err(invalid(format!("cast.{key}.name must be non-empty")));
+        }
+        if member
+            .acting
+            .as_deref()
+            .is_some_and(|text| text.trim().is_empty())
+        {
+            return Err(invalid(format!("cast.{key}.acting must be non-empty")));
+        }
+    }
+    if let Some(audio) = &raw.audio {
+        validate_finite_ref("audio", audio.reference_lufs)?;
+    }
+    for spec in &mut raw.tracks {
+        if let TrackSpecV1::Detailed(track) = spec {
+            identifier(&track.id)?;
+            if let Some(audio) = &track.audio {
+                validate_finite_ref(&format!("track {}.audio", track.id), audio.reference_lufs)?;
+            }
+            if let Some(template) = &track.voices_template {
+                validate_finite_ref(
+                    &format!("track {}.voices_template", track.id),
+                    template.reference_lufs,
+                )?;
+            }
+            if let Some(voices) = &track.voices {
+                if voices.is_empty() {
+                    return Err(invalid("empty voices"));
+                }
+                for (speaker, audio) in voices {
+                    identifier(speaker)?;
+                    if !raw.cast.is_empty() && !raw.cast.contains_key(speaker) {
+                        return Err(invalid(format!(
+                            "track {}: unknown voice speaker {speaker:?} not in cast",
+                            track.id
+                        )));
+                    }
+                    validate_finite_ref(
+                        &format!("track {}.voices.{speaker}", track.id),
+                        audio.reference_lufs,
+                    )?;
+                }
+            } else if track.voices_template.is_some() && raw.cast.is_empty() {
+                return Err(invalid("voices_template requires cast or voices"));
+            }
+            track.overlay_gain_db =
+                normalize_overlay_gain(&format!("track {}", track.id), track.overlay_gain_db)?;
+        } else {
+            identifier(spec.name())?;
+        }
+    }
+    Ok(raw)
+}
+
+fn voice_specs_v1(
+    common: &AudioSpec,
+    cast: &BTreeMap<String, CastMember>,
+    spec: &TrackSpecV1,
+) -> BTreeMap<String, AudioSpec> {
+    let default = TrackOverridesV1::default();
+    let track = match spec {
+        TrackSpecV1::Name(_) => &default,
+        TrackSpecV1::Detailed(track) => track,
+    };
+    let base = common
+        .clone()
+        .overlay(track.audio.as_ref())
+        .overlay(track.voices_template.as_ref());
+    match &track.voices {
+        Some(voices) => voices
+            .iter()
+            .map(|(name, overrides)| (name.clone(), base.clone().overlay(Some(overrides))))
+            .collect(),
+        None if track.voices_template.is_some()
+            || (!cast.is_empty()
+                && base
+                    .edit
+                    .as_deref()
+                    .is_some_and(|edit| edit.contains("{speaker}"))) =>
+        {
+            cast.keys()
+                .map(|name| (name.clone(), base.clone()))
+                .collect()
+        }
+        None => BTreeMap::new(),
+    }
+}
+
+pub(super) fn default_retake_markers() -> io::Result<Vec<String>> {
+    let source = std::str::from_utf8(otohane_foundation::config::Resource::Vocabulary.embedded())
+        .map_err(invalid)?;
+    let doc: toml::Value = source.parse().map_err(invalid)?;
+    let json_val = serde_json::to_value(doc).map_err(invalid)?;
+    let vocab = otohane_foundation::config::parse_vocabulary(&json_val).map_err(invalid)?;
+    Ok(vocab.retake_markers)
+}
+
+pub(super) fn resolve_v1_settings(
+    root: &Path,
+    raw: &RawWorkV1,
+) -> io::Result<(ResolvedSettings, ConfigProvenance, Option<PathBuf>)> {
+    let profile_path = raw
+        .extends
+        .as_deref()
+        .map(|rel| input(root, rel, None))
+        .transpose()?;
+    let profile_doc = profile_path
+        .as_deref()
+        .map(|path| ProfileDocument::load(path).map_err(invalid))
+        .transpose()?;
+    let profile_pair = profile_path.as_deref().zip(profile_doc.as_ref());
+    let work_path = config_path(root);
+    let (settings, provenance) = resolve_settings(
+        raw.preset,
+        profile_pair,
+        Some(&work_path),
+        (&raw.analysis, &raw.editing, &raw.qc),
+        default_retake_markers()?,
+    )
+    .map_err(invalid)?;
+    Ok((settings, provenance, profile_path))
+}
+
+pub(super) fn resolve_v1_se_libraries(root: &Path, raw: &RawWorkV1) -> io::Result<Vec<PathBuf>> {
+    if let Some(se) = &raw.se {
+        if !se.libraries.is_empty() {
+            return se
+                .libraries
+                .iter()
+                .map(|rel| input(root, rel, None))
+                .collect();
+        }
+    }
+    let has_labels = raw.se.as_ref().and_then(|se| se.labels.as_ref()).is_some();
+    let Ok(home) = otohane_foundation::config::machine_home() else {
+        return Ok(Vec::new());
+    };
+    let Some(machine) = MachineConfig::load_from_home(&home).map_err(invalid)? else {
+        return Ok(Vec::new());
+    };
+    let Some(default_lib) = machine.resolve_se_library(&home) else {
+        return Ok(Vec::new());
+    };
+    match crate::filesystem::resolve_input(&default_lib) {
+        Ok(resolved) if resolved.is_file() => {
+            open_source(&resolved)?;
+            Ok(vec![resolved])
+        }
+        Ok(_) if has_labels => Err(invalid(format!(
+            "default_se_library is not a file: {}",
+            default_lib.display()
+        ))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !has_labels => Ok(Vec::new()),
+        Err(error) => Err(error),
+        Ok(_) => Ok(Vec::new()),
+    }
+}
+
+pub(super) fn load_se_libraries(
+    paths: &[PathBuf],
+) -> io::Result<Vec<crate::se::library::LoadedSeLibrary>> {
+    paths
+        .iter()
+        .map(|path| crate::se::library::LoadedSeLibrary::load(path))
+        .collect()
+}
+
+pub(super) fn merge_se_library_categories(
+    libraries: &[crate::se::library::LoadedSeLibrary],
+) -> BTreeMap<String, String> {
+    let mut categories = BTreeMap::new();
+    for library in libraries {
+        for (key, value) in &library.manifest.categories {
+            if !key.trim().is_empty() && !value.trim().is_empty() {
+                categories
+                    .entry(key.clone())
+                    .or_insert_with(|| value.clone());
+            }
+        }
+    }
+    categories
+}
+
+pub(super) fn continuous_onset_from_foundation(
+    onset: otohane_foundation::config::ContinuousSeOnset,
+) -> ContinuousSeOnset {
+    match onset {
+        otohane_foundation::config::ContinuousSeOnset::AllowUnmasked => {
+            ContinuousSeOnset::AllowUnmasked
+        }
+        otohane_foundation::config::ContinuousSeOnset::RequireVoiceOverlap => {
+            ContinuousSeOnset::RequireVoiceOverlap
+        }
+    }
+}
+
+pub(super) fn continuous_onset_to_foundation(
+    onset: ContinuousSeOnset,
+) -> otohane_foundation::config::ContinuousSeOnset {
+    match onset {
+        ContinuousSeOnset::AllowUnmasked => {
+            otohane_foundation::config::ContinuousSeOnset::AllowUnmasked
+        }
+        ContinuousSeOnset::RequireVoiceOverlap => {
+            otohane_foundation::config::ContinuousSeOnset::RequireVoiceOverlap
+        }
+    }
 }

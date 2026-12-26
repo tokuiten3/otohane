@@ -15,7 +15,7 @@ use otohane_perception::observation::{
         analyze_dialogue, DialogueAnalysis, DialogueInput, DialogueMarkers, DialogueOccurrence,
         DialogueRead, MarkerRecoveryKind, MarkerRelation, RestartTarget, RestartWord,
     },
-    gaps::analyze_with_gaps_excluding,
+    gaps::analyze_with_gaps_excluding_with_long_wait,
 };
 use otohane_plan::{
     gap_discovery::{GapDiscovery, IndependentGapEvidence},
@@ -259,7 +259,12 @@ fn analyze_edits(
         input.script_readings,
         input.script,
     );
-    analyze_with_gaps_excluding(
+    let long_wait_s = project_config
+        .settings
+        .editing
+        .get("long_wait_s")
+        .and_then(Value::as_f64);
+    analyze_with_gaps_excluding_with_long_wait(
         DialogueInput {
             restart_targets: &restart_targets,
             ..input
@@ -267,6 +272,7 @@ fn analyze_edits(
         additional,
         &scripted,
         project_config,
+        long_wait_s,
     )
     .or_invalid()
 }

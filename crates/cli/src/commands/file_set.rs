@@ -17,7 +17,6 @@ pub(super) struct Layout {
     pub pending: &'static str,
     pub inventory: fn(&Path) -> io::Result<Inventory>,
     pub order: fn(&Path) -> Option<u8>,
-    pub legacy_journal: bool,
 }
 
 pub(super) struct FileSet {
@@ -40,12 +39,6 @@ struct Entry {
 struct Journal {
     publish: Vec<Entry>,
     retire: Vec<Entry>,
-}
-
-#[derive(Deserialize)]
-struct LegacyJournal {
-    publish: Vec<PathBuf>,
-    retire: Vec<PathBuf>,
 }
 
 pub(super) fn existing_hash(path: &Path) -> io::Result<Option<ContentHash>> {
@@ -139,11 +132,7 @@ impl FileSet {
             Ok(m) if m.is_dir() => {
                 let mut bytes = Vec::new();
                 open_source(&pending.join(JOURNAL))?.read_to_end(&mut bytes)?;
-                let journal = match serde_json::from_slice::<Journal>(&bytes) {
-                    Ok(journal) => journal,
-                    Err(_) if layout.legacy_journal => legacy(&layout, &root, &pending, &bytes)?,
-                    Err(error) => return Err(error.into()),
-                };
+                let journal: Journal = serde_json::from_slice(&bytes)?;
                 for entry in journal.publish.iter().chain(&journal.retire) {
                     protect(&entry.path)?;
                 }
@@ -208,7 +197,7 @@ impl FileSet {
         let mut retire = Vec::new();
         for path in self.previous.keys().filter(|p| !current.contains_key(*p)) {
             let dest = self.layout.destination(&self.root, path)?;
-            if !self.layout.legacy_journal && self.previous[path].is_none() {
+            if self.previous[path].is_none() {
                 continue;
             }
             if let Some(sha256) = self.check_previous(path, &dest, None)? {
@@ -244,7 +233,7 @@ impl FileSet {
         if let Some(hash) = actual {
             match self.previous.get(path) {
                 Some(Some(expected)) if *expected == hash => {}
-                Some(None) if self.layout.legacy_journal || next == Some(hash) => {}
+                Some(None) if next == Some(hash) => {}
                 _ => return Err(changed(dest)),
             }
         }
@@ -353,65 +342,4 @@ fn retire_files(retire: Option<Vec<(&Entry, PathBuf)>>) -> io::Result<()> {
         sync_dir(parent(&path)?)?;
     }
     Ok(())
-}
-
-fn legacy(layout: &Layout, root: &Path, pending: &Path, bytes: &[u8]) -> io::Result<Journal> {
-    let old: LegacyJournal = serde_json::from_slice(bytes)?;
-    let previous_inventory = (layout.inventory)(root)?;
-    let staged_inventory = (layout.inventory)(pending)?;
-    let report_published = staged_inventory.is_empty();
-    let published = if report_published {
-        &previous_inventory
-    } else {
-        &staged_inventory
-    };
-    if old.publish.iter().collect::<BTreeSet<_>>() != published.keys().collect() {
-        return Err(invalid("公開途中の split レポートが出力一覧と一致しません"));
-    }
-    let mut publish = Vec::new();
-    for path in old.publish {
-        let dest = layout.destination(root, &path)?;
-        let staged = pending.join(&path);
-        let previous = existing_hash(&dest)?;
-        let expected = published.get(&path).ok_or_else(|| changed(&dest))?;
-        let sha256 = match (expected, existing_hash(&staged)?, previous) {
-            (Some(expected), staged, _) if staged.is_none_or(|hash| hash == *expected) => *expected,
-            (None, Some(staged), _) => staged,
-            (None, None, Some(actual)) => actual,
-            _ => return Err(changed(&dest)),
-        };
-        if previous.is_some_and(|hash| {
-            hash != sha256
-                && previous_inventory
-                    .get(&path)
-                    .is_none_or(|expected| expected.is_some_and(|expected| expected != hash))
-        }) {
-            return Err(changed(&dest));
-        }
-        publish.push(Entry {
-            path,
-            sha256,
-            previous,
-        });
-    }
-    let mut retire = Vec::new();
-    for path in old.retire {
-        let dest = layout.destination(root, &path)?;
-        if let Some(sha256) = existing_hash(&dest)? {
-            if (layout.order)(&path) != Some(0)
-                || (!report_published
-                    && previous_inventory
-                        .get(&path)
-                        .is_none_or(|hash| hash.is_some_and(|expected| expected != sha256)))
-            {
-                return Err(changed(&dest));
-            }
-            retire.push(Entry {
-                path,
-                sha256,
-                previous: None,
-            });
-        }
-    }
-    Ok(Journal { publish, retire })
 }

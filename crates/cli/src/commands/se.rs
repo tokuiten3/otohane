@@ -1,9 +1,429 @@
-use super::invalid;
-use serde_json::Value;
-use std::io;
+use super::{
+    audition_se::{run_explicit, AuditionRequest},
+    cli_args::{yaml::format_yaml, SeCommand},
+    config::extract_work_se_info,
+    invalid,
+    util::InvalidResultExt,
+};
+use otohane_foundation::config::MachineConfig;
+use otohane_io::{
+    filesystem::{publish_file, replace_file},
+    script::{LineKind, Script},
+    se::library::{
+        check_library, index_directory, resolve_labels, LoadedSeLibrary, SE_LABELS_SCHEMA_VERSION,
+    },
+    work::expand_track_path,
+};
+use otohane_perception::setup_machine::machine_home_candidate;
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
 
-pub const HELP: &str = "se: SE庫の生成・検証・台本解決・試聴を行います。\n  otohane se index <DIR> --out <FILE> [--json]\n  otohane se check <LIBRARY> [--json]\n  otohane se resolve <WORK> [--out <FILE>] [--json]\n  otohane se audition <WORK> --out <DIR> [--steps DB,...] [--build-report FILE] [--cache FILE] [--record-verdict JSON] [--json]";
+pub const HELP: &str = "se: SE庫の生成・検証・台本解決・試聴を行います。\n  otohane se index <DIR> --out <FILE> [--json]\n  otohane se check <LIBRARY> [--json]\n  otohane se resolve <WORK> [--out <FILE>] [--json]\n  otohane se audition <WORK> --out <DIR> [--build-report FILE] [--steps DB,...] [--cache FILE] [--record-verdict JSON] [--json]";
 
-pub fn run(_args: &[String]) -> io::Result<Value> {
-    Err(invalid("se command is pending W2C implementation"))
+pub fn run(args: &[String]) -> io::Result<Value> {
+    match SeCommand::parse(args)? {
+        SeCommand::Index { dir, out } => {
+            let report = index_directory(&dir, &out)?;
+            serde_json::to_value(&report).or_invalid()
+        }
+        SeCommand::Check { library } => {
+            let report = check_library(&library)?;
+            if !report.valid {
+                return Err(invalid(format!(
+                    "SE library check failed ({} error(s)): {}",
+                    report.errors.len(),
+                    report.errors.join("; ")
+                )));
+            }
+            serde_json::to_value(&report).or_invalid()
+        }
+        SeCommand::Resolve {
+            work,
+            out,
+            machine_home,
+        } => run_resolve(&work, out.as_deref(), machine_home.as_deref()),
+        SeCommand::Audition {
+            work,
+            out,
+            build_report,
+            steps,
+            cache,
+            record_verdict,
+        } => run_explicit(AuditionRequest {
+            work,
+            out,
+            build_report,
+            steps,
+            cache,
+            record_verdict,
+        }),
+    }
+}
+
+fn run_resolve(
+    work_dir: &Path,
+    out: Option<&Path>,
+    machine_home: Option<&Path>,
+) -> io::Result<Value> {
+    let info = extract_work_se_info(work_dir)?;
+    let cast = (!info.cast.is_empty()).then_some(&info.cast);
+    let mut extracted = BTreeSet::new();
+
+    for track in &info.tracks {
+        let template = track
+            .script
+            .as_deref()
+            .or(info.script_template.as_deref())
+            .ok_or_else(|| invalid(format!("track {} is missing script path", track.id)))?;
+        let expanded = expand_track_path(template, &track.id)?;
+        let script_path = info.root.join(&expanded);
+        let script = Script::load_with_cast(&script_path, cast)?;
+        for line in &script.lines {
+            if let LineKind::Se { label, .. } = &line.kind {
+                if !label.trim().is_empty() {
+                    extracted.insert(label.clone());
+                }
+            }
+        }
+    }
+
+    let library_paths = resolve_library_paths(&info.se_libraries, machine_home)?;
+    let libraries = library_paths
+        .iter()
+        .map(|path| LoadedSeLibrary::load(path))
+        .collect::<io::Result<Vec<_>>>()?;
+
+    let script_labels: Vec<String> = extracted.into_iter().collect();
+    let report = resolve_labels(&script_labels, &libraries);
+
+    let written_out = match out {
+        Some(out_path) => {
+            write_resolved_labels_yaml(out_path, &report.labels)?;
+            Some(out_path.to_path_buf())
+        }
+        None => None,
+    };
+
+    let library_summaries: Vec<Value> = libraries
+        .iter()
+        .map(|lib| {
+            json!({
+                "id": lib.manifest.id,
+                "path": lib.manifest_path,
+            })
+        })
+        .collect();
+
+    let mut payload = json!({
+        "schema": "otohane.se-resolve.v1",
+        "work": info.root,
+        "libraries": library_summaries,
+        "script_labels": script_labels,
+        "resolved_count": report.labels.len(),
+        "unresolved": report.unresolved,
+        "unheard": report.unheard,
+        "labels": report.labels,
+    });
+    if let Some(out_path) = written_out {
+        payload["out"] = json!(out_path);
+    }
+    Ok(payload)
+}
+
+pub(super) fn resolve_library_paths(
+    explicit_libraries: &[PathBuf],
+    machine_home: Option<&Path>,
+) -> io::Result<Vec<PathBuf>> {
+    if !explicit_libraries.is_empty() {
+        return Ok(explicit_libraries.to_vec());
+    }
+    let home = match machine_home_candidate(machine_home) {
+        Ok(home) => home,
+        Err(err) => {
+            if machine_home.is_some() {
+                return Err(invalid(err));
+            }
+            return Ok(Vec::new());
+        }
+    };
+    let Some(machine_cfg) = MachineConfig::load_from_home(&home).or_invalid()? else {
+        return Ok(Vec::new());
+    };
+    Ok(machine_cfg.resolve_se_library(&home).into_iter().collect())
+}
+
+fn write_resolved_labels_yaml(
+    path: &Path,
+    labels: &std::collections::BTreeMap<String, otohane_io::se::library::ResolvedSeLabelEntry>,
+) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+
+    let doc = json!({
+        "schema": SE_LABELS_SCHEMA_VERSION,
+        "labels": labels,
+    });
+    let content = format_yaml(&doc);
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(invalid(format!(
+                    "symlink is not allowed: {}",
+                    path.display()
+                )));
+            }
+            replace_file(path, parent, |file| file.write_all(content.as_bytes()))
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            publish_file(path, |file| file.write_all(content.as_bytes()))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use otohane_audio::media::wave::write_pcm24;
+    use otohane_foundation::config::MACHINE_CONFIG_FILE;
+    use otohane_io::se::Labels;
+
+    fn words(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn write_test_wav(path: &Path, frames: usize) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("mkdir wav parent");
+        }
+        let mut samples = vec![0i32; frames * 2];
+        for i in 0..frames {
+            let v = ((2.0 * std::f64::consts::PI * 440.0 * i as f64 / 48_000.0).sin()
+                * 0.1
+                * f64::from(i32::MAX)) as i32;
+            samples[i * 2] = v;
+            samples[i * 2 + 1] = v;
+        }
+        write_pcm24(path, &samples, 48_000, 2).expect("write wav");
+    }
+
+    #[test]
+    fn se_index_and_check_validate_library_and_report_errors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let audio = dir.path().join("audio");
+        write_test_wav(&audio.join("door/open.wav"), 4_800);
+        write_test_wav(&audio.join("rain.wav"), 9_600);
+
+        let lib_yaml = dir.path().join("lib/library.yaml");
+        let audio_s = audio.to_string_lossy().into_owned();
+        let lib_s = lib_yaml.to_string_lossy().into_owned();
+
+        let indexed =
+            run(&words(&["index", &audio_s, "--out", &lib_s, "--json"])).expect("se index");
+        assert_eq!(indexed["total_assets"], 2);
+        assert_eq!(indexed["added"], 2);
+
+        let checked = run(&words(&["check", &lib_s, "--json"])).expect("se check");
+        assert_eq!(checked["valid"], true);
+        assert_eq!(checked["asset_count"], 2);
+
+        let assets_path = dir.path().join("lib/assets.yaml");
+        let broken = fs::read_to_string(&assets_path)
+            .expect("read assets")
+            .replace("sha256: ", "sha256: 0");
+        fs::write(&assets_path, broken).expect("corrupt sha");
+        let err = run(&words(&["check", &lib_s])).expect_err("broken library must fail");
+        assert!(err.to_string().contains("SE library check failed"), "{err}");
+    }
+
+    #[test]
+    fn se_resolve_extracts_labels_writes_roundtrip_yaml_and_supports_machine_default_library() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonicalize");
+        let lib_dir = root.join("se_lib");
+        let wav_path = lib_dir.join("packs/door.wav");
+        write_test_wav(&wav_path, 9_600);
+        let sha = otohane_io::snapshot::hash_path(&wav_path)
+            .expect("hash wav")
+            .to_hex();
+
+        let lib_yaml = lib_dir.join("library.yaml");
+        fs::write(
+            &lib_yaml,
+            "schema: otohane.se-library.v1\nid: studio\nloudness_reference_lufs: -34.46\nassets: assets.yaml\nsounds: sounds.yaml\n",
+        )
+        .expect("write lib");
+        fs::write(
+            lib_dir.join("assets.yaml"),
+            format!("- id: door_01\n  path: packs/door.wav\n  sha256: {sha}\n"),
+        )
+        .expect("write assets");
+        fs::write(
+            lib_dir.join("sounds.yaml"),
+            "\
+- id: s_door
+  names: [ドア開け]
+  mode: one_shot
+  asset: door_01
+  range_s: [0.0, 0.1]
+  gain_db: -6.0
+  object: door
+  review_state: heard
+- id: s_wind
+  names: [風]
+  mode: continuous
+  asset: door_01
+  review_state: unheard
+",
+        )
+        .expect("write sounds");
+
+        let work = root.join("work");
+        fs::create_dir_all(work.join("script")).expect("mkdir script");
+        fs::write(
+            work.join("script/Tr1.txt"),
+            "トラック1：テスト\n[SE: ドア開け]\nこんにちは。\n[SE: 風、以降]\n[SE: 未登録音]\n[SE: 風、停止]\n",
+        )
+        .expect("write script");
+        fs::write(
+            work.join("otohane.yaml"),
+            "\
+schema: otohane.work.v1
+work_id: demo
+script: script/{track}.txt
+se:
+  libraries: [../se_lib/library.yaml]
+tracks:
+  - id: Tr1
+    audio:
+      edit: recording/Tr1.wav
+",
+        )
+        .expect("write otohane.yaml");
+
+        let out_labels = work.join("se_labels.yaml");
+        let work_s = work.to_string_lossy().into_owned();
+        let out_s = out_labels.to_string_lossy().into_owned();
+
+        let report =
+            run(&words(&["resolve", &work_s, "--out", &out_s, "--json"])).expect("se resolve");
+        assert_eq!(report["resolved_count"], 2);
+        assert_eq!(report["unresolved"], json!(["未登録音"]));
+        assert_eq!(report["unheard"].as_array().expect("unheard").len(), 1);
+        assert_eq!(report["unheard"][0]["label"], "風");
+
+        let lib = LoadedSeLibrary::load(&lib_yaml).expect("load lib");
+        let reloaded =
+            Labels::load_with_libraries(&out_labels, &work, &[lib]).expect("roundtrip labels");
+        assert!(reloaded.bindings.contains_key("ドア開け"));
+        assert!(reloaded.bindings.contains_key("風"));
+        assert_eq!(
+            reloaded.bindings["ドア開け"].gain_reference_lufs,
+            Some(-34.46)
+        );
+
+        let home = root.join("machine_home");
+        fs::create_dir_all(&home).expect("mkdir home");
+        fs::write(
+            home.join(MACHINE_CONFIG_FILE),
+            format!(
+                "schema = \"otohane.machine.v1\"\n[paths]\ndefault_se_library = \"{}\"\n",
+                lib_yaml.display()
+            ),
+        )
+        .expect("write config.toml");
+
+        let work2 = root.join("work2");
+        fs::create_dir_all(work2.join("script")).expect("mkdir script2");
+        fs::write(work2.join("script/Tr1.txt"), "[SE: ドア開け]\n").expect("write script2");
+        fs::write(
+            work2.join("otohane.yaml"),
+            "schema: otohane.work.v1\nwork_id: demo2\nscript: script/{track}.txt\ntracks: [Tr1]\n",
+        )
+        .expect("write yaml2");
+        let work2_s = work2.to_string_lossy().into_owned();
+        let home_s = home.to_string_lossy().into_owned();
+        let fallback = run(&words(&[
+            "resolve",
+            &work2_s,
+            "--machine-home",
+            &home_s,
+            "--json",
+        ]))
+        .expect("resolve via default_se_library");
+        assert_eq!(fallback["resolved_count"], 1);
+        assert!(fallback["unresolved"].as_array().expect("empty").is_empty());
+    }
+
+    #[test]
+    fn se_audition_runs_on_example_work_without_mtime_guessing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = dir.path().join("example_work");
+        let work_s = work.to_string_lossy().into_owned();
+        super::super::init::run(&words(&[&work_s, "--example", "--json"])).expect("init example");
+
+        let out = dir.path().join("audition_out");
+        let out_s = out.to_string_lossy().into_owned();
+        let manifest = run(&words(&[
+            "audition", &work_s, "--out", &out_s, "--steps", "-3,0,3", "--json",
+        ]))
+        .expect("se audition");
+        assert_eq!(manifest["schema"], "otohane.se-audition.v1");
+        assert_eq!(manifest["mix_reference"]["kind"], "standard_voice");
+        assert_eq!(manifest["entries"].as_array().expect("entries").len(), 1);
+        assert_eq!(manifest["entries"][0]["label"], "クリック");
+        assert_eq!(
+            manifest["entries"][0]["steps"]
+                .as_array()
+                .expect("steps")
+                .len(),
+            3
+        );
+        assert!(out.join("audition-manifest.json").is_file());
+
+        let cache_key = manifest["entries"][0]["cache_key"]
+            .as_str()
+            .expect("cache key");
+        let verdict_path = dir.path().join("verdict.json");
+        let cache_path = dir.path().join("audition-cache.json");
+        fs::write(
+            &verdict_path,
+            json!({
+                "schema": "otohane.se-audition-verdicts.v1",
+                "verdicts": [{
+                    "cache_key": cache_key,
+                    "authority": "owner",
+                    "verdict": "verified"
+                }]
+            })
+            .to_string(),
+        )
+        .expect("write verdict");
+        let verdict_s = verdict_path.to_string_lossy().into_owned();
+        let cache_s = cache_path.to_string_lossy().into_owned();
+        let recorded = run(&words(&[
+            "audition",
+            &work_s,
+            "--out",
+            &out_s,
+            "--steps",
+            "-3,0,3",
+            "--cache",
+            &cache_s,
+            "--record-verdict",
+            &verdict_s,
+            "--json",
+        ]))
+        .expect("record verdict");
+        assert_eq!(recorded["entries"][0]["fit"]["status"], "verified");
+        assert!(cache_path.is_file());
+    }
 }

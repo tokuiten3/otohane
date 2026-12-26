@@ -382,7 +382,7 @@ pub(crate) fn measure(
             .iter()
             .map(|(a, b, t)| (*a, *b, t.as_str()))
             .collect::<Vec<_>>();
-        let mut found = super::verify_pack::short_repeats(
+        let mut found = short_repeats(
             lane.clips.iter().map(|c| (c.source, c.program)),
             &track.script,
             timeline.program_clock,
@@ -828,10 +828,103 @@ pub(crate) fn verify(root: &Path, track: &Track) -> io::Result<VerifiedPublicati
     })
 }
 
+pub(crate) fn short_repeats(
+    retained: impl Iterator<Item = ([i64; 2], [i64; 2])>,
+    script: &Script,
+    rate: u32,
+    segments: &[(i64, i64, &str)],
+    blind: &[[i64; 2]],
+) -> Vec<otohane_render::cutcheck::script_review::short_duplicate::ShortDuplicate> {
+    use otohane_io::script::LineKind;
+    use otohane_perception::dialogue::kana::kana_axes;
+    use otohane_render::cutcheck::script_review::{self, short_duplicate};
+
+    let lines: Vec<script_review::Line<'_>> = script
+        .lines
+        .iter()
+        .filter_map(|line| match &line.kind {
+            LineKind::Dialogue(text) => Some(script_review::Line {
+                id: &line.id,
+                text,
+                kana: kana_axes(text).pronunciation.chars().collect(),
+            }),
+            _ => None,
+        })
+        .collect();
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let clips: Vec<short_duplicate::ClipFrames> = retained
+        .map(|(source, program)| short_duplicate::ClipFrames { source, program })
+        .collect();
+    let readings: Vec<(Vec<char>, [i64; 2])> = segments
+        .iter()
+        .map(|(start, end, text)| {
+            (
+                kana_axes(text).pronunciation.chars().collect(),
+                [*start, *end],
+            )
+        })
+        .collect();
+    let utterances: Vec<short_duplicate::ProgramUtterance<'_>> = readings
+        .iter()
+        .map(|(kana, program)| short_duplicate::ProgramUtterance {
+            kana,
+            program: *program,
+        })
+        .collect();
+    short_duplicate::detect_from_program(&lines, &utterances, &clips, blind, rate)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use otohane_io::script::{Line, LineKind};
     use otohane_plan::{decisions::Id, edit_v3::AcceptedFindingV3};
+
+    #[test]
+    fn short_repeats_detects_repeated_prefix_across_seam_and_respects_blind_ranges() {
+        let empty = Script {
+            compiled: None,
+            readings: Default::default(),
+            events: Default::default(),
+            sha256: "a".repeat(64),
+            lines: vec![],
+        };
+        assert!(short_repeats(std::iter::empty(), &empty, 48_000, &[], &[]).is_empty());
+
+        let script = Script {
+            compiled: None,
+            readings: Default::default(),
+            events: Default::default(),
+            sha256: "a".repeat(64),
+            lines: vec![Line {
+                id: "L1".into(),
+                line_number: 1,
+                kind: LineKind::Dialogue("おはようございます".into()),
+            }],
+        };
+        let clips = [
+            ([0, 48_000], [0, 48_000]),
+            ([96_000, 192_000], [48_000, 144_000]),
+        ];
+        let segments = [
+            (10_000, 46_000, "おはよ"),
+            (50_000, 130_000, "おはようございます"),
+        ];
+        let found = short_repeats(clips.into_iter(), &script, 48_000, &segments, &[]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].line.as_deref(), Some("L1"));
+
+        let suppressed = short_repeats(
+            clips.into_iter(),
+            &script,
+            48_000,
+            &segments,
+            &[[0, 144_000]],
+        );
+        assert!(suppressed.is_empty());
+    }
     #[test]
     fn first_layer_review_requires_the_same_stem_speaker_block_and_frames() {
         let finding = |speaker, block, range: [i64; 2], pcm, answers: &[AcceptedFindingV3]| {

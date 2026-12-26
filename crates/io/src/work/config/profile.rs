@@ -1,11 +1,18 @@
-use super::{config_path, input, overlays, parse_work, read, RawWork};
+use super::{
+    config_path, input, load_se_libraries, merge_se_library_categories, overlays,
+    parse_work_document, read, resolve_v1_se_libraries, resolve_v1_settings, ParsedWork, RawWork,
+};
 use crate::invalid;
-use otohane_foundation::config::ProjectConfig;
+use otohane_foundation::config::{
+    ProjectConfig, ResolvedSettings, Vocabulary, VOCABULARY_SCHEMA_VERSION,
+};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 pub const FILE: &str = "otohane.profile.toml";
@@ -157,12 +164,73 @@ pub(super) fn source_path(root: &Path, raw: Option<&RawWork>) -> io::Result<Opti
     Ok(path.try_exists()?.then_some(path))
 }
 
+pub(super) fn project_config_from_resolved(
+    resolved: &ResolvedSettings,
+    se_category_labels: &BTreeMap<String, String>,
+    override_path: Option<PathBuf>,
+) -> io::Result<ProjectConfig> {
+    let mut profile_settings = otohane_foundation::config::Profile {
+        extends: Some(resolved.preset.as_str().to_owned()),
+        reading_aliases: resolved.analysis.reading_aliases.clone(),
+        se_category_labels: se_category_labels.clone(),
+        local_voice_diff_lu: Some(resolved.qc.local_voice_diff_lu),
+        cross_track_diff_lu: Some(resolved.qc.cross_track_diff_lu),
+        gemini_prompt: resolved.analysis.asr_prompt.clone(),
+        ..otohane_foundation::config::Profile::default()
+    };
+    profile_settings.structure.retake.markers = Some(resolved.analysis.retake_markers.clone());
+    profile_settings.nonverbal.labels = resolved.analysis.nonverbal.labels.clone();
+    profile_settings.nonverbal.cues = resolved.analysis.nonverbal.cues.clone();
+    profile_settings.nonverbal.tokens = resolved.analysis.nonverbal.tokens.clone();
+    profile_settings.nonverbal.patterns = resolved.analysis.nonverbal.patterns.clone();
+
+    let toml_source = toml::to_string(&profile_settings).map_err(invalid)?;
+    let mut project = ProjectConfig::parse(&toml_source).map_err(invalid)?;
+    project.settings.editing.insert(
+        "long_wait_s".to_owned(),
+        json!(resolved.analysis.long_wait_s),
+    );
+    project.vocabulary = Some(Arc::new(Vocabulary {
+        schema_version: VOCABULARY_SCHEMA_VERSION.to_owned(),
+        retake_markers: resolved.analysis.retake_markers.clone(),
+        reading_aliases: resolved.analysis.reading_aliases.clone(),
+    }));
+    project.profile = override_path.map(std::path::absolute).transpose()?;
+    project.diff = json!({});
+    let mut hash = Sha256::new();
+    hash.update(b"otohane.project-config.v2\0");
+    hash.update(crate::settings_hash::canonical_bytes(&(
+        resolved,
+        se_category_labels,
+    ))?);
+    if let Some(path) = &project.profile {
+        hash.update(read(path)?);
+    }
+    project.hash = format!("{:x}", hash.finalize());
+    Ok(project)
+}
+
 pub fn project_profile(root: &Path) -> io::Result<Option<PathBuf>> {
-    let raw = parse_work(&read(&config_path(root))?)?;
-    source_path(root, Some(&raw))
+    match parse_work_document(&read(&config_path(root))?)? {
+        ParsedWork::Legacy(raw) => source_path(root, Some(&raw)),
+        ParsedWork::V1(raw) => raw
+            .extends
+            .as_deref()
+            .map(|rel| input(root, rel, None))
+            .transpose(),
+    }
 }
 
 pub fn effective(root: &Path, config: &ProjectConfig) -> io::Result<(Value, Value)> {
+    let yaml = config_path(root);
+    if yaml.try_exists()? {
+        if let ParsedWork::V1(raw) = parse_work_document(&read(&yaml)?)? {
+            let (resolved, provenance, _) = resolve_v1_settings(root, &raw)?;
+            let values = serde_json::to_value(&resolved).map_err(invalid)?;
+            let prov = serde_json::to_value(&provenance).map_err(invalid)?;
+            return Ok((values, prov));
+        }
+    }
     fn describe(
         out: &mut Value,
         path: &str,
@@ -253,15 +321,26 @@ pub fn effective(root: &Path, config: &ProjectConfig) -> io::Result<(Value, Valu
 
 pub fn load_project(root: &Path, override_path: Option<PathBuf>) -> io::Result<ProjectConfig> {
     let yaml = config_path(root);
-    let raw = yaml
+    let parsed = yaml
         .try_exists()?
-        .then(|| parse_work(&read(&yaml)?))
+        .then(|| parse_work_document(&read(&yaml)?))
         .transpose()?;
-    let path = source_path(root, raw.as_ref())?;
+    if let Some(ParsedWork::V1(raw)) = parsed {
+        let (resolved, _, _) = resolve_v1_settings(root, &raw)?;
+        let lib_paths = resolve_v1_se_libraries(root, &raw)?;
+        let loaded_libs = load_se_libraries(&lib_paths)?;
+        let categories = merge_se_library_categories(&loaded_libs);
+        return project_config_from_resolved(&resolved, &categories, override_path);
+    }
+    let raw = match parsed {
+        Some(ParsedWork::Legacy(raw)) => Some(raw),
+        _ => None,
+    };
+    let path = source_path(root, raw.as_deref())?;
     let mut project = resolve(&path.as_deref().map(read).transpose()?.unwrap_or_default())?;
     let mut hash = Sha256::new();
     hash.update(&project.hash);
-    if let Some(raw) = raw.as_ref() {
+    if let Some(raw) = raw.as_deref() {
         let [vocabulary, rules, labels] = overlays(root, raw)?;
         if vocabulary.is_some() || rules.is_some() || labels.is_some() {
             if path.is_some() {
@@ -285,7 +364,7 @@ pub fn load_project(root: &Path, override_path: Option<PathBuf>) -> io::Result<P
         }
     }
     project.profile = override_path.map(std::path::absolute).transpose()?.or(raw
-        .as_ref()
+        .as_deref()
         .and_then(|r| r.editing_profile.as_deref())
         .map(|p| input(root, p, None))
         .transpose()?);

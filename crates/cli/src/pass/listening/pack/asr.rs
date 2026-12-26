@@ -142,10 +142,14 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
         }
     }
 
-    let out = Path::new(out.ok_or_else(|| invalid(HELP))?);
-    let (source, response) = match (base, track, audio) {
+    let (source, response, out_path) = match (base, track, audio) {
         (None, None, Some(path)) if speaker.is_none() => {
-            (PathBuf::from(path), Response::standalone(PathBuf::new()))
+            let out_dir = PathBuf::from(out.ok_or_else(|| invalid(HELP))?);
+            (
+                PathBuf::from(path),
+                Response::standalone(PathBuf::new()),
+                out_dir,
+            )
         }
         (Some(base), Some(id), None) => {
             let work = Work::load(&fs::canonicalize(base)?)?;
@@ -162,9 +166,15 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
                     Some(s) => l.speaker.as_deref() == Some(s),
                 })
                 .ok_or_else(|| invalid("missing or unknown --speaker"))?;
+            let out_dir = WorkPaths::from_work(&work)?.resolve_asr_pack_dir(
+                &track.name,
+                lane.speaker.as_deref(),
+                out.map(Path::new),
+            );
             (
                 lane.audio.edit.clone(),
                 Response::new(PathBuf::new(), &work, lane),
+                out_dir,
             )
         }
         _ => return Err(invalid(HELP)),
@@ -182,7 +192,7 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
     )
     .map_err(invalid)?;
     let (mut pack, template) = response.documents(&prepared.input)?;
-    let out = verify_pack::pack_destination(out, None)?;
+    let out = pack_destination(&out_path, None)?;
     let template = serde_json::to_vec_pretty(&template)?;
     let movie = "audio_16k.mp4";
     let delivery = |pack: &mut Value, path: &Path, seconds: f64| -> io::Result<()> {

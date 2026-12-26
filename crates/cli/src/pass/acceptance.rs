@@ -6,7 +6,8 @@ use std::{
 };
 
 use otohane_io::filesystem::{open_source, replace_file};
-use otohane_plan::decisions::{DecisionError, FindingInput, FindingRegistry, Severity};
+use otohane_plan::decisions::{DecisionError, FindingInput, FindingRegistry, Id, Severity};
+use otohane_plan::edit::TrackDecisions;
 use otohane_plan::edit_v3::{AcceptedFindingV3, EditLedgerV3};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -38,7 +39,39 @@ pub(super) fn evaluate(
     ledger: &EditLedgerV3,
     report: &BuildReceipt,
 ) -> Result<Option<Verdict>, DecisionError> {
-    if ledger.accepted_findings().is_empty() {
+    evaluate_with_decisions(ledger, None, report)
+}
+
+pub(super) fn evaluate_with_decisions(
+    ledger: &EditLedgerV3,
+    decisions: Option<&TrackDecisions>,
+    report: &BuildReceipt,
+) -> Result<Option<Verdict>, DecisionError> {
+    let mut combined: Vec<AcceptedFindingV3> = ledger.accepted_findings().to_vec();
+    if let Some(decisions) = decisions {
+        for item in &decisions.accepted_findings {
+            let finding_id = Id::parse(item.finding_id.clone())?;
+            if item.fingerprint.trim().is_empty() || item.reason.trim().is_empty() {
+                return Err(DecisionError::Invalid(
+                    "accepted finding requires non-empty fingerprint and reason",
+                ));
+            }
+            if let Some(existing) = combined.iter().find(|entry| entry.finding_id == finding_id) {
+                if existing.fingerprint != item.fingerprint {
+                    return Err(DecisionError::Invalid(
+                        "conflicting accepted finding fingerprints",
+                    ));
+                }
+                continue;
+            }
+            combined.push(AcceptedFindingV3 {
+                finding_id,
+                fingerprint: item.fingerprint.clone(),
+                reason: item.reason.clone(),
+            });
+        }
+    }
+    if combined.is_empty() {
         return Ok(None);
     }
     let registry = report
@@ -59,7 +92,7 @@ pub(super) fn evaluate(
             })
         })
         .collect::<Result<_, DecisionError>>()?;
-    let (accepted, answers) = evaluate_findings(registry, ledger.accepted_findings().iter())?;
+    let (accepted, answers) = evaluate_findings(registry, combined.iter())?;
     let reasons: Vec<_> = report
         .reasons
         .iter()
@@ -316,5 +349,32 @@ mod tests {
             ]
         );
         assert_eq!(verdict.status, Status::Incomplete);
+    }
+
+    #[test]
+    fn decisions_accepted_findings_resolve_verdict_without_touching_ledger() {
+        let base_ledger = ledger(&[]);
+        let mut decisions = TrackDecisions::default();
+        decisions
+            .accepted_findings
+            .push(otohane_plan::edit::FindingAcceptance {
+                finding_id: PROTECTED.into(),
+                fingerprint: PROTECTED_FINGERPRINT.repeat(32),
+                reason: "reviewed via decisions file".into(),
+            });
+        let verdict = evaluate_with_decisions(&base_ledger, Some(&decisions), &report())
+            .unwrap()
+            .unwrap();
+        assert!(verdict.reasons.is_empty());
+        assert_eq!(verdict.status, Status::Complete);
+
+        let mut bad = TrackDecisions::default();
+        bad.accepted_findings
+            .push(otohane_plan::edit::FindingAcceptance {
+                finding_id: PROTECTED.into(),
+                fingerprint: "00".repeat(32),
+                reason: "wrong fingerprint".into(),
+            });
+        assert!(evaluate_with_decisions(&base_ledger, Some(&bad), &report()).is_err());
     }
 }

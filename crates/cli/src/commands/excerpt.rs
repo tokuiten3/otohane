@@ -491,7 +491,6 @@ const LAYOUT: Layout = Layout {
                 .then_some(0)
         }
     },
-    legacy_journal: false,
 };
 
 #[derive(Deserialize)]

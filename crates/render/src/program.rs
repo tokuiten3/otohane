@@ -240,7 +240,10 @@ fn add_effects(
             .collect();
         let split = split_net_gains(&gains).map_err(invalid)?;
         let track_id = format!("se:{}:{}:{}", lane.category, lane.channels, lane.number);
-        let category = otohane_io::se::se_track_use_name(lane.category, &track.project);
+        let category = otohane_io::se::se_category_display(
+            lane.category,
+            &track.project.settings.se_category_labels,
+        );
         project.se_tracks.push(SeTrackProjection {
             track_id: track_id.clone(),
             display_name: format!(

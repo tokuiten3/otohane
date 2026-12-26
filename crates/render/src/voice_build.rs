@@ -171,6 +171,11 @@ pub fn render_with_work_and_qc_with_runtime(
         let (mix_path, mix_sha256) = wav("mix")?;
         let (voice_path, voice_sha256) = wav("voice")?;
         let (mix, voice) = read_output_pcm((&mix_path, mix_sha256), (&voice_path, voice_sha256))?;
+        let local_voice_diff_lu = if work.is_v1() {
+            Some(work.resolved_settings.qc.local_voice_diff_lu)
+        } else {
+            track.project.settings.local_voice_diff_lu
+        };
         let qc = thread::scope(|scope| {
             let se_levels = scope.spawn(|| {
                 build_timing::measure(TimingStage::SeLevelQc, || {
@@ -181,10 +186,7 @@ pub fn render_with_work_and_qc_with_runtime(
                         &render_root,
                         soundcraft_binary,
                         inputs.dialogue,
-                        (
-                            Some((&voice, voice_sha256)),
-                            track.project.settings.local_voice_diff_lu,
-                        ),
+                        (Some((&voice, voice_sha256)), local_voice_diff_lu),
                     )
                 })
             });

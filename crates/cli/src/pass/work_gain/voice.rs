@@ -1,4 +1,4 @@
-use super::pauses::{collect_pause_targets, plan_pauses, wait_drops};
+use super::pauses::{collect_pause_targets, pause_bounds_from_work, plan_pauses, wait_drops};
 use super::{prepare_track_timing, PassCache};
 use crate::pass::{
     analysis::{load_analysis, LoadedAnalysis},
@@ -13,9 +13,20 @@ use otohane_plan::{
     interval::DisjointSpans,
     pause_bounds::PausePlan,
     snapshot::{ContentHash, InputSnapshot},
-    timeline::TimelineIr,
+    timeline::{Cal10FadeConfig, TimelineIr},
 };
 use std::{collections::BTreeSet, io, path::Path};
+
+fn fade_config(work: &Work) -> Cal10FadeConfig {
+    let fade = work.resolved_settings.editing.fade;
+    Cal10FadeConfig {
+        cut_in_ms: fade.cut_in_ms,
+        cut_out_ms: fade.cut_out_ms,
+        quiet_crossfade_ms: fade.quiet_crossfade_ms,
+        nondialogue_crossfade_ms: fade.nondialogue_crossfade_ms,
+        sounding_crossfade_ms: fade.sounding_crossfade_ms,
+    }
+}
 
 pub(super) fn make_voice_plan(
     snapshot: &InputSnapshot,
@@ -85,7 +96,7 @@ pub(crate) fn lane_plan(
             .collect();
     }
     Ok((
-        apply_voice_fades(plan.ir, &archive, ready, true, &overlap)?,
+        apply_voice_fades(plan.ir, work, &archive, ready, true, &overlap)?,
         quiet,
         archive
             .acoustics
@@ -95,6 +106,7 @@ pub(crate) fn lane_plan(
 
 pub(super) fn apply_voice_fades(
     ir: TimelineIr,
+    work: &Work,
     archive: &LoadedAnalysis,
     ready: &ReadyEditLedgerV3,
     automatic: bool,
@@ -103,12 +115,13 @@ pub(super) fn apply_voice_fades(
     let overrides = ready.ledger().crossfade_overrides();
     match &archive.acoustics {
         Some(acoustics) if automatic => ir
-            .with_cal10_script_joins(
+            .with_cal10_script_joins_and_config(
                 &acoustics.measured,
                 &acoustics.quiet,
                 &acoustics.protected,
                 overrides,
                 overlap,
+                &fade_config(work),
             )
             .map_err(invalid),
         _ if !overrides.is_empty() => ir.with_seam_crossfades(overrides).map_err(invalid),
@@ -127,10 +140,11 @@ pub(super) fn plan_track(
 ) -> io::Result<(PausePlan, BTreeSet<String>)> {
     let snapshot = &track.snapshot;
     let targets = track.script.pause_targets()?;
+    let pause_bounds = pause_bounds_from_work(work);
     let Some(acoustics) = archive
         .acoustics
         .as_ref()
-        .filter(|_| work.discontinuous_pause_s.is_some() || !targets.is_empty())
+        .filter(|_| pause_bounds.is_some() || !targets.is_empty())
     else {
         if !targets.is_empty() {
             return Err(invalid(
@@ -191,7 +205,7 @@ pub(super) fn plan_track(
         acoustics,
         ready,
         &ir,
-        work.discontinuous_pause_s,
+        pause_bounds,
         &source_targets,
         &pause_quiet,
     )?;
@@ -224,7 +238,7 @@ pub(super) fn add_program_splits(
     context: Option<&PreparationContext>,
 ) -> io::Result<bool> {
     if archive.acoustics.is_some()
-        && (work.discontinuous_pause_s.is_some() || !track.script.pause_targets()?.is_empty())
+        && (pause_bounds_from_work(work).is_some() || !track.script.pause_targets()?.is_empty())
     {
         return Ok(false);
     }
@@ -267,6 +281,6 @@ pub(in crate::pass) fn validate_crossfade_geometry_cached(
         &archive.analysis.dialogue_positions,
         timing.evidence(archive),
     )?;
-    apply_voice_fades(program.ir, archive, ready, automatic, &overlap)?;
+    apply_voice_fades(program.ir, work, archive, ready, automatic, &overlap)?;
     Ok(())
 }

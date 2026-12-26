@@ -253,13 +253,27 @@ pub(super) fn run(
     .transpose()?;
     let _lock = (args.command == Command::Build
         || (args.command == Command::Check && !args.check_build_reports.is_empty()))
-    .then(|| state::lock_work_run(&state::normalize_output_path(&work.output)?))
+    .then(|| {
+        state::lock_work_run_in(
+            &state::normalize_output_path(&work.output)?,
+            work.state_dir_name(),
+        )
+    })
     .transpose()?;
     let staging = (args.command == Command::Build && !args.draft)
-        .then(|| PublicationStaging::create(&work.output))
+        .then(|| PublicationStaging::create_in(&work.output, work.state_dir_name()))
         .transpose()?;
     let _timing = otohane_render::build_timing::install();
-    let jobs = effective_jobs(args.jobs, selected.len());
+    let jobs = if args.command == Command::Build
+        && !args.draft
+        && selected.len() > 1
+        && work.resolved_settings.editing.voice.target_lufs.is_some()
+        && !work.gain_reference_path().exists()
+    {
+        NonZeroUsize::MIN
+    } else {
+        effective_jobs(args.jobs, selected.len())
+    };
     let cloud_sources = (args.command == Command::Analyze
         && jobs.get() > 1
         && settings
@@ -279,7 +293,7 @@ pub(super) fn run(
     } else {
         args.analysis
             .clone()
-            .unwrap_or_else(|| work.output.join(".otohane-v2/analysis"))
+            .unwrap_or_else(|| work.output.join(work.state_dir_name()).join("analysis"))
     };
     let mut runner = Runner {
         command,
@@ -390,8 +404,13 @@ pub(super) fn run(
     }
     drop(runner);
     let mut report = Report::from_tracks(args.command.stage(), tracks);
+    let cross_track_diff_lu = if work.is_v1() {
+        Some(work.resolved_settings.qc.cross_track_diff_lu)
+    } else {
+        config.settings.cross_track_diff_lu
+    };
     report.se_cross_track_findings =
-        se_divergence::find_with_limit(&se_levels, config.settings.cross_track_diff_lu);
+        se_divergence::find_with_limit(&se_levels, cross_track_diff_lu);
     if args.command == Command::Check && args.check_build_reports.is_empty() {
         report.inputs = Some(super::report::Inputs {
             edit: selected

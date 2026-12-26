@@ -18,6 +18,7 @@ pub(super) struct VoiceWork {
     projections: BTreeMap<String, VoiceProjection>,
     inputs: BTreeMap<String, pass::speaker_qa::GainTrack>,
     common: f64,
+    pending_gain_reference: Option<otohane_plan::edit::GainReference>,
 }
 
 struct VoiceProjection {
@@ -72,10 +73,11 @@ impl Runner<'_> {
     fn check_voice_track(&self, track: &Track) -> Result<CheckedVoiceTrack, VoicePassError> {
         let mut report = TrackResult::new(track, Status::Complete, vec![], vec![], None);
         let ledger = self.edit_path(track, true, &self.args.edit, "edit.json")?;
+        let cast = (!self.work.cast.is_empty()).then_some(&self.work.cast);
         let ledgers = ledger
             .as_ref()
             .map(|path| {
-                let slots = Script::load(&track.script)?.voice_slots()?;
+                let slots = Script::load_with_cast(&track.script, cast)?.voice_slots()?;
                 let bytes = fs::read(path)?;
                 otohane_persistence::strict_json_loads(&bytes)?;
                 otohane_io::edit_v4::decode(&bytes, &slots)
@@ -229,7 +231,7 @@ impl Runner<'_> {
             }
         }
         let timeline = if !inputs.is_empty() && report.status == Status::Complete {
-            let script = Script::load(&track.script)?;
+            let script = Script::load_with_cast(&track.script, cast)?;
             let prepared = self.prepared(&track.lanes()[0])?;
             let rate = program_clock(&prepared)?.rate();
             let spacing = pass::standalone_lengths(&script, &prepared, rate)?;
@@ -297,15 +299,22 @@ impl Runner<'_> {
         Ok(path)
     }
 
-    fn prepare_voice_work(&self) -> Result<VoiceWork, VoicePassError> {
+    fn prepare_voice_work(
+        &self,
+        single_track: Option<&Track>,
+    ) -> Result<VoiceWork, VoicePassError> {
         let mut tracks = Vec::new();
         let mut inputs = BTreeMap::new();
-        for track in self
-            .work
-            .tracks
-            .iter()
-            .filter(|track| !track.voices.is_empty())
-        {
+        let target_tracks: Vec<&Track> = match single_track {
+            Some(track) => vec![track],
+            None => self
+                .work
+                .tracks
+                .iter()
+                .filter(|track| !track.voices.is_empty())
+                .collect(),
+        };
+        for track in target_tracks {
             let checked = self.checked_voices(track)?;
             let timeline = checked.timeline.as_ref().ok_or_else(|| {
                 invalid(format!("missing voice edit for work gain: {}", track.name))
@@ -359,7 +368,8 @@ impl Runner<'_> {
             );
             tracks.push((track, timeline.clone()));
         }
-        let levels = voices_gain::session_levels(&tracks)?;
+        let cast = (!self.work.cast.is_empty()).then_some(&self.work.cast);
+        let levels = voices_gain::session_levels_with_cast(&tracks, cast)?;
         fs::create_dir_all(&self.work.output)?;
         let staging = tempfile::tempdir_in(&self.work.output)?;
         let mut projections = BTreeMap::new();
@@ -393,13 +403,50 @@ impl Runner<'_> {
                 },
             );
         }
-        let common = otohane_plan::gain_plan::common_from_mix_peak(peak, -24.).map_err(invalid)?;
+        let (common, pending_gain_reference) = if let Some(target_lufs) =
+            self.work.resolved_settings.editing.voice.target_lufs
+        {
+            if !peak.is_finite() || peak <= 0.0 || peak >= 1.0 - 1.0 / 8_388_608.0 {
+                return Err(invalid("silent or clipped mix peak measurement").into());
+            }
+            let measured_peak_dbfs = 20.0 * peak.log10() + 24.0;
+            let existing = self.work.load_gain_reference()?;
+            if let Some(frozen) = existing {
+                if (frozen.output_lufs - target_lufs).abs() > 1e-6 {
+                    return Err(invalid(format!(
+                        "editing.voice.target_lufs ({target_lufs}) differs from frozen gain-reference.json ({})",
+                        frozen.output_lufs
+                    ))
+                    .into());
+                }
+            }
+            let reference = match existing {
+                Some(frozen) => frozen,
+                None => otohane_plan::gain_plan::freeze_gain_reference(
+                    levels.median,
+                    measured_peak_dbfs,
+                    target_lufs,
+                    otohane_plan::edit::DEFAULT_PEAK_CEILING_DBFS,
+                )
+                .map_err(invalid)?,
+            };
+            let common = reference
+                .track_gain_db(levels.median, measured_peak_dbfs)
+                .map_err(invalid)?;
+            (common, existing.is_none().then_some(reference))
+        } else {
+            (
+                otohane_plan::gain_plan::common_from_mix_peak(peak, -24.).map_err(invalid)?,
+                None,
+            )
+        };
         Ok(VoiceWork {
             staging,
             levels,
             projections,
             inputs,
             common,
+            pending_gain_reference,
         })
     }
 
@@ -409,9 +456,24 @@ impl Runner<'_> {
         if checked.timeline.is_none() {
             return Ok(ComputedTrack::from_result(report));
         }
-        let work = self
-            .voice_work
-            .get_or_try_init((), || self.prepare_voice_work())?;
+        let independent_work;
+        let shared_work;
+        let work = if self
+            .work
+            .resolved_settings
+            .editing
+            .voice
+            .target_lufs
+            .is_some()
+        {
+            independent_work = self.prepare_voice_work(Some(track))?;
+            &independent_work
+        } else {
+            shared_work = self
+                .voice_work
+                .get_or_try_init((), || self.prepare_voice_work(None))?;
+            shared_work.as_ref()
+        };
         let VoiceProjection {
             timeline,
             project,
@@ -490,8 +552,9 @@ impl Runner<'_> {
         let edit = self
             .edit_path(track, true, &self.args.edit, "edit.json")?
             .ok_or_else(|| invalid("missing voice edit"))?;
+        let cast = (!self.work.cast.is_empty()).then_some(&self.work.cast);
         if !self.args.draft {
-            let script = Script::load(&track.script)?;
+            let script = Script::load_with_cast(&track.script, cast)?;
             let (projection, projection_sha256) = pass::speaker_qa::projection(&script, timeline)?;
             let mut measurements = BTreeMap::new();
             let mut settings = BTreeMap::new();
@@ -566,6 +629,7 @@ impl Runner<'_> {
                 settings.insert(speaker.clone(), prepared.build_settings_sha256.to_hex());
                 measurements.insert(speaker.clone(), qa);
             }
+            let track_decisions = self.work.load_track_decisions(&track.name)?;
             let mut ears = Vec::new();
             for finding in &bounce.ear_findings {
                 let bytes = serde_json::to_vec(finding).map_err(invalid)?;
@@ -579,19 +643,29 @@ impl Runner<'_> {
                     finding.range[0],
                     finding.range[1]
                 );
-                let accepted = evidence[&finding.speaker]
+                let accepted_reason = evidence[&finding.speaker]
                     .ledger
                     .ledger()
                     .accepted_findings()
                     .iter()
-                    .find(|a| a.finding_id.as_str() == id && a.fingerprint == fingerprint);
-                let detail = serde_json::json!({"finding":finding,"id":id,"fingerprint":fingerprint,"acceptance":accepted.map(|a|&a.reason)});
-                if accepted.is_none() {
+                    .find(|a| a.finding_id.as_str() == id && a.fingerprint == fingerprint)
+                    .map(|a| a.reason.as_str())
+                    .or_else(|| {
+                        track_decisions.as_ref().and_then(|decisions| {
+                            decisions
+                                .accepted_findings
+                                .iter()
+                                .find(|a| a.finding_id == id && a.fingerprint == fingerprint)
+                                .map(|a| a.reason.as_str())
+                        })
+                    });
+                let detail = serde_json::json!({"finding":finding,"id":id,"fingerprint":fingerprint,"acceptance":accepted_reason});
+                if accepted_reason.is_none() {
                     report.status = Status::Incomplete;
                 }
                 report.reasons.push(OutcomeReason::EditFinding {
                     track: track.name.clone(),
-                    blocking: accepted.is_none(),
+                    blocking: accepted_reason.is_none(),
                     finding: detail.clone(),
                 });
                 ears.push(detail);
@@ -686,6 +760,11 @@ impl Runner<'_> {
                         .collect::<io::Result<Vec<_>>>()?,
                 },
             };
+            if let Some(reference) = work.pending_gain_reference {
+                if !self.work.gain_reference_path().exists() {
+                    self.work.save_gain_reference(&reference)?;
+                }
+            }
             return Ok(ComputedTrack {
                 result: report,
                 pending_analysis: vec![],
@@ -695,7 +774,7 @@ impl Runner<'_> {
         let receipt = voice_draft::Receipt {
             artifact_contract: Some("otohane.build-artifacts.v2".into()),
             project: track.project_id.clone(),
-            script_sha256: Script::load(&track.script)?.sha256,
+            script_sha256: Script::load_with_cast(&track.script, cast)?.sha256,
             timeline_sha256: hash.clone(),
             snapshot_sha256: snapshot.clone(),
             analysis_id: pass::digest(
@@ -768,7 +847,8 @@ impl Runner<'_> {
         temp: &Path,
         report: &mut TrackResult,
     ) -> Result<(SessionProjection, BTreeMap<String, String>, String, String), VoicePassError> {
-        let script = Script::load(&track.script)?;
+        let cast = (!self.work.cast.is_empty()).then_some(&self.work.cast);
+        let script = Script::load_with_cast(&track.script, cast)?;
         let mut project = self.voice_projection(track, timeline)?;
         apply_session_levels(&mut project, &track.voices, levels)?;
         let speakers = timeline

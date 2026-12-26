@@ -249,9 +249,12 @@ pub(super) fn normalize_output_path(output: &Path) -> io::Result<PathBuf> {
     Ok(normalized)
 }
 
-pub(super) fn lock_work_run(output: &Path) -> io::Result<otohane_persistence::ExclusiveLock> {
+pub(super) fn lock_work_run_in(
+    output: &Path,
+    state_dir: &str,
+) -> io::Result<otohane_persistence::ExclusiveLock> {
     let normalized = normalize_output_path(output)?;
-    let locks = normalized.join(".otohane-v2/locks");
+    let locks = normalized.join(state_dir).join("locks");
     fs::create_dir_all(&locks)?;
     otohane_persistence::exclusive_lock(locks.join("work-run.lock"), true)
         .map_err(|error| io::Error::other(format!("work-run lock failed: {error}")))

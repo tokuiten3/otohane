@@ -298,3 +298,204 @@ fn mid_line_retake_gap_bridges_only_without_intervening_lines() {
         vec![range(50_000, 100_000), range(200_000, 250_000)]
     );
 }
+
+pub(in crate::commands) struct MultiSpeakerFixture {
+    pub root: tempfile::TempDir,
+    pub analysis_dir: PathBuf,
+}
+
+fn write_pcm24_tone_wav(path: &Path, rate: u32, frames: i64, tone: [i64; 2]) -> io::Result<()> {
+    use otohane_audio::output::wav::{append_pcm24, pcm24_wave_header, riff_padding};
+    let mut bytes = pcm24_wave_header(frames as u64, rate, 1).map_err(invalid)?;
+    let mut samples = Vec::with_capacity(frames as usize);
+    let freq = 440.0 * std::f64::consts::TAU / f64::from(rate);
+    for frame in 0..frames {
+        let sample = if tone[0] <= frame && frame < tone[1] {
+            0.25 * (freq * frame as f64).sin()
+        } else {
+            0.0
+        };
+        samples.push(sample);
+    }
+    append_pcm24(&samples, &mut bytes);
+    bytes.extend_from_slice(riff_padding(frames as u64 * 3));
+    fs::write(path, bytes)
+}
+
+fn synthetic_asr_observation(
+    snapshot: &otohane_plan::snapshot::InputSnapshot,
+    segments: &[([i64; 2], &str)],
+) -> io::Result<otohane_plan::observation::Observation> {
+    use otohane_plan::{
+        observation::{
+            AsrPositionEvidence, AsrSegment, AsrTranscript, MethodIdentity, MethodIdentityInput,
+            Observation, ObservationInput, ObservationOrigin, ObservationState, ObservationSubject,
+            ObservationValue,
+        },
+        snapshot::{AudioRole, VersionedContent},
+    };
+    let clock = snapshot.bundle().clock();
+    let extent = snapshot.bundle().extent();
+    let hash = snapshot.identity();
+    let version = VersionedContent::new("synthetic".into(), "v1".into(), hash).map_err(invalid)?;
+    let method = MethodIdentity::new(MethodIdentityInput {
+        implementation: version.clone(),
+        runtime: version,
+        parameters: BTreeMap::new(),
+        parameters_hash: hash,
+        models: BTreeMap::new(),
+        provider: "synthetic-replay".into(),
+    })
+    .map_err(invalid)?;
+    let mut parsed_segments = Vec::with_capacity(segments.len());
+    for &([start, end], text) in segments {
+        parsed_segments.push(AsrSegment {
+            range: SourceRange::from_values(clock, start, end).map_err(invalid)?,
+            text: text.to_owned(),
+            position: AsrPositionEvidence::ProviderVerified,
+        });
+    }
+    let transcript = AsrTranscript {
+        segments: parsed_segments,
+        coverage: DisjointSpans::new(clock, vec![extent]).map_err(invalid)?,
+        unaligned: Vec::new(),
+        unplaced_ranges: Some(DisjointSpans::empty(clock)),
+    };
+    let media_id = snapshot
+        .audio(AudioRole::Edit)
+        .ok_or_else(|| invalid("missing edit audio"))?
+        .media()
+        .id()
+        .clone();
+    Observation::new(
+        ObservationInput {
+            id: "asr-synthetic".into(),
+            snapshot_id: hash,
+            subject: ObservationSubject {
+                role: AudioRole::Edit,
+                media_id: Some(media_id),
+                range: extent,
+            },
+            method: Some(method),
+            origin: Some(ObservationOrigin::Replay { cache_key: hash }),
+            state: ObservationState::Observed(ObservationValue::Asr(transcript)),
+            provenance: None,
+        },
+        snapshot,
+    )
+    .map_err(invalid)
+}
+
+pub(in crate::commands) fn multi_speaker_fixture(
+    asr_a: &[([i64; 2], &str)],
+    asr_b: &[([i64; 2], &str)],
+) -> io::Result<MultiSpeakerFixture> {
+    crate::pass::prepare_resources()?;
+    let root = tempfile::tempdir()?;
+    let dir = root.path();
+    let rate = 48_000u32;
+    let frames = 4 * i64::from(rate);
+    write_pcm24_tone_wav(&dir.join("a.wav"), rate, frames, [48_000, 96_000])?;
+    write_pcm24_tone_wav(&dir.join("b.wav"), rate, frames, [48_000, 96_000])?;
+    fs::write(
+        dir.join("script.yaml"),
+        "schema: voice.script.v1\nvariant: recording\ncast: {a: {}, b: {}}\ntimeline:\n  - id: b0001\n    kind: utterance\n    speaker: a\n    text: はじめのことばです\n  - id: b0002\n    kind: utterance\n    speaker: b\n    text: つぎのことばです\n",
+    )?;
+    fs::write(
+        dir.join("otohane.yaml"),
+        "work_id: synthetic\noutput: build\nspeakers: [a, b]\nscript: script.yaml\ntracks:\n  - track: Tr1\n    voices:\n      a: {edit: a.wav, reference_lufs: -24}\n      b: {edit: b.wav, reference_lufs: -24}\n",
+    )?;
+    let work = Work::load(dir)?;
+    let paths = crate::pass::destinations::WorkPaths::from_work(&work)?;
+    let analysis_dir = paths.analysis_dir("Tr1");
+    let track = work
+        .tracks
+        .iter()
+        .find(|t| t.name == "Tr1")
+        .ok_or_else(|| invalid("missing Tr1"))?;
+    let ctx = otohane_io::work::PreparationContext::new(None);
+    let profile_path = dir.join("profile.json");
+    fs::write(&profile_path, "{}")?;
+    let profile = otohane_io::snapshot::ProfileInput {
+        id: "synthetic".into(),
+        version: "v1".into(),
+        path: profile_path,
+    };
+    for (lane, asr_rows) in track.lanes().into_iter().zip([asr_a, asr_b]) {
+        let prepared = work.prepare_lane(
+            &lane,
+            otohane_io::work::PrepareOptions {
+                clock_id: 7,
+                profile: profile.clone(),
+                catalog_path: None,
+                catalog: &[],
+                sync_profile: None,
+            },
+            &ctx,
+        )?;
+        let asr = synthetic_asr_observation(&prepared.snapshot, asr_rows)?;
+        let clock = prepared.snapshot.bundle().clock();
+        let lane_dir =
+            analysis_dir.join(crate::commands::util::project_component(&lane.project_id).as_ref());
+        let id = crate::pass::analyze_measured_pcm(
+            &prepared,
+            dir,
+            crate::pass::AnalysisInputs {
+                asr: &asr,
+                protected: &DisjointSpans::empty(clock),
+                confirmed_clean: None,
+                local: None,
+                additional: &[],
+            },
+            &lane_dir,
+        )?;
+        crate::commands::util::write_json(&lane_dir.join("latest.json"), &id.to_hex())?;
+    }
+    Ok(MultiSpeakerFixture { root, analysis_dir })
+}
+
+#[test]
+fn multi_speaker_map_without_speaker_writes_all_lanes_without_escaping() {
+    let fixture = multi_speaker_fixture(
+        &[([48_000, 96_000], "はじめのことばです")],
+        &[([48_000, 96_000], "つぎのことばです")],
+    )
+    .expect("multi_speaker_fixture");
+    let batch_out = fixture.root.path().join("maps");
+    let report = super::run(MapArguments {
+        speaker: None,
+        work: fixture.root.path().to_path_buf(),
+        track: "Tr1".into(),
+        analysis: fixture.analysis_dir.clone(),
+        out: batch_out.clone(),
+    })
+    .expect("batch map");
+    assert_eq!(report["schema"], serde_json::json!("otohane.map.batch.v1"));
+    assert_eq!(report["speakers"], serde_json::json!(["a", "b"]));
+    for speaker in ["a", "b"] {
+        let manifest_path = batch_out.join(speaker).join(MANIFEST);
+        assert!(
+            manifest_path.is_file(),
+            "missing {}",
+            manifest_path.display()
+        );
+        assert!(!manifest_path.display().to_string().contains("%3A"));
+        assert!(batch_out.join(speaker).join(DRAFT).is_file());
+        assert_eq!(
+            report["voices"][speaker]["speaker"],
+            serde_json::json!(speaker)
+        );
+    }
+
+    let single_out = fixture.root.path().join("map-a");
+    let single = super::run(MapArguments {
+        speaker: Some("a".into()),
+        work: fixture.root.path().to_path_buf(),
+        track: "Tr1".into(),
+        analysis: fixture.analysis_dir,
+        out: single_out.clone(),
+    })
+    .expect("single map");
+    assert_eq!(single["schema"], serde_json::json!(SCHEMA));
+    assert!(single_out.join(MANIFEST).is_file());
+}

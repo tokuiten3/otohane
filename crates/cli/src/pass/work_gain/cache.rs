@@ -1,4 +1,7 @@
-use super::{apply_voice_fades, plan_track, timing::PauseQuietKey, ObservedEditTiming};
+use super::{
+    apply_voice_fades, pauses::pause_bounds_from_work, plan_track, timing::PauseQuietKey,
+    ObservedEditTiming,
+};
 use crate::pass::{analysis::LoadedAnalysis, edit, invalid};
 use otohane_foundation::single_flight::SingleFlight;
 use otohane_io::work::{PreparationContext, PreparedTrack, Work};
@@ -46,6 +49,7 @@ pub(super) fn retained_plan(
         let (mut voice, overlap) = plan_track(track, work, archive, ready, input, cache, context)?;
         voice.ir = apply_voice_fades(
             voice.ir,
+            work,
             archive,
             ready,
             plan.seam_requests.is_empty(),
@@ -90,9 +94,19 @@ fn retained_plan_key(
         plan.update(point.value().to_le_bytes());
     }
     plan.update(input.gain.db().to_bits().to_le_bytes());
-    if let Some(config) = work.discontinuous_pause_s {
+    if let Some(config) = pause_bounds_from_work(work) {
         plan.update(config.min_s.to_bits().to_le_bytes());
         plan.update(config.max_s.to_bits().to_le_bytes());
+    }
+    let fade = work.resolved_settings.editing.fade;
+    for ms in [
+        fade.cut_in_ms,
+        fade.cut_out_ms,
+        fade.quiet_crossfade_ms,
+        fade.nondialogue_crossfade_ms,
+        fade.sounding_crossfade_ms,
+    ] {
+        plan.update(ms.to_bits().to_le_bytes());
     }
     let plan_inputs_sha256 =
         ContentHash::parse_hex(&format!("{:x}", plan.finalize())).map_err(invalid)?;

@@ -1,3 +1,5 @@
+use otohane_foundation::config::MACHINE_CONFIG_FILE;
+use otohane_perception::setup_machine::{RuntimeSourceOverrides, SetupFailure};
 use serde_json::{json, Value};
 use std::{
     ffi::OsStr,
@@ -5,11 +7,22 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct LifecycleOptions {
     verify: bool,
     machine_home: Option<String>,
     offline: bool,
+    onnx_dir: Option<PathBuf>,
+    ort_lib: Option<PathBuf>,
+}
+
+impl LifecycleOptions {
+    fn sources(&self) -> RuntimeSourceOverrides {
+        RuntimeSourceOverrides {
+            onnx_dir: self.onnx_dir.clone(),
+            ort_lib: self.ort_lib.clone(),
+        }
+    }
 }
 
 pub(super) fn default_machine_home() -> io::Result<PathBuf> {
@@ -26,11 +39,20 @@ pub fn exit_code(status: &str) -> i32 {
     }
 }
 
-use otohane_perception::setup_machine::SetupFailure;
-
-fn setup_machine(verify: bool, offline: bool, home: &str) -> Result<Value, SetupFailure> {
-    otohane_perception::setup_machine::setup_machine(verify, offline, Some(Path::new(home)), None)
-        .map(|r| r.to_dict())
+fn setup_machine(
+    verify: bool,
+    offline: bool,
+    home: &str,
+    sources: &RuntimeSourceOverrides,
+) -> Result<Value, SetupFailure> {
+    otohane_perception::setup_machine::setup_machine_with_sources(
+        verify,
+        offline,
+        Some(Path::new(home)),
+        None,
+        sources,
+    )
+    .map(|r| r.to_dict())
 }
 
 fn lock_machine_mutation(home: &Path) -> Result<otohane_persistence::ExclusiveLock, String> {
@@ -43,7 +65,7 @@ fn lock_machine_mutation(home: &Path) -> Result<otohane_persistence::ExclusiveLo
 
 fn install_machine(
     options: &LifecycleOptions,
-    mut setup: impl FnMut(bool, bool, &str) -> Result<Value, SetupFailure>,
+    mut setup: impl FnMut(bool, bool, &str, &RuntimeSourceOverrides) -> Result<Value, SetupFailure>,
 ) -> Value {
     let home = match &options.machine_home {
         Some(home) => home.clone(),
@@ -56,12 +78,13 @@ fn install_machine(
     };
     let verify = options.verify;
     let offline = options.offline;
+    let sources = options.sources();
     let result = (|| {
-        let installed = setup(verify, offline, &home)?;
+        let installed = setup(verify, offline, &home, &sources)?;
         let verification = if verify {
             installed.clone()
         } else {
-            setup(true, false, &home)?
+            setup(true, false, &home, &RuntimeSourceOverrides::default())?
         };
         Ok::<_, SetupFailure>((installed, verification))
     })();
@@ -125,8 +148,10 @@ fn transcription_setup(home: &Path) -> Vec<String> {
 
 fn transcription_setup_with(home: &Path, configured_env: Option<&OsStr>) -> Vec<String> {
     let perception_config = home.join("perception.json");
-    let configured =
-        configured_env.is_some_and(|value| !value.is_empty()) || perception_config.exists();
+    let machine_config = home.join(MACHINE_CONFIG_FILE);
+    let configured = configured_env.is_some_and(|value| !value.is_empty())
+        || perception_config.exists()
+        || machine_config.exists();
     if configured {
         return Vec::new();
     }
@@ -227,13 +252,27 @@ fn report_text(value: &Value) -> String {
     }
 }
 
-pub(super) const HELP: &str = r"otohane install [--offline] [--verify] [--machine-home DIR] [--json]
+pub(super) const HELP: &str = r"otohane install [--offline] [--verify] [--machine-home DIR] [--onnx-dir DIR] [--ort-lib FILE] [--json]
   install: 機器のランタイム・モデル・設定ファイルを準備・検証します。--verify は準備せず検証のみ。
   --offline: ダウンロードなしで準備します。
-  --machine-home: 機器設定・ランタイムの置き場 (絶対パス、既定は OTOHANE_HOME、未指定時は ~/.otohane または Windows の %LOCALAPPDATA%\otohane)。
+  --machine-home DIR: 機器設定・ランタイムの置き場 (絶対パス、既定は OTOHANE_HOME、未指定時は ~/.otohane または Windows の %LOCALAPPDATA%\otohane)。
+  --onnx-dir DIR: ローカルの Beatrice v4 ONNX モデルディレクトリ（model.onnx と model-manifest.json を含む）を明示指定します。
+  --ort-lib FILE: ローカルの ONNX Runtime 共有ライブラリまたはアーカイブを明示指定します。
   --json の status、completed、issues、next_actions で結果を確認します。";
 
-pub(super) fn dispatch(args: &[String]) -> Option<i32> {
+enum ParseOutcome {
+    Help,
+    Parsed {
+        options: LifecycleOptions,
+        json_output: bool,
+    },
+    Error {
+        payload: Value,
+        json_output: bool,
+    },
+}
+
+fn parse_install_args(args: &[String]) -> Option<ParseOutcome> {
     let mut words = super::util::ArgCursor::new(args);
     let mut json_output = words.peek() == Some("--json");
     if json_output {
@@ -243,9 +282,93 @@ pub(super) fn dispatch(args: &[String]) -> Option<i32> {
         return None;
     }
     let mut options = LifecycleOptions::default();
-    let payload = loop {
-        let Some(word) = words.next() else {
-            break match crate::pass::prepare_resources()
+    while let Some(word) = words.next() {
+        let bare = !words.has_inline_value();
+        match word {
+            "-h" | "--help" if bare => return Some(ParseOutcome::Help),
+            "--json" if bare => json_output = true,
+            "--verify" if bare => options.verify = true,
+            "--offline" if bare => options.offline = true,
+            "--machine-home" => {
+                if options.machine_home.is_some() {
+                    return Some(ParseOutcome::Error {
+                        payload: json!({"status": "not_run", "error": "ValueError", "message": "duplicate --machine-home option"}),
+                        json_output,
+                    });
+                }
+                match words.value() {
+                    Some(value) => options.machine_home = Some(value.into()),
+                    None => {
+                        return Some(ParseOutcome::Error {
+                            payload: json!({"status": "not_run", "error": "ValueError", "message": "--machine-home is empty; name one or omit the option"}),
+                            json_output,
+                        });
+                    }
+                }
+            }
+            "--onnx-dir" => {
+                if options.onnx_dir.is_some() {
+                    return Some(ParseOutcome::Error {
+                        payload: json!({"status": "not_run", "error": "ValueError", "message": "duplicate --onnx-dir option"}),
+                        json_output,
+                    });
+                }
+                match words.value() {
+                    Some(value) => options.onnx_dir = Some(PathBuf::from(value)),
+                    None => {
+                        return Some(ParseOutcome::Error {
+                            payload: json!({"status": "not_run", "error": "ValueError", "message": "--onnx-dir is empty; provide a directory or omit the option"}),
+                            json_output,
+                        });
+                    }
+                }
+            }
+            "--ort-lib" => {
+                if options.ort_lib.is_some() {
+                    return Some(ParseOutcome::Error {
+                        payload: json!({"status": "not_run", "error": "ValueError", "message": "duplicate --ort-lib option"}),
+                        json_output,
+                    });
+                }
+                match words.value() {
+                    Some(value) => options.ort_lib = Some(PathBuf::from(value)),
+                    None => {
+                        return Some(ParseOutcome::Error {
+                            payload: json!({"status": "not_run", "error": "ValueError", "message": "--ort-lib is empty; provide a file or omit the option"}),
+                            json_output,
+                        });
+                    }
+                }
+            }
+            _ => {
+                return Some(ParseOutcome::Error {
+                    payload: json!({"status": "not_run", "error": "usage_error", "message": HELP}),
+                    json_output,
+                });
+            }
+        }
+    }
+    Some(ParseOutcome::Parsed {
+        options,
+        json_output,
+    })
+}
+
+pub(super) fn dispatch(args: &[String]) -> Option<i32> {
+    let (payload, json_output) = match parse_install_args(args)? {
+        ParseOutcome::Help => {
+            super::write_stdout(HELP);
+            return Some(0);
+        }
+        ParseOutcome::Error {
+            payload,
+            json_output,
+        } => (payload, json_output),
+        ParseOutcome::Parsed {
+            options,
+            json_output,
+        } => {
+            let payload = match crate::pass::prepare_resources()
                 .map_err(|error| ("RuntimeError", error.to_string()))
             {
                 Err((kind, message)) => {
@@ -253,23 +376,7 @@ pub(super) fn dispatch(args: &[String]) -> Option<i32> {
                 }
                 Ok(()) => install_local(&options),
             };
-        };
-        let bare = !words.has_inline_value();
-        match word {
-            "-h" | "--help" if bare => {
-                super::write_stdout(HELP);
-                return Some(0);
-            }
-            "--json" if bare => json_output = true,
-            "--verify" if bare => options.verify = true,
-            "--offline" if bare => options.offline = true,
-            "--machine-home" => match words.value() {
-                Some(value) => options.machine_home = Some(value.into()),
-                None => {
-                    break json!({"status": "not_run", "error": "ValueError", "message": "--machine-home is empty; name one or omit the option"})
-                }
-            },
-            _ => break json!({"status": "not_run", "error": "usage_error", "message": HELP}),
+            (payload, json_output)
         }
     };
     let report = if json_output {
@@ -286,12 +393,18 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
+    fn words(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
     #[test]
-    fn install_reverifies_and_propagates_failure() {
+    fn install_reverifies_and_propagates_failure_with_explicit_sources() {
         use otohane_perception::setup_machine::{SetupFailure, SetupMachineError};
         let calls = RefCell::new(Vec::new());
-        let setup = |fail_verify, verify, offline, home: &str| {
-            calls.borrow_mut().push((verify, offline, home.to_owned()));
+        let setup = |fail_verify, verify, offline, home: &str, sources: &RuntimeSourceOverrides| {
+            calls
+                .borrow_mut()
+                .push((verify, offline, home.to_owned(), sources.clone()));
             if verify && fail_verify {
                 Err(SetupFailure::Machine(Box::new(SetupMachineError::new(
                     "failure",
@@ -310,9 +423,11 @@ mod tests {
         let options = LifecycleOptions {
             offline: true,
             machine_home: Some("/tmp/home".into()),
+            onnx_dir: Some(PathBuf::from("/tmp/onnx")),
+            ort_lib: Some(PathBuf::from("/tmp/libort.dylib")),
             ..Default::default()
         };
-        let report = install_machine(&options, |v, o, h| setup(false, v, o, h));
+        let report = install_machine(&options, |v, o, h, s| setup(false, v, o, h, s));
         assert_eq!(report["status"], "complete");
         assert_eq!(report["verification"]["attempt_id"], "verification");
         let text = human_report(&report);
@@ -323,11 +438,24 @@ mod tests {
         assert_eq!(
             *calls.borrow(),
             [
-                (false, true, "/tmp/home".into()),
-                (true, false, "/tmp/home".into())
+                (
+                    false,
+                    true,
+                    "/tmp/home".into(),
+                    RuntimeSourceOverrides {
+                        onnx_dir: Some(PathBuf::from("/tmp/onnx")),
+                        ort_lib: Some(PathBuf::from("/tmp/libort.dylib")),
+                    }
+                ),
+                (
+                    true,
+                    false,
+                    "/tmp/home".into(),
+                    RuntimeSourceOverrides::default()
+                )
             ]
         );
-        let report = install_machine(&options, |v, o, h| setup(true, v, o, h));
+        let report = install_machine(&options, |v, o, h, s| setup(true, v, o, h, s));
         assert_eq!(report["issues"][0]["message"], "broken");
         assert_eq!(report["attempt_id"], "id");
         assert_eq!(
@@ -337,9 +465,50 @@ mod tests {
     }
 
     #[test]
+    fn install_parses_onnx_dir_and_ort_lib_flags() {
+        let parsed = parse_install_args(&words(&[
+            "install",
+            "--offline",
+            "--machine-home",
+            "/abs/home",
+            "--onnx-dir",
+            "/abs/onnx",
+            "--ort-lib=/abs/libort.dylib",
+            "--json",
+        ]))
+        .expect("dispatch install");
+        assert!(matches!(parsed, ParseOutcome::Parsed { .. }));
+        if let ParseOutcome::Parsed {
+            options,
+            json_output,
+        } = parsed
+        {
+            assert!(json_output);
+            assert!(options.offline);
+            assert_eq!(options.machine_home.as_deref(), Some("/abs/home"));
+            assert_eq!(options.onnx_dir, Some(PathBuf::from("/abs/onnx")));
+            assert_eq!(options.ort_lib, Some(PathBuf::from("/abs/libort.dylib")));
+        }
+
+        for bad in [
+            words(&["install", "--onnx-dir="]),
+            words(&["install", "--ort-lib="]),
+            words(&["install", "--onnx-dir", "a", "--onnx-dir", "b"]),
+            words(&["install", "--ort-lib", "a", "--ort-lib", "b"]),
+        ] {
+            assert!(matches!(
+                parse_install_args(&bad),
+                Some(ParseOutcome::Error { .. })
+            ));
+        }
+        assert!(HELP.contains("--onnx-dir"));
+        assert!(HELP.contains("--ort-lib"));
+    }
+
+    #[test]
     fn install_asks_for_a_transcription_api_until_one_is_registered() {
-        let home = tempfile::tempdir().unwrap();
-        std::fs::create_dir(home.path().join("secrets")).unwrap();
+        let home = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(home.path().join("secrets")).expect("mkdir secrets");
         let key = home.path().join("secrets/openai.key");
         let perception = home.path().join("perception.json");
         let report = human_report(
@@ -352,7 +521,7 @@ mod tests {
                 perception.display()
             )
         );
-        std::fs::write(&key, "key").unwrap();
+        std::fs::write(&key, "key").expect("write key");
         let actions = transcription_setup_with(home.path(), None);
         assert_eq!(actions.len(), 1);
         assert!(actions[0].contains("perception.json"), "{actions:?}");
@@ -362,7 +531,7 @@ mod tests {
             transcription_setup_with(home.path(), Some(OsStr::new("/tmp/perception.json")))
                 .is_empty()
         );
-        std::fs::write(&perception, "{}").unwrap();
+        std::fs::write(&perception, "{}").expect("write perception");
         assert!(transcription_setup_with(home.path(), None).is_empty());
     }
 }

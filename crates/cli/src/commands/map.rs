@@ -30,7 +30,7 @@ mod planning;
 mod review;
 pub use review::ReviewQuestion;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 pub(crate) use clips::{bind_clip_ranges, chapter_clip_ranges};
 use clips::{render_chapters, render_short, render_takes};
@@ -243,6 +243,113 @@ pub(crate) fn propose_lane(
     })
 }
 
+fn render_lane_into(
+    work: &Work,
+    track: &otohane_io::work::Track,
+    archive: &Archive,
+    script: &Script,
+    stage: &Path,
+    cache: &ObservationCache,
+) -> io::Result<(
+    Map,
+    Option<std::sync::Arc<otohane_io::envelope_levels::EnvelopeLevels>>,
+)> {
+    let source = &archive.source;
+    let sha256 = ContentHash::parse_hex(source.sha256()).or_invalid()?;
+    let clock = source.clock();
+    let rate = clock.rate().hz();
+    let frames = source.frame_count();
+    let (dialogue, performance) = script.line_ids();
+    excerpt::with_excerpt_audio(&track.audio.edit, sha256, |reader| {
+        let info = reader.info();
+        if info.sample_rate != rate
+            || info.frames != frames as u64
+            || !matches!(info.channels, 1 | 2)
+        {
+            return Err(invalid("原音の形式が解析の音声時計と一致しません"));
+        }
+        let (envelope, measured_envelope) =
+            audio::Envelope::load_or_measure(reader, sha256, frames, cache)?;
+        let plan = Plan::from_archive(
+            archive,
+            script,
+            &dialogue,
+            &performance,
+            &envelope,
+            audio::ValleyMethod::LocalV2,
+            dialogue.is_empty(),
+            &work.project,
+        )?;
+        let decisions =
+            review::review(archive, script, &plan.draft, &envelope.audible, &plan.short).points;
+        let splice_hints = splice_edge_hints(
+            &plan.boundaries,
+            &envelope,
+            sha256.to_hex(),
+            archive.analysis_id.to_hex(),
+            rate,
+            frames,
+        )?;
+        fs::write(
+            stage.join(SPLICE_HINTS),
+            serde_json::to_vec_pretty(&splice_hints).or_invalid()?,
+        )?;
+        let draft = encode_edit_v3(&plan.draft)?;
+        decode_edit_v3(&draft)?;
+        let rate_i64 = i64::from(rate);
+        let takes = render_takes(
+            reader,
+            stage,
+            frames,
+            rate_i64,
+            plan.takes,
+            &plan.boundaries,
+        )?;
+        let short_clips = render_short(reader, stage, plan.short, &plan.boundaries, source)?;
+        let chapters = render_chapters(reader, stage, frames, rate_i64, &plan.boundaries)?;
+        let lines = |ids: &[Id]| ids.iter().map(|id| id.as_str().to_owned()).collect();
+        let map = Map {
+            schema: SCHEMA.into(),
+            work_id: work.work_id.clone(),
+            track_id: track.name.clone(),
+            analysis_id: archive.analysis_id.to_hex(),
+            snapshot_sha256: archive.snapshot.to_hex(),
+            valley_method: audio::ValleyMethod::LocalV2,
+            source: Source {
+                source_id: source.source_id().as_str().into(),
+                sha256: sha256.to_hex(),
+                clock_id: clock.id(),
+                sample_rate: rate,
+                frame_count: frames,
+            },
+            marker: archive.marker.as_ref().map(|marker| Marker {
+                media_id: marker.media_id().as_str().into(),
+                sha256: marker.sha256().into(),
+                clock_id: clock.id(),
+                sample_rate: rate,
+                frame_count: frames,
+            }),
+            boundaries: plan.boundaries,
+            audible_spans: envelope.audible,
+            marker_points: plan.marker_points,
+            dialogue_lines: lines(&dialogue),
+            performance_lines: lines(&performance),
+            takes,
+            short_clips,
+            chapters,
+            draft_edit: DRAFT.into(),
+            decision_points: decisions,
+            activity_boundaries: dialogue.is_empty(),
+        };
+        fs::write(stage.join(DRAFT), draft)?;
+        fs::write(
+            stage.join(MANIFEST),
+            serde_json::to_vec_pretty(&map).or_invalid()?,
+        )?;
+        Ok((map, measured_envelope))
+    })
+}
+
 pub(super) fn run(args: MapArguments) -> io::Result<Value> {
     let work = Work::load(&args.work)?;
     let track = work
@@ -250,135 +357,94 @@ pub(super) fn run(args: MapArguments) -> io::Result<Value> {
         .iter()
         .find(|track| track.name == args.track)
         .ok_or_else(|| invalid("指定したトラックが作品にありません"))?;
-    let lane = match (&args.speaker, track.voices.len()) {
-        (None, 0) => track.clone(),
-        (None, 1) => track.lanes().remove(0),
-        (Some(speaker), _) => track
+    let analysis = fs::canonicalize(&args.analysis)?;
+    let cache = ObservationCache::discover();
+
+    if args.speaker.is_none() && !track.voices.is_empty() {
+        let lanes = track.lanes();
+        let mut prepared = Vec::with_capacity(lanes.len());
+        let mut input_paths = vec![analysis.clone()];
+        for lane in lanes {
+            let speaker = lane
+                .speaker
+                .clone()
+                .ok_or_else(|| invalid("voices: の話者がありません"))?;
+            let mut script = Script::load(&lane.script)?;
+            script.retain_voice(&speaker)?;
+            let archive = Archive::load(&analysis, &work.work_id, &lane, &script)?;
+            input_paths.push(fs::canonicalize(&archive.revision)?);
+            prepared.push((speaker, lane, script, archive));
+        }
+        let input_refs: Vec<&Path> = input_paths.iter().map(PathBuf::as_path).collect();
+        let out = output_path(&args.out, &input_refs)?;
+        for (speaker, _, _, _) in &prepared {
+            crate::pass::destinations::speaker_subdir(&out, speaker)?;
+        }
+        let mut voices = BTreeMap::new();
+        let mut speakers = Vec::with_capacity(prepared.len());
+        publish_directory(&out, |stage| {
+            for (speaker, lane, script, archive) in &prepared {
+                let lane_stage = crate::pass::destinations::speaker_subdir(stage, speaker)?;
+                fs::create_dir(&lane_stage)?;
+                let (map, measured_envelope) =
+                    render_lane_into(&work, lane, archive, script, &lane_stage, &cache)?;
+                if let Some(levels) = measured_envelope {
+                    cache.store_envelope_nonfatal(&levels);
+                }
+                let lane_out = crate::pass::destinations::speaker_subdir(&out, speaker)?;
+                speakers.push(speaker.clone());
+                voices.insert(
+                    speaker.clone(),
+                    serde_json::json!({
+                        "speaker": speaker,
+                        "out": lane_out,
+                        "manifest": lane_out.join(MANIFEST),
+                        "analysis_id": map.analysis_id,
+                        "snapshot_sha256": map.snapshot_sha256,
+                        "draft_edit": map.draft_edit,
+                        "dialogue_lines": map.dialogue_lines,
+                        "performance_lines": map.performance_lines,
+                        "boundaries": map.boundaries.len(),
+                        "takes": map.takes.len(),
+                        "short_clips": map.short_clips.len(),
+                        "chapters": map.chapters.len(),
+                        "decision_points": map.decision_points.len(),
+                    }),
+                );
+            }
+            Ok(())
+        })?;
+        return Ok(serde_json::json!({
+            "schema": "otohane.map.batch.v1",
+            "work_id": work.work_id,
+            "track_id": track.name,
+            "out": out,
+            "speakers": speakers,
+            "voices": voices,
+        }));
+    }
+
+    let lane = match &args.speaker {
+        None => track.clone(),
+        Some(speaker) => track
             .lanes()
             .into_iter()
             .find(|t| t.speaker.as_ref() == Some(speaker))
             .ok_or_else(|| invalid("unknown map speaker"))?,
-        _ => return Err(invalid("multi-speaker map requires --speaker")),
     };
     let track = &lane;
     let mut script = Script::load(&track.script)?;
     if let Some(speaker) = &track.speaker {
         script.retain_voice(speaker)?;
     }
-    let analysis = fs::canonicalize(&args.analysis)?;
     let archive = Archive::load(&analysis, &work.work_id, track, &script)?;
-    let out = output_path(
-        &args.out,
-        [&analysis, &fs::canonicalize(&archive.revision)?],
-    )?;
-    let source = &archive.source;
-    let sha256 = ContentHash::parse_hex(source.sha256()).or_invalid()?;
-    let clock = source.clock();
-    let rate = clock.rate().hz();
-    let frames = source.frame_count();
-    let (dialogue, performance) = script.line_ids();
-    let cache = ObservationCache::discover();
+    let revision = fs::canonicalize(&archive.revision)?;
+    let out = output_path(&args.out, &[analysis.as_path(), revision.as_path()])?;
     let mut manifest = Value::Null;
     publish_directory(&out, |stage| {
-        let (value, measured_envelope) =
-            excerpt::with_excerpt_audio(&track.audio.edit, sha256, |reader| {
-                let info = reader.info();
-                if info.sample_rate != rate
-                    || info.frames != frames as u64
-                    || !matches!(info.channels, 1 | 2)
-                {
-                    return Err(invalid("原音の形式が解析の音声時計と一致しません"));
-                }
-                let (envelope, measured_envelope) =
-                    audio::Envelope::load_or_measure(reader, sha256, frames, &cache)?;
-                let plan = Plan::from_archive(
-                    &archive,
-                    &script,
-                    &dialogue,
-                    &performance,
-                    &envelope,
-                    audio::ValleyMethod::LocalV2,
-                    dialogue.is_empty(),
-                    &work.project,
-                )?;
-                let decisions = review::review(
-                    &archive,
-                    &script,
-                    &plan.draft,
-                    &envelope.audible,
-                    &plan.short,
-                )
-                .points;
-                let splice_hints = splice_edge_hints(
-                    &plan.boundaries,
-                    &envelope,
-                    sha256.to_hex(),
-                    archive.analysis_id.to_hex(),
-                    rate,
-                    frames,
-                )?;
-                fs::write(
-                    stage.join(SPLICE_HINTS),
-                    serde_json::to_vec_pretty(&splice_hints).or_invalid()?,
-                )?;
-                let draft = encode_edit_v3(&plan.draft)?;
-                decode_edit_v3(&draft)?;
-                let rate_i64 = i64::from(rate);
-                let takes = render_takes(
-                    reader,
-                    stage,
-                    frames,
-                    rate_i64,
-                    plan.takes,
-                    &plan.boundaries,
-                )?;
-                let short_clips =
-                    render_short(reader, stage, plan.short, &plan.boundaries, source)?;
-                let chapters = render_chapters(reader, stage, frames, rate_i64, &plan.boundaries)?;
-                let lines = |ids: &[Id]| ids.iter().map(|id| id.as_str().to_owned()).collect();
-                let map = Map {
-                    schema: SCHEMA.into(),
-                    work_id: work.work_id.clone(),
-                    track_id: track.name.clone(),
-                    analysis_id: archive.analysis_id.to_hex(),
-                    snapshot_sha256: archive.snapshot.to_hex(),
-                    valley_method: audio::ValleyMethod::LocalV2,
-                    source: Source {
-                        source_id: source.source_id().as_str().into(),
-                        sha256: sha256.to_hex(),
-                        clock_id: clock.id(),
-                        sample_rate: rate,
-                        frame_count: frames,
-                    },
-                    marker: archive.marker.as_ref().map(|marker| Marker {
-                        media_id: marker.media_id().as_str().into(),
-                        sha256: marker.sha256().into(),
-                        clock_id: clock.id(),
-                        sample_rate: rate,
-                        frame_count: frames,
-                    }),
-                    boundaries: plan.boundaries,
-                    audible_spans: envelope.audible,
-                    marker_points: plan.marker_points,
-                    dialogue_lines: lines(&dialogue),
-                    performance_lines: lines(&performance),
-                    takes,
-                    short_clips,
-                    chapters,
-                    draft_edit: DRAFT.into(),
-                    decision_points: decisions,
-                    activity_boundaries: dialogue.is_empty(),
-                };
-                fs::write(stage.join(DRAFT), draft)?;
-                fs::write(
-                    stage.join(MANIFEST),
-                    serde_json::to_vec_pretty(&map).or_invalid()?,
-                )?;
-                serde_json::to_value(map)
-                    .or_invalid()
-                    .map(|value| (value, measured_envelope))
-            })?;
-        manifest = value;
+        let (map, measured_envelope) =
+            render_lane_into(&work, track, &archive, &script, stage, &cache)?;
+        manifest = serde_json::to_value(map).or_invalid()?;
         if let Some(levels) = measured_envelope {
             cache.store_envelope_nonfatal(&levels);
         }
@@ -387,7 +453,7 @@ pub(super) fn run(args: MapArguments) -> io::Result<Value> {
     Ok(manifest)
 }
 
-fn output_path(out: &Path, inputs: [&Path; 2]) -> io::Result<PathBuf> {
+fn output_path(out: &Path, inputs: &[&Path]) -> io::Result<PathBuf> {
     let out = std::path::absolute(out)?;
     let name = out
         .file_name()

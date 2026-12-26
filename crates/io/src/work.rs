@@ -5,18 +5,22 @@ mod paths;
 mod prepare;
 
 pub(crate) use config::hash_analysis_config;
-use config::RawWork;
+use config::ParsedWork;
 pub use paths::expand_track_path;
 pub use prepare::{PreparationContext, PrepareOptions, PreparedTrack};
 
+use otohane_foundation::config::{
+    CastMember, ConfigProvenance, ResolvedSettings, StageHashes, STATE_DIR,
+};
 use otohane_plan::{
-    se::{GainDb, SePlacementId},
+    edit::{GainReference, TrackDecisions, DECISIONS_SCHEMA_VERSION},
+    se::{GainDb, Pan, SePlacementId},
     snapshot::ContentHash,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    io,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -122,7 +126,7 @@ pub struct ReferenceAudio {
 
 #[derive(Debug, Clone)]
 enum WorkMode {
-    Edit(Box<RawWork>),
+    Edit(ParsedWork),
     Intake,
     Final,
 }
@@ -144,6 +148,135 @@ pub struct Work {
     pub profile: Profile,
     pub discontinuous_pause_s: Option<PauseBoundsConfig>,
     pub(crate) marker_detection: Option<crate::observations::MarkerSettings>,
+    pub resolved_settings: ResolvedSettings,
+    pub provenance: ConfigProvenance,
+    pub stage_hashes: StageHashes,
+    pub cast: BTreeMap<String, CastMember>,
+    pub se_libraries: Vec<PathBuf>,
+    work_root: PathBuf,
+    schema_v1: bool,
+}
+
+impl Work {
+    pub fn is_v1(&self) -> bool {
+        self.schema_v1
+    }
+
+    pub fn work_root(&self) -> &Path {
+        &self.work_root
+    }
+
+    pub fn state_dir_name(&self) -> &'static str {
+        if self.schema_v1 {
+            STATE_DIR
+        } else {
+            ".otohane-v2"
+        }
+    }
+
+    pub fn gain_reference_path(&self) -> PathBuf {
+        self.output
+            .join(self.state_dir_name())
+            .join("gain-reference.json")
+    }
+
+    pub fn decisions_path(&self, track_name: &str) -> PathBuf {
+        decisions_path(&self.work_root, track_name)
+    }
+
+    pub fn load_track_decisions(&self, track_name: &str) -> io::Result<Option<TrackDecisions>> {
+        load_track_decisions(&self.work_root, track_name)
+    }
+
+    pub fn load_gain_reference(&self) -> io::Result<Option<GainReference>> {
+        load_gain_reference(&self.gain_reference_path())
+    }
+
+    pub fn save_gain_reference(&self, reference: &GainReference) -> io::Result<()> {
+        save_gain_reference(&self.gain_reference_path(), reference)
+    }
+}
+
+pub fn decisions_path(work_root: &Path, track_name: &str) -> PathBuf {
+    work_root
+        .join("decisions")
+        .join(format!("{track_name}.json"))
+}
+
+pub fn load_track_decisions(
+    work_root: &Path,
+    track_name: &str,
+) -> io::Result<Option<TrackDecisions>> {
+    let path = decisions_path(work_root, track_name);
+    let mut file = match crate::filesystem::open_source(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let decisions: TrackDecisions = serde_json::from_slice(&bytes).map_err(crate::invalid)?;
+    if decisions.schema != DECISIONS_SCHEMA_VERSION {
+        return Err(crate::invalid(format!(
+            "unsupported track decisions schema: {}",
+            decisions.schema
+        )));
+    }
+    let _ = decisions
+        .se_overrides_canonical_bytes()
+        .map_err(crate::invalid)?;
+    for (key, item) in &decisions.se_overrides {
+        if item.label.trim().is_empty() {
+            return Err(crate::invalid(format!(
+                "track {track_name}: se_overrides.{key} requires a non-empty label"
+            )));
+        }
+        if let Some(db) = item.gain_db {
+            GainDb::new(crate::settings_hash::normalize_zero(db)).map_err(|error| {
+                crate::invalid(format!("track {track_name}: se_overrides.{key}: {error}"))
+            })?;
+        }
+        if let Some(pan) = item.pan {
+            Pan::new(crate::settings_hash::normalize_zero(pan)).map_err(|error| {
+                crate::invalid(format!("track {track_name}: se_overrides.{key}: {error}"))
+            })?;
+        }
+    }
+    Ok(Some(decisions))
+}
+
+pub fn load_gain_reference(path: &Path) -> io::Result<Option<GainReference>> {
+    let mut file = match crate::filesystem::open_source(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let reference: GainReference = serde_json::from_slice(&bytes).map_err(crate::invalid)?;
+    let validated = GainReference::new(
+        reference.voice_median_lufs,
+        reference.output_lufs,
+        reference.peak_ceiling_dbfs,
+    )
+    .map_err(crate::invalid)?;
+    Ok(Some(validated))
+}
+
+pub fn save_gain_reference(path: &Path, reference: &GainReference) -> io::Result<()> {
+    let validated = GainReference::new(
+        reference.voice_median_lufs,
+        reference.output_lufs,
+        reference.peak_ceiling_dbfs,
+    )
+    .map_err(crate::invalid)?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let bytes = serde_json::to_vec_pretty(&validated).map_err(crate::invalid)?;
+    crate::filesystem::publish_file(path, |file| file.write_all(&bytes))
 }
 
 pub struct AuditionWork {
