@@ -23,7 +23,27 @@ fn command(script: &str, dir: &Path) -> StageCommand {
             dir.as_os_str().into(),
         ],
         environment: BTreeMap::from([(OsString::from("PATH"), OsString::from("/bin:/usr/bin"))]),
+        stdout: None,
     }
+}
+
+#[test]
+fn stage_stdout_goes_to_a_new_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out.txt");
+    let mut spec = command("printf 1.5", dir.path());
+    spec.stdout = Some(out.clone());
+    let once = || {
+        run(
+            "probe",
+            &spec,
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+        )
+    };
+    once().unwrap();
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "1.5");
+    assert!(once().is_err());
 }
 fn pid(dir: &Path, name: &str) -> Option<i32> {
     let raw = std::fs::read_to_string(dir.join(name)).ok()?;
@@ -342,6 +362,51 @@ fn terminated_worker_returns_without_full_grace_delay() {
         "StageTimeout"
     );
     assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn unreported_signal_during_cleanup_is_reraised() {
+    const MARKER: &str = "OTOHANE_TEST_UNREPORTED_SIGNAL_CHILD";
+    if std::env::var_os(MARKER).is_some() {
+        install_handler(libc::SIGTERM);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let worker = command(
+            "trap 'echo trapped > \"$1/trapped\"; /bin/sleep 0.3; exit 0' TERM; while :; do /bin/sleep 0.1; done",
+            &root,
+        );
+        let flag_dir = root.clone();
+        let sender = thread::spawn(move || {
+            let end = std::time::Instant::now() + Duration::from_secs(3);
+            while !flag_dir.join("trapped").exists() && std::time::Instant::now() < end {
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(flag_dir.join("trapped").exists());
+            // SAFETY: getpid takes no arguments and cannot fail.
+            let own = unsafe { libc::getpid() };
+            // SAFETY: kill takes only integers; this test process has a SIGTERM handler.
+            unsafe {
+                libc::kill(own, libc::SIGTERM);
+            }
+        });
+        let error = run(
+            "stage",
+            &worker,
+            Duration::from_millis(150),
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, "StageTimeout");
+        sender.join().unwrap();
+        assert!(SEEN.load(Ordering::SeqCst));
+    } else {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "unreported_signal_during_cleanup_is_reraised"])
+            .env(MARKER, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
 }
 
 #[test]

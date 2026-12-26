@@ -28,7 +28,6 @@ otohane pack asr (<work> --track ID [--speaker ID] | --audio WAV) --out DIR [--m
 otohane pack drop <work> --track ID [--speaker ID] --edit FILE --out DIR [--cache FILE] [--context-sec SEC] [--max-reel-sec SEC] [--segment ID ...] [--mp4] [--json]
 otohane pack mix (--build-report FILE | --mix-report FILE) --out DIR [--diff-from PREV_BUILD_REPORT] [--section-sec SEC] [--overlap-sec SEC] [--context-sec SEC] [--script FILE | --no-script] [--mp4] [--json]
 otohane attest --pack DIR (--log JSONL ... [--verdicts FILE] | --verdicts FILE [--owner-confirm]) (--out FILE [--merge-cache FILE] | --diagnose) [--waveform-ncc-min FLOAT] [--json]
-otohane attest migrate-v1 --manifest drop-heard.json --source WAV [--log PATH ...] --out FILE [--json]
 otohane reconcile --build-report FILE --findings FILE [--findings FILE ...] [--pack DIR] [--part-offset N=SEC ...] [--out FILE] [--json]
 otohane verify <work> --track ID --build-report FILE [--edit FILE] [--post-mix-asr FILE] [--answers FILE] --out DIR [--json]
 otohane audition-se <work> --out DIR [--steps DB,DB,...] [--cache FILE] [--record-verdict JSON] [--json]";

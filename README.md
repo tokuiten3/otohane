@@ -217,10 +217,10 @@ Command help and diagnostics are in Japanese; JSON keys and status codes are in 
 | --- | --- |
 | `align`, `map`, `propose`, `pack`, `attest`, `reconcile`, `check`, `mix`, `probe`, `audition-se`, `verify`, `status` | Local only |
 | `analyze`, `transcript`, `excerpt --from final` with `--asr-transcript` | Local only (obtain permission before sharing a pack externally) |
-| `analyze`, `transcript`, `excerpt --from final` without `--asr-transcript` | Configured ASR provider (default order: OpenAI → Gemini) |
+| `analyze`, `transcript`, `excerpt --from final` without `--asr-transcript` | The ASR provider registered in `~/.otohane/perception.json`. With `"when_unavailable": "next"`, an outage moves the request to the next registered provider. |
 | `build` | Local by default. Only `OTOHANE_FINAL_ASR=on` sends the rendered voice WAV to the configured ASR provider. |
 
-> **Note (Gemini fallback):** Without `~/.otohane/perception.json`, if `~/.otohane/secrets/openai.key` is missing or not mode `600`/`400`, `otohane` automatically tries the Gemini CLI next. Google may use unpaid Gemini submissions for product improvement and human review. For confidential recordings, lock to OpenAI-only or a local compatible server as shown in [Setup and transcription](docs/setup.md#restrict-to-openai).
+See [Setup and transcription](docs/setup.md#3-configure-transcription-optional) to register a cloud API or local OpenAI-compatible server. Google may use unpaid Gemini submissions for product improvement and human review; for confidential recordings, use a paid tier, OpenAI, a local compatible server, or offline `pack asr`.
 
 ## Maintenance
 

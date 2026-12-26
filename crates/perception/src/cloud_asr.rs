@@ -1,9 +1,9 @@
 use crate::{digest::is_sha256_hex, Error, Result};
 use serde_json::Value;
-use std::{net::IpAddr, sync::LazyLock};
+use std::net::IpAddr;
 
 mod client;
-pub use client::{Client, UNAVAILABLE};
+pub use client::{Client, AUTH_ERROR, CONFIG_ERROR, REJECTED, REQUEST_ERROR, UNAVAILABLE};
 
 pub const TRANSCRIPT_SCHEMA: &str = "otohane.cloud-asr-transcript.v1";
 pub const ALIGNED_SCHEMA: &str = "otohane.cloud-asr-ctc.v1";
@@ -11,10 +11,24 @@ pub const EXECUTION_CONTRACT: &str = "otohane.perception-cloud-asr.v1";
 pub const CONDITION_PARAMETER: &str = "cloud_asr_conditions_v1";
 pub const CONDITION_SCHEMA: &str = "otohane.cloud-asr-conditions.v1";
 
-static GEMINI_MODELS: LazyLock<Vec<&str>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("cloud_asr/gemini_models.json"))
-        .expect("embedded Gemini model list")
-});
+pub(crate) fn valid_model_name(model: &str) -> bool {
+    let mut bytes = model.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    model.len() <= 200
+        && first.is_ascii_alphanumeric()
+        && bytes.all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'@' | b'+' | b'-')
+        })
+}
+
+/// Gemini 1.x and 2.x reject requests that carry `thinkingLevel`.
+fn accepts_thinking_level(model: &str) -> bool {
+    !["gemini-1.", "gemini-2."]
+        .iter()
+        .any(|prefix| model.starts_with(prefix))
+}
 
 fn unprompted(value: &Value) -> bool {
     value["prompt_sha256"].is_null() && value["thinking_level"].is_null()
@@ -61,21 +75,26 @@ pub(crate) fn validate_descriptor(value: &Value) -> Result<()> {
         obj.len() == FIELDS.len() && FIELDS.iter().all(|key| obj.contains_key(*key))
     }) && value["language"] == "ja"
         && match (value["provider"].as_str(), value["model"].as_str()) {
-            (Some("openai"), Some("gpt-transcribe")) => {
-                value["base_url"].is_null() && unprompted(value)
+            (Some("openai"), Some(model)) => {
+                valid_model_name(model) && value["base_url"].is_null() && unprompted(value)
             }
             (Some("openai-compatible"), Some(model)) => {
-                !model.trim().is_empty()
+                valid_model_name(model)
                     && value["base_url"].as_str().is_some_and(valid_base_url)
                     && unprompted(value)
             }
-            (Some("gemini"), Some(model)) if GEMINI_MODELS.contains(&model) => {
-                value["base_url"].is_null()
+            (Some("gemini"), Some(model)) => {
+                valid_model_name(model)
+                    && value["base_url"].is_null()
                     && value["prompt_sha256"].as_str().is_some_and(is_sha256_hex)
-                    && matches!(
-                        value["thinking_level"].as_str(),
-                        Some("minimal" | "low" | "medium" | "high")
-                    )
+                    && if accepts_thinking_level(model) {
+                        matches!(
+                            value["thinking_level"].as_str(),
+                            Some("minimal" | "low" | "medium" | "high")
+                        )
+                    } else {
+                        value["thinking_level"].is_null()
+                    }
             }
             _ => false,
         };

@@ -1,10 +1,11 @@
 use std::{
     collections::BTreeMap,
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fs,
-    io::{self, Write},
-    path::Path,
-    process::Command,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+    time::Duration,
 };
 
 use otohane_audio::output::wav::float_wave_header;
@@ -12,13 +13,12 @@ use otohane_io::{audio::AudioReader, snapshot::hash_path};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::invalid;
+use super::{digest, invalid, read};
 
 pub(crate) mod attest;
 pub(crate) mod evidence;
 pub(crate) mod facts;
 mod log_check;
-mod migration;
 pub(crate) mod pack;
 mod receipt;
 pub(crate) mod reconcile;
@@ -28,52 +28,75 @@ mod waveform;
 
 pub(crate) type Frames = (i64, i64);
 
+const FFPROBE_TIMEOUT: Duration = Duration::from_secs(60);
+const FFMPEG_MP4_TIMEOUT: Duration = Duration::from_secs(900);
+
 pub(super) fn enum_value<'a, T: Deserialize<'a>>(text: &'a str) -> Option<T> {
     T::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(text)).ok()
 }
 
-pub(super) fn launch_error(program: &OsStr, error: io::Error) -> io::Error {
-    let program = program.to_string_lossy();
-    let message = if error.kind() == io::ErrorKind::NotFound {
-        format!("cannot find `{program}`; add the directory containing it to PATH ({error})")
-    } else {
-        format!("cannot launch `{program}`: {error}")
-    };
-    io::Error::new(error.kind(), message)
+pub(super) fn scratch_dir() -> io::Result<tempfile::TempDir> {
+    let root = otohane_foundation::tempspace::resolve_temp_root(None)?;
+    otohane_foundation::platform::create_private_dir_all(&root)?;
+    tempfile::tempdir_in(&root)
 }
 
-fn ffmpeg() -> OsString {
-    std::env::var_os("OTOHANE_FFMPEG")
-        .unwrap_or_else(|| otohane_foundation::platform::resolve("ffmpeg"))
+pub(super) fn scratch_file() -> io::Result<fs::File> {
+    let root = otohane_foundation::tempspace::resolve_temp_root(None)?;
+    otohane_foundation::platform::create_private_dir_all(&root)?;
+    tempfile::tempfile_in(&root)
+}
+
+pub(super) fn ffmpeg() -> io::Result<PathBuf> {
+    otohane_perception::setup::local_ffmpeg().map_err(invalid)
+}
+
+fn ffprobe(encoder: &Path) -> io::Result<PathBuf> {
+    let sibling = encoder.with_file_name(otohane_foundation::platform::program("ffprobe"));
+    if sibling.is_file() && otohane_perception::setup::require_executable(&sibling).is_ok() {
+        return Ok(sibling);
+    }
+    if let Some(found) = otohane_foundation::platform::search("ffprobe") {
+        if otohane_perception::setup::require_executable(&found).is_ok() {
+            return Ok(found);
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "cannot find `ffprobe`; install ffmpeg/ffprobe or set OTOHANE_FFMPEG",
+    ))
 }
 
 fn probe_duration(encoder: &Path, media: &Path) -> io::Result<f64> {
-    let sibling = encoder.with_file_name(format!("ffprobe{}", std::env::consts::EXE_SUFFIX));
-    let program = if encoder.is_absolute() && sibling.is_file() {
-        sibling.into_os_string()
-    } else {
-        otohane_foundation::platform::resolve("ffprobe")
-    };
+    let program = ffprobe(encoder)?;
+    let scratch = scratch_dir()?;
+    let out_file = scratch.path().join("duration.txt");
     let mut source = OsString::from("file:");
     source.push(media);
-    let output = Command::new(&program)
-        .args([
-            "-v",
-            "error",
-            "-protocol_whitelist",
-            "file",
-            "-show_entries",
-            "format=duration",
-        ])
-        .args(["-of", "default=noprint_wrappers=1:nokey=1"])
-        .arg(source)
-        .output()
-        .map_err(|error| launch_error(&program, error))?;
-    String::from_utf8_lossy(&output.stdout)
+    let spec = otohane_perception::stage::StageCommand {
+        program: program.into_os_string(),
+        args: vec![
+            OsString::from("-v"),
+            OsString::from("error"),
+            OsString::from("-protocol_whitelist"),
+            OsString::from("file"),
+            OsString::from("-show_entries"),
+            OsString::from("format=duration"),
+            OsString::from("-of"),
+            OsString::from("default=noprint_wrappers=1:nokey=1"),
+            source,
+        ],
+        environment: otohane_perception::stage::media_environment(scratch.path()),
+        stdout: Some(out_file.clone()),
+    };
+    otohane_perception::stage::run("ffprobe", &spec, FFPROBE_TIMEOUT, &AtomicBool::new(false))
+        .map_err(|error| invalid(format!("ffprobe failed: {error}")))?;
+    let bytes = read(&out_file)?;
+    String::from_utf8_lossy(&bytes)
         .trim()
         .parse::<f64>()
         .ok()
-        .filter(|value| output.status.success() && value.is_finite() && *value > 0.0)
+        .filter(|value| value.is_finite() && *value > 0.0)
         .ok_or_else(|| invalid("ffprobe could not measure the encoded movie"))
 }
 
@@ -81,23 +104,48 @@ fn probe_duration(encoder: &Path, media: &Path) -> io::Result<f64> {
 pub(super) fn encode_wav_mp4(encoder: &Path, wav: &Path, mp4: &Path) -> io::Result<f64> {
     let info = AudioReader::open(wav)?.info();
     let seconds = info.frames.div_ceil(u64::from(info.sample_rate));
-    let program = encoder.as_os_str();
+    let scratch = scratch_dir()?;
     let mut source = OsString::from("file:");
     source.push(wav);
-    let status = Command::new(program)
-        .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"])
-        .arg(format!("color=black:s=320x180:r=1:d={seconds}"))
-        .args(["-protocol_whitelist", "file", "-i"])
-        .arg(source)
-        .args(["-map", "0:v", "-map", "1:a", "-c:v", "libx264"])
-        .args(["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "320k"])
-        .arg(mp4)
-        .spawn()
-        .map_err(|error| launch_error(program, error))?
-        .wait()?;
-    if !status.success() {
-        return Err(invalid("ffmpeg mp4 encoding failed"));
-    }
+    let spec = otohane_perception::stage::StageCommand {
+        program: encoder.as_os_str().to_os_string(),
+        args: vec![
+            OsString::from("-nostdin"),
+            OsString::from("-v"),
+            OsString::from("error"),
+            OsString::from("-y"),
+            OsString::from("-f"),
+            OsString::from("lavfi"),
+            OsString::from("-i"),
+            OsString::from(format!("color=black:s=320x180:r=1:d={seconds}")),
+            OsString::from("-protocol_whitelist"),
+            OsString::from("file"),
+            OsString::from("-i"),
+            source,
+            OsString::from("-map"),
+            OsString::from("0:v"),
+            OsString::from("-map"),
+            OsString::from("1:a"),
+            OsString::from("-c:v"),
+            OsString::from("libx264"),
+            OsString::from("-pix_fmt"),
+            OsString::from("yuv420p"),
+            OsString::from("-c:a"),
+            OsString::from("aac"),
+            OsString::from("-b:a"),
+            OsString::from("320k"),
+            mp4.as_os_str().to_os_string(),
+        ],
+        environment: otohane_perception::stage::media_environment(scratch.path()),
+        stdout: None,
+    };
+    otohane_perception::stage::run(
+        "encode_mp4",
+        &spec,
+        FFMPEG_MP4_TIMEOUT,
+        &AtomicBool::new(false),
+    )
+    .map_err(|error| invalid(format!("ffmpeg mp4 encoding failed: {error}")))?;
     check_duration(encoder, mp4, seconds)
 }
 fn check_duration(encoder: &Path, mp4: &Path, seconds: u64) -> io::Result<f64> {
@@ -213,17 +261,149 @@ pub(crate) fn hash_audio_range(reader: &mut AudioReader, range: Frames) -> io::R
     Ok(format!("{:x}", hasher.0.finalize()))
 }
 
-pub(super) fn atomic_write_json<T: serde::Serialize>(path: &Path, value: &T) -> io::Result<()> {
+pub(super) fn read_verified_timeline(
+    dir: &Path,
+    expected_sha256: &str,
+) -> io::Result<Option<serde_json::Value>> {
+    let expected = evidence::normalized_hash(expected_sha256)?;
+    let bytes = match read(&dir.join("timeline.json")) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if digest(&bytes)?.to_hex() != expected {
+        return Err(invalid(
+            "timeline.json does not match the sealed build report",
+        ));
+    }
+    serde_json::from_slice(&bytes).map(Some).map_err(invalid)
+}
+
+fn resolve_path(path: &Path) -> io::Result<PathBuf> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut cleaned = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                cleaned.pop();
+            }
+            other => cleaned.push(other.as_os_str()),
+        }
+    }
+    if let Some((ancestor, canonical)) =
+        crate::commands::util::canonicalize_existing_ancestor(&cleaned, |candidate| {
+            match fs::canonicalize(candidate) {
+                Ok(real) => Ok(Some(real)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error),
+            }
+        })?
+    {
+        let suffix = cleaned.strip_prefix(ancestor).map_err(invalid)?;
+        Ok(canonical.join(suffix))
+    } else {
+        Ok(cleaned)
+    }
+}
+
+pub(super) fn reject_input_output_collision(
+    out: &Path,
+    inputs: &[(&str, &Path)],
+) -> io::Result<()> {
+    let out_resolved = resolve_path(out)?;
+    let out_id = otohane_foundation::platform::path_id(out).ok();
+    for &(flag, input) in inputs {
+        let input_resolved = resolve_path(input)?;
+        if out_resolved == input_resolved {
+            return Err(invalid(format!(
+                "--out must not be the same path as {flag}"
+            )));
+        }
+        if input.is_dir() && out_resolved.starts_with(&input_resolved) {
+            return Err(invalid(format!("--out must not be inside {flag}")));
+        }
+        if let (Some(oid), Ok(iid)) = (out_id, otohane_foundation::platform::path_id(input)) {
+            if oid == iid {
+                return Err(invalid(format!(
+                    "--out must not refer to the same file as {flag}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn existing_matches(path: &Path, expected: &[u8]) -> io::Result<bool> {
+    let mut file = otohane_io::filesystem::open_source(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(invalid(format!(
+            "--out is not a regular file: {}",
+            path.display()
+        )));
+    }
+    if metadata.len() != expected.len() as u64 {
+        return Ok(false);
+    }
+    let mut actual = Vec::with_capacity(expected.len());
+    file.read_to_end(&mut actual)?;
+    Ok(actual == expected)
+}
+
+pub(super) fn ensure_output_writable(path: &Path, expected: &[u8]) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {
+            if existing_matches(path, expected)? {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "--out already exists with different content: {}",
+                        path.display()
+                    ),
+                ))
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) fn publish_json_bytes_exclusive(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
+    match otohane_io::filesystem::publish_file(path, |file| file.write_all(bytes)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            if existing_matches(path, bytes)? {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "--out already exists with different content: {}",
+                        path.display()
+                    ),
+                ))
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) fn publish_json_exclusive<T: serde::Serialize>(
+    path: &Path,
+    value: &T,
+) -> io::Result<()> {
     let bytes = serde_json::to_vec_pretty(value).map_err(invalid)?;
-    otohane_persistence::atomic_write_bytes(path, &bytes, Default::default())
-        .map(|_| ())
-        .map_err(|error| match error {
-            otohane_persistence::Error::Io(io_err) => io_err,
-            other => io::Error::other(other),
-        })
+    publish_json_bytes_exclusive(path, &bytes)
 }
 
 #[cfg(test)]

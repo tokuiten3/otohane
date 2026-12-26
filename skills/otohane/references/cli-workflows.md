@@ -69,9 +69,6 @@ otohane attest --pack drop_pack --verdicts verdicts.json --owner-confirm --out d
 # Run read-only log diagnostics
 otohane attest --pack mix_pack --log session.jsonl --diagnose --json
 
-# Convert legacy otohane.drop-heard.v1 once (--log accepts a folder of session logs)
-otohane attest migrate-v1 --manifest drop-heard.json --source edit.wav --log sessions/ --out drop-facts.json --json
-
 # Reconcile mix findings against build-report.json, se-placements.json, and timeline.json
 otohane reconcile --build-report build/.../build-report.json --findings mix-attestation.json --out reconcile.json --json
 ```
@@ -87,13 +84,14 @@ otohane reconcile --build-report build/.../build-report.json --findings mix-atte
 ### Attestation and reconciliation rules
 
 - The listener's final answer must contain only the response JSON, including `pack_sha256`. Any separately passed `--verdicts` must match it, and any declared `model` must match the single model in the log.
-- Listening facts are keyed by `(source_sha256, source_range, context_range, clip_wav_sha256)`. Unrelated edits or `se_anchors` changes leave facts valid; changing `--context-sec` creates a new key. Migrated v1 facts have no context (`--context-sec 0`). `unknown` stays blocked and reappears in the next `pack drop`.
+- Listening facts are keyed by `(source_sha256, source_range, context_range, clip_wav_sha256)`. Unrelated edits or `se_anchors` changes leave facts valid; changing `--context-sec` creates a new key. `unknown` stays blocked and reappears in the next `pack drop`.
+- `attest --out` and `reconcile --out` accept a new path or a file that already holds identical bytes. To extend existing facts, pass them as `--merge-cache` and write to a new `--out` file.
 - Keep `<out>.receipts/` beside the facts or attestation file; `check`, `build`, and `reconcile` re-derive every `log_verified` or `owner_confirmed` fact from it. Never commit `.receipts/` to a public repository.
 - `--cache` on `pack drop` and `propose` reuses only facts that re-derive cleanly from receipts. Handwritten `authority` or `heard` fields are rejected as `unverified_heard`. Map `short-*` clips only locate audio.
-- Setting `--waveform-ncc-min` below `0.99` returns diagnostics only. A waveform match proves content was heard, not stereo imaging or channel balance.
+- Setting `--waveform-ncc-min` below `0.99` returns diagnostics only and cannot be combined with `--out`. A waveform match proves content was heard, not stereo imaging or channel balance.
 - Self-reported verdicts without `--log` or `--owner-confirm` receive `authority: attested` and never clear publication gates. Even self-reported `performance` or `unknown` blocks a quiet drop.
 - Heard `performance` can be dropped only as a replaced `retake` (`replaced_by` covering every tagged line; untagged performance still requires `owner_confirmed`) or an owner-confirmed `director_cut` (non-empty `note`, no `replaced_by`). Otherwise `check` blocks with `unique_performance`.
-- In `reconcile`, only receipt-proven reviews vote in `subjective_consensus`; `attested`, generic JSON, and text findings appear as non-voting `reference_inputs`. Text findings for `part2+` require `--pack` or `--part-offset N=SEC`. `complete` is `true` only when proven reviews cover every section with no unknown, unmapped, or out-of-range items.
+- In `reconcile`, only receipt-proven reviews vote in `subjective_consensus`; `attested`, generic JSON, and text findings appear as non-voting `reference_inputs`. Text findings for `part2+` require `--pack` or `--part-offset N=SEC`. `complete` is `true` only when proven reviews cover every section with no unknown, unmapped, or out-of-range items and the SE evidence was readable (otherwise `se_reconciliation_error` explains why). An incomplete reconciliation exits with code `2`.
 
 ## 4. Check, build, mix, and verify
 

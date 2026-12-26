@@ -8,7 +8,7 @@ This guide covers machine home layout (`OTOHANE_HOME`), phoneme alignment runtim
 
 `OTOHANE_HOME` defaults to `~/.otohane` on Unix and `%LOCALAPPDATA%\otohane` on Windows. When set explicitly, it must be an absolute path.
 
-`otohane install` creates and verifies the following paths under `OTOHANE_HOME` (exclusive creation preserves existing edits, and invalid files fail rather than falling back):
+`otohane install` creates and verifies the following paths under `OTOHANE_HOME` (existing files keep your edits, and an invalid file is reported as an error):
 
 - `machine.json`: machine-level settings, including `work.se_catalog` for the sound-effect library path.
 - `config/vocabulary.toml`: vocabulary and reading rules.
@@ -42,21 +42,21 @@ To fetch artifacts from an allowed host, append both `_URL` and `_SHA256` to eac
 ### Activation and verification
 
 - `otohane install` validates artifacts before activating a new generation. If validation fails, the current generation remains active.
-- Re-running `otohane install` fills missing files without overwriting invalid ones. Run `otohane install` once to initialize machine settings even when pointing environment variables directly to model and runtime paths.
-- After installation, unset temporary override variables and run `otohane install --verify` for a read-only check of machine settings, configuration files, and runtime integrity.
+- Re-running `otohane install` fills in missing files and leaves existing files unchanged.
+- `otohane install` copies the files named by `OTOHANE_CTC_ONNX_DIR` and `ORT_DYLIB_PATH` into `runtime/`, and every other command uses that registered copy. Unset both variables after installation.
+- Run `otohane install --verify` for a read-only check of machine settings, configuration files, and runtime integrity.
 
 ## 3. Configure transcription (optional)
 
-For cloud or local-server transcription (`--asr-transcript` omitted), `otohane` tries these providers by default when `~/.otohane/perception.json` is absent:
+To transcribe with a cloud API or a local OpenAI-compatible server (`--asr-transcript` omitted), first register the destination in `~/.otohane/perception.json`.
 
-| Order | Provider | Model | Credentials |
-| --- | --- | --- | --- |
-| 1 | OpenAI API | `gpt-transcribe` | Store only the API key in `~/.otohane/secrets/openai.key` with mode `600`. |
-| 2 | Gemini API | `gemini-4-carbon` | Install the [Gemini API CLI](https://github.com/google-gemini/gemini-api-cli) at `~/.local/bin/gemini-api` and run `gemini-api configure` to store the key in the keyring. |
+- `when_unavailable` controls transient network, 5xx, and 429 failures. `"fail"` (the default) stops with the error, and `"next"` tries the next server in `order`. Key, authentication, quota, and safety errors stop the command under either setting.
+- OpenAI and Gemini entries call their REST APIs with the key in `api_key_file` (mode `600` or `400` on Unix). Each request sends up to 24 seconds of 16 kHz mono WAV audio.
+- On Windows, or when `OTOHANE_HOME` is set, save `perception.json` in that machine home and replace `~/.otohane` in each `api_key_file` with its absolute path (escape backslashes as `\\` in JSON).
 
-On Windows, replace `~/.otohane` with `%LOCALAPPDATA%\otohane`. When `OTOHANE_HOME` is set, use that absolute path instead and update key paths inside JSON files to match. Each transcription request sends up to 24 seconds of 16 kHz mono WAV audio.
+### Register an API key
 
-### Register an OpenAI API key
+OpenAI example (for Gemini, save as `gemini.key`):
 
 macOS and Linux:
 
@@ -78,14 +78,15 @@ if ($key) { [System.IO.File]::WriteAllText((Join-Path $secrets 'openai.key'), $k
 Remove-Variable key
 ```
 
-### Restrict to OpenAI
+### Configure OpenAI
 
-Google may use [unpaid service](https://ai.google.dev/gemini-api/terms#unpaid-services) submissions for product improvement and human review. Do not send confidential recordings to an unpaid Gemini tier. To allow only OpenAI, save the following file as `~/.otohane/perception.json`:
+Save `~/.otohane/perception.json`:
 
 ```json
 {
   "schema_version": "otohane.perception-servers.v1",
   "order": ["openai"],
+  "when_unavailable": "fail",
   "servers": {
     "openai": {
       "launch": {
@@ -99,15 +100,39 @@ Google may use [unpaid service](https://ai.google.dev/gemini-api/terms#unpaid-se
 }
 ```
 
-### Use a local OpenAI-compatible server
+### Configure Gemini
 
-For local transcription, run your own OpenAI-compatible server and register its URL in `~/.otohane/perception.json`. Entries in `order` are tried sequentially. The example below prefers a local server and falls back to OpenAI if it is unavailable:
+Google may use [unpaid service](https://ai.google.dev/gemini-api/terms#unpaid-services) submissions for product improvement and human review. Use a paid tier or another provider for confidential recordings.
 
 ```json
 {
   "schema_version": "otohane.perception-servers.v1",
-  "order": ["whisper", "openai"],
-  "when_unavailable": "next",
+  "order": ["gemini"],
+  "when_unavailable": "fail",
+  "servers": {
+    "gemini": {
+      "launch": {
+        "kind": "cloud-asr",
+        "asr_provider": "gemini",
+        "asr_model": "gemini-4-carbon",
+        "api_key_file": "~/.otohane/secrets/gemini.key"
+      }
+    }
+  }
+}
+```
+
+Gemini 3 and later also accept `thinking_level` (`minimal`, `low`, `medium`, or `high`; default `low`).
+
+### Use a local OpenAI-compatible server
+
+For local transcription, run your own OpenAI-compatible server and register its URL in `~/.otohane/perception.json`. With only this server registered, audio goes to that URL alone:
+
+```json
+{
+  "schema_version": "otohane.perception-servers.v1",
+  "order": ["whisper"],
+  "when_unavailable": "fail",
   "servers": {
     "whisper": {
       "launch": {
@@ -115,14 +140,6 @@ For local transcription, run your own OpenAI-compatible server and register its 
         "asr_provider": "openai-compatible",
         "asr_model": "whisper-1",
         "base_url": "http://127.0.0.1:8000/v1"
-      }
-    },
-    "openai": {
-      "launch": {
-        "kind": "cloud-asr",
-        "asr_provider": "openai",
-        "asr_model": "gpt-transcribe",
-        "api_key_file": "~/.otohane/secrets/openai.key"
       }
     }
   }
@@ -132,5 +149,4 @@ For local transcription, run your own OpenAI-compatible server and register its 
 ### Provider overrides
 
 - Set `OTOHANE_PERCEPTION_SERVER` to a registered server name to restrict requests to that destination.
-- Set `api_key_file` on a Gemini server entry to call the Gemini REST API directly.
 - Set `OTOHANE_FINAL_ASR=on` only when you have permission to send rendered voice audio during `build`.

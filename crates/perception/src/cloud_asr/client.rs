@@ -18,16 +18,32 @@ use std::{
 use tokio::{
     sync::Semaphore,
     task::JoinSet,
-    time::{sleep, timeout, timeout_at, Instant},
+    time::{sleep, timeout_at, Instant},
 };
 
 pub const UNAVAILABLE: &str = "cloud_asr_unavailable";
+pub const AUTH_ERROR: &str = "cloud_asr_auth_error";
+pub const CONFIG_ERROR: &str = "cloud_asr_config_error";
+pub const REJECTED: &str = "cloud_asr_rejected";
+pub const REQUEST_ERROR: &str = "cloud_asr_request_error";
 const RESPONSE_SCHEMA: &str = "otohane.cloud-asr-response.v1";
 const LIMIT: usize = 1024 * 1024;
 const PROMPT:&str="この日本語音声を聞こえた通りに文字起こししてください。言い直し、合図、囁き、吐息や非語彙発声の間の言葉も含め、文の区切りに句読点（。？！…）を付けて、文字起こしテキストのみを出力してください。話者ラベル・タイムスタンプ・解説は一切不要です。発話が無い場合は空文字のみを返してください。";
 
 fn unavailable() -> Error {
     Error::new(UNAVAILABLE, "cloud ASR unavailable")
+}
+fn auth_error(message: impl Into<String>) -> Error {
+    Error::new(AUTH_ERROR, message)
+}
+fn config_error(message: impl Into<String>) -> Error {
+    Error::new(CONFIG_ERROR, message)
+}
+fn rejected(message: impl Into<String>) -> Error {
+    Error::new(REJECTED, message)
+}
+fn request_error(message: impl Into<String>) -> Error {
+    Error::new(REQUEST_ERROR, message)
 }
 fn invalid() -> Error {
     Error::value("invalid cloud ASR configuration")
@@ -39,7 +55,6 @@ pub struct Client {
     endpoint: String,
     prompt: String,
     key: Option<PathBuf>,
-    cli: Option<PathBuf>,
     concurrency: usize,
     requests: Arc<Semaphore>,
 }
@@ -71,24 +86,37 @@ fn is_tls_failure(error: &reqwest::Error) -> bool {
 }
 
 fn read_key(path: &Path) -> Result<String> {
-    if !path.is_absolute()
-        || !fs::symlink_metadata(path)
-            .map_err(|_| unavailable())?
-            .is_file()
-    {
-        return Err(unavailable());
+    if !path.is_absolute() {
+        return Err(config_error("cloud ASR API key path must be absolute"));
+    }
+    let meta = fs::symlink_metadata(path)
+        .map_err(|_| config_error("cloud ASR API key file is missing or unreadable"))?;
+    if !meta.is_file() || otohane_foundation::platform::link(&meta) {
+        return Err(config_error(
+            "cloud ASR API key path must be a regular non-symlink file",
+        ));
     }
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
-    {
+    let file = {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = options.open(path).map_err(|_| unavailable())?;
-    let metadata = file.metadata().map_err(|_| unavailable())?;
-    if !metadata.is_file() || metadata.len() > 4096 {
-        return Err(unavailable());
+        options
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|_| config_error("cloud ASR API key file could not be opened"))?
+    };
+    #[cfg(windows)]
+    let file = otohane_foundation::windows::open(&mut options, path)
+        .map_err(|_| config_error("cloud ASR API key file could not be opened"))?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| config_error("cloud ASR API key file metadata could not be read"))?;
+    if !metadata.is_file() || otohane_foundation::platform::link(&metadata) || metadata.len() > 4096
+    {
+        return Err(config_error(
+            "cloud ASR API key file must be a regular file within 4096 bytes",
+        ));
     }
     #[cfg(unix)]
     {
@@ -96,15 +124,17 @@ fn read_key(path: &Path) -> Result<String> {
         if !matches!(metadata.mode() & 0o7777, 0o400 | 0o600)
             || metadata.uid() != rustix::process::geteuid().as_raw()
         {
-            return Err(unavailable());
+            return Err(config_error(
+                "cloud ASR API key file must be owned by the current user with mode 0400 or 0600",
+            ));
         }
     }
     let mut key = String::new();
     file.take(4097)
         .read_to_string(&mut key)
-        .map_err(|_| unavailable())?;
+        .map_err(|_| config_error("cloud ASR API key file could not be read"))?;
     if key.len() > 4096 {
-        return Err(unavailable());
+        return Err(config_error("cloud ASR API key file exceeds 4096 bytes"));
     }
     let key = key
         .strip_prefix('\u{feff}')
@@ -112,7 +142,7 @@ fn read_key(path: &Path) -> Result<String> {
         .trim_end_matches(['\r', '\n'])
         .to_owned();
     if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(unavailable());
+        return Err(config_error("cloud ASR API key file contains invalid data"));
     }
     Ok(key)
 }
@@ -126,9 +156,12 @@ impl Client {
         let options: &[&str] = match provider {
             "openai" => &["api_key_file"],
             "openai-compatible" => &["base_url", "api_key_file"],
-            "gemini" => &["gemini_cli", "api_key_file", "thinking_level"],
+            "gemini" => &["api_key_file", "thinking_level"],
             _ => return Err(invalid()),
         };
+        if !super::valid_model_name(model) {
+            return Err(invalid());
+        }
         let known = |key: &str| {
             matches!(
                 key,
@@ -156,18 +189,16 @@ impl Client {
                 return Err(invalid());
             }
             descriptor["prompt_sha256"] = json!(format!("{:x}", Sha256::digest(prompt.as_bytes())));
+            let default = super::accepts_thinking_level(model).then_some("low");
             descriptor["thinking_level"] = launch
                 .get("thinking_level")
                 .cloned()
-                .unwrap_or(json!("low"));
+                .unwrap_or(json!(default));
             (format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"),4)
         } else if compatible {
             let base = launch["base_url"].as_str().ok_or_else(invalid)?;
             if !base.bytes().all(|b| b.is_ascii_graphic())
                 || base.contains(['@', '\\', '?', '#', '%'])
-                || !regex::Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,199}$")
-                    .map_err(|_| invalid())?
-                    .is_match(model)
             {
                 return Err(invalid());
             }
@@ -188,18 +219,9 @@ impl Client {
             path.is_absolute().then_some(path).ok_or_else(invalid)
         };
         let key = launch.get("api_key_file").map(path).transpose()?;
-        if provider == "openai" && key.is_none() {
+        if matches!(provider, "openai" | "gemini") && key.is_none() {
             return Err(invalid());
         }
-        let cli = if gemini && key.is_none() {
-            Some(path(
-                launch
-                    .get("gemini_cli")
-                    .unwrap_or(&json!("~/.local/bin/gemini-api")),
-            )?)
-        } else {
-            None
-        };
         let concurrency = launch
             .get("max_concurrency")
             .map_or(Some(default), Value::as_u64)
@@ -211,7 +233,6 @@ impl Client {
             endpoint,
             prompt,
             key,
-            cli,
             concurrency,
         })
     }
@@ -300,9 +321,6 @@ impl Client {
             .build()
             .map_err(|_| invalid())?;
         let key = Arc::new(self.key.as_deref().map(read_key).transpose()?);
-        if let Some(cli) = &self.cli {
-            check_auth(cli).await?;
-        }
         let mut pending = JoinSet::new();
         let mut results = vec![Value::Null; cuts.len()];
         let mut cuts = cuts.iter().enumerate();
@@ -342,11 +360,7 @@ impl Client {
     ) -> Result<String> {
         for attempt in 0..3 {
             let permit = self.requests.acquire().await.map_err(|_| unavailable())?;
-            let result = if let Some(cli) = &self.cli {
-                self.gemini_cli(cli, wav).await?
-            } else {
-                self.request(http, key, wav).await?
-            };
+            let result = self.request(http, key, wav).await?;
             drop(permit);
             match result {
                 Reply::Text(text) => return Ok(text),
@@ -374,10 +388,14 @@ impl Client {
         if gemini {
             let mut key = HeaderValue::from_str(key.ok_or_else(invalid)?).map_err(|_| invalid())?;
             key.set_sensitive(true);
-            req=req.header("x-goog-api-key",key).json(&json!({
-                "contents":[{"parts":[{"text":self.prompt},{"inlineData":{"mimeType":"audio/wav","data":STANDARD.encode(wav)}}]}],
-                "generationConfig":{"thinkingConfig":{"thinkingLevel":self.descriptor["thinking_level"]}}
-            }));
+            let mut body = json!({
+                "contents":[{"parts":[{"text":self.prompt},{"inlineData":{"mimeType":"audio/wav","data":STANDARD.encode(wav)}}]}]
+            });
+            let level = &self.descriptor["thinking_level"];
+            if !level.is_null() {
+                body["generationConfig"] = json!({"thinkingConfig":{"thinkingLevel":level}});
+            }
+            req = req.header("x-goog-api-key", key).json(&body);
         } else {
             let model = self.descriptor["model"].as_str().ok_or_else(invalid)?;
             let language = if model == "gpt-transcribe" {
@@ -429,7 +447,7 @@ impl Client {
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
             if bytes.len() + chunk.len() > LIMIT {
-                return Err(unavailable());
+                return Err(request_error("cloud ASR response exceeded size limit"));
             }
             bytes.extend_from_slice(&chunk);
         }
@@ -438,19 +456,33 @@ impl Client {
         if status != 200 {
             return failure(status, &body, delay);
         }
-        if !body["error"].is_null() || !body["refusal"].is_null() {
-            return Err(unavailable());
+        if !body["error"].is_null() {
+            if is_quota_error(&body) {
+                return Err(rejected("cloud ASR quota exceeded"));
+            }
+            return Err(request_error("cloud ASR returned an error payload"));
+        }
+        if !body["refusal"].is_null() {
+            return Err(rejected("cloud ASR refused the request"));
         }
         let text = if gemini {
-            let candidate = &body["candidates"][0];
-            if candidate["finishReason"] != "STOP"
-                || !body["promptFeedback"]["blockReason"].is_null()
-            {
-                return Err(unavailable());
+            if !body["promptFeedback"]["blockReason"].is_null() {
+                return Err(rejected("cloud ASR blocked prompt due to safety policy"));
             }
-            texts(&candidate["content"]["parts"], false)?
+            let candidate = &body["candidates"][0];
+            match candidate["finishReason"].as_str() {
+                Some("STOP") => texts(&candidate["content"]["parts"])?,
+                Some(
+                    "SAFETY" | "RECITATION" | "PROHIBITED_CONTENT" | "BLOCKLIST" | "SPII"
+                    | "IMAGE_SAFETY",
+                ) => return Err(rejected("cloud ASR output rejected by safety policy")),
+                _ => return Err(request_error("cloud ASR returned an incomplete response")),
+            }
         } else {
-            body["text"].as_str().ok_or_else(unavailable)?.to_owned()
+            body["text"]
+                .as_str()
+                .ok_or_else(|| request_error("cloud ASR returned a malformed response"))?
+                .to_owned()
         };
         Ok(Reply::Text(text))
     }
@@ -461,37 +493,56 @@ enum Reply {
     Retry(Duration),
 }
 
+fn is_quota_error(body: &Value) -> bool {
+    matches!(
+        body["error"]["code"].as_str(),
+        Some("insufficient_quota" | "billing_hard_limit_reached")
+    )
+}
+
 fn failure(status: u16, body: &Value, delay: Duration) -> Result<Reply> {
-    if matches!(status, 429 | 500 | 502 | 503 | 504)
-        && !matches!(
-            body["error"]["code"].as_str(),
-            Some("insufficient_quota" | "billing_hard_limit_reached")
-        )
-    {
-        Ok(Reply::Retry(delay))
-    } else {
-        Err(unavailable())
+    if is_quota_error(body) {
+        return Err(rejected("cloud ASR quota exceeded"));
+    }
+    let invalid_key = body["error"]["details"]
+        .as_array()
+        .is_some_and(|details| details.iter().any(|d| d["reason"] == "API_KEY_INVALID"));
+    if invalid_key {
+        return Err(auth_error(format!(
+            "cloud ASR authentication failed (HTTP {status})"
+        )));
+    }
+    match status {
+        401 | 403 => Err(auth_error(format!(
+            "cloud ASR authentication failed (HTTP {status})"
+        ))),
+        429 | 500 | 502 | 503 | 504 => Ok(Reply::Retry(delay)),
+        400..=499 => Err(request_error(format!(
+            "cloud ASR request rejected (HTTP {status})"
+        ))),
+        _ => Err(request_error(format!(
+            "cloud ASR returned unexpected status (HTTP {status})"
+        ))),
     }
 }
 
-fn texts(parts: &Value, cli: bool) -> Result<String> {
+fn texts(parts: &Value) -> Result<String> {
     let mut result = None;
-    for part in parts.as_array().ok_or_else(unavailable)? {
-        if cli && part["type"] != "text" {
-            return Err(unavailable());
-        }
+    for part in parts
+        .as_array()
+        .ok_or_else(|| request_error("cloud ASR returned malformed content parts"))?
+    {
         if part["thought"] == true {
             continue;
         }
-        result
-            .get_or_insert_with(String::new)
-            .push_str(part["text"].as_str().ok_or_else(unavailable)?);
+        result.get_or_insert_with(String::new).push_str(
+            part["text"]
+                .as_str()
+                .ok_or_else(|| request_error("cloud ASR returned non-text content part"))?,
+        );
     }
-    result.ok_or_else(unavailable)
+    result.ok_or_else(|| request_error("cloud ASR returned empty content parts"))
 }
-
-mod gemini;
-use gemini::check_auth;
 
 #[cfg(test)]
 mod key_tests {
@@ -508,6 +559,35 @@ mod key_tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
         assert_eq!(read_key(&path).unwrap(), "sk-test-key-12345");
+    }
+
+    #[test]
+    fn read_key_returns_config_error_on_missing_or_insecure_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.key");
+        assert_eq!(read_key(&missing).unwrap_err().kind, CONFIG_ERROR);
+        assert_eq!(
+            read_key(Path::new("relative.key")).unwrap_err().kind,
+            CONFIG_ERROR
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let open = dir.path().join("open.key");
+            std::fs::write(&open, "sk-secret-value\n").unwrap();
+            std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let err = read_key(&open).unwrap_err();
+            assert_eq!(err.kind, CONFIG_ERROR);
+            assert!(!err.message.contains("sk-secret-value"));
+
+            let link = dir.path().join("link.key");
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "test symlink rejection in read_key"
+            )]
+            std::os::unix::fs::symlink(&open, &link).unwrap();
+            assert_eq!(read_key(&link).unwrap_err().kind, CONFIG_ERROR);
+        }
     }
 }
 #[cfg(test)]

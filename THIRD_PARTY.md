@@ -30,7 +30,7 @@ Neither the repository nor the installer bundles the tools below.
 
 - [FFmpeg](https://ffmpeg.org/legal.html) runs as an external process resolved from `OTOHANE_FFMPEG`, then `PATH`. Most builds use LGPL-2.1 or later, though some use GPL or other terms. Run `ffmpeg -L` to inspect your build. With `--mp4`, `pack` measures duration using `ffprobe` next to FFmpeg or on `PATH`.
 - [SoundCraft](https://github.com/storytold/soundcraft) (MIT OR Apache-2.0) renders builds and mixes. The CLI finds `soundcraft-cli` from `OTOHANE_SOUNDCRAFT_BINARY`, then `PATH`.
-- Transcription uses the [OpenAI API](https://openai.com/policies/), the [Gemini API](https://ai.google.dev/gemini-api/terms) (through the [Gemini API CLI](https://github.com/google-gemini/gemini-api-cli) or REST), or an OpenAI-compatible server. Check the provider, server, and model terms before sending audio.
+- Transcription uses the [OpenAI API](https://openai.com/policies/), the [Gemini API](https://ai.google.dev/gemini-api/terms) (REST), or an OpenAI-compatible server. Check the provider, server, and model terms before sending audio.
 
 `attest --log` reads supplied logs locally without launching listeners or Node.js.
 

@@ -2,8 +2,8 @@ use super::fixtures::{
     build_artifact, finding, Case, Scenario, BUILD_EDIT_ARGS, FRAMES, TRACK_MAP,
 };
 use crate::support::{
-    hash, read_json as read, returned_wav, source_edge, write_json as write, JsonFields,
-    LedgerMutator, Rollout, View, RATE,
+    hash, read_json as read, source_edge, write_json as write, JsonFields, LedgerMutator, Rollout,
+    RATE,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -849,134 +849,213 @@ pub(super) fn merged_facts_keep_the_log_that_proved_each_range() {
     assert_eq!(wider["cached_count"], 0);
 }
 
-pub(super) fn legacy_drop_answers_migrate_once_with_their_sessions() {
+#[test]
+fn attest_refuses_existing_wav_and_input_collisions_and_is_idempotent() {
     let case = unheard_case();
     let root = case.root.path();
     drop_pack(&case, &[], "all");
-    let pack = read(root.join("all/pack.json"));
-    let source = root.join("edit.wav");
-    let source_sha = hash(&fs::read(&source).unwrap()).to_hex();
-    let ledger_sha = "ab".repeat(32);
-    let mut clips = Vec::new();
-    for (index, item) in pack["items"].rows().iter().enumerate() {
-        let (segment, heard) = (
-            item["segment_id"].text(),
-            format!("drop-{:03}", index * 2 + 2),
-        );
-        let request = format!(
-            r#"["otohane.drop-heard.v1","{ledger_sha}","{source_sha}",{{"segment_id":"{segment}","heard":"{heard}","source_range":{}}},"{}"]"#,
-            item["source_range"],
-            item["clip_wav_sha256"].text(),
-        );
-        let answer = format!("{:.24} noise", hash(request.as_bytes()).to_hex());
-        let session = format!("legacy-{index}");
-        let [start, end] =
-            [0, 1].map(|edge| item["source_range"][edge].as_f64().unwrap() / f64::from(RATE));
-        let mut log = Rollout::new(&session, "listener-a");
-        log.metadata("clip.mp4", end - start);
-        log.views(&[View {
-            name: "clip.mp4",
-            window: [0.0, end - start],
-            wav: returned_wav(&source, [start, end]),
-        }]);
-        log.answer(&answer);
-        fs::create_dir_all(root.join("sessions")).unwrap();
-        log.save(root.join(format!("sessions/rollout-{session}.jsonl")));
-        clips.push(json!({
-            "segment_id": segment, "heard": heard, "source_range": item["source_range"],
-            "content": "noise", "audio_sha256": item["clip_wav_sha256"], "response": answer,
-            "conversation_url": format!("codex://session/{session}"),
-        }));
-    }
-    let legacy = json!({
-        "schema": "otohane.drop-heard.v1", "ledger_sha256": ledger_sha,
-        "source_sha256": source_sha, "model": "listener-a", "clips": clips,
-    });
-    write(root.join("drop-heard.json"), &legacy);
-    assert!(check_facts(&case, "drop-heard.json", 4)
-        .to_string()
-        .contains("migrate-v1"));
+    let log = recorded_session(&case, "all", "session-1", "noise");
 
-    let migrate = |logs: &[&str], out: &str| {
-        let mut args = vec![
+    let existing_wav = root.join("precious.wav");
+    let wav_bytes = fs::read(root.join("edit.wav")).unwrap();
+    fs::write(&existing_wav, &wav_bytes).unwrap();
+    let (success, refused) = command(
+        &case,
+        &[
+            "attest",
+            "--pack",
+            "all",
+            "--log",
+            &log,
+            "--out",
+            "precious.wav",
+        ],
+    );
+    assert!(!success, "{refused}");
+    assert_eq!(fs::read(&existing_wav).unwrap(), wav_bytes);
+    assert!(!root.join("precious.receipts").exists());
+
+    let (success, log_collision) = command(
+        &case,
+        &["attest", "--pack", "all", "--log", &log, "--out", &log],
+    );
+    assert!(!success, "{log_collision}");
+
+    let pack = read(root.join("all/pack.json"));
+    let verdicts_for = |class: &str| {
+        let rows: Vec<_> = pack["items"]
+            .rows()
+            .iter()
+            .map(|item| {
+                json!({
+                    "item_id": item["item_id"],
+                    "segment_id": item["segment_id"],
+                    "source_range": item["source_range"],
+                    "clip_wav_sha256": item["clip_wav_sha256"],
+                    "class": class,
+                })
+            })
+            .collect();
+        let sha = hash(&fs::read(root.join("all/pack.json")).unwrap()).to_hex();
+        json!({"pack_sha256": sha, "verdicts": rows})
+    };
+    write(root.join("verdicts.json"), &verdicts_for("noise"));
+    let (success, verdict_collision) = command(
+        &case,
+        &[
+            "attest",
+            "--pack",
+            "all",
+            "--verdicts",
+            "verdicts.json",
+            "--out",
+            "verdicts.json",
+        ],
+    );
+    assert!(!success, "{verdict_collision}");
+
+    accepted(
+        &case,
+        &[
+            "attest",
+            "--pack",
+            "all",
+            "--log",
+            &log,
+            "--out",
+            "facts.json",
+        ],
+    );
+    let saved_facts = fs::read(root.join("facts.json")).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let receipts_root = root.join("facts.receipts");
+        assert_eq!(
+            fs::metadata(&receipts_root).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        for entry in fs::read_dir(&receipts_root).unwrap() {
+            let entry = entry.unwrap();
+            assert_eq!(
+                fs::metadata(entry.path()).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            for child in fs::read_dir(entry.path()).unwrap() {
+                let child = child.unwrap();
+                assert_eq!(
+                    fs::metadata(child.path()).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+            }
+        }
+    }
+
+    accepted(
+        &case,
+        &[
+            "attest",
+            "--pack",
+            "all",
+            "--log",
+            &log,
+            "--out",
+            "facts.json",
+        ],
+    );
+    assert_eq!(fs::read(root.join("facts.json")).unwrap(), saved_facts);
+
+    write(root.join("other-verdicts.json"), &verdicts_for("staff"));
+    let (success, overwrite) = command(
+        &case,
+        &[
+            "attest",
+            "--pack",
+            "all",
+            "--verdicts",
+            "other-verdicts.json",
+            "--out",
+            "facts.json",
+        ],
+    );
+    assert!(!success, "{overwrite}");
+    assert_eq!(fs::read(root.join("facts.json")).unwrap(), saved_facts);
+
+    let (success, cache_collision) = command(
+        &case,
+        &[
+            "attest",
+            "--pack",
+            "all",
+            "--log",
+            &log,
+            "--merge-cache",
+            "facts.json",
+            "--out",
+            "facts.json",
+        ],
+    );
+    assert!(!success, "{cache_collision}");
+
+    for extra in [
+        &["--diagnose", "--out", "diag.json"][..],
+        &["--waveform-ncc-min", "0.5", "--out", "diag.json"][..],
+    ] {
+        let mut args = vec!["attest", "--pack", "all", "--log", &log];
+        args.extend_from_slice(extra);
+        let (success, rejected) = command(&case, &args);
+        assert!(!success, "{rejected}");
+        assert!(!root.join("diag.json").exists());
+    }
+
+    let diagnosed = accepted(
+        &case,
+        &[
+            "attest",
+            "--pack",
+            "all",
+            "--log",
+            &log,
+            "--waveform-ncc-min",
+            "0.5",
+        ],
+    );
+    assert_eq!(diagnosed["written"], false);
+    assert_eq!(diagnosed["authority"], Value::Null);
+}
+
+#[test]
+fn legacy_drop_heard_v1_and_migrate_subcommand_are_rejected() {
+    let case = unheard_case();
+    let root = case.root.path();
+    write(
+        root.join("drop-heard.json"),
+        &json!({
+            "schema": "otohane.drop-heard.v1",
+            "ledger_sha256": "ab".repeat(32),
+            "source_sha256": "cd".repeat(32),
+            "model": "listener-a",
+            "clips": [],
+        }),
+    );
+    let report = check_facts(&case, "drop-heard.json", 4);
+    assert!(
+        report.to_string().contains("unsupported drop-facts schema"),
+        "{report}"
+    );
+    let (success, migrated) = command(
+        &case,
+        &[
             "attest",
             "migrate-v1",
             "--manifest",
             "drop-heard.json",
             "--source",
             "edit.wav",
-        ];
-        for log in logs {
-            args.extend(["--log", log]);
-        }
-        args.extend(["--out", out]);
-        command(&case, &args)
-    };
-    let (success, bare) = migrate(&[], "bare.json");
-    assert!(success, "{bare}");
-    assert_eq!(
-        (&bare["log_verified"], &bare["attested"]),
-        (&json!(0), &json!(2))
+            "--out",
+            "drop-facts.json",
+        ],
     );
-    finding(
-        &check_facts(&case, "bare.json", 2)["tracks"][0],
-        "missing_heard",
-    );
-    let (success, proven) = migrate(&["sessions"], "drop-facts.json");
-    assert!(success, "{proven}");
-    assert_eq!(proven["log_verified"], 2);
-    check_facts(&case, "drop-facts.json", 0);
-    assert!(!migrate(&["sessions"], "drop-facts.json").0);
-    let reused = drop_pack(
-        &case,
-        &["--cache", "drop-facts.json", "--context-sec", "0"],
-        "reused",
-    );
-    assert_eq!(reused["pending_count"], 0);
-
-    let mut swapped = legacy.clone();
-    for (index, session) in ["legacy-1", "legacy-0"].iter().enumerate() {
-        swapped["clips"][index]["conversation_url"] = json!(format!("codex://session/{session}"));
-    }
-    write(root.join("drop-heard.json"), &swapped);
-    let (success, mismatched) = migrate(&["sessions"], "swapped.json");
-    assert!(success, "{mismatched}");
-    mismatched.assert_fields(json!({
-        "log_verified": 0, "attested": 2, "receipt_sha256": null,
-    }));
-    assert!(!root.join("swapped.receipts").exists());
-
-    write(root.join("drop-heard.json"), &legacy);
-    let genuine = fs::read(root.join("sessions/rollout-legacy-0.jsonl")).unwrap();
-    fs::write(root.join("sessions/rollout-again-legacy-0.jsonl"), genuine).unwrap();
-    let broken = root.join("sessions/rollout-legacy-1.jsonl");
-    let saved = fs::read_to_string(&broken).unwrap();
-    fs::write(&broken, saved.replace(" noise", " staff")).unwrap();
-    let (success, partial) = migrate(&["sessions", "drop-heard.json"], "partial.json");
-    assert!(success, "{partial}");
-    partial.assert_fields(json!({"log_verified": 1, "attested": 1}));
-    let [range] = partial["attested_ranges"].rows().as_slice() else {
-        panic!("{partial}");
-    };
-    assert_eq!(range["source_range"], legacy["clips"][1]["source_range"]);
-    assert!(range["reason"].text().contains("unbound_answer"));
-    let rejected: Vec<_> = partial["rejected_logs"]
-        .rows()
-        .iter()
-        .map(|log| log["segment_id"].clone())
-        .collect();
-    assert_eq!(rejected.len(), 3, "{partial}");
-    assert!(rejected.contains(&legacy["clips"][1]["segment_id"]));
-    let facts = read(root.join("partial.json"));
-    let demoted = facts["facts"].row("source_range", &range["source_range"]);
-    demoted.assert_fields(json!({"authority": "attested", "note": range["reason"]}));
-    let checked = &check_facts(&case, "partial.json", 2)["tracks"][0];
-    assert_eq!(
-        finding(checked, "missing_heard")["detail"]["finding"]["segment_id"],
-        legacy["clips"][1]["segment_id"]
-    );
-    let mut altered = legacy.clone();
-    altered["clips"][0]["content"] = json!("silence");
-    write(root.join("drop-heard.json"), &altered);
-    assert!(!migrate(&[], "altered.json").0);
+    assert!(!success, "{migrated}");
 }

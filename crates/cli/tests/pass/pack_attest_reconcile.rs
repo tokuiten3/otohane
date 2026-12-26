@@ -453,13 +453,14 @@ fn verdicts_must_be_the_answer_recorded_in_the_supplied_log() {
     let recorded = case.ok(&by_hand);
     assert_eq!(recorded["authority"], "attested");
     assert_eq!(recorded["unknown_sections"], json!(["section-002"]));
-    let reconciled = case.ok(&[
+    let (success, reconciled) = case.run(&[
         "reconcile",
         "--build-report",
         case.report.to_str().unwrap(),
         "--findings",
         "x.json",
     ]);
+    assert!(!success, "{reconciled}");
     assert_eq!(reconciled["complete"], false);
     assert_eq!(
         reconciled["incomplete_sections"],
@@ -542,7 +543,8 @@ fn only_independently_proven_reviews_vote_for_a_consensus() {
     )
     .unwrap();
     let references = ["claimed.json", "generic.json", "notes.txt"];
-    let unproven = votes(&references);
+    let (unproven_ok, unproven) = reconcile(&case, &[], &references);
+    assert!(!unproven_ok, "{unproven}");
     assert_eq!(unproven["runs"], 0);
     assert_eq!(unproven["reference_inputs"], 3);
     assert_eq!(unproven["independent_models"], 0);
@@ -678,7 +680,7 @@ fn a_reconcile_is_complete_only_when_everything_was_heard_and_placed() {
     ] {
         fs::write(case.path("notes.txt"), line).unwrap();
         let (success, report) = reconcile(&case, &[], &[&proven, "notes.txt"]);
-        assert!(success, "{report}");
+        assert!(!success, "{report}");
         assert_eq!(report[status], 1, "{report}");
         assert_eq!(report["complete"], false);
     }
@@ -704,7 +706,7 @@ fn a_reconcile_is_complete_only_when_everything_was_heard_and_placed() {
         &["--pack", "mix-pack"],
         &[&proven, "edge-in.json", "edge-out.json"],
     );
-    assert!(success, "{edge}");
+    assert!(!success, "{edge}");
     assert_eq!(edge["out_of_range_findings"], 1, "{edge}");
     assert_eq!(edge["complete"], false, "{edge}");
 
@@ -720,7 +722,7 @@ fn a_reconcile_is_complete_only_when_everything_was_heard_and_placed() {
         &["--pack", "mix-pack"],
         &[&proven, "bad-section.json"],
     );
-    assert!(success, "{bad_sec}");
+    assert!(!success, "{bad_sec}");
     assert_eq!(bad_sec["unmapped_findings"], 1, "{bad_sec}");
     assert_eq!(bad_sec["complete"], false, "{bad_sec}");
 
@@ -815,13 +817,24 @@ fn a_mix_pack_cannot_declare_another_sample_rate() {
 fn a_relaxed_waveform_threshold_only_diagnoses() {
     let case = Listening::new();
     case.save_log("ok.jsonl", |log| log.answer(&case.answer().to_string()));
-    let mut args = case.attest("ok.jsonl", "attestation.json").to_vec();
-    args.extend(["--waveform-ncc-min", "0.5"]);
-    let diagnosed = case.ok(&args);
+    let mut with_out = case.attest("ok.jsonl", "attestation.json").to_vec();
+    with_out.extend(["--waveform-ncc-min", "0.5"]);
+    case.refused(&with_out, "--out");
+    assert!(!case.path("attestation.json").exists());
+
+    let diagnosed = case.ok(&[
+        "attest",
+        "--pack",
+        "mix-pack",
+        "--log",
+        "ok.jsonl",
+        "--diagnose",
+        "--waveform-ncc-min",
+        "0.5",
+    ]);
     assert_eq!(diagnosed["authority"], Value::Null);
     assert_eq!(diagnosed["written"], false);
     assert_eq!(diagnosed["answers"][0]["bound"], true);
-    assert!(!case.path("attestation.json").exists());
 }
 
 #[test]

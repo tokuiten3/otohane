@@ -364,7 +364,8 @@ fn encode_movie(
     }
     let relative = format!("{}.mp4", wav.trim_end_matches(".wav"));
     let path = stage.join(&relative);
-    let seconds = encode_wav_mp4(Path::new(&super::ffmpeg()), &stage.join(wav), &path)?;
+    let encoder = super::ffmpeg()?;
+    let seconds = encode_wav_mp4(&encoder, &stage.join(wav), &path)?;
     Ok((
         Some(relative),
         Some(hash_path(&path)?.to_hex()),
@@ -1022,12 +1023,9 @@ struct TimelineSlice {
     program: Frames,
 }
 
-fn extract_timeline_slices(dir: &Path) -> Vec<TimelineSlice> {
-    let Ok(bytes) = fs::read(dir.join("timeline.json")) else {
-        return Vec::new();
-    };
-    let Ok(doc) = serde_json::from_slice::<Value>(&bytes) else {
-        return Vec::new();
+fn extract_timeline_slices(dir: &Path, expected_sha256: &str) -> io::Result<Vec<TimelineSlice>> {
+    let Some(doc) = super::read_verified_timeline(dir, expected_sha256)? else {
+        return Ok(Vec::new());
     };
     let mut out = Vec::new();
     if let Some(items) = doc["items"].as_array() {
@@ -1069,7 +1067,7 @@ fn extract_timeline_slices(dir: &Path) -> Vec<TimelineSlice> {
             }
         }
     }
-    out
+    Ok(out)
 }
 
 fn diff_ranges(
@@ -1088,8 +1086,8 @@ fn diff_ranges(
         return Ok(vec![(0, cur_total)]);
     }
 
-    let prev_slices = extract_timeline_slices(&prev.dir);
-    let cur_slices = extract_timeline_slices(&cur.dir);
+    let prev_slices = extract_timeline_slices(&prev.dir, &prev.timeline_sha256)?;
+    let cur_slices = extract_timeline_slices(&cur.dir, &cur.timeline_sha256)?;
     let mut unchanged: Vec<Frames> = Vec::new();
     let mut seams = Vec::new();
 
@@ -1185,7 +1183,7 @@ fn compare_joins(
 
 fn script_excerpt_for_range(
     script_text: Option<&str>,
-    dir: &Path,
+    timeline: Option<&Value>,
     range: Frames,
     total_frames: i64,
 ) -> Option<String> {
@@ -1194,35 +1192,31 @@ fn script_excerpt_for_range(
     if lines.is_empty() {
         return None;
     }
-    if let Ok(bytes) = fs::read(dir.join("timeline.json")) {
-        if let Ok(doc) = serde_json::from_slice::<Value>(&bytes) {
-            if let Some(lanes) = doc["lanes"].as_object() {
-                let mut hit_ids: BTreeSet<String> = BTreeSet::new();
-                for lane in lanes.values() {
-                    if let Some(clips) = lane["clips"].as_array() {
-                        for clip in clips {
-                            if let (Some(p0), Some(p1), Some(uid)) = (
-                                clip["program"][0].as_i64(),
-                                clip["program"][1].as_i64(),
-                                clip["utterance_id"].as_str(),
-                            ) {
-                                if p0 < range.1 && p1 > range.0 {
-                                    hit_ids.insert(uid.to_owned());
-                                }
-                            }
+    if let Some(lanes) = timeline.and_then(|doc| doc["lanes"].as_object()) {
+        let mut hit_ids: BTreeSet<String> = BTreeSet::new();
+        for lane in lanes.values() {
+            if let Some(clips) = lane["clips"].as_array() {
+                for clip in clips {
+                    if let (Some(p0), Some(p1), Some(uid)) = (
+                        clip["program"][0].as_i64(),
+                        clip["program"][1].as_i64(),
+                        clip["utterance_id"].as_str(),
+                    ) {
+                        if p0 < range.1 && p1 > range.0 {
+                            hit_ids.insert(uid.to_owned());
                         }
                     }
                 }
-                if !hit_ids.is_empty() {
-                    let matched: Vec<&str> = lines
-                        .iter()
-                        .copied()
-                        .filter(|line| hit_ids.iter().any(|id| line.contains(id.as_str())))
-                        .collect();
-                    if !matched.is_empty() {
-                        return Some(matched.join("\n"));
-                    }
-                }
+            }
+        }
+        if !hit_ids.is_empty() {
+            let matched: Vec<&str> = lines
+                .iter()
+                .copied()
+                .filter(|line| hit_ids.iter().any(|id| line.contains(id.as_str())))
+                .collect();
+            if !matched.is_empty() {
+                return Some(matched.join("\n"));
             }
         }
     }
@@ -1334,6 +1328,12 @@ fn run_mix(args: &[String]) -> io::Result<Value> {
         (None, None)
     };
 
+    let current_timeline = if script_text.is_some() {
+        super::read_verified_timeline(&current.dir, &current.timeline_sha256)?
+    } else {
+        None
+    };
+
     let mut pack_sha = String::new();
     let mut section_count = 0usize;
     let mut unchanged = false;
@@ -1398,7 +1398,7 @@ fn run_mix(args: &[String]) -> io::Result<Value> {
                     encode_movie(stage, &wav_rel, mp4)?;
                 let excerpt = script_excerpt_for_range(
                     script_text.as_deref(),
-                    &current.dir,
+                    current_timeline.as_ref(),
                     (start, end),
                     total_frames,
                 );

@@ -46,23 +46,6 @@ pub fn main() -> i32 {
             }
         };
     }
-    if command.as_deref() == Some(std::ffi::OsStr::new("--internal-cloud-asr-windows")) {
-        let (Some(path), None) = (raw.next(), raw.next()) else {
-            eprintln!("expected a single prepared WAV path");
-            return 1;
-        };
-        return match otohane_perception::cloud_asr::windows::write_windows(
-            std::path::Path::new(&path),
-            io::stdin().lock(),
-            io::BufWriter::new(io::stdout().lock()),
-        ) {
-            Ok(()) => 0,
-            Err(error) => {
-                eprintln!("{error}");
-                1
-            }
-        };
-    }
     let args: Vec<_> = env::args().skip(1).collect();
     if args.as_slice() == ["--build-provenance"] {
         return match pass::prepare_resources().and_then(|()| pass::ExecutableIdentity::current()) {
@@ -143,8 +126,10 @@ fn dispatch(args: &[String], json: bool) -> Result<i32, VoicePassError> {
             return Ok(0);
         }
         Some("reconcile") => {
-            print_artifacts(pass::reconcile::run(&args[1..])?, json);
-            return Ok(0);
+            let result = pass::reconcile::run(&args[1..])?;
+            let complete = result["complete"].as_bool() == Some(true);
+            print_artifacts(result, json);
+            return Ok(if complete { 0 } else { 2 });
         }
         Some("propose") => {
             pass::prepare_resources()?;

@@ -1,16 +1,23 @@
 use std::{
     collections::{BTreeMap, HashMap},
+    ffi::OsString,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    process::Command,
+    sync::atomic::AtomicBool,
     time::{Duration, Instant},
 };
 
 use otohane_dsp::ctc::{ctc_forced_align, WindowOutcome};
 use otohane_foundation::tempspace::resolve_temp_root;
 use otohane_io::{audio::AudioReader, filesystem::publish_file, snapshot::hash_path};
-use otohane_perception::{ctc::Model, g2p, observation::RawEmissions, setup};
+use otohane_perception::{
+    ctc::Model,
+    g2p,
+    observation::RawEmissions,
+    setup,
+    stage::{self, StageCommand},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -23,6 +30,7 @@ pub(super) const SCHEMA: &str = "otohane.align.v1";
 pub(super) const FILE: &str = "alignment.json";
 pub(super) const VTT_FILE: &str = "alignment.vtt";
 const DEFAULT_STAR_LOGP: f32 = -1.0;
+const FFMPEG_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub(super) const HELP: &str = r"align: ローカルの Beatrice v4 ONNX CTC と内蔵 jpreprocess だけで台本を音声へ強制アライメントします（クラウド ASR 不要）。
   --audio FILE と --script FILE（UTF-8 テキスト、空行以外の各行を台詞行として整列）と --out DIR が必須です。
@@ -261,31 +269,54 @@ fn prepare_48k_audio(audio: &Path, scratch: &Path) -> io::Result<(PathBuf, u32, 
     }
     let ffmpeg = setup::local_ffmpeg().or_invalid()?;
     let prepared = scratch.join("align-48k.wav");
-    let mut source = std::ffi::OsString::from("file:");
+    let mut source = OsString::from("file:");
     source.push(audio);
-    let status = Command::new(&ffmpeg)
-        .args([
-            "-nostdin",
-            "-v",
-            "error",
-            "-y",
-            "-protocol_whitelist",
-            "file",
-            "-i",
-        ])
-        .arg(source)
-        .args(["-vn", "-ac", "1", "-ar", "48000", "-c:a", "pcm_s24le"])
-        .arg(&prepared)
-        .status()?;
-    if !status.success() {
-        return Err(invalid(format!(
-            "FFmpeg による 48 kHz 変換に失敗しました ({status})"
-        )));
-    }
+    let mut args: Vec<OsString> = [
+        "-nostdin",
+        "-v",
+        "error",
+        "-y",
+        "-protocol_whitelist",
+        "file",
+        "-i",
+    ]
+    .iter()
+    .map(OsString::from)
+    .collect();
+    args.push(source);
+    args.extend(
+        ["-vn", "-ac", "1", "-ar", "48000", "-c:a", "pcm_s24le"]
+            .iter()
+            .map(OsString::from),
+    );
+    args.push(prepared.as_os_str().to_os_string());
+    let spec = StageCommand {
+        program: ffmpeg.as_os_str().to_os_string(),
+        args,
+        environment: stage::media_environment(scratch),
+        stdout: None,
+    };
+    stage::run(
+        "align-prepare",
+        &spec,
+        FFMPEG_TIMEOUT,
+        &AtomicBool::new(false),
+    )
+    .map_err(|error| invalid(format!("FFmpeg による 48 kHz 変換に失敗しました ({error})")))?;
     let reader = AudioReader::open(&prepared)?;
     let info = reader.info();
     let frames = i64::try_from(info.frames).or_invalid()?;
     Ok((prepared, info.sample_rate, info.channels, frames))
+}
+
+fn is_non_spoken_symbol(c: char) -> bool {
+    matches!(
+        c,
+        '\u{309B}' | '\u{309C}'
+            | '\u{2600}'..='\u{27BF}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{1F000}'..='\u{1FAFF}'
+    )
 }
 
 struct AlignMetadata {
@@ -329,7 +360,7 @@ fn align_emissions(
         for (unit_idx, unit_text) in units.iter().enumerate() {
             let cleaned: String = unit_text
                 .chars()
-                .filter(|&c| c != '゛' && c != '♡')
+                .filter(|&c| !is_non_spoken_symbol(c))
                 .collect();
             let morphemes = g2p::morphemes(&cleaned).or_invalid()?;
             let mut unit_phones = Vec::new();
@@ -516,6 +547,27 @@ fn format_vtt_timestamp(ms: u64) -> String {
     format!("{hours:02}:{minutes:02}:{seconds:02}.{millis:03}")
 }
 
+fn escape_vtt_text(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                escaped.push(' ');
+            }
+            '\n' => escaped.push(' '),
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
 fn render_vtt(document: &AlignmentDocument) -> String {
     let mut out = String::from("WEBVTT\n\n");
     let mut prev_end_ms: u64 = 0;
@@ -529,7 +581,7 @@ fn render_vtt(document: &AlignmentDocument) -> String {
                 "{} --> {}\n{}\n\n",
                 format_vtt_timestamp(start_ms),
                 format_vtt_timestamp(end_ms),
-                unit.text
+                escape_vtt_text(&unit.text)
             ));
             prev_end_ms = end_ms;
         }
@@ -750,6 +802,99 @@ mod tests {
             "0.5".into(),
         ])
         .is_err());
+    }
+
+    #[test]
+    fn render_vtt_escapes_markup_and_normalizes_newlines() {
+        let doc = AlignmentDocument {
+            schema: SCHEMA.into(),
+            source: AlignmentSource {
+                sha256: "a".repeat(64),
+                sample_rate: 48_000,
+                channels: 1,
+                frames: 48_000,
+                duration_seconds: 1.0,
+            },
+            script: AlignmentScript {
+                sha256: "b".repeat(64),
+                line_count: 1,
+            },
+            provenance: AlignmentProvenance {
+                model: "test-ctc".into(),
+                model_sha256: "c".repeat(64),
+                g2p_dictionary_sha256: "d".repeat(64),
+                star_logp: -1.0,
+                stride_seconds: 0.02,
+            },
+            lines: vec![AlignedLine {
+                line_number: 1,
+                source_line_number: 1,
+                text: "A & B <c> --> d\ne\r\nf\rg".into(),
+                status: LineStatus::Aligned,
+                start_seconds: Some(0.1),
+                end_seconds: Some(0.5),
+                frames: Some([4800, 24000]),
+                score: Some(-0.1),
+                units: vec![AlignedUnit {
+                    unit_index: 0,
+                    text: "A & B <c> --> d\ne\r\nf\rg".into(),
+                    start_seconds: 0.1,
+                    end_seconds: 0.5,
+                    frames: [4800, 24000],
+                    score: -0.1,
+                }],
+            }],
+            summary: AlignmentSummary {
+                total_lines: 1,
+                aligned_lines: 1,
+                unaligned_lines: 0,
+                total_units: 1,
+                aligned_units: 1,
+            },
+        };
+        let vtt = render_vtt(&doc);
+        assert_eq!(
+            vtt,
+            "WEBVTT\n\n00:00:00.100 --> 00:00:00.500\nA &amp; B &lt;c&gt; --&gt; d e f g\n\n"
+        );
+    }
+
+    #[test]
+    fn align_emissions_ignores_non_spoken_symbols() {
+        let emissions = synthetic_emissions(&[("-", 5), ("a", 4), ("-", 5)]);
+        let script = parse_script_lines("あ♡♪★゛🎵。\n♡♪★\n");
+        let doc = align_emissions(
+            &emissions,
+            &script,
+            AlignMetadata {
+                source_sha256: "a".repeat(64),
+                source_sample_rate: 48_000,
+                source_channels: 1,
+                source_frames: emissions.source_frames,
+                script_sha256: "b".repeat(64),
+                g2p_dictionary_sha256: "c".repeat(64),
+                star_logp: -1.0,
+            },
+        )
+        .unwrap();
+        assert_eq!(doc.lines[0].status, LineStatus::Aligned);
+        assert_eq!(doc.lines[1].status, LineStatus::Unaligned);
+    }
+
+    #[test]
+    fn combining_voiced_marks_survive_symbol_filtering() {
+        let keep =
+            |text: &str| -> String { text.chars().filter(|&c| !is_non_spoken_symbol(c)).collect() };
+        let phones = |text: &str| -> Vec<String> {
+            g2p::morphemes(&keep(text))
+                .unwrap()
+                .into_iter()
+                .flat_map(|morpheme| morpheme.phones)
+                .collect()
+        };
+        assert_eq!(keep("あ゛ん゜"), "あん");
+        assert_eq!(phones("か\u{3099}っこう"), phones("がっこう"));
+        assert_eq!(phones("あ\u{3099}"), phones("あ"));
     }
 
     #[test]

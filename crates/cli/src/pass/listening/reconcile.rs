@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
@@ -9,13 +9,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    atomic_write_json,
     attest::{MixAttestation, MixSectionStatus, MIX_ATTESTATION_SCHEMA},
     enum_value,
     evidence::{MixIdentity, ReviewSubject},
     merge_ranges,
     pack::{load_sealed_mix, MixPack, SealedMix, MIX_PACK_SCHEMA},
-    receipt,
+    publish_json_exclusive, read_verified_timeline, receipt, reject_input_output_collision,
     se_reconcile::{self, ReviewFindingId, SeEvidence, SeFindingReconciliation},
     Frames,
 };
@@ -38,7 +37,8 @@ reference_inputs として位置照合だけに使います。同じログ・同
 テキスト形式の partN はセクション内の時刻です。part2 以降は --pack の N 番目のセクション、または
 --part-offset N=秒 で開始位置を与えない限り unmapped_section になります。解釈できない行があれば失敗します。
 complete は、対象（--pack の全セクション、省略時は完成音全体）を独立証明済みの聴取が覆い、unknown のセクション・
-unmapped_section・out_of_range の指摘が一つもないときだけ true です。";
+unmapped_section・out_of_range の指摘が一つもなく、SE 証拠を読めたとき（se_reconciliation_error なし）だけ true です。
+complete が false なら終了コード 2 を返します。--out は新しいパスか、同じ内容のファイルがあるパスを指定します。";
 
 const CONSENSUS_TOLERANCE_SEC: f64 = 1.0;
 
@@ -670,12 +670,12 @@ struct TimelineVoiceSpan {
     source: [i64; 2],
 }
 
-fn load_timeline_voice_spans(dir: &Path) -> Vec<TimelineVoiceSpan> {
-    let Ok(bytes) = fs::read(dir.join("timeline.json")) else {
-        return Vec::new();
-    };
-    let Ok(doc) = serde_json::from_slice::<Value>(&bytes) else {
-        return Vec::new();
+fn load_timeline_voice_spans(
+    dir: &Path,
+    expected_sha256: &str,
+) -> io::Result<Vec<TimelineVoiceSpan>> {
+    let Some(doc) = read_verified_timeline(dir, expected_sha256)? else {
+        return Ok(Vec::new());
     };
     let mut out = Vec::new();
     if let Some(items) = doc["items"].as_array() {
@@ -725,7 +725,7 @@ fn load_timeline_voice_spans(dir: &Path) -> Vec<TimelineVoiceSpan> {
             }
         }
     }
-    out
+    Ok(out)
 }
 
 pub(crate) fn run(args: &[String]) -> io::Result<Value> {
@@ -784,6 +784,19 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
     }
 
     let mix = load_sealed_mix(&build_report_path)?;
+    if let Some(out) = out_path.as_deref() {
+        let mut inputs: Vec<(&str, &Path)> = vec![
+            ("--build-report", build_report_path.as_path()),
+            ("mix audio", mix.path.as_path()),
+        ];
+        for path in &findings_paths {
+            inputs.push(("--findings", path.as_path()));
+        }
+        if let Some(dir) = pack_dir.as_deref() {
+            inputs.push(("--pack", dir));
+        }
+        reject_input_output_collision(out, &inputs)?;
+    }
     let mix_identity = with_verified_audio(&mix.path, mix.mix_sha, |reader| {
         let info = reader.info();
         Ok(MixIdentity::new(
@@ -800,7 +813,7 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
             Ok(se) => (Some(se), None),
             Err(error) => (None, Some(error.to_string())),
         };
-    let voice_spans = load_timeline_voice_spans(&mix.dir);
+    let voice_spans = load_timeline_voice_spans(&mix.dir, &mix.timeline_sha256)?;
     let mech_ranges = mechanical_ranges(&mix.receipt);
 
     let pack = pack_dir
@@ -945,7 +958,8 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
         && uncovered_ranges.is_empty()
         && incomplete_sections.is_empty()
         && unmapped_findings == 0
-        && out_of_range_findings == 0;
+        && out_of_range_findings == 0
+        && se_reconciliation_error.is_none();
 
     let mut findings = Vec::with_capacity(resolved.len());
     for (ordinal, (found, (matching_runs, matching_models))) in
@@ -1043,7 +1057,7 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
         se_reconciliation_error,
     };
     if let Some(path) = &out_path {
-        atomic_write_json(path, &report)?;
+        publish_json_exclusive(path, &report)?;
     }
     serde_json::to_value(&report).map_err(invalid)
 }

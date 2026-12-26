@@ -10,9 +10,9 @@ For `OTOHANE_HOME` layout, configuration precedence, alignment runtime installat
 | `build` (default) | No |
 | `build` with `OTOHANE_FINAL_ASR=on` | Yes (to the configured ASR provider) |
 | `analyze`, `transcript`, `excerpt --from final` with `--asr-transcript FILE` | No (validates the supplied response locally; sharing a pack externally requires separate permission) |
-| The same commands without `--asr-transcript` | Yes (to the configured ASR provider; without `perception.json`, defaults to OpenAI then Gemini CLI) |
+| The same commands without `--asr-transcript` | Yes (to the provider registered in `~/.otohane/perception.json`; `"when_unavailable": "next"` also allows the next registered provider) |
 
-Never send confidential recordings to an unpaid Gemini tier. Lock to OpenAI-only, a local OpenAI-compatible server, or offline Agent ASR (`pack asr` + `--asr-transcript`).
+Never send confidential recordings to an unpaid Gemini tier. Configure OpenAI, a paid Gemini tier, a local OpenAI-compatible server, or offline Agent ASR (`pack asr` + `--asr-transcript`).
 
 ## Temporary files and caches
 

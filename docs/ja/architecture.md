@@ -203,7 +203,7 @@ stateDiagram-v2
 
 `drop-facts.json` は各聴取事実を `(source_sha256, source_range, context_range, clip_wav_sha256)` で識別します。この組は原音上の半開区間、前後文脈の範囲、無増幅の抜粋波形を一意に特定します。無関係な編集、注記、`se_anchors` の変更では失効しませんが、`--context-sec` を変えると別のキーになります。`unknown` の結果は保存しますが、不採用は止めたまま次の `pack drop` に再び含めます。
 
-`performance` と矛盾する結果を上書きできるのは `owner_confirmed` だけです。`--merge-cache` はログ、パック、受領記録のハッシュといった来歴を保ったまま統合し、置き換えた過去の証跡を重複なく `history` に追記します。
+`performance` と矛盾する結果を上書きできるのは `owner_confirmed` だけです。`--merge-cache` はログ、パック、受領記録のハッシュといった来歴を保ったまま統合し、置き換えた過去の証跡を重複なく `history` に追記します。`attest` と `reconcile` の `--out` は排他的に公開します。指定できるのは新しいパスか、同じ内容のファイルがあるパスで、`--merge-cache` を含む入力とは別のパスにします。
 
 索引ファイル単体には不採用を確定する権限がありません。`log_verified` と `owner_confirmed` の各事実には、パック、判定、対象ログの写しを収めた `<名前>.receipts/<id>/` が必要です。`check` と `build` は毎回、受領記録と原音から事実を再導出して照合します。`pack drop --cache` と `propose --cache` でも、再検証に通らない事実はキャッシュミスとして扱います。受領記録には音声が含まれるため、公開リポジトリには入れないでください。
 
@@ -232,11 +232,7 @@ stateDiagram-v2
 - `subjective_consensus` に投票できるのは受領記録で裏付けられた聴取だけです。自己申告（`attested`）、一般の JSON、テキスト指摘は票を持たない `reference_inputs` として扱います。
 - 票は独立した証跡単位で集計します。同じログ、同じセッション、または正規化後に同一となる回答は、写しや改行コードが異なっても 1 ランと数えます。
 - 別のビルドやパックの記録、`pass` と指摘の併記、解釈できない行は、理由と行番号を添えて拒否します。
-- `complete` が `true` になるのは、検証済みの聴取が全セクションを覆い、`incomplete_sections`（`unknown`）、`unmapped_findings`、`out_of_range_findings` がすべて空のときだけです。未網羅の範囲は `uncovered_ranges` に列挙します。
-
-#### 旧形式の移行（`otohane attest migrate-v1`）
-
-`otohane attest migrate-v1` は旧 `otohane.drop-heard.v1` を一度だけ変換します。対応するログがあれば波形照合を行って `log_verified` とし、ログがなければ `attested` にします。無効なログがあっても処理全体は止めず、そのログに依存する区間だけを理由付きの `attested` のまま残し、該当ログを `rejected_logs` に列挙します。旧クリップには前後文脈がないため、再利用時は `pack drop --context-sec 0` を指定します。
+- `complete` が `true` になるのは、検証済みの聴取が全セクションを覆い、`incomplete_sections`（`unknown`）、`unmapped_findings`、`out_of_range_findings` がすべて空で、効果音の証拠を `se_reconciliation_error` なしに読み取れたときだけです。未網羅の範囲は `uncovered_ranges` に列挙します。`complete` が `false` の間は終了コード `2` を返します。
 
 #### 信頼境界の限界
 
@@ -262,7 +258,7 @@ mandatory when post_gain_peak > -38 dBFS
 - 静音床との差は、持続する小さな音を検出します。`G` は両辺に同じだけ加わるため、通常は相殺されます。
 - 200 ms の窓を 1 フレームずつ動かし、逆相の音が打ち消し合わないように左右チャネルを別々に二乗します。
 
-条件に当てはまる区間を必須確認区間とし、抜粋の識別情報と推奨再生ゲイン `G` を確認索引へ記録します。すべての必須確認区間に合格判定がそろうまで完了になりません。
+条件に当てはまる区間を必須確認区間とし、抜粋の識別情報と推奨再生ゲイン `G` を確認索引へ記録します。すべての必須確認区間に合格判定がそろうまで完了になりません。この測定の対象は単独話者のビルドです。複数話者のビルドに不採用区間がある場合は、`dropped_clips` を `unmeasured` として記録し、完了を止めます。
 
 レンダー前でも、静音床との差だけで予備検査ができます。`G` が確定した後、ピーク条件を加えて再評価します。
 
@@ -444,7 +440,7 @@ stereo_correlation = Σ LR / sqrt(Σ L² × Σ R²)
 | 台帳の被覆検査 | [`edit_v3/ledger.rs`](../../crates/plan/src/edit_v3/ledger.rs)、[`edit_v3.rs`](../../crates/plan/src/edit_v3.rs) |
 | 未確定区間の保持 | [`map/planning.rs`](../../crates/cli/src/commands/map/planning.rs)、[`map/audio.rs`](../../crates/cli/src/commands/map/audio.rs) |
 | 必須確認区間と確定 | [`edit_v3/checks.rs`](../../crates/plan/src/edit_v3/checks.rs)、[`edit_v3/non_lexical.rs`](../../crates/plan/src/edit_v3/non_lexical.rs)、[`edit_v3/voice.rs`](../../crates/plan/src/edit_v3/voice.rs) |
-| 聴取パック・独立証跡照合・指摘突合 | [`pack.rs`](../../crates/cli/src/pass/listening/pack.rs)、[`attest.rs`](../../crates/cli/src/pass/listening/attest.rs)、[`rollout.rs`](../../crates/cli/src/pass/listening/rollout.rs)、[`log_check.rs`](../../crates/cli/src/pass/listening/log_check.rs)、[`waveform.rs`](../../crates/cli/src/pass/listening/waveform.rs)、[`receipt.rs`](../../crates/cli/src/pass/listening/receipt.rs)、[`migration.rs`](../../crates/cli/src/pass/listening/migration.rs)、[`facts.rs`](../../crates/cli/src/pass/listening/facts.rs)、[`reconcile.rs`](../../crates/cli/src/pass/listening/reconcile.rs) |
+| 聴取パック・独立証跡照合・指摘突合 | [`pack.rs`](../../crates/cli/src/pass/listening/pack.rs)、[`attest.rs`](../../crates/cli/src/pass/listening/attest.rs)、[`rollout.rs`](../../crates/cli/src/pass/listening/rollout.rs)、[`log_check.rs`](../../crates/cli/src/pass/listening/log_check.rs)、[`waveform.rs`](../../crates/cli/src/pass/listening/waveform.rs)、[`receipt.rs`](../../crates/cli/src/pass/listening/receipt.rs)、[`facts.rs`](../../crates/cli/src/pass/listening/facts.rs)、[`reconcile.rs`](../../crates/cli/src/pass/listening/reconcile.rs) |
 | 自動採用案と区間統合 | [`propose.rs`](../../crates/cli/src/commands/propose.rs)、[`map/planning.rs`](../../crates/cli/src/commands/map/planning.rs) |
 | 適用ゲインと確認索引 | [`drop_levels.rs`](../../crates/cli/src/pass/drop_levels.rs)、[`verify_pack.rs`](../../crates/cli/src/pass/verify_pack.rs) |
 | 音声窓と再整列 | [`observation_windows.rs`](../../crates/perception/src/observation_windows.rs)、[`asr_alignment.rs`](../../crates/perception/src/asr_alignment.rs) |

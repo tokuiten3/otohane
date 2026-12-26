@@ -1,14 +1,14 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
-    io::{self, BufWriter},
+    io::{self, BufWriter, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
 };
 
 use otohane_io::{
     audio::{with_verified_audio, AudioInfo},
-    filesystem::{clone_or_copy, publish_directory, CopyStrategy},
+    filesystem::{publish_directory, resolve_input, CopyStrategy},
     snapshot::hash_path,
 };
 use otohane_plan::snapshot::ContentHash;
@@ -18,7 +18,7 @@ use super::{
     attest::{self, DropAnswer, MixAnswer, MixAttestation},
     evidence::normalized_hash,
     facts::{Authority, DropFact},
-    invalid, migration,
+    invalid,
     pack::{DropPack, MixPack},
     write_audio_ranges, Frames,
 };
@@ -28,14 +28,12 @@ const SCHEMA: &str = "otohane.listening-receipt.v1";
 const FILE: &str = "receipt.json";
 pub(super) const PACK: &str = "pack.json";
 pub(super) const VERDICTS: &str = "verdicts.json";
-pub(super) const MANIFEST: &str = "drop-heard.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Kind {
     DropPack,
     MixPack,
-    DropHeardV1,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -56,13 +54,31 @@ fn log_name(sha256: &str) -> String {
     format!("log-{sha256}.jsonl")
 }
 
-pub(super) fn store(
-    root: &Path,
+fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    otohane_foundation::platform::private_mode(path, 0o600)
+}
+
+fn copy_private(source: &Path, dest: &Path) -> io::Result<()> {
+    let resolved = resolve_input(source)?;
+    otohane_persistence::clone_or_copy_with_umask(&resolved, dest, CopyStrategy::Auto, 0o600)?;
+    otohane_foundation::platform::private_mode(dest, 0o600)
+}
+
+fn encode_receipt(
     kind: Kind,
     authority: Authority,
     documents: &[(&str, &[u8])],
-    logs: &[(String, PathBuf)],
-) -> io::Result<String> {
+    log_sha256s: &[String],
+) -> io::Result<(String, Vec<u8>)> {
     let receipt = Receipt {
         schema: SCHEMA.into(),
         kind,
@@ -71,28 +87,58 @@ pub(super) fn store(
             .iter()
             .map(|(name, bytes)| ((*name).to_owned(), sha256_hex(bytes)))
             .collect(),
-        logs: logs.iter().map(|(sha, _)| sha.clone()).collect(),
+        logs: log_sha256s.to_vec(),
     };
     let bytes = serde_json::to_vec_pretty(&receipt).map_err(invalid)?;
     let id = sha256_hex(&bytes);
+    Ok((id, bytes))
+}
+
+pub(super) fn preview_id(
+    kind: Kind,
+    authority: Authority,
+    documents: &[(&str, &[u8])],
+    log_sha256s: &[String],
+) -> io::Result<String> {
+    Ok(encode_receipt(kind, authority, documents, log_sha256s)?.0)
+}
+
+fn create_private_root(root: &Path) -> io::Result<()> {
+    if let Some(parent) = root.parent().filter(|path| !path.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    otohane_persistence::durable_mkdirs(root, 0o700)?;
+    otohane_foundation::platform::private_mode(root, 0o700)
+}
+
+pub(super) fn store(
+    root: &Path,
+    kind: Kind,
+    authority: Authority,
+    documents: &[(&str, &[u8])],
+    logs: &[(String, PathBuf)],
+) -> io::Result<String> {
+    let log_sha256s: Vec<String> = logs.iter().map(|(sha, _)| sha.clone()).collect();
+    let (id, bytes) = encode_receipt(kind, authority, documents, &log_sha256s)?;
     let target = root.join(&id);
     if target.try_exists()? {
         open(root, &id)?;
         return Ok(id);
     }
-    fs::create_dir_all(root)?;
+    create_private_root(root)?;
     publish_directory(&target, |stage| {
+        otohane_foundation::platform::private_mode(stage, 0o700)?;
         for (name, body) in documents {
-            fs::write(stage.join(name), body)?;
+            write_private(&stage.join(name), body)?;
         }
         for (sha, path) in logs {
             let copy = stage.join(log_name(sha));
-            clone_or_copy(path, &copy, CopyStrategy::Auto)?;
+            copy_private(path, &copy)?;
             if hash_path(&copy)?.to_hex() != *sha {
                 return Err(invalid("listening log changed while it was being recorded"));
             }
         }
-        fs::write(stage.join(FILE), &bytes)
+        write_private(&stage.join(FILE), &bytes)
     })?;
     Ok(id)
 }
@@ -154,15 +200,12 @@ pub(super) fn carry(from: &Path, to: &Path, ids: &BTreeSet<String>) -> io::Resul
             continue;
         }
         let opened = open(from, id)?;
-        fs::create_dir_all(to)?;
+        create_private_root(to)?;
         publish_directory(&target, |stage| {
+            otohane_foundation::platform::private_mode(stage, 0o700)?;
             for entry in fs::read_dir(&opened.dir)? {
                 let entry = entry?;
-                clone_or_copy(
-                    &entry.path(),
-                    &stage.join(entry.file_name()),
-                    CopyStrategy::Auto,
-                )?;
+                copy_private(&entry.path(), &stage.join(entry.file_name()))?;
             }
             Ok(())
         })?;
@@ -171,9 +214,9 @@ pub(super) fn carry(from: &Path, to: &Path, ids: &BTreeSet<String>) -> io::Resul
     Ok(())
 }
 
-pub(super) type Rendered<'a> = (&'a str, &'a str, Vec<Frames>, i64);
+type Rendered<'a> = (&'a str, &'a str, Vec<Frames>, i64);
 
-pub(super) fn render(
+fn render(
     audio: &Path,
     sha256: &str,
     dir: &Path,
@@ -204,7 +247,7 @@ pub(super) fn render(
 fn verify_drop(root: &Path, id: &str, source: &Path, sha256: &str) -> io::Result<Vec<DropFact>> {
     let opened = open(root, id)?;
     let authority = opened.receipt.authority;
-    let scratch = tempfile::tempdir()?;
+    let scratch = super::scratch_dir()?;
     match opened.receipt.kind {
         Kind::DropPack => {
             let pack_bytes = opened.document(PACK)?;
@@ -238,13 +281,6 @@ fn verify_drop(root: &Path, id: &str, source: &Path, sha256: &str) -> io::Result
                 authority,
             )?;
             attest::drop_facts(&pack, &sha256_hex(&pack_bytes), &accepted, Some(id))
-        }
-        Kind::DropHeardV1 => {
-            let manifest = opened.document(MANIFEST)?;
-            let logs = opened.logs();
-            let derived =
-                migration::derive(&manifest, source, sha256, &logs, scratch.path(), Some(id))?;
-            Ok(derived.facts)
         }
         Kind::MixPack => Err(invalid("mix receipts cannot confirm drop content")),
     }
@@ -296,7 +332,7 @@ pub(super) fn verify_mix(
     }
     let pack_bytes = opened.document(PACK)?;
     let pack: MixPack = serde_json::from_slice(&pack_bytes).map_err(invalid)?;
-    let scratch = tempfile::tempdir()?;
+    let scratch = super::scratch_dir()?;
     let media: Vec<Rendered<'_>> = pack
         .sections
         .iter()

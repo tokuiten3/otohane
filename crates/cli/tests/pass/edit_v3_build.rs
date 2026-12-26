@@ -34,7 +34,6 @@ integration_tests! {
         merged_facts_keep_the_log_that_proved_each_range,
         a_pack_cannot_declare_away_part_of_its_audio,
         a_later_report_never_loses_the_evidence_it_replaces,
-        legacy_drop_answers_migrate_once_with_their_sessions,
     },
     publication => {
         #[ignore = "requires the real headless SoundCraft CLI"]

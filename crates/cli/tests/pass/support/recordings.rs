@@ -70,7 +70,7 @@ pub(crate) fn recording_inputs(
 }
 
 pub(crate) fn profile_recording(profile: &str, tracks: Value) -> Value {
-    let mut settings = recording_inputs(profile, "unused", tracks);
+    let mut settings = recording_inputs(profile, env!("CARGO_BIN_EXE_otohane"), tracks);
     settings["default_profile"] = json!("profile.json");
     settings
 }

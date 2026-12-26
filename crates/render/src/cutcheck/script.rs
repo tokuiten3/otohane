@@ -193,7 +193,7 @@ pub(crate) fn check_script_match(
     input: Option<ScriptMatchInputs<'_>>,
     audio: ScriptMatchAudio<'_>,
 ) -> Result<MeasurementResult<ScriptMatch>> {
-    let mut conditions = BTreeMap::from([("contract".into(), "CAL-14".into())]);
+    let mut conditions = BTreeMap::from([("contract".into(), "recorded-script-match.v1".into())]);
     let measured = match input {
         Some(input) => match input.evidence {
             ScriptMatchEvidence::Recorded(recorded) => {

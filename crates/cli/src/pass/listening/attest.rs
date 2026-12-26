@@ -9,13 +9,14 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{
-    atomic_write_json,
+    ensure_output_writable,
     evidence::normalized_hash,
     facts::{self, Authority, Confidence, DropFact, FactClass, FactStore, FACTS_SCHEMA},
     log_check::{verify_log, LogReport, MediaSpec},
-    migration,
     pack::{DropPack, MixPack, DROP_PACK_SCHEMA, MIX_PACK_SCHEMA},
+    publish_json_bytes_exclusive,
     receipt::{self, Kind},
+    reject_input_output_collision,
     waveform::LOG_VERIFIED_NCC_MIN,
 };
 use crate::{
@@ -29,7 +30,6 @@ pub(crate) const HELP: &str = "\
 otohane attest --pack DIR --log JSONL [--log JSONL ...] [--verdicts FILE] --out FILE [--merge-cache FILE] [--waveform-ncc-min FLOAT] [--json]
 otohane attest --pack DIR --verdicts FILE [--owner-confirm] --out FILE [--merge-cache FILE] [--json]
 otohane attest --pack DIR --log JSONL [--log JSONL ...] --diagnose [--waveform-ncc-min FLOAT] [--json]
-otohane attest migrate-v1 --manifest drop-heard.json --source WAV [--log PATH ...] --out FILE [--json]
 
 attest は聴取パックと回答を照合して証跡を保存します。外部送信は行いません。
   --log FILE           Astra は全レートの波形と compaction == 0 を検証します。
@@ -41,13 +41,11 @@ attest は聴取パックと回答を照合して証跡を保存します。外�
   --owner-confirm      本人の直接聴取確認（--log と排他）。owner_confirmed を付与
   （どちらも省略時）   自己申告として authority: attested で保存（公開 build の確定には使えない）
   --merge-cache FILE   drop パック時、既存の区間キャッシュと受領記録を引き継いで出力。置き換えた過去の証跡は
-                       history に残します
-  --diagnose           照合結果だけを返し、証跡は保存しません
-  --waveform-ncc-min   0.99 以上の値だけが証跡に使えます。0.99 未満は診断のみです
-  migrate-v1           旧 otohane.drop-heard.v1 を一回だけ変換します。各区間の聴取ログ（フォルダ可）が
-                       検証できた区間は log_verified、ログがない・検証できない区間は理由付きの attested に
-                       なります。一部のログの不備で変換全体は止めません
+                       history に残します。--out には別のパスを指定します
+  --diagnose           照合結果だけを返し、証跡は保存しません（--out と併用不可）
+  --waveform-ncc-min   0.99 以上の値だけが証跡に使えます。0.99 未満は診断のみ（--out と併用不可）
 
+--out は新しいパスか、同じ内容のファイルがあるパスを指定します。
 independent な証跡は <out>.receipts/ に受領記録（パック・判定・ログの写し）を残し、check / build が毎回再検証します。
 ログには音声そのものが含まれます。受領記録は公開リポジトリへ入れないでください。";
 
@@ -633,10 +631,29 @@ impl Request {
         }
         let out = single.get("--out").map(PathBuf::from);
         let diagnostic = diagnose || min_ncc < LOG_VERIFIED_NCC_MIN;
+        if diagnostic && out.is_some() {
+            return Err(invalid(
+                "--out cannot be used with --diagnose or --waveform-ncc-min < 0.99",
+            ));
+        }
         if !diagnostic && out.is_none() {
             return Err(invalid(HELP));
         }
         let pack_dir = PathBuf::from(single.get("--pack").ok_or_else(|| invalid(HELP))?);
+        let merge_cache = single.get("--merge-cache").map(PathBuf::from);
+        if let Some(out_path) = out.as_deref() {
+            let mut inputs: Vec<(&str, &Path)> = vec![("--pack", pack_dir.as_path())];
+            if let Some(verdicts_path) = single.get("--verdicts") {
+                inputs.push(("--verdicts", Path::new(verdicts_path)));
+            }
+            for log in &logs {
+                inputs.push(("--log", log.as_path()));
+            }
+            if let Some(cache_path) = merge_cache.as_deref() {
+                inputs.push(("--merge-cache", cache_path));
+            }
+            reject_input_output_collision(out_path, &inputs)?;
+        }
         let pack_bytes = read(&pack_dir.join("pack.json"))?;
         let pack_sha256 = sha256_hex(&pack_bytes);
         if fs::read_to_string(pack_dir.join("pack.sha256"))?.trim() != pack_sha256 {
@@ -657,9 +674,29 @@ impl Request {
             },
             logs,
             min_ncc,
-            merge_cache: single.get("--merge-cache").map(PathBuf::from),
-            out: out.filter(|_| !diagnostic),
+            merge_cache,
+            out,
         })
+    }
+
+    fn preview_receipt_id<I>(
+        &self,
+        kind: Kind,
+        accepted: &Accepted<I>,
+    ) -> io::Result<Option<String>> {
+        if !self.authority.is_independent() {
+            return Ok(None);
+        }
+        receipt::preview_id(
+            kind,
+            self.authority,
+            &[
+                (receipt::PACK, &self.pack_bytes),
+                (receipt::VERDICTS, &accepted.verdicts),
+            ],
+            &accepted.log_sha256s(),
+        )
+        .map(Some)
     }
 
     fn accept<A: Answer>(
@@ -732,9 +769,6 @@ impl Request {
 }
 
 pub(crate) fn run(args: &[String]) -> io::Result<Value> {
-    if args.first().is_some_and(|word| word == "migrate-v1") {
-        return migration::run(&args[1..]);
-    }
     let request = Request::load(args)?;
     let schema: Value = serde_json::from_slice(&request.pack_bytes).map_err(invalid)?;
     match schema.get("schema").and_then(Value::as_str) {
@@ -755,25 +789,42 @@ fn attest_drop(request: &Request) -> io::Result<Value> {
         return request.diagnose::<DropAnswer>(&media, &item_media);
     };
     let accepted = request.accept::<DropAnswer>(&media, &item_media)?;
-    let existing = match &request.merge_cache {
+    let (existing, carry_source) = match &request.merge_cache {
         Some(path) if path.try_exists()? => {
             let facts = facts::load_store(path)?.1.facts;
-            let ids = facts.iter().flat_map(DropFact::receipts).cloned().collect();
-            receipt::carry(&receipt::root_for(path), &receipt::root_for(out), &ids)?;
-            facts
+            let ids: BTreeSet<String> =
+                facts.iter().flat_map(DropFact::receipts).cloned().collect();
+            (facts, Some((path.as_path(), ids)))
         }
-        _ => Vec::new(),
+        _ => (Vec::new(), None),
     };
-    drop_facts(&pack, &request.pack_sha256, &accepted, None)?;
-    let receipt = request.record(out, Kind::DropPack, &accepted)?;
-    let facts = drop_facts(&pack, &request.pack_sha256, &accepted, receipt.as_deref())?;
+    let preview_receipt = request.preview_receipt_id(Kind::DropPack, &accepted)?;
+    let facts = drop_facts(
+        &pack,
+        &request.pack_sha256,
+        &accepted,
+        preview_receipt.as_deref(),
+    )?;
     let recorded = facts.len();
     let mut store = FactStore {
         schema: FACTS_SCHEMA.into(),
         facts: facts::merge_facts(existing, facts),
     };
     store.validate()?;
-    atomic_write_json(out, &store)?;
+    let bytes = serde_json::to_vec_pretty(&store).map_err(invalid)?;
+    ensure_output_writable(out, &bytes)?;
+    if let Some((source_cache, ids)) = carry_source {
+        receipt::carry(
+            &receipt::root_for(source_cache),
+            &receipt::root_for(out),
+            &ids,
+        )?;
+    }
+    let receipt = request.record(out, Kind::DropPack, &accepted)?;
+    if receipt != preview_receipt {
+        return Err(invalid("listening receipt digest changed while recording"));
+    }
+    publish_json_bytes_exclusive(out, &bytes)?;
     Ok(json!({
         "schema": FACTS_SCHEMA,
         "out": out,
@@ -801,10 +852,20 @@ fn attest_mix(request: &Request) -> io::Result<Value> {
         return request.diagnose::<MixAnswer>(&media, &item_media);
     };
     let accepted = request.accept::<MixAnswer>(&media, &item_media)?;
-    mix_attestation(&pack, &request.pack_sha256, &accepted, None)?;
+    let preview_receipt = request.preview_receipt_id(Kind::MixPack, &accepted)?;
+    let attestation = mix_attestation(
+        &pack,
+        &request.pack_sha256,
+        &accepted,
+        preview_receipt.as_deref(),
+    )?;
+    let bytes = serde_json::to_vec_pretty(&attestation).map_err(invalid)?;
+    ensure_output_writable(out, &bytes)?;
     let receipt = request.record(out, Kind::MixPack, &accepted)?;
-    let attestation = mix_attestation(&pack, &request.pack_sha256, &accepted, receipt.as_deref())?;
-    atomic_write_json(out, &attestation)?;
+    if receipt != preview_receipt {
+        return Err(invalid("listening receipt digest changed while recording"));
+    }
+    publish_json_bytes_exclusive(out, &bytes)?;
     let unknown: Vec<_> = attestation
         .sections
         .iter()

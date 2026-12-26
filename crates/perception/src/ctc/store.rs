@@ -24,7 +24,7 @@ impl Model {
             .arg(&self.root)
             .arg(source)
             .arg(&output)
-            .env("ORT_DYLIB_PATH", &self.library)
+            .env_remove("ORT_DYLIB_PATH")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .spawn()?;

@@ -94,10 +94,13 @@ fn unsupported(e: &io::Error) -> bool {
     )
 }
 fn unsupported_destination() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::Unsupported,
-        "atomic no-clobber publication is unsupported; use a local APFS output destination",
-    )
+    #[cfg(target_os = "macos")]
+    const MESSAGE: &str =
+        "atomic no-clobber publication is unsupported; use a local APFS output destination";
+    #[cfg(not(target_os = "macos"))]
+    const MESSAGE: &str =
+        "atomic no-clobber publication is unsupported; use a local filesystem that supports atomic no-clobber rename";
+    io::Error::new(io::ErrorKind::Unsupported, MESSAGE)
 }
 #[cfg(unix)]
 fn allow_unsupported_directory_sync(result: io::Result<()>) -> io::Result<()> {

@@ -19,6 +19,20 @@ fn agent_configuration_round_trip() {
     let init = ["config", "init", "--preset", "podcast"];
     assert!(run(&init).status.success());
     assert!(!run(&init).status.success());
+    #[cfg(unix)]
+    {
+        let link_dir = tempfile::tempdir().unwrap();
+        let target = link_dir.path().join("target.toml");
+        #[expect(clippy::disallowed_methods, reason = "Create the symlink under test")]
+        std::os::unix::fs::symlink(&target, link_dir.path().join("otohane.profile.toml")).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_otohane"))
+            .current_dir(link_dir.path())
+            .args(init)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(!target.exists());
+    }
     let validate = ["config", "validate", ".", "--json"];
     assert!(!run(&validate).status.success());
     fs::write(dir.path().join("otohane.yaml"), "work_id: demo\nscript: script.txt\noutput: edit\naudio: {edit: voice.wav}\ntracks: [Tr1]\n").unwrap();
@@ -63,8 +77,14 @@ fn agent_configuration_round_trip() {
         Some(String::from_utf8(path.stdout).unwrap().trim().into()),
     )
     .unwrap();
+    let key_path = dir.path().join("key.txt");
+    fs::write(&key_path, "placeholder").unwrap();
     let client = otohane_perception::cloud_asr::Client::new(
-        &serde_json::json!({"asr_provider":"gemini","asr_model":"gemini-4-carbon"}),
+        &serde_json::json!({
+            "asr_provider": "gemini",
+            "asr_model": "gemini-4-carbon",
+            "api_key_file": key_path,
+        }),
         profile.settings.gemini_prompt.as_deref(),
     )
     .unwrap();

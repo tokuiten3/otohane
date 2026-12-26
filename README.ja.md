@@ -215,12 +215,12 @@ otohane align --audio finished.wav --script script.txt --out align_out --vtt --j
 
 | コマンド・条件 | 音声の送信先 |
 | --- | --- |
-| `align`、`map`、`propose`、`pack`、`attest`、`reconcile`、`check`、`mix`、`probe`、`audition-se`、`verify`、`status` | ローカルのみ（外部送信なし） |
+| `align`、`map`、`propose`、`pack`、`attest`、`reconcile`、`check`、`mix`、`probe`、`audition-se`、`verify`、`status` | ローカルのみ |
 | `analyze`、`transcript`、`excerpt --from final`（`--asr-transcript` 指定時） | ローカルのみ（作成したパックを別途外部へ共有する場合は要許可） |
-| `analyze`、`transcript`、`excerpt --from final`（`--asr-transcript` 省略時） | 設定済みの ASR プロバイダ（未設定時の既定順は OpenAI → Gemini） |
+| `analyze`、`transcript`、`excerpt --from final`（`--asr-transcript` 省略時） | `~/.otohane/perception.json` に登録した ASR プロバイダ。`"when_unavailable": "next"` を指定すると、障害時は次の登録先へ送信 |
 | `build` | 既定はローカルのみ。`OTOHANE_FINAL_ASR=on` 指定時のみ完成した声 WAV を設定済み ASR へ送信 |
 
-> **注意（Gemini への自動フォールバック）:** `~/.otohane/perception.json` が未作成の状態で `~/.otohane/secrets/openai.key` が存在しない（または権限が `600` / `400` 以外）場合、`otohane` は次に Gemini CLI を試行します。Gemini API の無償枠では送信データが製品改善や人手確認に利用される場合があるため、守秘義務のある録音では必ず [環境設定と文字起こし](docs/ja/setup.md#openai-api-のみに制限する) に従って OpenAI API のみ、またはローカル互換サーバーに固定してください。
+外部 API やローカル互換サーバーを登録する手順は [環境設定と文字起こし](docs/ja/setup.md#3-文字起こしを設定する任意) を参照してください。Gemini API の無償枠では送信データが製品改善や人手確認に利用される場合があるため、守秘義務のある録音では課金済みプラン・OpenAI API・ローカル互換サーバー、またはオフラインの `pack asr` を使用してください。
 
 ## 保守方針
 

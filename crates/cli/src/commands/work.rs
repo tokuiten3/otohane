@@ -1,4 +1,3 @@
-use crate::commands::util::InvalidResultExt;
 use std::{
     collections::{btree_map::Entry, BTreeMap, BTreeSet},
     fs, io,
@@ -24,6 +23,7 @@ use otohane_plan::{
 };
 use otohane_render::cutcheck::script::RecordedScriptMatch;
 
+use super::util::InvalidResultExt;
 use crate::{
     pass::{
         self, edit, PassCache, VoicePassError, VoicePassOptions, VoicePassOutcome, WorkGainTrack,
@@ -106,8 +106,10 @@ fn reset_runner_metrics() {
     otohane_io::observation_cache::reset_sync_stats();
 }
 
+#[cfg(debug_assertions)]
 fn write_runner_metrics() -> io::Result<()> {
-    let Some(path) = std::env::var_os("OTOHANE_TEST_CACHE_METRICS") else {
+    let Some(path) = std::env::var_os("OTOHANE_TEST_CACHE_METRICS").filter(|p| !p.is_empty())
+    else {
         return Ok(());
     };
     let preparation = otohane_io::snapshot::preparation_io_stats();
@@ -124,7 +126,19 @@ fn write_runner_metrics() -> io::Result<()> {
         "sync_measurements": sync.measurements,
         "sync_cache_hits": sync.cache_hits,
     });
-    fs::write(path, serde_json::to_vec(&metrics).or_invalid()?)
+    let bytes = serde_json::to_vec(&metrics).map_err(invalid)?;
+    otohane_persistence::atomic_write_bytes(
+        Path::new(&path),
+        &bytes,
+        otohane_persistence::FilePublicationOptions::default(),
+    )
+    .map(drop)
+    .map_err(io::Error::from)
+}
+
+#[cfg(not(debug_assertions))]
+fn write_runner_metrics() -> io::Result<()> {
+    Ok(())
 }
 
 pub(super) enum TrackCommand {

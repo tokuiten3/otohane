@@ -42,12 +42,23 @@ fn readings(input: &G2pInput<'_>, identity: &Value) -> io::Result<RawG2p> {
 }
 
 fn routes(prompt: Option<&str>) -> io::Result<Routes> {
-    let home = expand_current_user(Path::new(
-        &crate::commands::lifecycle::default_machine_home(),
-    ))?;
+    let home = expand_current_user(&crate::commands::lifecycle::default_machine_home()?)?;
     let configured = path_var("OTOHANE_PERCEPTION_CONFIG");
+    let pinned = env::var("OTOHANE_PERCEPTION_SERVER")
+        .ok()
+        .filter(|name| !name.is_empty());
+    let cache = path_var("OTOHANE_PERCEPTION_CACHE_DIR");
+    routes_from(&home, configured.as_deref(), pinned, cache, prompt)
+}
+
+fn routes_from(
+    home: &Path,
+    configured: Option<&Path>,
+    pinned: Option<String>,
+    cache: Option<PathBuf>,
+    prompt: Option<&str>,
+) -> io::Result<Routes> {
     let path = configured
-        .as_deref()
         .map(expand_current_user)
         .transpose()?
         .unwrap_or_else(|| home.join("perception.json"));
@@ -56,32 +67,26 @@ fn routes(prompt: Option<&str>) -> io::Result<Routes> {
             let text = std::str::from_utf8(&bytes).or_invalid()?;
             serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text)).or_invalid()?
         }
-        Err(e) if configured.is_none() && e.kind() == io::ErrorKind::NotFound => json!({
-            "schema_version":"otohane.perception-servers.v1","order":["openai","gemini"],
-            "servers":{"openai":{"launch":{"kind":"cloud-asr","asr_provider":"openai","asr_model":"gpt-transcribe","api_key_file":home.join("secrets").join("openai.key")}},
-            "gemini":{"launch":{"kind":"cloud-asr","asr_provider":"gemini","asr_model":"gemini-4-carbon"}}}
-        }),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "文字起こし設定 {} が見つかりません。docs/setup.md に従って設定するか、オフラインの pack asr + --asr-transcript を使用してください",
+                    path.display()
+                ),
+            ));
+        }
         Err(e) => return Err(e),
     };
     if config["schema_version"] != "otohane.perception-servers.v1" {
         return Err(invalid("invalid perception config"));
     }
     let fallback = match config.get("when_unavailable").map(Value::as_str) {
-        None | Some(Some("next")) => true,
-        Some(Some("fail")) => false,
+        None | Some(Some("fail")) => false,
+        Some(Some("next")) => true,
         _ => return Err(invalid("invalid ASR fallback policy")),
     };
     let mut entries = Vec::new();
-    let prompt_file = if prompt.is_none() {
-        path_var("OTOHANE_GEMINI_PROMPT_FILE")
-            .map(fs::read_to_string)
-            .transpose()?
-    } else {
-        None
-    };
-    let pinned = env::var("OTOHANE_PERCEPTION_SERVER")
-        .ok()
-        .filter(|name| !name.is_empty());
     let order = match pinned {
         Some(name) => vec![Value::String(name)],
         None => config["order"]
@@ -97,7 +102,7 @@ fn routes(prompt: Option<&str>) -> io::Result<Routes> {
                 "native ASR requires local cloud-asr launch entries",
             ));
         }
-        let client = Client::new(launch, prompt.or(prompt_file.as_deref())).or_invalid()?;
+        let client = Client::new(launch, prompt).or_invalid()?;
         let runtime = launch
             .get("runtime")
             .map(expand)
@@ -114,13 +119,8 @@ fn routes(prompt: Option<&str>) -> io::Result<Routes> {
     if entries.is_empty() {
         return Err(invalid("no native ASR providers"));
     }
-    let cache = path_var("OTOHANE_PERCEPTION_CACHE_DIR")
-        .unwrap_or_else(|| home.join("perception-state").join("replay"));
-    let ffmpeg = config
-        .get("local_ffmpeg")
-        .map(expand)
-        .transpose()?
-        .or_else(|| path_var("OTOHANE_PERCEPTION_FFMPEG").or_else(|| path_var("OTOHANE_FFMPEG")));
+    let cache = cache.unwrap_or_else(|| home.join("perception-state").join("replay"));
+    let ffmpeg = config.get("local_ffmpeg").map(expand).transpose()?;
     Ok(Routes {
         entries,
         cache,
@@ -275,12 +275,10 @@ pub(in crate::commands::observation) fn acquire(
         .ok_or_else(|| invalid("missing edit audio"))?;
     let isolated = isolate_source(path, edit, source.sha256())?;
     if let Some(response) = external {
-        let home = expand_current_user(Path::new(
-            &crate::commands::lifecycle::default_machine_home(),
-        ))?;
+        let home = expand_current_user(&crate::commands::lifecycle::default_machine_home()?)?;
         let local = Routes {
             entries: vec![],
-            ffmpeg: Some(crate::pass::pack::asr::ffmpeg()?),
+            ffmpeg: None,
             cache: path_var("OTOHANE_PERCEPTION_CACHE_DIR")
                 .unwrap_or_else(|| home.join("perception-state").join("replay")),
         };

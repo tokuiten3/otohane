@@ -25,7 +25,7 @@ serde_json = { version = "1", features = ["arbitrary_precision", "float_roundtri
 sha2 = "0.10"
 unicode-normalization = "=0.1.24"
 
-tokio = { version = "1", features = ["rt", "sync", "time", "process", "io-util", "macros"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json", "multipart"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 httpdate = "1"

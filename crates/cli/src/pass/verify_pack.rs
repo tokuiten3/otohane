@@ -1,7 +1,7 @@
 use crate::commands::util::{ensure, InvalidResultExt};
 use otohane_foundation::config::ProjectConfig;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
 };
@@ -262,6 +262,26 @@ pub(crate) fn run(input: Inputs<'_>, project_config: &ProjectConfig) -> io::Resu
         let mut mechanical_checks =
             mechanical::speakers(&input, &build, &report, &timeline, &script, project_config)?;
         mechanical_checks.blocking |= physical;
+        let edit_bytes = read(&root.join(EDIT_FILE))?;
+        otohane_persistence::strict_json_loads(&edit_bytes)?;
+        let ledgers = otohane_io::edit_v4::decode(&edit_bytes, &script.voice_slots()?)?;
+        let mut speaker_drops = BTreeMap::new();
+        for (speaker, voice) in &ledgers {
+            let count = voice
+                .edit()
+                .resolved_segments()
+                .filter(|(segment, _)| {
+                    matches!(
+                        segment.kind,
+                        otohane_plan::edit_v3::SegmentKindV3::Drop { .. }
+                    )
+                })
+                .count();
+            if count > 0 {
+                speaker_drops.insert(speaker.clone(), count);
+            }
+        }
+        record_unmeasured_speaker_drops(&mut mechanical_checks, &speaker_drops);
         let (required_clips, sections) = clips::speaker_sections(&timeline)?;
         let out = pack_destination(input.out, Some(root))?;
         let mut manifest = Manifest {
@@ -602,7 +622,61 @@ fn listening_index_changed() -> io::Error {
     invalid("--out の聴取索引が現在の build と一致しません。別の --out を指定します")
 }
 
+fn record_unmeasured_speaker_drops(
+    checks: &mut MechanicalChecks,
+    speaker_drops: &BTreeMap<String, usize>,
+) {
+    if speaker_drops.is_empty() {
+        return;
+    }
+    checks.blocking = true;
+    checks.warnings.push(serde_json::json!({
+        "kind": "dropped_clips",
+        "state": "unmeasured",
+        "reason": "multi_speaker_dropped_clips_unmeasured",
+        "speakers": speaker_drops,
+    }));
+}
+
 fn load<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
     serde_json::from_slice(&read(path)?)
         .map_err(|error| invalid(format!("{}: {error}", path.display())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multi_speaker_drops_fail_closed_when_unmeasured() {
+        let base = serde_json::json!({
+            "blocking": false,
+            "build_status": "complete",
+            "post_mix_asr": {
+                "state": "measured",
+                "sha256": null,
+                "segment_count": 0,
+                "findings": []
+            },
+            "script_duplicate": {
+                "state": "measured",
+                "findings": []
+            },
+            "edit_findings": [],
+            "performance_attributions": {},
+            "warnings": []
+        });
+        let mut checks: MechanicalChecks = serde_json::from_value(base).unwrap();
+        record_unmeasured_speaker_drops(&mut checks, &BTreeMap::new());
+        assert!(!checks.blocking);
+
+        let drops = BTreeMap::from([("a".to_owned(), 2usize)]);
+        record_unmeasured_speaker_drops(&mut checks, &drops);
+        assert!(checks.blocking);
+        let serialized = serde_json::to_value(&checks).unwrap();
+        assert_eq!(serialized["warnings"].as_array().unwrap().len(), 1);
+        assert_eq!(serialized["warnings"][0]["kind"], "dropped_clips");
+        assert_eq!(serialized["warnings"][0]["state"], "unmeasured");
+        assert_eq!(serialized["warnings"][0]["speakers"]["a"], 2);
+    }
 }

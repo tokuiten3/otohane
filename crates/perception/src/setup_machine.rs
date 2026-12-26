@@ -200,7 +200,13 @@ pub fn require_private_directory(path: &Path, label: &str) -> Result<()> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if info.uid() != rustix::process::geteuid().as_raw() {
+            return Err(Error::new(
+                "unsafe_permissions",
+                format!("{label} must be owned by the current user"),
+            ));
+        }
         if info.permissions().mode() & 0o077 != 0 {
             return Err(Error::new(
                 "unsafe_permissions",

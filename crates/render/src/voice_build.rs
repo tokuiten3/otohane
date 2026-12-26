@@ -145,18 +145,18 @@ pub fn render_with_work_and_qc_with_runtime(
     program::publish_render(output, |stage| {
         fs::write(stage.join("timeline.json"), timeline.bytes.as_slice())?;
         let render_root = stage.join("soundcraft");
-        let session_timer = build_timing::start(TimingStage::SoundcraftSession);
-        let built = program::render_session(
-            track,
-            ir,
-            &lanes,
-            soundcraft_binary,
-            &render_root,
-            timeline_sha256,
-            Some(&cache_context),
-            |stage| stage_started = Some(stage),
-        )?;
-        drop(session_timer);
+        let built = build_timing::measure(TimingStage::SoundcraftSession, || {
+            program::render_session(
+                track,
+                ir,
+                &lanes,
+                soundcraft_binary,
+                &render_root,
+                timeline_sha256,
+                Some(&cache_context),
+                |stage| stage_started = Some(stage),
+            )
+        })?;
         let soundcraft = built.soundcraft;
         let se_report = (!ir.se().is_empty()).then_some(built.se_report);
         stage_started = Some(BuildStage::Quality);

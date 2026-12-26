@@ -285,6 +285,13 @@ pub(crate) fn owner_confirm_drops(
         &answers,
         &json!({"pack_sha256": pack_sha256.trim(), "verdicts": verdicts}),
     );
+    if facts.exists() {
+        fs::remove_file(facts).unwrap();
+    }
+    let receipts = facts.with_extension("receipts");
+    if receipts.exists() {
+        fs::remove_dir_all(&receipts).unwrap();
+    }
     run(&os_args![
         "attest",
         "--pack",

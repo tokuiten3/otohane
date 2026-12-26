@@ -21,10 +21,34 @@ pub(super) struct PublicationStaging {
     parent: PathBuf,
 }
 
+fn check_non_symlink_dir(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if otohane_foundation::platform::link(&metadata) {
+                return Err(invalid(format!(
+                    "publication staging path must not be a symlink: {}",
+                    path.display()
+                )));
+            }
+            if !metadata.is_dir() {
+                return Err(invalid(format!(
+                    "publication staging path must be a directory: {}",
+                    path.display()
+                )));
+            }
+            Ok(Some(metadata))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 impl PublicationStaging {
     pub(super) fn create(output: &Path) -> io::Result<Self> {
-        let parent = output.join(".otohane-v2/staging");
-        if fs::symlink_metadata(&parent).is_ok() {
+        let state_dir = output.join(".otohane-v2");
+        check_non_symlink_dir(&state_dir)?;
+        let parent = state_dir.join("staging");
+        if check_non_symlink_dir(&parent)?.is_some() {
             fs::remove_dir_all(&parent)?;
         }
         fs::create_dir_all(&parent)?;
@@ -661,5 +685,28 @@ mod tests {
         assert!(result.is_err());
         assert!(!temp.path().join(".otohane-v2/staging").exists());
         assert!(temp.path().join(".otohane-v2").is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "Create the symlink under test")]
+    fn publication_staging_rejects_symlinked_state_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let victim = temp.path().join("victim");
+        let sentinel = victim.join("keep.txt");
+        fs::create_dir_all(&victim).unwrap();
+        fs::write(&sentinel, b"untouched").unwrap();
+
+        let symlink_state = temp.path().join("state-link");
+        fs::create_dir_all(&symlink_state).unwrap();
+        std::os::unix::fs::symlink(&victim, symlink_state.join(".otohane-v2")).unwrap();
+        assert!(PublicationStaging::create(&symlink_state).is_err());
+        assert!(sentinel.is_file());
+
+        let symlink_staging = temp.path().join("staging-link");
+        fs::create_dir_all(symlink_staging.join(".otohane-v2")).unwrap();
+        std::os::unix::fs::symlink(&victim, symlink_staging.join(".otohane-v2/staging")).unwrap();
+        assert!(PublicationStaging::create(&symlink_staging).is_err());
+        assert!(sentinel.is_file());
     }
 }

@@ -203,7 +203,7 @@ The `pack`, `attest`, and `reconcile` commands operate deterministically offline
 
 `drop-facts.json` keys each listening fact by `(source_sha256, source_range, context_range, clip_wav_sha256)`. This tuple identifies the half-open source range, surrounding context range, and unamplified excerpt waveform. Unrelated edits, notes, and `se_anchors` leave facts valid, while changing `--context-sec` creates a new key. `unknown` results are stored but keep the drop blocked and remain in the next `pack drop`.
 
-Only `owner_confirmed` can override conflicting evidence of `performance`. `--merge-cache` preserves provenance (log, pack, and receipt hashes) and appends superseded evidence to `history` without duplicates.
+Only `owner_confirmed` can override conflicting evidence of `performance`. `--merge-cache` preserves provenance (log, pack, and receipt hashes) and appends superseded evidence to `history` without duplicates. `attest` and `reconcile` publish `--out` exclusively: the path must be new or already hold identical bytes, and it must differ from every input, including `--merge-cache`.
 
 The index file alone cannot authorize a drop. Each `log_verified` or `owner_confirmed` fact requires copies of the pack, verdicts, and applicable logs under `<name>.receipts/<id>/`. Both `check` and `build` re-derive facts from receipts and source audio on every run. Both `pack drop --cache` and `propose --cache` treat failed revalidation as a miss. Because receipts contain audio, keep them out of public repositories.
 
@@ -232,11 +232,7 @@ Each build binds every verified proof type to the build ID through `drop_proofs`
 - Only receipt-backed listening votes toward `subjective_consensus`. Self-reports (`attested`), generic JSON, and text findings appear as non-voting `reference_inputs`.
 - Count votes per unique piece of evidence. Shared logs, identical sessions, or answers that match after normalization count once regardless of file copies or line endings.
 - Reject records from another build or pack, simultaneous `pass` and findings, and unparseable lines, reporting reasons and line numbers.
-- Set `complete` to `true` only when verified listening covers every section and `incomplete_sections` (`unknown`), `unmapped_findings`, and `out_of_range_findings` are all empty. List any gaps in `uncovered_ranges`.
-
-#### V1 migration (`otohane attest migrate-v1`)
-
-`otohane attest migrate-v1` converts `otohane.drop-heard.v1` once. Matching logs undergo waveform verification for `log_verified`, while missing logs yield `attested`. Invalid logs affect only their dependent segments: `otohane` records the reason, keeps `attested`, and lists the logs in `rejected_logs`. Because old clips had no surrounding context, reuse migrated facts with `pack drop --context-sec 0`.
+- Set `complete` to `true` only when verified listening covers every section and `incomplete_sections` (`unknown`), `unmapped_findings`, and `out_of_range_findings` are all empty and the SE evidence was read without `se_reconciliation_error`. List any gaps in `uncovered_ranges`. Exit with code `2` while `complete` is `false`.
 
 #### Trust limits
 
@@ -262,7 +258,7 @@ mandatory when post_gain_peak > -38 dBFS
 - Excess above the noise floor catches sustained quiet sounds. Because `G` shifts both terms equally, it normally cancels out.
 - Slide the 200 ms window one frame at a time and square left and right channels separately so opposite polarities cannot cancel.
 
-Mark every matching segment as mandatory review, and record its excerpt identity and recommended playback gain `G` in the verification manifest. Completion requires a passing judgment for every mandatory segment.
+Mark every matching segment as mandatory review, and record its excerpt identity and recommended playback gain `G` in the verification manifest. Completion requires a passing judgment for every mandatory segment. This measurement covers single-speaker builds; a multi-speaker build with drops stays blocked, and `dropped_clips` is reported as `unmeasured`.
 
 Before rendering, you can run a preliminary check with the floor-excess test alone, then reevaluate with the peak test once `G` is known.
 
@@ -444,7 +440,7 @@ Four PlusCal/TLA+ models under `formal/` check critical state-machine and concur
 | Ledger coverage | [`edit_v3/ledger.rs`](../crates/plan/src/edit_v3/ledger.rs), [`edit_v3.rs`](../crates/plan/src/edit_v3.rs) |
 | Held ranges | [`map/planning.rs`](../crates/cli/src/commands/map/planning.rs), [`map/audio.rs`](../crates/cli/src/commands/map/audio.rs) |
 | Review and finalization | [`edit_v3/checks.rs`](../crates/plan/src/edit_v3/checks.rs), [`edit_v3/non_lexical.rs`](../crates/plan/src/edit_v3/non_lexical.rs), [`edit_v3/voice.rs`](../crates/plan/src/edit_v3/voice.rs) |
-| Listening and reconciliation | [`pack.rs`](../crates/cli/src/pass/listening/pack.rs), [`attest.rs`](../crates/cli/src/pass/listening/attest.rs), [`rollout.rs`](../crates/cli/src/pass/listening/rollout.rs), [`log_check.rs`](../crates/cli/src/pass/listening/log_check.rs), [`waveform.rs`](../crates/cli/src/pass/listening/waveform.rs), [`receipt.rs`](../crates/cli/src/pass/listening/receipt.rs), [`migration.rs`](../crates/cli/src/pass/listening/migration.rs), [`facts.rs`](../crates/cli/src/pass/listening/facts.rs), [`reconcile.rs`](../crates/cli/src/pass/listening/reconcile.rs) |
+| Listening and reconciliation | [`pack.rs`](../crates/cli/src/pass/listening/pack.rs), [`attest.rs`](../crates/cli/src/pass/listening/attest.rs), [`rollout.rs`](../crates/cli/src/pass/listening/rollout.rs), [`log_check.rs`](../crates/cli/src/pass/listening/log_check.rs), [`waveform.rs`](../crates/cli/src/pass/listening/waveform.rs), [`receipt.rs`](../crates/cli/src/pass/listening/receipt.rs), [`facts.rs`](../crates/cli/src/pass/listening/facts.rs), [`reconcile.rs`](../crates/cli/src/pass/listening/reconcile.rs) |
 | Take selection and merging | [`propose.rs`](../crates/cli/src/commands/propose.rs), [`map/planning.rs`](../crates/cli/src/commands/map/planning.rs) |
 | Gain and manifest | [`drop_levels.rs`](../crates/cli/src/pass/drop_levels.rs), [`verify_pack.rs`](../crates/cli/src/pass/verify_pack.rs) |
 | Windows and alignment | [`observation_windows.rs`](../crates/perception/src/observation_windows.rs), [`asr_alignment.rs`](../crates/perception/src/asr_alignment.rs) |

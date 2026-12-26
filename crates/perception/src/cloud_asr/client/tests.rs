@@ -87,11 +87,19 @@ fn key() -> tempfile::NamedTempFile {
 
 #[test]
 fn openai_and_compatible_multipart() {
-    for official in [true, false] {
+    for (provider, model, expected_lang_field, official) in [
+        ("openai", "gpt-transcribe", "name=\"languages[]\"", true),
+        ("openai", "gpt-4o-transcribe", "name=\"language\"", true),
+        ("openai-compatible", "whisper", "name=\"language\"", false),
+    ] {
         let (base, handle) = mock(200, r#"{"text":"音声"}"#, Duration::ZERO);
         let key = key();
         let client = if official {
-            let mut client=Client::new(&json!({"asr_provider":"openai","asr_model":"gpt-transcribe","api_key_file":key.path()}),None).unwrap();
+            let mut client = Client::new(
+                &json!({"asr_provider":provider,"asr_model":model,"api_key_file":key.path()}),
+                None,
+            )
+            .unwrap();
             assert_eq!(client.concurrency, 6);
             client.endpoint = format!("{base}/audio/transcriptions");
             client
@@ -104,11 +112,7 @@ fn openai_and_compatible_multipart() {
         let request = String::from_utf8(handle.join().unwrap()).unwrap();
         assert!(request.starts_with("POST /v1/audio/transcriptions "));
         assert!(request.contains("filename=\"window.wav\"") && request.contains("RIFF"));
-        assert!(request.contains(if official {
-            "name=\"languages[]\""
-        } else {
-            "name=\"language\""
-        }));
+        assert!(request.contains(expected_lang_field), "{model}: {request}");
         assert_eq!(request.contains("Bearer mock-key"), official);
     }
 }
@@ -161,7 +165,7 @@ fn only_loopback_can_use_plain_http() {
 }
 
 #[test]
-fn carbon_prompt_is_bound_to_audio_and_cache_identity() {
+fn gemini_prompt_is_bound_to_audio_and_cache_identity() {
     let key = key();
     let launch =
         json!({"asr_provider":"gemini","asr_model":"gemini-4-carbon","api_key_file":key.path()});
@@ -190,27 +194,76 @@ fn carbon_prompt_is_bound_to_audio_and_cache_identity() {
         request.contains("gemini-4-carbon:generateContent")
             && request.contains("テスト")
             && request.contains("inlineData")
+            && request.contains(r#""thinkingLevel":"low""#)
     );
+}
+
+#[test]
+fn gemini_2_requests_omit_the_unsupported_thinking_level() {
+    let key = key();
+    let mut launch =
+        json!({"asr_provider":"gemini","asr_model":"gemini-2.5-pro","api_key_file":key.path()});
+    let mut client = Client::new(&launch, None).unwrap();
+    assert!(client.descriptor()["thinking_level"].is_null());
+    let (base, handle) = mock(
+        400,
+        r#"{"error":{"code":400,"details":[{"reason":"API_KEY_INVALID"}]}}"#,
+        Duration::ZERO,
+    );
+    client.endpoint = client
+        .endpoint
+        .replace("https://generativelanguage.googleapis.com", &base);
+    let error = transcribe(&client, Duration::from_secs(5)).unwrap_err();
+    assert_eq!(error.kind, AUTH_ERROR);
+    let request = String::from_utf8(handle.join().unwrap()).unwrap();
+    assert!(!request.contains("thinkingConfig"), "{request}");
+
+    launch["thinking_level"] = json!("low");
+    assert!(Client::new(&launch, None).is_err());
+}
+
+#[test]
+fn gemini_safety_rejection_does_not_fall_back() {
+    let key = key();
+    let launch =
+        json!({"asr_provider":"gemini","asr_model":"gemini-2.5-pro","api_key_file":key.path()});
+    for body in [
+        r#"{"promptFeedback":{"blockReason":"SAFETY"}}"#,
+        r#"{"candidates":[{"finishReason":"SAFETY"}]}"#,
+    ] {
+        let mut client = Client::new(&launch, None).unwrap();
+        let (base, handle) = mock(200, body, Duration::ZERO);
+        client.endpoint = client
+            .endpoint
+            .replace("https://generativelanguage.googleapis.com", &base);
+        let err = transcribe(&client, Duration::from_secs(5)).unwrap_err();
+        assert_eq!(err.kind, REJECTED, "{body}");
+        handle.join().unwrap();
+    }
 }
 
 #[test]
 fn terminal_errors_timeout_and_retry_budget() {
     for (status, body, wait, kind) in [
-        (302, "{}", 0, "fatal"),
-        (401, "{}", 0, UNAVAILABLE),
-        (200, "{}", 0, UNAVAILABLE),
+        (302, "{}", 0, "RuntimeError"),
+        (401, "{}", 0, AUTH_ERROR),
+        (403, "{}", 0, AUTH_ERROR),
+        (400, "{}", 0, REQUEST_ERROR),
+        (404, "{}", 0, REQUEST_ERROR),
+        (200, "{}", 0, REQUEST_ERROR),
+        (200, r#"{"refusal":"policy"}"#, 0, REJECTED),
         (
             429,
             r#"{"error":{"code":"insufficient_quota"}}"#,
             0,
-            UNAVAILABLE,
+            REJECTED,
         ),
         (503, "{}", 0, UNAVAILABLE),
         (200, r#"{"text":"late"}"#, 400, UNAVAILABLE),
     ] {
         let (base, handle) = mock(status, body, Duration::from_millis(wait));
         let err = transcribe(&compatible(&base).unwrap(), Duration::from_millis(200)).unwrap_err();
-        assert_eq!(err.kind == UNAVAILABLE, kind == UNAVAILABLE);
+        assert_eq!(err.kind, kind, "status={status} body={body}");
         handle.join().unwrap();
     }
 }
@@ -263,10 +316,13 @@ fn launch_rejects_options_the_provider_does_not_use() {
     for launch in [
         json!({"asr_provider":"openai","asr_model":"gpt-transcribe","api_key_file":key.path(),"base_url":"https://example.org"}),
         json!({"asr_provider":"openai","asr_model":"gpt-transcribe","api_key_file":"openai.key"}),
+        json!({"asr_provider":"openai","asr_model":"-invalid","api_key_file":key.path()}),
         json!({"asr_provider":"openai-compatible","asr_model":"whisper"}),
         json!({"asr_provider":"openai-compatible","asr_model":"whisper","base_url":"https://example.org","api_key":"x"}),
-        json!({"asr_provider":"gemini","asr_model":"gemini-4-carbon","thinking_levle":"high"}),
-        json!({"asr_provider":"gemini","asr_model":"gemini-4-carbon","gemini_cli":"gemini-api"}),
+        json!({"asr_provider":"gemini","asr_model":"gemini-2.5-pro"}),
+        json!({"asr_provider":"gemini","asr_model":"gemini-2.5-pro","api_key_file":key.path(),"thinking_levle":"high"}),
+        json!({"asr_provider":"gemini","asr_model":"gemini-2.5-pro","api_key_file":key.path(),"gemini_cli":"/usr/bin/true"}),
+        json!({"asr_provider":"gemini","asr_model":"gemini?bad","api_key_file":key.path()}),
     ] {
         assert!(Client::new(&launch, None).is_err(), "{launch}");
     }

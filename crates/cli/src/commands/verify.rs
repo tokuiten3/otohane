@@ -7,6 +7,7 @@ use super::invalid;
 pub(super) const HELP: &str = r#"verify は公開済み build の完成音を --out DIR に切り出します。--out は build ディレクトリの外に指定します。
   manifest.json の required_clips は継ぎ目、SE、長尺区間、音量の確認が必要な wait / noise の削除です。sections は長尺クリップと区間が重なる継ぎ目・SE の索引です。
   dropped_clips は削除した原音とその適用ゲイン後の音量、前後に対応する完成音の位置を記録します。公開済みの edit.v3 がなく --edit で台帳を指定した場合も、聴取判定が必要な wait / noise を切り出します。
+  複数話者の build に削除区間がある場合は、適用ゲイン後の音量を測定できないため mechanical_checks.blocking が true になります。
   non_quiet_wait_drop の原音は recommended_gain_db を適用して聴きます。--answers で required_clips の各判定を提出します。
   --post-mix-asr の形式は {"schema":"otohane.verify.post-mix-asr.v1","mix_sha256":"完成 WAV の SHA-256","coverage":[[0,完成音の総フレーム数]],"segments":[{"range":[開始フレーム,終了フレーム],"text":"発話"}]} です。
   range の代わりに program_start_frames / program_end_frames または program_start_ms / program_end_ms も使えます。範囲の終端は含みません。

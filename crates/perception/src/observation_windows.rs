@@ -253,7 +253,8 @@ fn prepare_with_timeout(
     let spec = crate::stage::StageCommand {
         program: ffmpeg.as_os_str().to_os_string(),
         args,
-        environment: std::env::vars_os().collect(),
+        environment: crate::stage::media_environment(temp.path()),
+        stdout: None,
     };
     crate::stage::run(
         "prepare",

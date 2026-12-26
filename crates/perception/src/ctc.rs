@@ -41,11 +41,7 @@ impl Model {
     pub fn load(root: PathBuf) -> io::Result<Self> {
         let manifest: Value = serde_json::from_slice(&fs::read(root.join("model-manifest.json"))?)?;
         let sha = digest(&root.join("model.onnx"))?;
-        let library = PathBuf::from(
-            env::var_os("ORT_DYLIB_PATH")
-                .unwrap_or_else(|| root.join(crate::setup::ORT_LIBRARY).into_os_string()),
-        )
-        .canonicalize()?;
+        let library = root.join(crate::setup::ORT_LIBRARY).canonicalize()?;
         let runtime = digest(&library)?;
         if manifest["revision"] != crate::setup::CTC_MODEL_REVISION
             || manifest["precision"] != "fp32"

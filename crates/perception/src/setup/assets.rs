@@ -38,6 +38,23 @@ pub fn digest(path: &Path) -> Result<String> {
     crate::digest::file_sha256(&mut File::open(path)?, || Ok(()))
 }
 
+fn sanitize_url(url: &reqwest::Url) -> String {
+    let host = url.host_str().unwrap_or("");
+    match url.port() {
+        Some(port) => format!("{}://{host}:{port}{}", url.scheme(), url.path()),
+        None => format!("{}://{host}{}", url.scheme(), url.path()),
+    }
+}
+
+fn sanitize_network_error(error: reqwest::Error) -> String {
+    let location = error.url().map(sanitize_url);
+    let message = error.without_url().to_string();
+    match location {
+        Some(location) => format!("{message} ({location})"),
+        None => message,
+    }
+}
+
 fn download(url: &str, target: &Path, expected: &str, replace: bool) -> Result<()> {
     check_public_url(url)?;
     fs::create_dir_all(target.parent().unwrap_or(Path::new(".")))?;
@@ -54,7 +71,7 @@ fn download(url: &str, target: &Path, expected: &str, replace: bool) -> Result<(
         .connect_timeout(std::time::Duration::from_secs(30))
         .timeout(std::time::Duration::from_secs(600))
         .build()
-        .map_err(|e| Error::new("URLError", e.to_string()))?;
+        .map_err(|e| Error::new("URLError", sanitize_network_error(e)))?;
     let response = client
         .get(url)
         .send()
@@ -66,7 +83,7 @@ fn download(url: &str, target: &Path, expected: &str, replace: bool) -> Result<(
                 } else {
                     "URLError"
                 },
-                e.to_string(),
+                sanitize_network_error(e),
             )
         })?;
     publish_download(response, target, expected, replace)
@@ -192,7 +209,7 @@ pub fn fetch_artifact(artifact: &Value, directory: &Path, offline: bool) -> Resu
 }
 
 pub fn local_ffmpeg() -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("OTOHANE_FFMPEG") {
+    if let Some(path) = std::env::var_os("OTOHANE_FFMPEG").filter(|path| !path.is_empty()) {
         return find_executable(&path.to_string_lossy());
     }
     find_executable("ffmpeg").map_err(|_| Error::value("install ffmpeg or set OTOHANE_FFMPEG"))
@@ -259,6 +276,18 @@ mod tests {
         ] {
             assert!(check_public_url(u).is_err(), "{u}");
         }
+    }
+    #[test]
+    fn sanitize_url_strips_query_fragment_and_credentials() {
+        let parsed = reqwest::Url::parse(
+            "https://user:pass@objects.githubusercontent.com/a/b?token=secret#frag",
+        )
+        .unwrap();
+        let sanitized = sanitize_url(&parsed);
+        assert_eq!(sanitized, "https://objects.githubusercontent.com/a/b");
+        assert!(!sanitized.contains("secret"));
+        assert!(!sanitized.contains("pass"));
+        assert!(!sanitized.contains("frag"));
     }
     #[test]
     fn offline_cache() {

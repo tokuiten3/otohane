@@ -53,11 +53,17 @@ pub(crate) fn model_source_configured(offline: bool) -> bool {
         || (!offline && text_var("OTOHANE_CTC_ONNX_URL").is_some())
 }
 pub fn model_root(configured: Option<&Path>) -> Result<PathBuf> {
-    if let Some(dir) = path_var("OTOHANE_CTC_ONNX_DIR") {
-        if path_var("ORT_DYLIB_PATH").is_none() && !dir.join(FILES[2]).is_file() {
-            return Err(Error::value("OTOHANE_CTC_ONNX_DIR requires ORT_DYLIB_PATH"));
+    #[cfg(debug_assertions)]
+    if configured.is_none() {
+        if let Some(dir) = path_var("OTOHANE_CTC_ONNX_DIR") {
+            if !dir.join(FILES[2]).is_file() {
+                return Err(Error::value(format!(
+                    "OTOHANE_CTC_ONNX_DIR must contain {}",
+                    FILES[2]
+                )));
+            }
+            return Ok(dir);
         }
-        return Ok(dir);
     }
     let base = match configured {
         Some(path) => path.to_owned(),

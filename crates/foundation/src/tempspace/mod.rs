@@ -144,7 +144,6 @@ fn default_tempdir() -> io::Result<PathBuf> {
     }
     let mut candidates: Vec<PathBuf> = configured_tempdirs().collect();
     candidates.extend(["/tmp", "/var/tmp", "/usr/tmp"].map(PathBuf::from));
-    candidates.push(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     for candidate in &candidates {
         let Ok(path) = resolve_nonstrict(candidate) else {
             continue;
@@ -228,6 +227,54 @@ pub fn normalize_directory_path(path: &Path) -> io::Result<PathBuf> {
     resolve_path(path, false)
 }
 
+#[cfg(unix)]
+fn ensure_private_temp_dir(path: PathBuf) -> io::Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    if let Some(parent) = path.parent() {
+        crate::platform::create_private_dir_all(parent)?;
+    }
+    match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let meta = std::fs::symlink_metadata(&path)?;
+    if !meta.is_dir() || crate::platform::link(&meta) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "temporary directory must be a non-symlink directory: {}",
+                path.display()
+            ),
+        ));
+    }
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    let euid = unsafe { libc::geteuid() };
+    if meta.uid() != euid {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "temporary directory is not owned by the current user: {}",
+                path.display()
+            ),
+        ));
+    }
+    if meta.mode() & 0o022 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "temporary directory is writable by other users: {} (inspect it, then remove it or run chmod 700)",
+                path.display()
+            ),
+        ));
+    }
+    // Earlier releases created this directory with the default umask.
+    if meta.mode() & 0o777 != 0o700 {
+        crate::platform::private_mode(&path, 0o700)?;
+    }
+    Ok(path)
+}
+
 pub fn resolve_temp_root(configured_root: Option<&str>) -> io::Result<PathBuf> {
     let env = std::env::var_os("OTOHANE_TEMP_ROOT");
     let Some(root) = configured_root.map(OsStr::new).or(env.as_deref()) else {
@@ -240,7 +287,7 @@ pub fn resolve_temp_root(configured_root: Option<&str>) -> io::Result<PathBuf> {
             default_tempdir()?
         };
         #[cfg(unix)]
-        return Ok(parent.join("otohane"));
+        return ensure_private_temp_dir(parent.join("otohane"));
     };
     if root.is_empty() {
         return Err(io::Error::new(
@@ -273,6 +320,48 @@ mod tests {
         assert_eq!(
             user_cache_dir(Some(OsStr::new("/otohane-missing/cache"))).unwrap(),
             Path::new("/otohane-missing/cache")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_temp_dir_enforces_mode_and_rejects_symlinks() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = tempfile::tempdir().unwrap();
+        let private = base.path().join("otohane");
+        assert_eq!(ensure_private_temp_dir(private.clone()).unwrap(), private);
+        let mode = || {
+            std::fs::symlink_metadata(&private)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        let set = |mode| {
+            std::fs::set_permissions(&private, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        assert_eq!(mode(), 0o700);
+        set(0o755);
+        assert_eq!(ensure_private_temp_dir(private.clone()).unwrap(), private);
+        assert_eq!(mode(), 0o700);
+        for shared in [0o777, 0o770] {
+            set(shared);
+            assert_eq!(
+                ensure_private_temp_dir(private.clone()).unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+            assert_eq!(mode(), shared);
+        }
+        set(0o700);
+        let link = base.path().join("otohane-link");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test symlink rejection in ensure_private_temp_dir"
+        )]
+        std::os::unix::fs::symlink(&private, &link).unwrap();
+        assert_eq!(
+            ensure_private_temp_dir(link).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
         );
     }
 

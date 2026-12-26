@@ -534,7 +534,8 @@ pub fn render(
         ("voice".to_string(), paths[0].clone()),
         ("se".to_string(), paths[1].clone()),
     ];
-    let mut extra = BTreeMap::new();
+    let mut extra_paths = Vec::new();
+    let mut extra_sources = BTreeMap::new();
     for t in &config.tracks {
         if let Some(source) = &t.source {
             let src = source.canonicalize().map_err(SoundcraftError::io)?;
@@ -542,7 +543,9 @@ pub fn render(
             if (info.samplerate, info.channels, info.frames) != (48000, 2, frames) {
                 return Err("extra tracks require aligned stereo 48k audio".into());
             }
-            extra.insert(src.clone(), session::file_sha256(&src)?);
+            let sha = session::file_sha256(&src)?;
+            extra_paths.push((src.clone(), sha.clone()));
+            extra_sources.insert(t.name.clone(), sha);
             inputs.push((t.name.clone(), src));
         }
     }
@@ -557,7 +560,7 @@ pub fn render(
     let mut doc = config.verify(&path)?;
     attach_stems(&mut doc, &inputs, frames)?;
     fs::write(&path, session::json_bytes(&doc)?).map_err(SoundcraftError::io)?;
-    for (src, sha) in &extra {
+    for (src, sha) in &extra_paths {
         if session::file_sha256(src)? != *sha {
             return Err("extra track changed during mix".into());
         }
@@ -572,7 +575,7 @@ pub fn render(
     }
     Ok(
         json!({"binary_sha256":binary_sha256,"session_sha256":session::file_sha256(&path)?,
-        "range":[start,end],"wavs":waves,"extra_sources":extra,"tail_seconds":options.tail,"cache_epoch":options.epoch,"max_true_peak_db":options.max_tp,"max_lufs":options.max_lufs}),
+        "range":[start,end],"wavs":waves,"extra_sources":extra_sources,"tail_seconds":options.tail,"cache_epoch":options.epoch,"max_true_peak_db":options.max_tp,"max_lufs":options.max_lufs}),
     )
 }
 

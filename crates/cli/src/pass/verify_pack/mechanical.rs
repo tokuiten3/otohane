@@ -60,7 +60,7 @@ pub(super) struct MechanicalChecks {
     performance_attributions: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     omitted_lines: Vec<otohane_plan::edit_v3::OmittedLineV3>,
-    warnings: Vec<Value>,
+    pub warnings: Vec<Value>,
 }
 
 #[derive(Deserialize, Serialize)]

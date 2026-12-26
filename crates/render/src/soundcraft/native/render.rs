@@ -269,6 +269,18 @@ fn render_selected_projection(
         inspect_typed(&binary, &session)
     })?;
     inspection["path"] = json!("session/program.scraft");
+    if let Some(sources) = inspection["sources"].as_array_mut() {
+        for source in sources {
+            if let Some(name) = source["path"]
+                .as_str()
+                .map(Path::new)
+                .filter(|path| path.is_absolute())
+                .and_then(Path::file_name)
+            {
+                source["path"] = json!(name.to_string_lossy());
+            }
+        }
+    }
     let mut lanes = Vec::new();
     for speaker in speakers.keys().filter(|speaker| !speaker.is_empty()) {
         let tracks = projection
@@ -331,7 +343,7 @@ fn render_selected_projection(
         binary_identity_typed(&binary)
     })? != identity
     {
-        return Err("SoundCraft binary or checkout changed during export".into());
+        return Err("SoundCraft binary changed during export".into());
     }
     let result = ProjectionRender {
         schema_version: "otohane.soundcraft-program.v2",

@@ -112,9 +112,6 @@ impl Response {
 }
 
 pub(crate) fn ffmpeg() -> io::Result<PathBuf> {
-    if let Some(path) = std::env::var_os("OTOHANE_PERCEPTION_FFMPEG").filter(|p| !p.is_empty()) {
-        return Ok(path.into());
-    }
     setup::local_ffmpeg().map_err(invalid)
 }
 

@@ -8,7 +8,7 @@ use super::{
 use crate::pass::mix_inputs;
 use otohane_render::soundcraft::native::{render::mix, session};
 use serde_json::{json, Value};
-use std::{fs, io, path::Path};
+use std::{collections::BTreeMap, fs, io, path::Path};
 
 pub(super) const HELP: &str = r#"mix は通常 build の声と SE を SoundCraft で仕上げます。元の build の外に新規 --out DIR を指定します。
   --config は JSON。voice と se の各 inserts → 各 gain_db → 合算 → master の inserts → master の gain_db の順です。
@@ -25,8 +25,8 @@ pub(super) const HELP: &str = r#"mix は通常 build の声と SE を SoundCraft
   試聴は最大 1 秒手前から処理します。LUFS・ピーク・LRA (lra_lu)・左右相関 (stereo_correlation) の計測範囲はこの助走を含む meter_range です。長い残響などは全編と異なることがあります。
   入力 build の確認結果は仕上げ後の音声には引き継ぎません。"#;
 
-pub(super) fn run(args: &[String]) -> io::Result<Value> {
-    let options = ArgCursor::new(args)
+fn parse_options(args: &[String]) -> io::Result<BTreeMap<&str, &str>> {
+    ArgCursor::new(args)
         .options(&[
             "--build-report",
             "--config",
@@ -46,7 +46,36 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
                 invalid(format!("未対応または重複した引数 {flag}"))
             }
             FlagError::MissingValue(flag) => invalid(format!("{flag} に値が必要です")),
-        })?;
+        })
+}
+
+fn parse_mix_options(options: &BTreeMap<&str, &str>) -> io::Result<mix::Options> {
+    let number = |flag: &str| {
+        options
+            .get(flag)
+            .map(|s| {
+                s.parse::<f64>()
+                    .map_err(|_| invalid(format!("invalid {flag}")))
+            })
+            .transpose()
+    };
+    Ok(mix::Options {
+        cache: options.get("--cache-dir").map(std::path::PathBuf::from),
+        epoch: options.get("--cache-epoch").copied().unwrap_or("1").into(),
+        timeout: options
+            .get("--timeout")
+            .copied()
+            .unwrap_or("14400")
+            .parse()
+            .or_invalid()?,
+        tail: number("--tail")?.unwrap_or(0.),
+        max_tp: number("--max-true-peak")?,
+        max_lufs: number("--max-lufs")?,
+    })
+}
+
+pub(super) fn run(args: &[String]) -> io::Result<Value> {
+    let options = parse_options(args)?;
     let settings = Settings::open()?;
     settings.require_soundcraft()?;
     let binary = settings.soundcraft;
@@ -92,28 +121,7 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
     let stage = tempfile::Builder::new()
         .prefix(".otohane-mix-")
         .tempdir_in(parent)?;
-    let number = |flag: &str| {
-        options
-            .get(flag)
-            .map(|s| {
-                s.parse::<f64>()
-                    .map_err(|_| invalid(format!("invalid {flag}")))
-            })
-            .transpose()
-    };
-    let settings = mix::Options {
-        cache: options.get("--cache-dir").map(std::path::PathBuf::from),
-        epoch: options.get("--cache-epoch").copied().unwrap_or("1").into(),
-        timeout: options
-            .get("--timeout")
-            .copied()
-            .unwrap_or("14400")
-            .parse()
-            .or_invalid()?,
-        tail: number("--tail")?.unwrap_or(0.),
-        max_tp: number("--max-true-peak")?,
-        max_lufs: number("--max-lufs")?,
-    };
+    let settings = parse_mix_options(&options)?;
     let audio = mix::render(
         &binary,
         &root.join("soundcraft"),
@@ -139,5 +147,48 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
         session::file_sha256(&stage.path().join("mix-report.json")).or_invalid()?,
     )?;
     otohane_persistence::move_path(stage.path(), &out).or_invalid()?;
+    let _ = stage.keep();
     Ok(json!({"out":out, "report":receipt}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn negative_loudness_and_peak_limits_parse_with_space_or_equals() {
+        let spaced = words(&[
+            "--build-report",
+            "build-report.json",
+            "--config",
+            "mix.json",
+            "--out",
+            "out",
+            "--max-true-peak",
+            "-1.0",
+            "--max-lufs",
+            "-14.0",
+        ]);
+        let opts = parse_mix_options(&parse_options(&spaced).unwrap()).unwrap();
+        assert_eq!(opts.max_tp, Some(-1.0));
+        assert_eq!(opts.max_lufs, Some(-14.0));
+
+        let inline = words(&[
+            "--build-report=build-report.json",
+            "--config=mix.json",
+            "--out=out",
+            "--max-true-peak=-1.0",
+            "--max-lufs=-14.0",
+        ]);
+        let opts = parse_mix_options(&parse_options(&inline).unwrap()).unwrap();
+        assert_eq!(opts.max_tp, Some(-1.0));
+        assert_eq!(opts.max_lufs, Some(-14.0));
+
+        let missing = words(&["--max-true-peak", "--max-lufs", "-14.0"]);
+        assert!(parse_options(&missing).is_err());
+    }
 }

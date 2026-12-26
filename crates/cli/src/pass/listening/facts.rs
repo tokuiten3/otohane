@@ -20,8 +20,6 @@ use super::{
 use crate::pass::{invalid, read};
 
 pub(crate) const FACTS_SCHEMA: &str = "otohane.drop-facts.v1";
-pub(super) const LEGACY_SCHEMA: &str = "otohane.drop-heard.v1";
-const MIGRATE: &str = "otohane.drop-heard.v1 は直接使えません。`otohane attest migrate-v1 --manifest drop-heard.json --source WAV --out drop-facts.json` で一度だけ変換してください";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -228,9 +226,6 @@ pub(crate) struct FactStore {
 
 impl FactStore {
     pub(crate) fn validate(&mut self) -> io::Result<()> {
-        if self.schema == LEGACY_SCHEMA {
-            return Err(invalid(MIGRATE));
-        }
         if self.schema != FACTS_SCHEMA {
             return Err(invalid("unsupported drop-facts schema"));
         }
@@ -248,8 +243,11 @@ impl FactStore {
 pub(crate) fn load_store(path: &Path) -> io::Result<(Vec<u8>, FactStore)> {
     let bytes = read(path)?;
     let document: Value = serde_json::from_slice(&bytes).map_err(invalid)?;
-    if document.get("schema").and_then(Value::as_str) == Some(LEGACY_SCHEMA) {
-        return Err(invalid(MIGRATE));
+    if document.get("schema").and_then(Value::as_str) != Some(FACTS_SCHEMA) {
+        return Err(invalid(format!(
+            "unsupported drop-facts schema in {}: expected {FACTS_SCHEMA}; run `otohane attest` again to create it",
+            path.display()
+        )));
     }
     let mut store: FactStore = serde_json::from_value(document).map_err(invalid)?;
     store.validate()?;
@@ -259,7 +257,11 @@ pub(crate) fn load_store(path: &Path) -> io::Result<(Vec<u8>, FactStore)> {
 pub(crate) fn refuse_legacy(path: &Path) -> io::Result<()> {
     let retired = path.with_file_name("drop-heard.json");
     if !path.try_exists()? && retired != path && retired.is_file() {
-        return Err(invalid(MIGRATE));
+        return Err(invalid(format!(
+            "unsupported drop-facts schema in {}: create {} with `otohane attest`",
+            retired.display(),
+            path.display()
+        )));
     }
     Ok(())
 }

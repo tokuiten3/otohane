@@ -850,7 +850,14 @@ fn speaker_workflow(soundcraft: Option<std::path::PathBuf>) {
         let answers = root.join("answers.json");
         fs::write(&answers,json!({"schema":"otohane.verify.answers.v1","build_id":doc["build_id"],"manifest_sha256":verify["manifest_sha256"],"verdicts":verify["missing_clip_ids"].as_array().unwrap().iter().map(|id|json!({"clip_id":id,"verdict":"pass"})).collect::<Vec<_>>()}).to_string()).unwrap();
         verify_args.extend(["--answers".as_ref(), answers.as_os_str()]);
-        call("verify", &verify_args, 0);
+        let reviewed = call("verify", &verify_args, 2);
+        assert_eq!(reviewed["missing_clip_ids"], json!([]));
+        assert_eq!(reviewed["non_passing_verdicts"], json!([]));
+        assert_eq!(reviewed["mechanical_checks"]["blocking"], true);
+        assert_eq!(
+            reviewed["mechanical_checks"]["warnings"],
+            json!([{"kind":"dropped_clips","state":"unmeasured","reason":"multi_speaker_dropped_clips_unmeasured","speakers":{"a":1}}])
+        );
         let mix_pack = root.join("mix-pack");
         let packed = Command::new(env!("CARGO_BIN_EXE_otohane"))
             .env("OTOHANE_HOME", root.join(".otohane"))

@@ -51,6 +51,13 @@ pub fn private_mode(path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
         Ok(())
     }
 }
+pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
+}
 pub fn executable(path: &Path) -> bool {
     let Ok(m) = path.metadata() else { return false };
     if !m.is_file() {

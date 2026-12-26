@@ -60,7 +60,7 @@ fn read_mono(reader: &mut AudioReader, start: i64, frames: usize) -> io::Result<
 }
 
 pub(super) fn decode_chunk(wav: &[u8]) -> io::Result<Mono> {
-    let mut file = tempfile::tempfile()?;
+    let mut file = super::scratch_file()?;
     file.write_all(wav)?;
     let mut reader = AudioReader::open_file(file)?;
     let info = reader.info();

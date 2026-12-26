@@ -4,6 +4,36 @@ All notable changes to this project are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Breaking:** Transcription requires a provider registered in `perception.json`. `when_unavailable` now defaults to `"fail"`, and `"next"` applies only to transient network, 5xx, and 429 failures.
+- **Breaking:** Gemini entries call the REST API and require `api_key_file`. `asr_model` accepts any valid model name, and `thinking_level` applies to Gemini 3 and later.
+- **Breaking:** `attest --out` and `reconcile --out` publish exclusively and reject paths that match an input, including `--merge-cache`. Rerunning with identical output succeeds.
+- **Breaking:** `reconcile` exits with code `2` until `complete` is `true`, and unreadable SE evidence keeps it incomplete.
+- `OTOHANE_CTC_ONNX_DIR` and `ORT_DYLIB_PATH` select files for `otohane install`; other commands use the registered runtime.
+- An explicit `OTOHANE_SOUNDCRAFT_BINARY` is always the binary used by `build` and `mix`.
+- `verify` blocks multi-speaker builds whose dropped clips are unmeasured.
+- `align` and `pack --mp4` stop FFmpeg and `ffprobe` after a time limit.
+
+### Removed
+
+- The Gemini API CLI transcription route and `OTOHANE_GEMINI_PROMPT_FILE` (set `gemini_prompt` in `otohane.profile.toml`).
+- `attest migrate-v1`. Recreate `otohane.drop-heard.v1` records with `pack drop` and `attest`.
+- Recording and timing environment variables for tests from release builds.
+
+### Fixed
+
+- `mix` accepts negative values such as `--max-lufs -14`.
+- `align` escapes WebVTT markup and skips decorative symbols in scripts.
+- Windows reads API key files with CRLF line endings or a UTF-8 byte order mark.
+
+### Security
+
+- Temporary directories, listening receipts, and build caches are private to the current user, and publication staging and build caches reject symlinked directories.
+- Download errors omit URL credentials and query strings.
+
 ## [0.1.1] - 2026-12-26
 
 ### Added

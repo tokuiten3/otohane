@@ -4,6 +4,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::{
     collections::BTreeMap,
     ffi::OsString,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
@@ -17,6 +18,43 @@ pub struct StageCommand {
     pub program: OsString,
     pub args: Vec<OsString>,
     pub environment: BTreeMap<OsString, OsString>,
+    pub stdout: Option<PathBuf>,
+}
+
+impl StageCommand {
+    fn stdout(&self) -> std::io::Result<Stdio> {
+        self.stdout.as_deref().map_or_else(
+            || Ok(Stdio::null()),
+            |path| std::fs::File::create_new(path).map(Stdio::from),
+        )
+    }
+}
+
+/// Keeps API keys and `FFREPORT` out of media tools and points their temporary files at `temp`.
+pub fn media_environment(temp: &Path) -> BTreeMap<OsString, OsString> {
+    const ALLOW: &[&str] = &[
+        "PATH",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LD_LIBRARY_PATH",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_FALLBACK_LIBRARY_PATH",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+    ];
+    let mut environment: BTreeMap<_, _> = std::env::vars_os()
+        .filter(|(key, _)| {
+            key.to_str()
+                .is_some_and(|name| ALLOW.iter().any(|allow| name.eq_ignore_ascii_case(allow)))
+        })
+        .collect();
+    for key in ["TMPDIR", "TEMP", "TMP"] {
+        environment.insert(key.into(), temp.into());
+    }
+    environment
 }
 
 impl std::fmt::Debug for StageCommand {
@@ -60,7 +98,7 @@ mod unix {
                 .env_clear()
                 .envs(&spec.environment)
                 .stdin(Stdio::null())
-                .stdout(Stdio::null())
+                .stdout(spec.stdout()?)
                 .stderr(Stdio::null());
             command.process_group(0);
             let child = command.spawn().map_err(|e| {
@@ -203,7 +241,10 @@ mod unix {
     });
     pub(super) static RECEIVED_SIGNAL: std::sync::atomic::AtomicI32 =
         std::sync::atomic::AtomicI32::new(0);
+    pub(super) static UNREPORTED_SIGNAL: std::sync::atomic::AtomicI32 =
+        std::sync::atomic::AtomicI32::new(0);
     extern "C" fn capture_signal(signal: libc::c_int) {
+        UNREPORTED_SIGNAL.store(signal, Ordering::SeqCst);
         RECEIVED_SIGNAL.store(signal, Ordering::SeqCst);
     }
     pub(super) struct SignalScope;
@@ -213,6 +254,7 @@ mod unix {
                 .lock()
                 .map_err(|_| Error::runtime("signal lock poisoned"))?;
             if state.users == 0 {
+                UNREPORTED_SIGNAL.store(0, Ordering::SeqCst);
                 RECEIVED_SIGNAL.store(0, Ordering::SeqCst);
                 // SAFETY: sigaction is a plain C struct; all-zero means default handler, no flags.
                 let [mut action, mut int, mut term] =
@@ -246,29 +288,42 @@ mod unix {
     }
     impl Drop for SignalScope {
         fn drop(&mut self) {
-            let Ok(mut state) = SIGNAL_STATE.lock() else {
-                return;
-            };
-            state.users -= 1;
-            if state.users == 0 {
-                if let Some(int) = state.int.take() {
-                    // SAFETY: `int` is the SIGINT action the kernel returned in `enter`.
-                    unsafe {
-                        libc::sigaction(libc::SIGINT, &int, std::ptr::null_mut());
+            let pending = {
+                let mut state = SIGNAL_STATE
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.users -= 1;
+                if state.users == 0 {
+                    if let Some(int) = state.int.take() {
+                        // SAFETY: `int` is the SIGINT action the kernel returned in `enter`.
+                        unsafe {
+                            libc::sigaction(libc::SIGINT, &int, std::ptr::null_mut());
+                        }
                     }
+                    if let Some(term) = state.term.take() {
+                        // SAFETY: `term` is the SIGTERM action the kernel returned in `enter`.
+                        unsafe {
+                            libc::sigaction(libc::SIGTERM, &term, std::ptr::null_mut());
+                        }
+                    }
+                    RECEIVED_SIGNAL.store(0, Ordering::SeqCst);
+                    UNREPORTED_SIGNAL.swap(0, Ordering::SeqCst)
+                } else {
+                    0
                 }
-                if let Some(term) = state.term.take() {
-                    // SAFETY: `term` is the SIGTERM action the kernel returned in `enter`.
-                    unsafe {
-                        libc::sigaction(libc::SIGTERM, &term, std::ptr::null_mut());
-                    }
+            };
+            if pending != 0 {
+                // SAFETY: `pending` was captured from SIGINT or SIGTERM and the previous
+                // signal disposition has already been restored above.
+                unsafe {
+                    libc::raise(pending);
                 }
             }
         }
     }
 }
 #[cfg(unix)]
-use unix::{Running, SignalScope, RECEIVED_SIGNAL};
+use unix::{Running, SignalScope, RECEIVED_SIGNAL, UNREPORTED_SIGNAL};
 #[cfg(windows)]
 struct Running {
     name: &'static str,
@@ -282,7 +337,7 @@ impl Running {
             .env_clear()
             .envs(&spec.environment)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(spec.stdout()?)
             .stderr(Stdio::null());
         let process = otohane_foundation::windows::supervisor::ProcessSupervisor::spawn(&mut cmd)
             .map_err(|e| {
@@ -326,6 +381,8 @@ pub fn run(
         #[cfg(unix)]
         let signal = RECEIVED_SIGNAL.load(Ordering::SeqCst);
         if signal != 0 {
+            #[cfg(unix)]
+            UNREPORTED_SIGNAL.store(0, Ordering::SeqCst);
             Err(Error::signal(signal))
         } else if cancelled.load(Ordering::SeqCst) {
             Err(Error::new("BatchCancelled", "batch cancelled"))
@@ -336,11 +393,22 @@ pub fn run(
         }
     };
     checkpoint()?;
-    let mut process = Running::start(name, command)?;
+    let mut process = match Running::start(name, command) {
+        Ok(process) => process,
+        Err(error) => {
+            checkpoint()?;
+            return Err(error);
+        }
+    };
     loop {
         checkpoint()?;
-        if process.poll()? {
-            return checkpoint();
+        match process.poll() {
+            Ok(true) => return checkpoint(),
+            Ok(false) => {}
+            Err(error) => {
+                checkpoint()?;
+                return Err(error);
+            }
         }
         thread::sleep(POLL_INTERVAL);
     }

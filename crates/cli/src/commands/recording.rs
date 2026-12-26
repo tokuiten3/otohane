@@ -180,20 +180,31 @@ impl RecordedLocalAlignment {
     }
 }
 
-impl Settings {
-    pub fn open() -> io::Result<Self> {
-        let (path, machine) = match (
+fn test_input_override() -> io::Result<Option<(PathBuf, bool)>> {
+    #[cfg(debug_assertions)]
+    {
+        match (
             env::var_os("OTOHANE_RECORDING"),
             env::var_os("OTOHANE_MACHINE"),
         ) {
-            (Some(path), None) => (PathBuf::from(path), false),
-            (None, Some(path)) => (PathBuf::from(path), true),
-            (None, None) => return Self::installed(),
-            _ => {
-                return Err(invalid(
-                    "OTOHANE_RECORDING と OTOHANE_MACHINE の一方を指定してください",
-                ))
-            }
+            (Some(path), None) => Ok(Some((PathBuf::from(path), false))),
+            (None, Some(path)) => Ok(Some((PathBuf::from(path), true))),
+            (None, None) => Ok(None),
+            _ => Err(invalid(
+                "OTOHANE_RECORDING と OTOHANE_MACHINE の一方を指定してください",
+            )),
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        Ok(None)
+    }
+}
+
+impl Settings {
+    pub fn open() -> io::Result<Self> {
+        let Some((path, machine)) = test_input_override()? else {
+            return Self::installed();
         };
         let mut settings: Self = read_json(&path)?;
         let expected = if machine {
@@ -280,7 +291,25 @@ impl Settings {
 
     pub fn require_soundcraft(&self) -> io::Result<()> {
         if self.soundcraft != Path::new(SOUNDCRAFT) {
-            return Ok(());
+            let canonical = self.soundcraft.canonicalize().map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "SoundCraft が見つかりません（OTOHANE_SOUNDCRAFT_BINARY を確認してください）: {}: {error}",
+                        self.soundcraft.display()
+                    ),
+                )
+            })?;
+            if canonical.is_file() && require_executable(&canonical).is_ok() {
+                return Ok(());
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "SoundCraft を実行できません（OTOHANE_SOUNDCRAFT_BINARY を確認してください）: {}",
+                    self.soundcraft.display()
+                ),
+            ));
         }
         Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -430,21 +459,22 @@ impl Settings {
 }
 
 fn find_soundcraft(explicit: Option<&OsStr>, path: Option<&OsStr>) -> Option<PathBuf> {
-    explicit
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .into_iter()
-        .chain(
-            path.into_iter()
-                .flat_map(env::split_paths)
-                .map(|dir| dir.join(otohane_foundation::platform::program(SOUNDCRAFT))),
-        )
+    if let Some(value) = explicit.filter(|value| !value.is_empty()) {
+        // `require_soundcraft` rejects an unusable path; commands that never render ignore it.
+        return Some(std::path::absolute(value).map_or_else(
+            |_| PathBuf::from(value),
+            |path| path.canonicalize().unwrap_or(path),
+        ));
+    }
+    path.into_iter()
+        .flat_map(env::split_paths)
+        .map(|dir| dir.join(otohane_foundation::platform::program(SOUNDCRAFT)))
         .filter_map(|path| path.canonicalize().ok())
         .find(|path| path.is_file() && require_executable(path).is_ok())
 }
 
 pub(super) fn audition_catalog() -> io::Result<(Option<PathBuf>, Vec<CatalogEntry>)> {
-    if env::var_os("OTOHANE_RECORDING").is_some() || env::var_os("OTOHANE_MACHINE").is_some() {
+    if test_input_override()?.is_some() {
         let settings = Settings::open()?;
         return Ok((settings.catalog, settings.assets));
     }
@@ -631,27 +661,58 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
-    fn soundcraft_search_uses_first_executable() {
+    fn soundcraft_explicit_binary_never_falls_back_to_path() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let explicit = root.join("custom-cli");
         let bin = root.join("bin");
         let on_path = bin.join("soundcraft-cli");
-        let candidates = [&explicit, &on_path];
-        for candidate in candidates {
+        for candidate in [&explicit, &on_path] {
             fs::create_dir_all(candidate.parent().unwrap()).unwrap();
             fs::write(candidate, "#!/bin/sh\n").unwrap();
             fs::set_permissions(candidate, fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let find = || find_soundcraft(Some(explicit.as_os_str()), Some(bin.as_os_str()));
+        let find_explicit = || find_soundcraft(Some(explicit.as_os_str()), Some(bin.as_os_str()));
+        assert_eq!(find_explicit().as_ref(), Some(&explicit));
         fs::set_permissions(&explicit, fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(find().as_ref(), Some(&on_path));
-        fs::set_permissions(&explicit, fs::Permissions::from_mode(0o700)).unwrap();
-        for candidate in candidates {
-            assert_eq!(find().as_ref(), Some(candidate));
-            fs::remove_file(candidate).unwrap();
-        }
-        assert_eq!(find(), None);
+        assert_eq!(find_explicit().as_ref(), Some(&explicit));
+        fs::remove_file(&explicit).unwrap();
+        assert_eq!(find_explicit().as_ref(), Some(&explicit));
+
+        let find_on_path = || find_soundcraft(Some(OsStr::new("")), Some(bin.as_os_str()));
+        assert_eq!(find_on_path().as_ref(), Some(&on_path));
+        fs::remove_file(&on_path).unwrap();
+        assert_eq!(find_on_path(), None);
+    }
+
+    #[test]
+    fn require_soundcraft_verifies_executable_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let binary = root.join("soundcraft-bin");
+        fs::write(&binary, "#!/bin/sh\n").unwrap();
+        let mut settings = Settings {
+            schema: String::new(),
+            profile_id: String::new(),
+            profile_version: String::new(),
+            default_profile: None,
+            soundcraft: binary.clone(),
+            g2p_dictionary_sha256: None,
+            acquisition: None,
+            catalog: None,
+            assets: Vec::new(),
+            synchronization: None,
+            tracks: BTreeMap::new(),
+            default_machine_track: RecordedInput::default(),
+        };
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(settings.require_soundcraft().is_err());
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(settings.require_soundcraft().is_ok());
+        fs::remove_file(&binary).unwrap();
+        assert!(settings.require_soundcraft().is_err());
+        settings.soundcraft = PathBuf::from(SOUNDCRAFT);
+        assert!(settings.require_soundcraft().is_err());
     }
 
     #[test]

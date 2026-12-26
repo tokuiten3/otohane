@@ -26,10 +26,9 @@ fn run_child(root: &Path, cache: &str) {
 
 fn timed<T>(run: impl FnOnce() -> T) -> (T, serde_json::Value) {
     use otohane_render::build_timing;
-    let guard = build_timing::install().unwrap();
+    let _guard = build_timing::install().unwrap();
     let value = run();
     let stages = build_timing::finish().unwrap()["stages"].clone();
-    drop(guard);
     (value, stages)
 }
 

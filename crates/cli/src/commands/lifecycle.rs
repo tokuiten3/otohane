@@ -1,5 +1,9 @@
 use serde_json::{json, Value};
-use std::path::Path;
+use std::{
+    ffi::OsStr,
+    io,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Debug, Default)]
 struct LifecycleOptions {
@@ -8,10 +12,9 @@ struct LifecycleOptions {
     offline: bool,
 }
 
-pub fn default_machine_home() -> String {
+pub(super) fn default_machine_home() -> io::Result<PathBuf> {
     otohane_perception::setup_machine::machine_home_candidate(None)
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))
 }
 
 pub fn exit_code(status: &str) -> i32 {
@@ -42,10 +45,15 @@ fn install_machine(
     options: &LifecycleOptions,
     mut setup: impl FnMut(bool, bool, &str) -> Result<Value, SetupFailure>,
 ) -> Value {
-    let home = options
-        .machine_home
-        .clone()
-        .unwrap_or_else(default_machine_home);
+    let home = match &options.machine_home {
+        Some(home) => home.clone(),
+        None => match default_machine_home() {
+            Ok(path) => path.to_string_lossy().into_owned(),
+            Err(error) => {
+                return json!({"status": "not_run", "error": "unsafe_home", "message": error.to_string()});
+            }
+        },
+    };
     let verify = options.verify;
     let offline = options.offline;
     let result = (|| {
@@ -109,31 +117,22 @@ fn install_machine(
 }
 
 fn transcription_setup(home: &Path) -> Vec<String> {
-    let openai_key = home.join("secrets").join("openai.key");
-    let gemini_bin = otohane_foundation::platform::program("gemini-api");
-    let configured = std::env::var_os("OTOHANE_PERCEPTION_CONFIG").is_some()
-        || home.join("perception.json").exists()
-        || openai_key.exists()
-        || otohane_foundation::tempspace::home_dir()
-            .ok()
-            .is_some_and(|user| {
-                Path::new(&user)
-                    .join(".local")
-                    .join("bin")
-                    .join(&gemini_bin)
-                    .exists()
-            });
+    transcription_setup_with(
+        home,
+        std::env::var_os("OTOHANE_PERCEPTION_CONFIG").as_deref(),
+    )
+}
+
+fn transcription_setup_with(home: &Path, configured_env: Option<&OsStr>) -> Vec<String> {
+    let perception_config = home.join("perception.json");
+    let configured =
+        configured_env.is_some_and(|value| !value.is_empty()) || perception_config.exists();
     if configured {
         return Vec::new();
     }
-    #[cfg(unix)]
-    let permission = "、権限を 600 にします";
-    #[cfg(not(unix))]
-    let permission = "ます";
     vec![format!(
-        "クラウド ASR を使う場合は文字起こし API を登録してください（align や pack asr + --asr-transcript のオフライン運用のみなら不要です）。OpenAI の場合は {} に API キーだけを書き{}。Gemini と OpenAI 互換サーバーは docs/setup.md にあります。",
-        openai_key.display(),
-        permission
+        "クラウド ASR やローカル互換サーバーを使う場合は {} に接続先を登録してください（align や pack asr + --asr-transcript のオフライン運用のみなら不要です）。設定例は docs/setup.md にあります。",
+        perception_config.display()
     )]
 }
 
@@ -141,14 +140,19 @@ fn install_local(options: &LifecycleOptions) -> Value {
     let _lock = if options.verify {
         None
     } else {
-        let home = options
-            .machine_home
-            .clone()
-            .unwrap_or_else(default_machine_home);
-        if !Path::new(&home).is_absolute() {
+        let home = match &options.machine_home {
+            Some(home) => PathBuf::from(home),
+            None => match default_machine_home() {
+                Ok(path) => path,
+                Err(error) => {
+                    return json!({"status": "not_run", "error": "unsafe_home", "message": error.to_string()});
+                }
+            },
+        };
+        if !home.is_absolute() {
             return json!({"status": "not_run", "error": "unsafe_home", "message": "machine home must be absolute"});
         }
-        match lock_machine_mutation(Path::new(&home)) {
+        match lock_machine_mutation(&home) {
             Ok(lock) => Some(lock),
             Err(message) => {
                 return json!({"status": "not_run", "error": "machine_installation_failed", "message": message})
@@ -250,26 +254,21 @@ pub(super) fn dispatch(args: &[String]) -> Option<i32> {
                 Ok(()) => install_local(&options),
             };
         };
-        let (flag, inline) = word
-            .split_once('=')
-            .map_or((word, None), |(flag, value)| (flag, Some(value)));
-        match flag {
-            "-h" | "--help" if inline.is_none() => {
+        let bare = !words.has_inline_value();
+        match word {
+            "-h" | "--help" if bare => {
                 super::write_stdout(HELP);
                 return Some(0);
             }
-            "--json" if inline.is_none() => json_output = true,
-            "--verify" if inline.is_none() => options.verify = true,
-            "--offline" if inline.is_none() => options.offline = true,
-            "--machine-home" => {
-                let home = inline.or_else(|| words.value());
-                match home {
-                    Some(value) if !value.is_empty() => options.machine_home = Some(value.into()),
-                    _ => {
-                        break json!({"status": "not_run", "error": "ValueError", "message": "--machine-home is empty; name one or omit the option"})
-                    }
+            "--json" if bare => json_output = true,
+            "--verify" if bare => options.verify = true,
+            "--offline" if bare => options.offline = true,
+            "--machine-home" => match words.value() {
+                Some(value) => options.machine_home = Some(value.into()),
+                None => {
+                    break json!({"status": "not_run", "error": "ValueError", "message": "--machine-home is empty; name one or omit the option"})
                 }
-            }
+            },
             _ => break json!({"status": "not_run", "error": "usage_error", "message": HELP}),
         }
     };
@@ -342,17 +341,28 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir(home.path().join("secrets")).unwrap();
         let key = home.path().join("secrets/openai.key");
+        let perception = home.path().join("perception.json");
         let report = human_report(
-            &json!({"status": "complete", "next_actions": [format!("write {}", key.display())]}),
+            &json!({"status": "complete", "next_actions": [format!("write {}", perception.display())]}),
         );
         assert_eq!(
             report,
             format!(
                 "status: complete\n\n次にすること\n  write {}",
-                key.display()
+                perception.display()
             )
         );
         std::fs::write(&key, "key").unwrap();
-        assert!(transcription_setup(home.path()).is_empty());
+        let actions = transcription_setup_with(home.path(), None);
+        assert_eq!(actions.len(), 1);
+        assert!(actions[0].contains("perception.json"), "{actions:?}");
+        assert!(actions[0].contains("docs/setup.md"), "{actions:?}");
+        assert!(!transcription_setup_with(home.path(), Some(OsStr::new(""))).is_empty());
+        assert!(
+            transcription_setup_with(home.path(), Some(OsStr::new("/tmp/perception.json")))
+                .is_empty()
+        );
+        std::fs::write(&perception, "{}").unwrap();
+        assert!(transcription_setup_with(home.path(), None).is_empty());
     }
 }

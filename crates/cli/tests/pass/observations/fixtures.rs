@@ -360,7 +360,7 @@ impl ReplayCase {
         let data = build_replay(root, scenario);
         let mut settings = json!({
             "schema":"otohane.v2-recorded-inputs.v1", "profile_id":"synthetic",
-            "profile_version":"v1", "soundcraft":"unavailable",
+            "profile_version":"v1", "soundcraft":env!("CARGO_BIN_EXE_otohane"),
             "g2p_dictionary_sha256":data.local["g2p_dictionary_sha256"],
             "tracks":{"Tr1":{"asr":"asr.json","local_alignment":"local.json"}},
         });

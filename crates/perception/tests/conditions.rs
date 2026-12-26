@@ -123,6 +123,34 @@ fn device_and_batch_require_explicit_valid_route_conditions() {
 }
 
 #[test]
+fn openai_and_gemini_accept_arbitrary_valid_model_names() {
+    for model in ["gpt-transcribe", "gpt-4o-transcribe", "whisper-1"] {
+        let mut response = worker();
+        response["cloud_asr"]["model"] = json!(model);
+        assert!(conditions_from_worker(&response).is_ok(), "{model}");
+    }
+    for (model, level, other) in [
+        ("gemini-2.5-pro", Value::Null, json!("low")),
+        ("gemini-4-carbon", json!("low"), Value::Null),
+        ("gemini-flash-latest", json!("high"), json!("max")),
+    ] {
+        let mut response = worker();
+        response["cloud_asr"]["provider"] = json!("gemini");
+        response["cloud_asr"]["model"] = json!(model);
+        response["cloud_asr"]["prompt_sha256"] = json!("a".repeat(64));
+        response["cloud_asr"]["thinking_level"] = level;
+        assert!(conditions_from_worker(&response).is_ok(), "{model}");
+        response["cloud_asr"]["thinking_level"] = other;
+        assert!(conditions_from_worker(&response).is_err(), "{model}");
+    }
+    for invalid in ["", "-bad", "bad model", "bad?model", &"a".repeat(201)] {
+        let mut response = worker();
+        response["cloud_asr"]["model"] = json!(invalid);
+        assert!(conditions_from_worker(&response).is_err(), "{invalid}");
+    }
+}
+
+#[test]
 fn compatible_endpoints_are_part_of_the_conditions() {
     let mut response = worker();
     response["cloud_asr"]["provider"] = json!("openai-compatible");
