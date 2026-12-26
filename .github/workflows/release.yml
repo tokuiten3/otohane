@@ -74,9 +74,10 @@ jobs:
           OUT="${RUNNER_TEMP}/dist"
           mkdir -p "$STAGE" "$OUT"
           cp "target/release/${BIN}" LICENSE-APACHE LICENSE-MIT THIRD_PARTY.md README.md README.ja.md CHANGELOG.md AGENTS.md rust-toolchain.toml "$STAGE/"
-          mkdir -p "$STAGE/assets" "$STAGE/docs" "$STAGE/skills" "$STAGE/scripts" "$STAGE/crates/dsp" "$STAGE/.github" "$STAGE/crates/cli/tests/data/retake-cue"
+          mkdir -p "$STAGE/assets" "$STAGE/docs" "$STAGE/formal" "$STAGE/skills" "$STAGE/scripts" "$STAGE/crates/dsp" "$STAGE/.github" "$STAGE/crates/cli/tests/data/retake-cue"
           cp -R assets/. "$STAGE/assets/"
           cp -R docs/. "$STAGE/docs/"
+          cp -R formal/. "$STAGE/formal/"
           cp -R skills/otohane "$STAGE/skills/"
           cp scripts/export_beatrice_onnx.py "$STAGE/scripts/"
           cp crates/dsp/LICENSE-*.txt "$STAGE/crates/dsp/"
@@ -100,6 +101,7 @@ jobs:
           Copy-Item "target\release\$env:BIN", "LICENSE-APACHE", "LICENSE-MIT", "THIRD_PARTY.md", "README.md", "README.ja.md", "CHANGELOG.md", "AGENTS.md", "rust-toolchain.toml" -Destination $stage
           Copy-Item "assets" -Destination $stage -Recurse
           Copy-Item "docs" -Destination $stage -Recurse
+          Copy-Item "formal" -Destination $stage -Recurse
           $skills = New-Item -ItemType Directory -Path (Join-Path $stage "skills")
           Copy-Item "skills\otohane" -Destination $skills.FullName -Recurse
           $scripts = New-Item -ItemType Directory -Path (Join-Path $stage "scripts")

@@ -12,7 +12,7 @@ script: script.txt
 audio: {edit: edit.wav}
 ```
 
-Then initialize `otohane.profile.toml` (available presets: `default`, `narration`, `podcast`, `vocal`) and validate the directory:
+Then initialize `otohane.profile.toml` (presets: `default` = 3.0 s min gap / 0.75 s margins, `narration` = 2.5 s min gap, `podcast` = 2.0 s min gap / 0.35 s margins, `vocal` = 4.0 s min gap / 1.0 s margins; inspect all keys with `otohane config schema --json`) and validate the directory:
 
 ```sh
 otohane config init --preset narration
@@ -100,8 +100,8 @@ otohane build . --analysis analysis --edit edit.json --map map_dir --json
 # Pack uncached drops into context-padded reels (3 s default) with a timetable
 otohane pack drop . --track Tr1 --edit edit.json --out drop_pack [--cache drop-facts.json] [--mp4] --json
 
-# Pack a published mix into overlapping sections (12 min max, 30 s overlap) with script excerpts
-otohane pack mix --build-report build/.../build-report.json --out mix_pack [--diff-from prev/.../build-report.json] [--mp4] --json
+# Pack a published build or finished mix into overlapping sections (12 min max, 30 s overlap) with script excerpts
+otohane pack mix (--build-report build/.../build-report.json | --mix-report mix_out/mix-report.json) --out mix_pack [--diff-from prev/.../build-report.json] [--mp4] --json
 
 # Independently attest verdicts against execution logs (waveform NCC or media hash and delivery checks, 100% coverage, compaction == 0) or --owner-confirm
 otohane attest --pack drop_pack --log session.jsonl [--verdicts verdicts.json] --out drop-facts.json [--merge-cache old-facts.json] --json
@@ -151,8 +151,10 @@ otohane reconcile --build-report build/.../build-report.json --findings mix-atte
 ## 5. Verification, mixing, and inspection helpers
 
 - **Verify a published build.** `otohane verify . --track Tr1 --build-report FILE [--edit FILE] [--post-mix-asr FILE] [--answers FILE] --out verify_dir --json`
-- **Mix with SoundCraft.** `otohane mix --build-report FILE --config mix.json --out mix_dir --json`
+- **Mix with SoundCraft.** `otohane mix --build-report FILE --config mix.json --out mix_dir [--range START:END] [--max-true-peak DBTP] [--max-lufs LUFS] --json`
+  - Outputs `mix.wav` (voice + SE), `voice.wav` (voice only through the same master chain), `mix.scraft`, and `mix-report.json`.
   - Inspect available plugins with `otohane mix --plugins builtin|au|clap|vst3 --json` and `otohane mix --describe PLUGIN_ID --json`.
+  - In `mix.json`, configure `voice`, `se`, and `master` strips (`gain_db`, `inserts`, `sends`, `output`), auxiliary `buses` (for example `["room"]`), and additional `tracks` (`source` WAV or bus `input`, plus `"se": true` to exclude a track from `voice.wav`). Each insert accepts `plugin`, `params`, optional `bypass`, base64 `state`, and external `sidechain` (for example `{"track_source": "voice", "tap": "post"}` or `{"bus": "room"}`).
 - **Excerpt clips by script line numbers.** `otohane excerpt . --track Tr1 --from build --lines 1-10 --out clips --json`
 - **Probe audio ranges and mint quiet boundaries.** `otohane probe . --track Tr1 --from source --analysis analysis --range 0:48000 --out probe_dir --json`
 - **Audition SE placements.** `otohane audition-se . --out se_out --steps -6,0,6 --json`

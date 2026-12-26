@@ -5,7 +5,7 @@ description: Operate the otohane Rust CLI for Japanese script-to-audio alignment
 
 # otohane
 
-Use this skill when driving `otohane` to analyze Japanese voice recordings, build and verify rough edits, mix through SoundCraft, or generate line and sentence timestamps for translated subtitles.
+Use this skill when driving `otohane` as the deterministic audio-production engine behind an AI agent workflow: Japanese script-to-audio alignment, single- and multi-speaker rough editing, script-synchronized SE placement and QC, offline listening attestation, headless SoundCraft DAW mixing, and local subtitle timing. Listening and editorial judgment live in the agent or human; `otohane` enforces timelines, proofs, and audio output offline.
 
 ## First-time setup
 

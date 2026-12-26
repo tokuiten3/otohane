@@ -12,11 +12,11 @@
 [![Platforms: macOS | Linux | Windows](https://img.shields.io/badge/Platforms-macOS%20%7C%20Linux%20%7C%20Windows-blue)](#導入)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue)](LICENSE-MIT)
 
-[導入](#導入) · [字幕](#字幕) · [粗編集](#粗編集) · [AI エージェント](#ai-エージェントから使う) · [送信先](#送信先)
+[設計思想](#設計思想) · [導入](#導入) · [AI エージェント](#ai-エージェントから使う) · [制作フロー](#制作フロー) · [字幕](#字幕) · [送信先](#送信先)
 
-`otohane` は、日本語音声の編集者、ナレーション・ボイスドラマ制作者、字幕制作者向けの Rust 製 CLI です。完成音と台本からローカルのみで字幕用タイムコードを生成でき、収録素材からの粗編集では音声認識の欠落や小声・呼吸を無音と誤認して誤削除する事故を防ぎつつ言い直しを除き、カットの検証から [SoundCraft](https://github.com/storytold/soundcraft)（ヘッドレス音声ミキサー CLI）によるミックスまで行えます。ヘルプと診断メッセージは日本語、JSON のキーと状態コードは英語で出力します。
+`otohane` は、AI エージェントや制作者が日本語の収録素材から完成版・字幕まで一貫して仕上げるための、決定論的な音声制作 CLI 基盤です。聴き分けや編集判断といった「知性」は外側の AI エージェントや本人に委ね、`otohane` 自体はローカル音素整列、隙間ゼロの区間台帳、台本同期 SE と品質検査、独立聴取の証跡照合、[SoundCraft](https://github.com/storytold/soundcraft) 経由のヘッドレス DAW ミックス、ローカル字幕タイムコード生成を担います。ヘルプと診断メッセージは日本語、JSON のキーと状態コードは英語で出力します。
 
-同梱の合成サンプル（[`recording.flac`](crates/cli/tests/data/retake-cue/recording.flac)・[`script.txt`](crates/cli/tests/data/retake-cue/script.txt)・[`truth.json`](crates/cli/tests/data/retake-cue/truth.json)）では、「冷たい紅茶」と言いかけて「温かい紅茶」に言い直します。粗編集で残すのは読み切ったセリフです。
+同梱の合成サンプル（[`recording.flac`](crates/cli/tests/data/retake-cue/recording.flac)・[`script.txt`](crates/cli/tests/data/retake-cue/script.txt)・[`truth.json`](crates/cli/tests/data/retake-cue/truth.json)）では、「冷たい紅茶」と言いかけて「温かい紅茶」に言い直します。編集で残すのは読み切ったセリフで、音のある非発話区間は確認対象として保持します。
 
 | 録音発話 | 編集結果 |
 | --- | --- |
@@ -27,19 +27,26 @@
 
 ```mermaid
 flowchart LR
+  D["収録素材と台本 (+ SE)"] --> E["pack asr / analyze"] --> F[map] --> G[propose] --> H["pack drop / attest / check"] --> I["build (--draft) / mix"] --> J["pack mix / reconcile"]
   A["完成音と台本"] --> B[align] --> C["alignment.json + alignment.vtt"]
-  D["収録素材と台本"] --> E[analyze] --> F[map] --> G[propose] --> H["確認・check"] --> I["build (--draft) / mix"]
 ```
+
+## 設計思想
+
+- **知性と実行・検証の分離。** `otohane` は内部から外部 AI CLI を起動せず、エージェントループも抱えません。文字起こし（`pack asr`）や聴取判定（`pack drop`・`pack mix`）は外側の音声対応 AI エージェントや本人が担い、`otohane` は配信・波形/ハッシュ照合・台帳の完全被覆・公開ゲートをオフラインで決定論的に検証します（`attest`・`check`・`reconcile`）。
+- **汎用 ASR の弱点を構造で吸収する。** 特定ドメインの専用 ASR に依存せず、全尺 12〜24 秒窓（VAD なし）、ローカル音素 CTC 強制整列（Beatrice v4 + 内蔵 `jpreprocess`）、音響活動計測、実聴証跡を組み合わせることで、認識欠落や小声・呼吸を無音と誤認して誤削除する事故を防ぎます。
+- **粗カットにとどまらない一貫制作ハブ。** 単一話者（`otohane.edit.v3`）と複数話者・持続裏ベッド（`otohane.edit.v4`・`voice.script.v1`）、台本同期 SE の配置・試聴・衝突/音量 QC（`se_labels`・`audition-se`）、SoundCraft 経由のヘッドレス DAW ミックス（AU/CLAP/VST3 プラグイン・バス・センド・サイドチェイン・`mix.wav`/`voice.wav` 同一マスター同時出力・LUFS/True Peak ゲート）、完成音からのローカル字幕整列（`align`）を単一の時間軸で扱います。
+- **エンジンと作品設定の分離・形式検証。** 語彙・編集既定値・SE 素材庫はバイナリの外（`$OTOHANE_HOME/config/` と作品ごとの `otohane.profile.toml`）に分離し、AI が `config schema --json` で参照・調整できます。公開ゲート・並行実行・音声検証の不変条件は 4 本の TLA+ 形式仕様（[`formal/`](formal/listening_attestation/ListeningAttestation.tla)）でモデル検査しています。
 
 ## 導入
 
 ### 用途別の必要環境
 
-| 用途 | `otohane` CLI | FFmpeg | Beatrice v4 + ONNX Runtime | 文字起こし（クラウド / ローカル / Agent ASR） | SoundCraft |
+| 用途 | `otohane` CLI | FFmpeg | Beatrice v4 + ONNX Runtime | 文字起こし（Agent ASR / クラウド / ローカル） | SoundCraft |
 | --- | --- | --- | --- | --- | --- |
 | 字幕タイムコード（`align`） | 必須 | 初期 `install` と 48 kHz WAV/FLAC 以外の入力で必須 | 必須 | 不要 | 不要 |
-| 粗編集（`analyze` → `propose` → `check`） | 必須 | 必須 | 必須 | 必須（既定: OpenAI → Gemini、またはオフライン Agent ASR） | 不要 |
-| 試聴・ミックス（`build`, `mix`） | 必須 | 必須 | 必須 | 任意（`OTOHANE_FINAL_ASR=on` のみ） | 必須 |
+| 解析・編集・証跡検証（`pack`, `analyze`, `map`, `propose`, `attest`, `check`, `reconcile`） | 必須 | 必須 | 必須 | `analyze` で必須（API キー不要のオフライン Agent ASR、ローカルサーバー、または既定 OpenAI → Gemini） | 不要 |
+| 試聴・書き出し・DAW ミックス（`build`, `mix`, `verify`） | 必須 | 必須 | 必須 | 任意（`OTOHANE_FINAL_ASR=on` のみ） | 必須 |
 
 対応 OS: macOS 14 以降（Apple silicon）、glibc 2.28 以降の Linux（`x86_64` または `aarch64`）、Windows `x64`。
 
@@ -99,7 +106,7 @@ Copy-Item target\release\otohane.exe "$env:LOCALAPPDATA\otohane\otohane.exe"
 ### 2. FFmpeg（および必要に応じ SoundCraft）を導入する
 
 - **FFmpeg（必須）。** [FFmpeg](https://ffmpeg.org/) を `PATH` に通すか `OTOHANE_FFMPEG` で指定します。動画出力（`--mp4`）には `ffprobe` も必要です。
-- **SoundCraft（`build` と `mix` のみ必須）。** [SoundCraft](https://github.com/storytold/soundcraft) を導入し、`soundcraft-cli` を `PATH` に置くか `OTOHANE_SOUNDCRAFT_BINARY` を設定します。[ミックス設定例](docs/mix.example.json)も参照してください。
+- **SoundCraft（`build` と `mix` で必須）。** [SoundCraft](https://github.com/storytold/soundcraft) を導入し、`soundcraft-cli` を `PATH` に置くか `OTOHANE_SOUNDCRAFT_BINARY` を設定します。[ミックス設定例](docs/mix.example.json)も参照してください。
 
 ### 3. Beatrice v4 ONNX と ONNX Runtime を導入する（`align`・`analyze` 双方で必須）
 
@@ -139,6 +146,77 @@ otohane.exe install --verify
 
 検証済みの ONNX モデルと ONNX Runtime を GitHub Releases や Hugging Face に配置している場合は、`OTOHANE_CTC_ONNX_URL` / `_SHA256` による検証付きリモート取得にも対応しています（[docs/ja/perception-cloud.md](docs/ja/perception-cloud.md#配布-url-から検証付きで取得する)）。
 
+## AI エージェントから使う
+
+`otohane` の主用途は、同梱の Agent Skill（[`skills/otohane/`](skills/otohane/SKILL.md)）を介した音声対応 AI エージェントからの駆動です。音声を聴けるエージェントがあれば、別途クラウド ASR の API キーを用意しなくても解析から聴取検証まで一貫して進められます。
+
+- **Skill 対応エージェント（Claude Code・Codex・Antigravity・Cursor 等）:** `skills/otohane/` をエージェントのスキル配置先（例: `.agents/skills/otohane` や `~/.claude/skills/otohane`）へコピーするか、展開先アーカイブ内の `skills/otohane/SKILL.md` を直接読ませます。
+- **アーカイブを手元に置かない場合:** プロンプトから GitHub の raw URL を直接指定できます。
+
+**例 1 — オフライン編集・聴取検証（ASR API キー不要）:**
+
+```text
+skills/otohane/SKILL.md、skills/otohane/references/agent-asr.md、skills/otohane/references/cli-workflows.md を読んでください。
+この作業ディレクトリの Tr1 に対して pack asr を実行し、クラウド ASR へ送信せずオフラインで窓ごとに書き起こしたうえで、analyze --asr-transcript、map、propose、check まで実行してください。build の手前で止めて unadopted_lines があれば報告してください。
+```
+
+**例 2 — ローカル字幕生成（外部送信なし）:**
+
+```text
+skills/otohane/SKILL.md（または https://raw.githubusercontent.com/tokuiten3/otohane/main/skills/otohane/SKILL.md）を読んでください。
+導入状態を確認し、finished.wav と script.txt をローカルで照合して、align_out に JSON と WebVTT を出力してください。音声の外部送信と既存ファイルの上書きは禁止です。
+```
+
+## 制作フロー
+
+作業ディレクトリに収録素材・UTF-8 台本・任意の SE 定義（`se_labels`）・作品プロファイルを置き、検証済みの編集台帳（単一話者 `audio:` は `otohane.edit.v3`、複数話者 `voices:` は `otohane.edit.v4`）を作成します。試聴版（`build --draft`）や公開版（`build`）を書き出し、不採用区間と完成音をオフラインで聴取検証（`pack` / `attest` / `reconcile`）し、必要に応じて SoundCraft でプラグインミックス（`mix`）まで行えます。
+
+1. **作業ディレクトリを用意する。** UTF-8 の `script.txt` と録音と同じディレクトリに `otohane.yaml` を保存します（同梱の [`retake-cue/recording.flac`](crates/cli/tests/data/retake-cue/recording.flac) と [`retake-cue/script.txt`](crates/cli/tests/data/retake-cue/script.txt) を使う場合は `audio: {edit: recording.flac}` にすればすぐ試せます）。
+
+```yaml
+work_id: demo
+output: build
+tracks: [Tr1]
+script: script.txt
+audio: {edit: edit.wav}
+```
+
+2. **作品プロファイルを初期化する。** `otohane config init` はエンジン本体に触れずに間や余白の基準を調整する `otohane.profile.toml` を生成します（プリセット: `default`＝最小無音 3.0 秒・前後余白 0.75 秒、`narration`＝最小無音 2.5 秒、`podcast`＝最小無音 2.0 秒・前後余白 0.35 秒、`vocal`＝最小無音 4.0 秒・前後余白 1.0 秒）。調整可能な全項目は `otohane config schema --json` で確認できます。
+
+```sh
+otohane config init --preset narration
+otohane config validate . --json
+otohane check . --json
+```
+
+3. **文字起こしの方式を選ぶ:**
+   - **オフライン Agent ASR（API キー不要）:** `otohane pack asr . --track Tr1 --out asr --json` で窓を書き出し、[Agent ASR](skills/otohane/references/agent-asr.md)（英語）に沿って音声対応エージェントまたは本人が書き起こした結果を `analyze --asr-transcript transcript.json` へ渡します。
+   - **クラウド ASR / ローカル OpenAI 互換サーバー:** `~/.otohane/perception.json` がない場合、`analyze` は **OpenAI を最初に試し、利用できない場合は Gemini へ自動フォールバック**します。[送信先](#送信先)で OpenAI API キーを登録し、守秘義務のある録音を扱う場合は [docs/ja/perception-cloud.md](docs/ja/perception-cloud.md#openai-api-のみに制限する) に従って OpenAI のみに固定するか、[ローカルの OpenAI 互換サーバー](docs/ja/perception-cloud.md#ローカルの-openai-互換サーバーを使う)を指定してください。
+
+4. **解析・編集案・聴取証跡・書き出し・ミックスを実行する:**
+
+```sh
+# 解析（オフライン Agent ASR 時は --asr-transcript transcript.json を指定）・境界マップ・リテイク削除案
+otohane analyze . --out analysis [--asr-transcript transcript.json] --json
+otohane map . --track Tr1 --analysis analysis --out map_dir --json
+otohane propose . --track Tr1 --analysis analysis --map map_dir/map.json --out edit.proposed.json --json
+
+# edit.proposed.json（および unadopted_lines）を確認・調整し、edit.json として保存
+cp edit.proposed.json edit.json
+
+# 編集計画を検証し、drafts/ 下に試聴版を生成（build には SoundCraft が必要）
+otohane check . --analysis analysis --edit edit.json --map map_dir --json
+otohane build . --analysis analysis --edit edit.json --map map_dir --draft --json
+
+# 公開版の作成: 不採用区間の聴取パック出力 → 独立証跡照合 → build → SoundCraft ミックス
+otohane pack drop . --track Tr1 --edit edit.json --out drop_pack --json
+otohane attest --pack drop_pack --verdicts verdicts.json --owner-confirm --out drop-facts.json --json
+otohane build . --analysis analysis --edit edit.json --map map_dir --drop-heard drop-facts.json --json
+otohane mix --build-report build/.../build-report.json --config docs/mix.example.json --out mix_out --json
+```
+
+複数話者 `voices:` と持続裏ベッド（`bed_start`・`bed_stop`・`overlay_gain_db`）、SE 同期・試聴・衝突検査（`se_labels`・`audition-se`・`se_stream_conflict`）、SoundCraft のバス・センド・サイドチェイン・外部プラグイン（`mix`）、エージェントログ照合（`attest --log`）、完成音突合（`pack mix`・`reconcile`）の詳細は [cli-workflows.md](skills/otohane/references/cli-workflows.md)（英語）を参照してください。
+
 ## 字幕
 
 `otohane align` は Beatrice v4 と内蔵 `jpreprocess` だけを使い、完全ローカルで行・文単位の時刻を `alignment.json` と `alignment.vtt` に出力します。ASR、`otohane.yaml`、SoundCraft は不要です。
@@ -171,68 +249,6 @@ WEBVTT
 ```
 
 `alignment.json` のスキーマ、`--star-logp`、翻訳字幕への変換手順は [subtitle-alignment.md](skills/otohane/references/subtitle-alignment.md)（英語）を参照してください。
-
-## 粗編集
-
-収録素材と UTF-8 台本から編集台帳（単一話者 `audio:` は `otohane.edit.v3`、複数話者 `voices:` は `otohane.edit.v4`）を作成し、`build --draft` で試聴版を生成、不採用区間をオフライン検証（`pack` / `attest` / `reconcile`）し、必要に応じて SoundCraft でミックスします。
-
-1. **作業ディレクトリを用意する。** UTF-8 の `script.txt` と録音と同じディレクトリに `otohane.yaml` を保存します（同梱の [`retake-cue/recording.flac`](crates/cli/tests/data/retake-cue/recording.flac) と [`retake-cue/script.txt`](crates/cli/tests/data/retake-cue/script.txt) を使う場合は `audio: {edit: recording.flac}` にすればすぐ試せます）。
-
-```yaml
-work_id: demo
-output: build
-tracks: [Tr1]
-script: script.txt
-audio: {edit: edit.wav}
-```
-
-2. **`analyze` を実行する前に文字起こしの送信先を選ぶ:**
-   - **クラウド ASR（既定）:** `~/.otohane/perception.json` がない場合、`analyze` は **OpenAI を最初に試し、利用できない場合は Gemini へ自動フォールバック**します。[送信先](#送信先)で OpenAI API キーを登録し、守秘義務のある録音を扱う場合は [docs/ja/perception-cloud.md](docs/ja/perception-cloud.md#openai-api-のみに制限する) に従って OpenAI のみに固定してください（無償枠の Gemini には送らないでください）。
-   - **オフライン / 外部送信なし:** [Agent ASR](skills/otohane/references/agent-asr.md)（英語、`otohane pack asr` + `--asr-transcript FILE`）または[ローカルの OpenAI 互換サーバー](docs/ja/perception-cloud.md#ローカルの-openai-互換サーバーを使う)を使用します。
-
-3. **初期化から試聴版（`build --draft`）まで実行する:**
-
-```sh
-# otohane.profile.toml を生成（プリセット: default, narration, podcast, vocal）
-otohane config init --preset narration
-otohane config validate . --json
-otohane check . --json
-
-# 文字起こし・境界マップ生成・リテイク削除案の作成
-otohane analyze . --out analysis --json
-otohane map . --track Tr1 --analysis analysis --out map_dir --json
-otohane propose . --track Tr1 --analysis analysis --map map_dir/map.json --out edit.proposed.json --json
-
-# edit.proposed.json（および unadopted_lines）を確認・必要に応じ調整し、edit.json として保存
-cp edit.proposed.json edit.json
-
-# 編集計画を検証し、drafts/ 下に試聴版を生成（build には SoundCraft が必要）
-otohane check . --analysis analysis --edit edit.json --map map_dir --json
-otohane build . --analysis analysis --edit edit.json --map map_dir --draft --json
-```
-
-試聴後の不採用区間オフライン検証（`pack drop` → `attest`）、公開版 `build`、`mix` の手順は [cli-workflows.md](skills/otohane/references/cli-workflows.md)（英語）を参照してください。
-
-## AI エージェントから使う
-
-リポジトリとリリースアーカイブには、そのまま使える Agent Skill（[`skills/otohane/`](skills/otohane/SKILL.md)）を同梱しています。
-
-- **Skill 対応エージェント（Claude Code・Codex・Cursor 等）:** `skills/otohane/` をエージェントのスキル配置先（例: `.agents/skills/otohane` や `~/.claude/skills/otohane`）へコピーするか、展開先アーカイブ内の `skills/otohane/SKILL.md` を直接読ませます。
-- **アーカイブを手元に置かない場合:** プロンプトから GitHub の raw URL を直接指定できます。
-
-**例 1 — ローカル字幕生成（外部送信なし）:**
-
-```text
-skills/otohane/SKILL.md（または https://raw.githubusercontent.com/tokuiten3/otohane/main/skills/otohane/SKILL.md）を読んでください。
-導入状態を確認し、finished.wav と script.txt をローカルで照合して、align_out に JSON と WebVTT を出力してください。音声の外部送信と既存ファイルの上書きは禁止です。
-```
-
-**例 2 — Agent ASR を使ったオフライン粗編集:**
-
-```text
-skills/otohane/SKILL.md と skills/otohane/references/agent-asr.md を読んでください。
-この作業ディレクトリの Tr1 に対して pack asr を実行し、クラウド ASR へ送信せずオフラインで窓ごとに書き起こしたうえで、analyze --asr-transcript、map、propose、check まで実行してください。build の手前で止めて unadopted_lines があれば報告してください。
-```
 
 ## 送信先
 
@@ -282,7 +298,8 @@ Remove-Variable key
 
 - [文字起こしとローカル整列の設定](docs/ja/perception-cloud.md)
 - [Agent Skill と CLI 概要](skills/otohane/SKILL.md)（英語: [CLI 操作手順](skills/otohane/references/cli-workflows.md)、[字幕アライメント](skills/otohane/references/subtitle-alignment.md)、[Agent ASR](skills/otohane/references/agent-asr.md)、[プライバシーとキャッシュ](skills/otohane/references/configuration-and-privacy.md)）
-- [アーキテクチャ（技術仕様・防衛公開）](docs/ja/architecture.md)
+- [アーキテクチャ（設計原則・技術仕様・防衛公開）](docs/ja/architecture.md)
+- TLA+ 形式仕様: [ListeningAttestation](formal/listening_attestation/ListeningAttestation.tla)・[ObservationJobs](formal/observation_jobs/ObservationJobs.tla)・[TrackExecution](formal/track_execution/TrackExecution.tla)・[VerifiedAudio](formal/verified_audio/VerifiedAudio.tla)
 - プロジェクト文書: [AGENTS.md](AGENTS.md)、[CONTRIBUTING.md](.github/CONTRIBUTING.md)、[SECURITY.md](.github/SECURITY.md)、[CODE_OF_CONDUCT.md](.github/CODE_OF_CONDUCT.md)、[CHANGELOG.md](CHANGELOG.md)
 
 ライセンスは [MIT](LICENSE-MIT) または [Apache 2.0](LICENSE-APACHE) を選べます。モデルや外部ツールを再配布する前に、[第三者の条件](THIRD_PARTY.md)を確認してください。

@@ -12,11 +12,11 @@ English | [日本語](README.ja.md)
 [![Platforms: macOS | Linux | Windows](https://img.shields.io/badge/Platforms-macOS%20%7C%20Linux%20%7C%20Windows-blue)](#install)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue)](LICENSE-MIT)
 
-[Install](#install) · [Subtitles](#subtitles) · [Editing](#editing) · [AI agent](#use-with-an-ai-agent) · [Privacy](#privacy)
+[Design](#design) · [Install](#install) · [AI agent](#use-with-an-ai-agent) · [Production](#production) · [Subtitles](#subtitles) · [Privacy](#privacy)
 
-`otohane` is a Rust CLI for Japanese voice-recording editors, narration and audio-drama producers, and subtitle creators. It aligns Japanese scripts to audio locally for subtitles, builds rough edits that drop retakes without mistaking ASR gaps or quiet acting for silence, verifies cuts deterministically, and renders or mixes through [SoundCraft](https://github.com/storytold/soundcraft) (a headless audio mixer CLI). Command help and diagnostics use Japanese; JSON keys and status codes use English.
+`otohane` is a deterministic audio-production CLI designed to be driven by AI agents or audio editors across the full Japanese voice workflow: script alignment, gapless rough and multi-speaker editing, script-synchronized sound effects, deterministic cut and loudness QC, independent listening attestation, headless DAW mixing through [SoundCraft](https://github.com/storytold/soundcraft), and local subtitle timing. Judgment and listening stay outside the CLI; `otohane` enforces the timeline, proofs, and audio output. Command help and diagnostics use Japanese; JSON keys and status codes use English.
 
-In the bundled synthetic sample ([`recording.flac`](crates/cli/tests/data/retake-cue/recording.flac), [`script.txt`](crates/cli/tests/data/retake-cue/script.txt), [`truth.json`](crates/cli/tests/data/retake-cue/truth.json)), the speaker starts to say “cold tea,” then corrects it to “hot tea.” The rough edit keeps only the complete lines:
+In the bundled synthetic sample ([`recording.flac`](crates/cli/tests/data/retake-cue/recording.flac), [`script.txt`](crates/cli/tests/data/retake-cue/script.txt), [`truth.json`](crates/cli/tests/data/retake-cue/truth.json)), the speaker starts to say “cold tea,” then corrects it to “hot tea.” The edit keeps only the complete lines while preserving audible non-speech spans for review:
 
 | Recorded speech | Edit |
 | --- | --- |
@@ -27,19 +27,26 @@ In the bundled synthetic sample ([`recording.flac`](crates/cli/tests/data/retake
 
 ```mermaid
 flowchart LR
+  D["Raw recording + script (+ SE)"] --> E["pack asr / analyze"] --> F[map] --> G[propose] --> H["pack drop / attest / check"] --> I["build (--draft) / mix"] --> J["pack mix / reconcile"]
   A["Finished audio + script"] --> B[align] --> C["alignment.json + alignment.vtt"]
-  D["Raw recording + script"] --> E[analyze] --> F[map] --> G[propose] --> H["Review & check"] --> I["build (--draft) / mix"]
 ```
+
+## Design
+
+- **Separation of intelligence and execution.** `otohane` never spawns an AI CLI or bundles an agent loop. Transcription (`pack asr`) and listening review (`pack drop`, `pack mix`) are performed by an external audio-capable AI agent or human listener; `otohane` verifies delivery, waveform/hash correspondence, gapless coverage, and publication gates deterministically offline (`attest`, `check`, `reconcile`).
+- **Resilience to imperfect ASR.** Instead of depending on a domain-specific ASR model, `otohane` combines full-coverage 12–24 s windows (no VAD), independent local Japanese phoneme CTC alignment (Beatrice v4 + embedded `jpreprocess`), acoustic activity measurement, and listening proofs so recognition gaps, whispers, and breaths are never mistaken for silence and deleted.
+- **Full production hub, not just retake cutting.** One timeline coordinates single-speaker (`otohane.edit.v3`) and multi-speaker/overlay-bed (`otohane.edit.v4`, `voice.script.v1`) edits, script-synchronized SE placement and conflict/level QC (`se_labels`, `audition-se`), headless SoundCraft mixing (AU/CLAP/VST3 plugins, buses, sends, sidechain, simultaneous `mix.wav`/`voice.wav` masters, LUFS/True Peak gates), and standalone subtitle alignment (`align`).
+- **Engine vs. project separation and formal invariants.** Vocabulary, editing defaults, and the SE library live outside the binary under `$OTOHANE_HOME/config/` and per-work `otohane.profile.toml` (inspectable via `config schema --json`). Core gate, concurrency, and audio-verification invariants are model-checked in 4 TLA+ specifications under [`formal/`](formal/listening_attestation/ListeningAttestation.tla).
 
 ## Install
 
 ### Requirements by workflow
 
-| Workflow | `otohane` CLI | FFmpeg | Beatrice v4 + ONNX Runtime | ASR (Cloud / Local / Agent) | SoundCraft |
+| Workflow | `otohane` CLI | FFmpeg | Beatrice v4 + ONNX Runtime | Transcription (Agent ASR / Cloud / Local) | SoundCraft |
 | --- | --- | --- | --- | --- | --- |
 | Subtitles (`align`) | Required | Required for `install` and non-48 kHz WAV/FLAC | Required | Not needed | Not needed |
-| Rough edit (`analyze` → `propose` → `check`) | Required | Required | Required | Required (default: OpenAI → Gemini, or offline Agent ASR) | Not needed |
-| Audition / Mix (`build`, `mix`) | Required | Required | Required | Optional (`OTOHANE_FINAL_ASR=on` only) | Required |
+| Analysis, editing & QC (`pack`, `analyze`, `map`, `propose`, `attest`, `check`, `reconcile`) | Required | Required | Required | Required for `analyze` (offline Agent ASR with no API key, local server, or default OpenAI → Gemini) | Not needed |
+| Audition, render & DAW mix (`build`, `mix`, `verify`) | Required | Required | Required | Optional (`OTOHANE_FINAL_ASR=on` only) | Required |
 
 Supported platforms: macOS 14+ (Apple silicon), Linux with glibc 2.28+ (`x86_64` or `aarch64`), and Windows `x64`.
 
@@ -99,7 +106,7 @@ Copy-Item target\release\otohane.exe "$env:LOCALAPPDATA\otohane\otohane.exe"
 ### 2. Install FFmpeg (and optional SoundCraft)
 
 - **FFmpeg (required).** Put [FFmpeg](https://ffmpeg.org/) on `PATH` or set `OTOHANE_FFMPEG`. Video export (`--mp4`) also requires `ffprobe`.
-- **SoundCraft (only for `build` and `mix`).** Install [SoundCraft](https://github.com/storytold/soundcraft), then put `soundcraft-cli` on `PATH` or set `OTOHANE_SOUNDCRAFT_BINARY`. See [mix.example.json](docs/mix.example.json).
+- **SoundCraft (required for `build` and `mix`).** Install [SoundCraft](https://github.com/storytold/soundcraft), then put `soundcraft-cli` on `PATH` or set `OTOHANE_SOUNDCRAFT_BINARY`. See [mix.example.json](docs/mix.example.json).
 
 ### 3. Install Beatrice v4 ONNX and ONNX Runtime (required for `align` and `analyze`)
 
@@ -139,6 +146,77 @@ otohane.exe install --verify
 
 If you already host a verified ONNX model and ONNX Runtime archive on GitHub Releases or Hugging Face, `otohane install` also supports verified remote downloads via `OTOHANE_CTC_ONNX_URL` / `_SHA256` (see [docs/perception-cloud.md](docs/perception-cloud.md#verified-remote-downloads)).
 
+## Use with an AI agent
+
+The primary way to run `otohane` is through an audio-capable AI agent using the bundled Agent Skill under [`skills/otohane/`](skills/otohane/SKILL.md). With an audio-capable agent, the full editing and listening workflow runs without a separate cloud ASR API key.
+
+- **Skill-compatible agents (Claude Code, Codex, Antigravity, Cursor, etc.):** Copy `skills/otohane/` into your agent's skills directory (for example `.agents/skills/otohane` or `~/.claude/skills/otohane`), or point your agent directly to `skills/otohane/SKILL.md` in the extracted archive.
+- **Without copying the archive:** Reference the raw URL directly in your prompt.
+
+**Example 1 — End-to-end offline edit and listening check (no ASR API key):**
+
+```text
+Read skills/otohane/SKILL.md, skills/otohane/references/agent-asr.md, and skills/otohane/references/cli-workflows.md.
+Run pack asr on Tr1 in this work directory, transcribe the windows offline without uploading to a cloud ASR API, then run analyze --asr-transcript, map, propose, and check. Stop before build and show me any unadopted_lines.
+```
+
+**Example 2 — Local subtitle alignment (zero uploads):**
+
+```text
+Read skills/otohane/SKILL.md (or https://raw.githubusercontent.com/tokuiten3/otohane/main/skills/otohane/SKILL.md).
+Verify the installation, then align finished.wav to script.txt locally and write JSON and WebVTT to align_out. Do not upload audio or overwrite existing files.
+```
+
+## Production
+
+A work directory combines a raw recording, UTF-8 script, optional SE definitions (`se_labels`), and per-work profile overrides into a verified edit ledger (`otohane.edit.v3` for single-speaker `audio:`, `otohane.edit.v4` for multi-speaker `voices:`), renders auditions (`build --draft`) or published stems (`build`), verifies dropped segments and finished mixes offline (`pack` / `attest` / `reconcile`), and optionally mixes with plugins through SoundCraft (`mix`).
+
+1. **Create a work directory.** Place `otohane.yaml` next to your UTF-8 `script.txt` and recording (you can test with the bundled [`retake-cue/recording.flac`](crates/cli/tests/data/retake-cue/recording.flac) and [`retake-cue/script.txt`](crates/cli/tests/data/retake-cue/script.txt) by setting `audio: {edit: recording.flac}`):
+
+```yaml
+work_id: demo
+output: build
+tracks: [Tr1]
+script: script.txt
+audio: {edit: edit.wav}
+```
+
+2. **Initialize a per-work profile.** `otohane config init` creates `otohane.profile.toml` to tune gap and margin defaults without touching engine code (presets: `default` = 3.0 s min gap / 0.75 s margins, `narration` = 2.5 s min gap, `podcast` = 2.0 s min gap / 0.35 s margins, `vocal` = 4.0 s min gap / 1.0 s margins). Agents can inspect all editable keys via `otohane config schema --json`.
+
+```sh
+otohane config init --preset narration
+otohane config validate . --json
+otohane check . --json
+```
+
+3. **Choose how `analyze` transcribes audio:**
+   - **Offline Agent ASR (no API key):** Export windows with `otohane pack asr . --track Tr1 --out asr --json`, have an audio-capable agent or human transcribe the windows per [Agent ASR](skills/otohane/references/agent-asr.md), and pass `--asr-transcript transcript.json` to `analyze`.
+   - **Cloud ASR or local OpenAI-compatible server:** Without `~/.otohane/perception.json`, `analyze` tries **OpenAI first and falls back to Gemini** if OpenAI is missing or unreadable. Register an OpenAI key under [Privacy](#privacy), lock to OpenAI-only in [docs/perception-cloud.md](docs/perception-cloud.md#restrict-to-openai) for confidential recordings, or point to a [local OpenAI-compatible server](docs/perception-cloud.md#use-a-local-openai-compatible-server).
+
+4. **Analyze, propose, review drops, build, and mix:**
+
+```sh
+# Analyze (pass --asr-transcript transcript.json for offline Agent ASR), map boundaries, and propose retake cuts
+otohane analyze . --out analysis [--asr-transcript transcript.json] --json
+otohane map . --track Tr1 --analysis analysis --out map_dir --json
+otohane propose . --track Tr1 --analysis analysis --map map_dir/map.json --out edit.proposed.json --json
+
+# Inspect edit.proposed.json (and any unadopted_lines), adjust if needed, then save as edit.json
+cp edit.proposed.json edit.json
+
+# Validate and render a draft audition under drafts/ (build requires SoundCraft)
+otohane check . --analysis analysis --edit edit.json --map map_dir --json
+otohane build . --analysis analysis --edit edit.json --map map_dir --draft --json
+
+# For a published build: pack audible drops, attest listening evidence, build, mix, and reconcile
+otohane pack drop . --track Tr1 --edit edit.json --out drop_pack --json
+otohane attest --pack drop_pack --verdicts verdicts.json --owner-confirm --out drop-facts.json --json
+otohane build . --analysis analysis --edit edit.json --map map_dir --drop-heard drop-facts.json --json
+otohane mix --build-report build/.../build-report.json --config docs/mix.example.json --out mix_out --json
+```
+
+For multi-speaker `voices:` and sustained voice beds (`bed_start`/`bed_stop`/`overlay_gain_db`), SE synchronization (`se_labels`, `audition-se`, `se_stream_conflict`), SoundCraft buses/sends/sidechain/plugins (`mix`), agent log attestation (`attest --log`), and mix reconciliation (`pack mix` / `reconcile`), see [cli-workflows.md](skills/otohane/references/cli-workflows.md).
+
 ## Subtitles
 
 `otohane align` runs 100% locally with Beatrice v4 and embedded `jpreprocess` to write per-line and per-sentence timestamps (`alignment.json` and `alignment.vtt`). It requires neither ASR, `otohane.yaml`, nor SoundCraft.
@@ -171,68 +249,6 @@ WEBVTT
 ```
 
 See [subtitle-alignment.md](skills/otohane/references/subtitle-alignment.md) for the `alignment.json` schema, `--star-logp`, and subtitle translation workflow.
-
-## Editing
-
-Rough editing turns a raw recording and UTF-8 script into a reviewed edit ledger (`otohane.edit.v3` for single-speaker `audio:`, `otohane.edit.v4` for multi-speaker `voices:`), renders an audition with `build --draft`, verifies dropped segments offline (`pack` / `attest` / `reconcile`), and optionally mixes through SoundCraft.
-
-1. **Create a work directory.** Place `otohane.yaml` next to your UTF-8 `script.txt` and recording (you can test with the bundled [`retake-cue/recording.flac`](crates/cli/tests/data/retake-cue/recording.flac) and [`retake-cue/script.txt`](crates/cli/tests/data/retake-cue/script.txt) by setting `audio: {edit: recording.flac}`):
-
-```yaml
-work_id: demo
-output: build
-tracks: [Tr1]
-script: script.txt
-audio: {edit: edit.wav}
-```
-
-2. **Choose how `analyze` transcribes audio before running it:**
-   - **Cloud ASR (default):** Without `~/.otohane/perception.json`, `analyze` tries **OpenAI first and falls back to Gemini** if OpenAI is missing or unreadable. Register an OpenAI key under [Privacy](#privacy), and restrict to OpenAI-only in [docs/perception-cloud.md](docs/perception-cloud.md#restrict-to-openai) if you handle confidential recordings (do not send confidential audio to an unpaid Gemini tier).
-   - **Offline / zero upload:** Run [Agent ASR](skills/otohane/references/agent-asr.md) (`otohane pack asr` + `--asr-transcript FILE`) or configure a [local OpenAI-compatible server](docs/perception-cloud.md#use-a-local-openai-compatible-server).
-
-3. **Run the pipeline through a draft audition:**
-
-```sh
-# Creates otohane.profile.toml (presets: default, narration, podcast, vocal)
-otohane config init --preset narration
-otohane config validate . --json
-otohane check . --json
-
-# Transcribe, build a boundary map, and propose retake cuts
-otohane analyze . --out analysis --json
-otohane map . --track Tr1 --analysis analysis --out map_dir --json
-otohane propose . --track Tr1 --analysis analysis --map map_dir/map.json --out edit.proposed.json --json
-
-# Inspect edit.proposed.json (and any unadopted_lines), adjust if needed, then save as edit.json
-cp edit.proposed.json edit.json
-
-# Validate the edit plan and render an audition copy under drafts/ (build requires SoundCraft)
-otohane check . --analysis analysis --edit edit.json --map map_dir --json
-otohane build . --analysis analysis --edit edit.json --map map_dir --draft --json
-```
-
-To verify dropped segments offline (`pack drop` → `attest`), publish a final `build`, or run `mix`, see [cli-workflows.md](skills/otohane/references/cli-workflows.md).
-
-## Use with an AI agent
-
-The repository and release archives bundle a ready-to-use Agent Skill under [`skills/otohane/`](skills/otohane/SKILL.md).
-
-- **Skill-compatible agents (Claude Code, Codex, Cursor, etc.):** Copy `skills/otohane/` into your agent's skills directory (for example `.agents/skills/otohane` or `~/.claude/skills/otohane`), or point your agent directly to `skills/otohane/SKILL.md` in the extracted archive.
-- **Without copying the archive:** Reference the raw URL directly in your prompt.
-
-**Example 1 — Local subtitle alignment (zero uploads):**
-
-```text
-Read skills/otohane/SKILL.md (or https://raw.githubusercontent.com/tokuiten3/otohane/main/skills/otohane/SKILL.md).
-Verify the installation, then align finished.wav to script.txt locally and write JSON and WebVTT to align_out. Do not upload audio or overwrite existing files.
-```
-
-**Example 2 — Offline rough edit with Agent ASR:**
-
-```text
-Read skills/otohane/SKILL.md and skills/otohane/references/agent-asr.md.
-Run pack asr on Tr1 in this work directory, transcribe the windows offline without uploading to a cloud ASR API, then run analyze --asr-transcript, map, propose, and check. Stop before build and show me any unadopted_lines.
-```
 
 ## Privacy
 
@@ -282,7 +298,8 @@ We update otohane as our own productions require. We don’t offer individual su
 
 - [Transcription and local alignment setup](docs/perception-cloud.md)
 - [Agent Skill and CLI overview](skills/otohane/SKILL.md) ([CLI workflows](skills/otohane/references/cli-workflows.md), [Subtitle alignment](skills/otohane/references/subtitle-alignment.md), [Agent ASR](skills/otohane/references/agent-asr.md), [Privacy and caches](skills/otohane/references/configuration-and-privacy.md))
-- [Architecture (technical specification & defensive publication)](docs/architecture.md)
+- [Architecture (design principles, technical specification & defensive publication)](docs/architecture.md)
+- Formal TLA+ specifications: [ListeningAttestation](formal/listening_attestation/ListeningAttestation.tla), [ObservationJobs](formal/observation_jobs/ObservationJobs.tla), [TrackExecution](formal/track_execution/TrackExecution.tla), [VerifiedAudio](formal/verified_audio/VerifiedAudio.tla)
 - Project guides: [AGENTS.md](AGENTS.md), [CONTRIBUTING.md](.github/CONTRIBUTING.md), [SECURITY.md](.github/SECURITY.md), [CODE_OF_CONDUCT.md](.github/CODE_OF_CONDUCT.md), and [CHANGELOG.md](CHANGELOG.md)
 
 Choose [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE). Review [third-party terms](THIRD_PARTY.md) before redistributing models or external tools.

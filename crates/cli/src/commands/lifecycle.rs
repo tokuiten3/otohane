@@ -131,7 +131,7 @@ fn transcription_setup(home: &Path) -> Vec<String> {
     #[cfg(not(unix))]
     let permission = "ます";
     vec![format!(
-        "文字起こし API を登録してください。OpenAI の場合は {} に API キーだけを書き{}。Gemini と OpenAI 互換サーバーは docs/perception-cloud.md にあります。",
+        "クラウド ASR を使う場合は文字起こし API を登録してください（align や pack asr + --asr-transcript のオフライン運用のみなら不要です）。OpenAI の場合は {} に API キーだけを書き{}。Gemini と OpenAI 互換サーバーは docs/perception-cloud.md にあります。",
         openai_key.display(),
         permission
     )]

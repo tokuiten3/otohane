@@ -41,13 +41,13 @@ pub(crate) const MIX_PACK_SCHEMA: &str = "otohane.pack.mix.v1";
 pub(crate) const HELP: &str = "\
 otohane pack asr (<work> --track ID [--speaker ID] | --audio WAV) --out DIR [--mp4] [--json]
 otohane pack drop <work> --track ID [--speaker ID] --edit FILE --out DIR [--cache FILE] [--context-sec SEC] [--max-reel-sec SEC] [--segment ID ...] [--mp4] [--json]
-otohane pack mix --build-report FILE --out DIR [--diff-from PREV_BUILD_REPORT] [--section-sec SEC] [--overlap-sec SEC] [--context-sec SEC] [--script FILE | --no-script] [--mp4] [--json]
+otohane pack mix (--build-report FILE | --mix-report FILE) --out DIR [--diff-from PREV_BUILD_REPORT] [--section-sec SEC] [--overlap-sec SEC] [--context-sec SEC] [--script FILE | --no-script] [--mp4] [--json]
 
 pack は 100% オフライン・決定論的に聴取パック（WAV / 任意 MP4・時刻表・マニフェスト・回答スキーマ）を出力します。外部送信は行いません。
   pack asr   作品の指定レーンまたは --audio WAV を 16 kHz モノラルに変換し、全尺の窓と回答ひな形を出力。--mp4 で動画も追加。
   pack drop  対象 drop 区間を前後文脈（既定 3 秒）付きのリールへまとめ、区間キャッシュ未ヒット分だけを抽出。
              --cache は受領記録で証明し直せた区間だけをヒットとし、証明できない記録は未ヒットとして出力
-  pack mix   完成音を重複付きセクション（既定 12 分以下・30 秒重複）＋対応台本抜粋へ分割。--diff-from で変更箇所周辺のみ抽出";
+  pack mix   公開済み build-report.json または mix-report.json の完成音を重複付きセクション（既定 12 分以下・30 秒重複）＋対応台本抜粋へ分割。--diff-from で変更箇所周辺のみ抽出";
 
 const DEFAULT_DROP_CONTEXT_SEC: f64 = 3.0;
 const DEFAULT_MAX_REEL_SEC: f64 = 600.0;

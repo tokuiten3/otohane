@@ -13,7 +13,8 @@ use std::{fs, io, path::Path};
 pub(super) const HELP: &str = r#"mix は通常 build の声と SE を SoundCraft で仕上げます。元の build の外に新規 --out DIR を指定します。
   --config は JSON。voice と se の各 inserts → 各 gain_db → 合算 → master の inserts → master の gain_db の順です。
   例 {"voice":{"inserts":[{"plugin":"compressor","params":{"threshold":-18,"ratio":2}}]},"se":{"gain_db":-2},"master":{"inserts":[{"plugin":"maximizer","params":{"threshold":-2,"ceiling":-1}}]}}
-  inserts は先頭から最大10個。各要素に "bypass":true を指定できます。gain_db は -144〜+12（既定 0）。省略したバスは無加工です。
+  inserts は先頭から最大10個。各要素に "bypass":true、base64 の "state"、外部キーの "sidechain"（例 {"track_source":"voice","tap":"post"} または {"bus":"room"}）を指定できます。gain_db は -144〜+12（既定 0）。省略したバスは無加工です。
+  追加ルーティングとして "buses": ["room"]、各ストリップの "sends": [{"bus":"room","level_db":-15,"pre_fader":true}] と "output"、追加 "tracks": [{"name":"...","source":"...wav" または "input":"room","strip":{...},"se":false}] を指定できます（"se":true の追加トラックは SE 無し voice.wav から除外します）。
   --plugins builtin は内蔵 ID・パラメータ、au / clap / vst3 は検出した外部プラグインを一覧します。macOS の AU は au:type:subtype:manufacturer を指定します。
   --cache-dir DIR で外部インサートを再利用します。プラグイン更新時は --cache-epoch ID を変更します。
   --tail SEC は残響の追加秒数（0〜300）、--timeout SEC はプロセスの制限時間（既定14400秒）です。

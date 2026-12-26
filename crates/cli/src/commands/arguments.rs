@@ -26,7 +26,7 @@ otohane map <work> --track ID [--speaker ID] --analysis DIR --out DIR [--json]
 otohane propose <work> --track ID --analysis DIR [--map [SPEAKER=]PATH ...] [--cache FILE] [--lane-draft --speaker ID] --out FILE [--json]
 otohane pack asr (<work> --track ID [--speaker ID] | --audio WAV) --out DIR [--mp4] [--json]
 otohane pack drop <work> --track ID [--speaker ID] --edit FILE --out DIR [--cache FILE] [--context-sec SEC] [--max-reel-sec SEC] [--segment ID ...] [--mp4] [--json]
-otohane pack mix --build-report FILE --out DIR [--diff-from PREV_BUILD_REPORT] [--section-sec SEC] [--overlap-sec SEC] [--context-sec SEC] [--script FILE | --no-script] [--mp4] [--json]
+otohane pack mix (--build-report FILE | --mix-report FILE) --out DIR [--diff-from PREV_BUILD_REPORT] [--section-sec SEC] [--overlap-sec SEC] [--context-sec SEC] [--script FILE | --no-script] [--mp4] [--json]
 otohane attest --pack DIR (--log JSONL ... [--verdicts FILE] | --verdicts FILE [--owner-confirm]) (--out FILE [--merge-cache FILE] | --diagnose) [--waveform-ncc-min FLOAT] [--json]
 otohane attest migrate-v1 --manifest drop-heard.json --source WAV [--log PATH ...] --out FILE [--json]
 otohane reconcile --build-report FILE --findings FILE [--findings FILE ...] [--pack DIR] [--part-offset N=SEC ...] [--out FILE] [--json]
@@ -64,8 +64,8 @@ pub(super) const AUDITION_SE_HELP: &str = r#"audition-se: 作品の se_labels �
 pub(super) const RUNTIME_HELP: &str = r"実行環境:
   otohane install は機器設定・config/vocabulary.toml・config/editing-profile.v1.json の欠落を補い、整列環境を準備します。--verify は検証のみ。
   OTOHANE_HOME は絶対パス（既定 ~/.otohane、Windows は %LOCALAPPDATA%\otohane）。
-  文字起こしはクラウド、音素整列はローカル ONNX、読みは内蔵辞書を使用します。
-  文字起こし先は OTOHANE_HOME 内の perception.json で登録します。手順は docs/perception-cloud.md。
+  音素整列はローカル ONNX、読みは内蔵辞書を使用します。文字起こしはクラウド API・ローカルの OpenAI 互換サーバー・オフライン Agent ASR (pack asr + --asr-transcript) を選べます。
+  クラウド API やローカル互換サーバーを使う場合は OTOHANE_HOME 内の perception.json で登録します。手順は docs/perception-cloud.md。
   OTOHANE_HOME 内の machine.json の work.se_catalog で SE 庫を指定します。
   OTOHANE_TEMP_ROOT (絶対パス、既定は OS の一時領域の otohane/、Linux で TMPDIR がなければ ~/.cache/otohane) は一時作業とキャッシュ用で、編集状態や公開物の保存先ではありません。
   開発用の検査は scripts/check --help。";

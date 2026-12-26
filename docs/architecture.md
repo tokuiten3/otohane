@@ -51,6 +51,12 @@ flowchart TD
 
 A transcript can miss breaths, laughter, movement, and quiet speech. The edit ledger separates recognition gaps, failed alignment, and measured silence. Dropping audible material requires a judgment based on the sound itself.
 
+### Design principles
+
+- **Separation of intelligence and deterministic execution.** `otohane` never spawns external AI CLIs or embeds an agent orchestration loop. Frontier AI agents or human editors perform listening and editorial judgment outside the tool; `otohane` handles deterministic audio packing, delivery/waveform attestation, gapless ledger verification, mechanical QC, and headless rendering.
+- **Model-agnostic resilience via CTC and listening proofs.** Rather than relying on a domain-specific ASR model, `otohane` pairs full-coverage verbatim windows (from any cloud API, local server, or external agent) with independent local Japanese phoneme CTC alignment, acoustic activity detection, and verified listening receipts. Improvements in external models translate directly into better coverage without loosening safety invariants.
+- **Separation of engine and project policy.** Vocabulary, editing defaults, SE libraries, and per-work overrides (`otohane.profile.toml`) stay outside the binary and feed into configuration hashes, keeping the core engine domain-neutral while preventing stale artifact reuse.
+
 ### Runtime and configuration
 
 The Rust CLI calls transcription APIs, short-lived CPU ONNX Runtime workers, FFmpeg, and SoundCraft during rendering. Audio commands need no Python, PyTorch, Node.js, resident inference service, or external AI agent. Rust handles WAV and FLAC directly without `libsndfile`. Text, acoustic observations, and verification state stay separate so external recognition cannot substitute for local alignment.
@@ -430,6 +436,17 @@ The alternatives below preserve the same input and output relationships. They ar
 - **Gain.** Multiply absolute samples by `10^(G/20)` and compare amplitudes, apply only one of the two tests, or store amplified excerpts and apply only the residual gain during playback.
 - **Output.** Write a ledger, start rendering, return an exit code, display status, or notify another device while reporting missing items or requesting new judgments when blocked.
 - **Deployment.** Run everything on one machine or distribute stages across clients, servers, and cloud services.
+
+## Formal specifications
+
+Four PlusCal/TLA+ models under `formal/` check critical state-machine and concurrency invariants with TLC (`scripts/formal-check`), paired with negative `.cfg` variants that confirm each broken behavior violates its invariant:
+
+| Model | Verified invariants |
+| --- | --- |
+| [`ListeningAttestation.tla`](../formal/listening_attestation/ListeningAttestation.tla) | Publication requires independent receipt-backed proof (`log_verified` or `owner_confirmed`), full coverage with `compaction == 0` and answer binding, no unreplaced unique performance drop, no non-owner overwrite of `performance`, and `unknown` never clears a drop. |
+| [`ObservationJobs.tla`](../formal/observation_jobs/ObservationJobs.tla) | At most one worker per attempt, input remains held until worker exit, no orphan workers on timeout, and only validated outputs publish. |
+| [`TrackExecution.tla`](../formal/track_execution/TrackExecution.tla) | Bounded parallel track execution computes each track at most once, preserves conflict ordering, stops cleanly on commit panic, and never drops the final commit. |
+| [`VerifiedAudio.tla`](../formal/verified_audio/VerifiedAudio.tla) | Content-verified audio cache and single-flight preparers never serve stale, unverified, or recaptured file stamps across concurrent updates. |
 
 ## Source map
 
