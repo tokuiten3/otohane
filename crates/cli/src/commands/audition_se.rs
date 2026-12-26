@@ -424,7 +424,7 @@ fn reject_protected(path: &Path, protected: &[PathBuf]) -> io::Result<()> {
 }
 
 pub(super) fn run_explicit(request: AuditionRequest) -> io::Result<Value> {
-    let info = extract_work_se_info(&request.work)?;
+    let info = extract_work_se_info(&request.work, true)?;
     let mut protected = vec![info.root.clone(), destination(&info.output)?];
     let labels = if let Some(labels_path) = &info.se_labels {
         protected.push(labels_path.clone());

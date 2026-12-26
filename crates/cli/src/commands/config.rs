@@ -299,18 +299,24 @@ pub(super) fn extract_work_cast(
     Ok((!cast.is_empty()).then_some(cast))
 }
 
-pub(super) fn extract_work_se_info(work_dir: &Path) -> io::Result<WorkSeInfo> {
+pub(super) fn extract_work_se_info(
+    work_dir: &Path,
+    require_labels: bool,
+) -> io::Result<WorkSeInfo> {
     let work = load_work_v1(work_dir)?;
     let se_libraries = work
         .se_libraries
         .iter()
         .map(|raw| resolve_work_path(&work.root, raw))
         .collect::<io::Result<Vec<_>>>()?;
-    let se_labels = work
-        .se_labels
-        .as_deref()
-        .map(|raw| resolve_work_path(&work.root, raw))
-        .transpose()?;
+    let se_labels = match work.se_labels.as_deref() {
+        Some(raw) => match resolve_work_path(&work.root, raw) {
+            Ok(path) => Some(path),
+            Err(error) if !require_labels && error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        },
+        None => None,
+    };
     let output = work.root.join(&work.output);
     Ok(WorkSeInfo {
         root: work.root,

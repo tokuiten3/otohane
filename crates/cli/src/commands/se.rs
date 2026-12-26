@@ -70,7 +70,7 @@ fn run_resolve(
     out: Option<&Path>,
     machine_home: Option<&Path>,
 ) -> io::Result<Value> {
-    let info = extract_work_se_info(work_dir)?;
+    let info = extract_work_se_info(work_dir, false)?;
     let cast = (!info.cast.is_empty()).then_some(&info.cast);
     let mut extracted = BTreeSet::new();
 
