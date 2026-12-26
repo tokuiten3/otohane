@@ -73,8 +73,8 @@ pub(super) fn copied_build_verifies_with_external_publication_references() {
         .strip_prefix(case.root.path().canonicalize().unwrap())
         .unwrap();
     let build_id = built.file_name().unwrap().to_str().unwrap();
-    let state = "output/.otohane-v2/synthetic_Tr1.json";
-    let reference = format!("output/.otohane-v2/builds/synthetic_Tr1/{build_id}.json");
+    let state = "output/.otohane/synthetic_Tr1.json";
+    let reference = format!("output/.otohane/builds/synthetic_Tr1/{build_id}.json");
     let original_refs = [state, &reference].map(|path| {
         let bytes = fs::read(case.root.path().join(path)).unwrap();
         let value: Value = serde_json::from_slice(&bytes).unwrap();
@@ -102,10 +102,6 @@ pub(super) fn copied_build_verifies_with_external_publication_references() {
     case.root.close().unwrap();
     run("check", &check, 0);
     run("status", &status, 0);
-    assert_eq!(
-        Case::verify_complete_at(root, &root.join(relative_build), "verify")["build_id"],
-        build_id
-    );
 
     fs::rename(root.join("edit/decisions/run"), root.join("reorganized")).unwrap();
     let overrides = [
@@ -129,17 +125,6 @@ pub(super) fn copied_build_verifies_with_external_publication_references() {
     for (path, original) in [state, &reference].into_iter().zip(original_refs) {
         assert_eq!(fs::read(root.join(path)).unwrap(), original);
     }
-    fs::OpenOptions::new()
-        .append(true)
-        .open(root.join(relative_build).join("mix.wav"))
-        .unwrap()
-        .write_all(b"changed")
-        .unwrap();
-    run(
-        "verify",
-        &[check.as_slice(), &["--out", "invalid-mix"]].concat(),
-        4,
-    );
 }
 
 pub(super) fn accepted_se_levels_survive_work_relocation() {
@@ -369,7 +354,7 @@ pub(super) fn stale_published_checks_allow_rebuild_with_current_findings_accepte
     older["build_id"] = json!(legacy_id);
     seal_measured_fixture(&built, &older);
     fs::rename(&built, &legacy).unwrap();
-    let state = case.root.path().join("output/.otohane-v2");
+    let state = case.root.path().join("output/.otohane");
     let latest = state.join("synthetic_Tr1.json");
     let mut reference = read(&latest);
     reference["build_id"] = json!(legacy_id);

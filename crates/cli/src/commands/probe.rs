@@ -106,7 +106,7 @@ pub(super) fn run(args: Arguments) -> io::Result<Value> {
             let artifacts = path.parent().ok_or_else(|| {
                 invalid("--build-report には親ディレクトリのあるファイルを指定します")
             })?;
-            let report = super::voice_draft::read_report(&path, &format!("{work}_{track}"))?;
+            let report = crate::pass::probe_build(&path)?;
             let bytes = read(&artifacts.join("timeline.json"))?;
             #[derive(serde::Deserialize)]
             struct Header {

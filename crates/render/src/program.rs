@@ -242,7 +242,7 @@ fn add_effects(
         let track_id = format!("se:{}:{}:{}", lane.category, lane.channels, lane.number);
         let category = otohane_io::se::se_category_display(
             lane.category,
-            &track.project.settings.se_category_labels,
+            &track.project.settings.se_categories,
         );
         project.se_tracks.push(SeTrackProjection {
             track_id: track_id.clone(),

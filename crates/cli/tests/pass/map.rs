@@ -84,9 +84,9 @@ fn map_connects_archived_observations_to_listening_wavs_and_a_full_draft() {
     fs::create_dir(&work).unwrap();
     fs::write(
         work.join("otohane.yaml"),
-        "work_id: synthetic\noutput: build\ntracks: [Tr1]\nscript: script.txt\n\
+        "schema: otohane.work.v1\nwork_id: synthetic\noutput: build\ntracks: [Tr1]\nscript: script.txt\n\
          audio: {edit: edit.wav, marker: marker.wav}\n\
-         marker_detection: {threshold: 0.25, min_gap_frames: 1}\n",
+         recording: {marker_detection: {threshold: 0.25, min_gap_frames: 1}}\n",
     )
     .unwrap();
     fs::write(
@@ -463,7 +463,7 @@ fn scriptless_map_and_check_offer_asr_and_untranscribed_activity_separately() {
     let root = temp.path();
     fs::write(
         root.join("otohane.yaml"),
-        "work_id: synthetic\ntracks: [Tr1]\nscript: script.txt\noutput: build\naudio: {edit: edit.wav}\n",
+        "schema: otohane.work.v1\nwork_id: synthetic\ntracks: [Tr1]\nscript: script.txt\noutput: build\naudio: {edit: edit.wav}\n",
     )
     .unwrap();
     fs::write(root.join("script.txt"), "").unwrap();

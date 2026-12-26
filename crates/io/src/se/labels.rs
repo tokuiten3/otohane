@@ -23,48 +23,6 @@ use std::{
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct RawLayer {
-    asset: String,
-    source_start_s: String,
-    source_end_s: String,
-    at_s: String,
-    gain_db: Option<f64>,
-}
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct RawPattern {
-    layers: Vec<RawLayer>,
-}
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct RawBinding {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    target: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    site: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    object: Option<String>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    spatial_role: Option<SpatialRole>,
-    asset: Option<String>,
-    patterns: Option<Vec<RawPattern>>,
-    source_start_s: Option<String>,
-    source_end_s: Option<String>,
-    gain_db: Option<f64>,
-    vocabulary_gain_db: Option<f64>,
-    vocabulary_reference_lufs: Option<f64>,
-    after_voice_gap_s: Option<String>,
-    after_se_gap_s: Option<String>,
-    end_post_roll_s: Option<String>,
-    default_length_s: Option<String>,
-    repeat_gap_s: Option<String>,
-    #[serde(alias = "allow_nonverbal_overlap")]
-    spans_performed_sound: Option<bool>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct ParsedLayer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) asset: Option<String>,
@@ -115,10 +73,6 @@ pub(super) struct ParsedBinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) gain_reference_lufs: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) vocabulary_gain_db: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) vocabulary_reference_lufs: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) after_voice_gap_s: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) after_se_gap_s: Option<String>,
@@ -128,59 +82,11 @@ pub(super) struct ParsedBinding {
     pub(super) default_length_s: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) repeat_gap_s: Option<String>,
-    #[serde(default, alias = "allow_nonverbal_overlap")]
-    pub(super) spans_performed_sound: Option<bool>,
+    #[serde(default)]
+    pub(super) allow_nonverbal_overlap: Option<bool>,
 }
 
 impl ParsedBinding {
-    fn to_legacy_raw(&self) -> Option<RawBinding> {
-        if self.path.is_some() || self.range_s.is_some() || self.gain_reference_lufs.is_some() {
-            return None;
-        }
-        let patterns = match &self.patterns {
-            None => None,
-            Some(patterns) => {
-                let mut converted = Vec::with_capacity(patterns.len());
-                for pattern in patterns {
-                    let mut layers = Vec::with_capacity(pattern.layers.len());
-                    for layer in &pattern.layers {
-                        if layer.path.is_some() || layer.range_s.is_some() {
-                            return None;
-                        }
-                        layers.push(RawLayer {
-                            asset: layer.asset.clone()?,
-                            source_start_s: layer.source_start_s.clone()?,
-                            source_end_s: layer.source_end_s.clone()?,
-                            at_s: layer.at_s.clone(),
-                            gain_db: layer.gain_db,
-                        });
-                    }
-                    converted.push(RawPattern { layers });
-                }
-                Some(converted)
-            }
-        };
-        Some(RawBinding {
-            target: self.target.clone(),
-            site: self.site.clone(),
-            object: self.object.clone(),
-            spatial_role: self.spatial_role.clone(),
-            asset: self.asset.clone(),
-            patterns,
-            source_start_s: self.source_start_s.clone(),
-            source_end_s: self.source_end_s.clone(),
-            gain_db: self.gain_db,
-            vocabulary_gain_db: self.vocabulary_gain_db,
-            vocabulary_reference_lufs: self.vocabulary_reference_lufs,
-            after_voice_gap_s: self.after_voice_gap_s.clone(),
-            after_se_gap_s: self.after_se_gap_s.clone(),
-            end_post_roll_s: self.end_post_roll_s.clone(),
-            default_length_s: self.default_length_s.clone(),
-            repeat_gap_s: self.repeat_gap_s.clone(),
-            spans_performed_sound: self.spans_performed_sound,
-        })
-    }
-
     fn effective_range(&self) -> (Option<&str>, Option<&str>) {
         match &self.range_s {
             Some([start, end]) => (Some(start.as_str()), Some(end.as_str())),
@@ -389,21 +295,9 @@ pub(super) fn parse_extended_labels(text: &str) -> io::Result<BTreeMap<String, P
         {
             return Err(invalid("fixed pan outside [-1,1]"));
         }
-        if binding.gain_db.is_some() && binding.vocabulary_gain_db.is_some() {
+        if binding.gain_reference_lufs.is_some() && binding.gain_db.is_none() {
             return Err(invalid(format!(
-                "SE {name:?}: gain_db and vocabulary_gain_db are mutually exclusive"
-            )));
-        }
-        if binding.vocabulary_reference_lufs.is_some() && binding.vocabulary_gain_db.is_none() {
-            return Err(invalid(format!(
-                "SE {name:?}: vocabulary_reference_lufs requires vocabulary_gain_db"
-            )));
-        }
-        if binding.gain_reference_lufs.is_some()
-            && (binding.vocabulary_gain_db.is_some() || binding.vocabulary_reference_lufs.is_some())
-        {
-            return Err(invalid(format!(
-                "SE {name:?}: gain_reference_lufs cannot be combined with vocabulary_gain_db or vocabulary_reference_lufs"
+                "SE {name:?}: gain_reference_lufs requires gain_db"
             )));
         }
         if binding.range_s.is_some()
@@ -470,8 +364,6 @@ fn validate_label_shape(labels: &serde_yaml::Mapping) -> io::Result<()> {
                     | "source_end_s"
                     | "gain_db"
                     | "gain_reference_lufs"
-                    | "vocabulary_gain_db"
-                    | "vocabulary_reference_lufs"
                     | "after_voice_gap_s"
                     | "after_se_gap_s"
                     | "end_post_roll_s"
@@ -600,7 +492,7 @@ impl Labels {
         Self::from_text_in_root(text, None, catalog, cache)
     }
 
-    fn from_text_in_root(
+    pub(super) fn from_text_in_root(
         text: &str,
         work_root: Option<&Path>,
         catalog: &[CatalogEntry],
@@ -778,14 +670,12 @@ impl Labels {
                     material,
                     gain_db: finite(r.gain_db)?,
                     gain_reference_lufs: finite(r.gain_reference_lufs)?,
-                    vocabulary_gain_db: finite(r.vocabulary_gain_db)?,
-                    vocabulary_reference_lufs: finite(r.vocabulary_reference_lufs)?,
                     after_voice_gap_s: positive(r.after_voice_gap_s.clone(), true)?,
                     after_se_gap_s: positive(r.after_se_gap_s.clone(), true)?,
                     end_post_roll_s: positive(r.end_post_roll_s.clone(), true)?,
                     default_length_s: positive(r.default_length_s.clone(), false)?,
                     repeat_gap_s: positive(r.repeat_gap_s.clone(), false)?,
-                    spans_performed_sound: r.spans_performed_sound.unwrap_or(false),
+                    allow_nonverbal_overlap: r.allow_nonverbal_overlap.unwrap_or(false),
                 },
             );
         }

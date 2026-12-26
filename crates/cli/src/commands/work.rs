@@ -157,33 +157,14 @@ pub(super) fn run(
 ) -> Result<Report, VoicePassError> {
     reset_runner_metrics();
     let work_root = fs::canonicalize(&args.work)?;
-    let mut work = if args.intake {
-        Work::load_for_intake(&work_root, &args.tracks)?
-    } else {
-        match &args.audio {
-            Some(audio) => Work::load_final_excerpt(&work_root, &args.tracks[0], audio)?,
-            None => match Work::load(&work_root) {
-                Ok(work) => work,
-                Err(error) if args.command == Command::Build && args.intake_analysis.is_some() => {
-                    let intake_work = Work::load_for_intake(&work_root, &args.tracks)
-                        .map_err(|_| invalid(error.to_string()))?;
-                    return Ok(build_input_failure(
-                        &args,
-                        &intake_work,
-                        &VoicePassError::from(error),
-                    ));
-                }
-                Err(error) => return Err(error.into()),
-            },
-        }
+    let mut work = match &args.audio {
+        Some(audio) => Work::load_final_excerpt(&work_root, &args.tracks[0], audio)?,
+        None => Work::load(&work_root)?,
     };
-    if args.profile.is_none() && work.project.hash != config.hash {
+    if work.project.hash != config.hash {
         return Err(invalid("project settings changed while loading work").into());
     }
     work.project = config.clone();
-    if let Some(profile) = &config.profile {
-        work.profile = otohane_io::work::Profile::Explicit(profile.clone());
-    }
     let settings = match Settings::open().and_then(|settings| {
         if args.command == Command::Build {
             settings.require_soundcraft()?;
@@ -404,11 +385,7 @@ pub(super) fn run(
     }
     drop(runner);
     let mut report = Report::from_tracks(args.command.stage(), tracks);
-    let cross_track_diff_lu = if work.is_v1() {
-        Some(work.resolved_settings.qc.cross_track_diff_lu)
-    } else {
-        config.settings.cross_track_diff_lu
-    };
+    let cross_track_diff_lu = Some(work.resolved_settings.qc.cross_track_diff_lu);
     report.se_cross_track_findings =
         se_divergence::find_with_limit(&se_levels, cross_track_diff_lu);
     if args.command == Command::Check && args.check_build_reports.is_empty() {
@@ -461,7 +438,6 @@ struct PendingAnalysis {
     root: PathBuf,
     project: String,
     id: ContentHash,
-    intake: bool,
 }
 
 struct Runner<'a> {

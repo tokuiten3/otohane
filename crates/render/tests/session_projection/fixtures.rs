@@ -29,17 +29,14 @@ pub(super) fn prepare_with_sync(
         snapshot::ProfileInput,
         work::{PrepareOptions, Work},
     };
-    Work::load(work)
-        .unwrap()
+    let loaded = Work::load(work).unwrap();
+    let profile = ProfileInput::from_work(&loaded).unwrap();
+    loaded
         .prepare_track_with_context(
             "Tr1",
             PrepareOptions {
                 clock_id: 1,
-                profile: ProfileInput {
-                    id: "profile".into(),
-                    version: "1".into(),
-                    path: work.join("profile.json"),
-                },
+                profile,
                 catalog_path: (!catalog.is_empty()).then(|| work.join("catalog.json")),
                 catalog,
                 sync_profile,
@@ -50,10 +47,10 @@ pub(super) fn prepare_with_sync(
 }
 pub(super) fn configure(work: &Path, id: &str, audio: &str, labels: &[&str]) {
     let mut config = format!(
-        "work_id: {id}\noutput: out\ntracks: [Tr1]\nscript: script.txt\naudio: {{{audio}}}\nediting_profile: profile.json\n"
+        "schema: otohane.work.v1\nwork_id: {id}\noutput: out\ntracks: [Tr1]\nscript: script.txt\naudio: {{{audio}}}\n"
     );
     if !labels.is_empty() {
-        config.push_str("se_labels: labels.yaml\n");
+        config.push_str("se: {labels: labels.yaml}\n");
         let yaml: String = labels
             .iter()
             .map(|id| format!("{id}: {{asset: {id}}}\n"))
@@ -63,7 +60,6 @@ pub(super) fn configure(work: &Path, id: &str, audio: &str, labels: &[&str]) {
     }
     fs::write(work.join("otohane.yaml"), config).unwrap();
     fs::write(work.join("script.txt"), "合成入力\n").unwrap();
-    fs::write(work.join("profile.json"), "{}").unwrap();
 }
 
 #[expect(

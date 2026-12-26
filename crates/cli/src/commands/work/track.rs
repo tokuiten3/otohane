@@ -39,7 +39,6 @@ impl Runner<'_> {
                         root,
                         project: lane.project_id,
                         id,
-                        intake: self.work.is_intake(),
                     });
                 }
                 ComputedTrack {
@@ -156,15 +155,9 @@ impl Runner<'_> {
                 track, outcome, None,
             )));
         }
-        let intake = self.load_intake(track, prepared)?;
         let transcripts = self.transcripts(track)?;
         let gain_tracks = gain_tracks(&references, &companions);
-        let options = self.options(
-            prepared,
-            transcripts.as_ref(),
-            &gain_tracks,
-            intake.as_ref(),
-        )?;
+        let options = self.options(prepared, transcripts.as_ref(), &gain_tracks)?;
         let outcome = pass::finish_edit_with_drop_energy_cached(
             pass::PublicationInputs {
                 track: prepared,

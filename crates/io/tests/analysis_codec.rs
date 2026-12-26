@@ -189,7 +189,6 @@ fn bound_gap_observations_write_and_read_the_analysis_file() {
     let track = PreparedTrack {
         project: Default::default(),
         edit_audio: Default::default(),
-        vocabulary: Default::default(),
         snapshot,
         script,
         processed_sync: None,

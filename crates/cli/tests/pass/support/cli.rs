@@ -19,7 +19,6 @@ pub(crate) fn voice_pass_options<'a>(
         referrals: vec![],
         recorded_script_match: None,
         live_script_match: None,
-        intake_coverage: None,
     }
 }
 
@@ -104,20 +103,6 @@ pub(crate) fn recording_command(executable: &Path, work: &Path) -> std::process:
     let mut command = std::process::Command::new(executable);
     command.env("OTOHANE_RECORDING", work.join("recording.json"));
     command
-}
-
-pub(crate) fn run_verify(
-    work: &Path,
-    report: &Path,
-    out: &Path,
-    files: &[(&str, &Path)],
-    exit: i32,
-) -> Value {
-    let mut args = os_args!["--track", "Tr1", "--build-report", report, "--out", out].to_vec();
-    for &(flag, file) in files {
-        args.extend([std::ffi::OsStr::new(flag), file.as_os_str()]);
-    }
-    cli_report(cli_command(), work, work, "verify", &args, exit)
 }
 
 pub(crate) fn cli_command() -> std::process::Command {

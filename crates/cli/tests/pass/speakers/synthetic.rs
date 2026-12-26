@@ -8,13 +8,13 @@ use std::{fs, path::Path, process::Command};
 
 fn single_speaker(root: &Path, renderer: &Path) {
     let text = "みずをいれます";
-    fs::write(root.join("otohane.yaml"), "work_id: synthetic\noutput: build\ntracks: [Tr1]\nscript: script.txt\naudio: {edit: edit.wav}\n").unwrap();
+    fs::write(root.join("otohane.yaml"), "schema: otohane.work.v1\nwork_id: synthetic\noutput: build\ntracks: [Tr1]\nscript: script.txt\naudio: {edit: edit.wav}\n").unwrap();
     fs::write(root.join("script.txt"), text).unwrap();
     write_frames(&root.join("edit.wav"), 2, END, |frame| {
         let t = frame as f64 / 48000.;
         (2400. * (std::f64::consts::TAU * (240. * t + 80. * t * t)).sin()) as i16
     });
-    let mut settings = recorded_tracks(
+    let settings = recorded_tracks(
         root,
         renderer,
         "synthetic",
@@ -23,8 +23,6 @@ fn single_speaker(root: &Path, renderer: &Path) {
         recorded_segments(&[(text, 12000, 132000, true)]),
         END,
     );
-    settings["default_profile"] = json!("profile.json");
-    write_json(root.join("profile.json"), &json!({}));
     write_json(root.join("recording.json"), &settings);
     let analysis = root.join("analysis");
     let map = root.join("map");
@@ -316,9 +314,7 @@ fn propose_writes_one_v4_container_or_an_explicit_lane_draft() {
     scene.edit = edit;
     assert!(!scene.run("check", 2).to_string().contains("invalid_input"));
 
-    let (success, draft) = propose(&["--lane-draft", "--speaker", "a"], "lane-a.json");
-    assert!(success, "{draft}");
-    assert_eq!(draft["output"], "lane_draft");
+    assert!(!propose(&["--lane-draft", "--speaker", "a"], "lane-a.json").0);
     assert!(!propose(&["--speaker", "a"], "lane-b.json").0);
     assert!(!propose(&["--map", "map-a/map.json"], "ambiguous.json").0);
 }

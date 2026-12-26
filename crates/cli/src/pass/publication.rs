@@ -261,7 +261,7 @@ mod tests {
     fn draft_cannot_replace_a_recording_used_by_another_track() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        let drafts = root.join("edit/.otohane-v2/drafts");
+        let drafts = root.join("edit/.otohane/drafts");
         fs::create_dir_all(&drafts).unwrap();
         let recording = drafts.join("test_Tr1.wav");
         fs::write(&recording, b"recording").unwrap();
@@ -269,8 +269,9 @@ mod tests {
         fs::write(root.join("script.txt"), "test").unwrap();
         fs::write(
             root.join("otohane.yaml"),
-            "work_id: test\nscript: script.txt\noutput: edit\naudio: {edit: voice.wav}\ntracks:\n  - Tr1\n  - track: Tr2\n    audio: {edit: edit/.otohane-v2/drafts/test_Tr1.wav}\n",
-        ).unwrap();
+            "schema: otohane.work.v1\nwork_id: test\nscript: script.txt\noutput: edit\naudio: {edit: voice.wav}\ntracks:\n  - id: Tr1\n  - id: Tr2\n    audio: {edit: edit/.otohane/drafts/test_Tr1.wav}\n",
+        )
+        .unwrap();
         let work = Work::load(root).unwrap();
         let rendered = root.join("render.wav");
         fs::write(&rendered, b"new mix").unwrap();

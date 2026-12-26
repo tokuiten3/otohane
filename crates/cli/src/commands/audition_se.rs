@@ -8,14 +8,13 @@ use super::util::sha256_hex;
 use otohane_foundation::config::STATE_DIR;
 use otohane_io::{
     build_artifacts::BuildId,
-    se::{self, library::LoadedSeLibrary, Binding, Labels, Layer, Material},
-    work::AuditionWork,
+    se::{library::LoadedSeLibrary, Binding, Labels, Layer, Material},
 };
-use otohane_plan::gain_plan::{se_mix_gain, VOCABULARY_REFERENCE_LUFS};
+use otohane_plan::gain_plan::se_mix_gain;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{arguments::Arguments, config::extract_work_se_info, invalid, recording, state};
+use super::{config::extract_work_se_info, invalid, state};
 
 mod cache;
 mod levels;
@@ -25,6 +24,7 @@ pub(super) use cache::Cache;
 
 const MANIFEST: &str = "audition-manifest.json";
 const SCHEMA: &str = "otohane.se-audition.v1";
+const STANDARD_VOICE_LUFS: f64 = -23.0;
 
 pub(super) struct AuditionRequest {
     pub(super) work: PathBuf,
@@ -63,29 +63,6 @@ struct GainReferenceFile {
 }
 
 impl MixReference {
-    fn load(work: &AuditionWork) -> io::Result<Self> {
-        let mut builds = Vec::new();
-        for project in &work.projects {
-            let path = work
-                .output
-                .join(".otohane-v2")
-                .join(format!("{project}.json"));
-            match fs::symlink_metadata(&path) {
-                Ok(metadata) if metadata.is_file() => {
-                    builds.push((metadata.modified()?, project, path))
-                }
-                Ok(_) => return Err(invalid("公開状態ファイルの形式が不正です")),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
-        }
-        builds.sort_unstable();
-        if let Some((_, project, path)) = builds.pop() {
-            return Self::from_published_pointer(&work.output, project, &path);
-        }
-        Ok(Self::standard_voice())
-    }
-
     fn load_explicit(
         output: &Path,
         projects: &[String],
@@ -96,16 +73,14 @@ impl MixReference {
         }
 
         for project in projects {
-            for state_dir in [STATE_DIR, ".otohane-v2"] {
-                let pointer = output.join(state_dir).join(format!("{project}.json"));
-                match fs::symlink_metadata(&pointer) {
-                    Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
-                        return Self::from_published_pointer(output, project, &pointer);
-                    }
-                    Ok(_) => return Err(invalid("公開状態ファイルの形式が不正です")),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error),
+            let pointer = output.join(STATE_DIR).join(format!("{project}.json"));
+            match fs::symlink_metadata(&pointer) {
+                Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+                    return Self::from_published_pointer(output, project, &pointer);
                 }
+                Ok(_) => return Err(invalid("公開状態ファイルの形式が不正です")),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
             }
         }
 
@@ -180,7 +155,7 @@ impl MixReference {
     fn standard_voice() -> Self {
         Self {
             origin: MixOrigin::StandardVoice,
-            voice_median_lufs: VOCABULARY_REFERENCE_LUFS,
+            voice_median_lufs: STANDARD_VOICE_LUFS,
             common_gain_db: 0.0,
         }
     }
@@ -235,7 +210,7 @@ impl<'a> Use<'a> {
         label_gain_db: f64,
         layer_gain_db: f64,
     ) -> io::Result<f64> {
-        if self.binding.vocabulary_gain_db.is_some() {
+        if self.binding.gain_reference_lufs.is_some() {
             return se_mix_gain(common_gain_db, label_gain_db, layer_gain_db)
                 .map(|gain| gain.db())
                 .map_err(invalid);
@@ -262,7 +237,7 @@ impl<'a> Use<'a> {
         let mut warnings = Vec::new();
         let mut steps = Vec::new();
         let label_mix_db = self.mix_gain_db(common_gain_db, label_gain_db, 0.0)?;
-        let mut pattern_mix = (self.binding.vocabulary_gain_db.is_some()
+        let mut pattern_mix = (self.binding.gain_reference_lufs.is_some()
             && self.pattern_number.is_some())
         .then(Vec::new);
         for (i, layer) in self.layers.iter().enumerate() {
@@ -450,54 +425,34 @@ fn reject_protected(path: &Path, protected: &[PathBuf]) -> io::Result<()> {
 
 pub(super) fn run_explicit(request: AuditionRequest) -> io::Result<Value> {
     let info = extract_work_se_info(&request.work)?;
-    if info.is_v1 {
-        let mut protected = vec![info.root.clone(), destination(&info.output)?];
-        let labels = if let Some(labels_path) = &info.se_labels {
-            protected.push(labels_path.clone());
-            let lib_paths = super::se::resolve_library_paths(&info.se_libraries, None)?;
-            let libraries = lib_paths
-                .iter()
-                .map(|path| LoadedSeLibrary::load(path))
-                .collect::<io::Result<Vec<_>>>()?;
-            for library in &libraries {
-                protected.push(library.root_dir.clone());
-            }
-            Some(Labels::load_with_libraries(
-                labels_path,
-                &info.root,
-                &libraries,
-            )?)
-        } else {
-            None
-        };
-        let projects: Vec<String> = info
-            .tracks
+    let mut protected = vec![info.root.clone(), destination(&info.output)?];
+    let labels = if let Some(labels_path) = &info.se_labels {
+        protected.push(labels_path.clone());
+        let lib_paths = super::se::resolve_library_paths(&info.se_libraries, None)?;
+        let libraries = lib_paths
             .iter()
-            .map(|track| format!("{}_{}", info.work_id, track.id))
-            .collect();
-        let reference =
-            MixReference::load_explicit(&info.output, &projects, request.build_report.as_deref())?;
-        return execute_audition(
-            &info.work_id,
-            labels.as_ref(),
-            reference,
-            protected,
-            &request.out,
-            &request.steps,
-            request.cache.as_deref(),
-            request.record_verdict.as_deref(),
-        );
-    }
-
-    let root = fs::canonicalize(&request.work)?;
-    let (work, labels, protected) = load_legacy_work(&root)?;
-    let reference = MixReference::load_explicit(
-        &work.output,
-        &work.projects,
-        request.build_report.as_deref(),
-    )?;
+            .map(|path| LoadedSeLibrary::load(path))
+            .collect::<io::Result<Vec<_>>>()?;
+        for library in &libraries {
+            protected.push(library.root_dir.clone());
+        }
+        Some(Labels::load_with_libraries(
+            labels_path,
+            &info.root,
+            &libraries,
+        )?)
+    } else {
+        None
+    };
+    let projects: Vec<String> = info
+        .tracks
+        .iter()
+        .map(|track| format!("{}_{}", info.work_id, track.id))
+        .collect();
+    let reference =
+        MixReference::load_explicit(&info.output, &projects, request.build_report.as_deref())?;
     execute_audition(
-        &work.work_id,
+        &info.work_id,
         labels.as_ref(),
         reference,
         protected,
@@ -506,52 +461,6 @@ pub(super) fn run_explicit(request: AuditionRequest) -> io::Result<Value> {
         request.cache.as_deref(),
         request.record_verdict.as_deref(),
     )
-}
-
-pub(super) fn run(args: Arguments) -> io::Result<Value> {
-    let root = fs::canonicalize(&args.work)?;
-    let (work, labels, protected) = load_legacy_work(&root)?;
-    let reference = MixReference::load(&work)?;
-    let out = args
-        .out
-        .as_deref()
-        .ok_or_else(|| invalid("--out が必要です"))?;
-    execute_audition(
-        &work.work_id,
-        labels.as_ref(),
-        reference,
-        protected,
-        out,
-        &args.steps,
-        args.cache.as_deref(),
-        args.record_verdict.as_deref(),
-    )
-}
-
-fn load_legacy_work(root: &Path) -> io::Result<(AuditionWork, Option<Labels>, Vec<PathBuf>)> {
-    let work = AuditionWork::load(root)?;
-    let mut protected = vec![root.to_path_buf(), destination(&work.output)?];
-    let labels = if let Some(path) = &work.se_labels {
-        protected.push(fs::canonicalize(path)?);
-        let (catalog, embedded) = recording::audition_catalog()?;
-        let assets = match catalog {
-            Some(catalog) => {
-                let catalog = otohane_io::filesystem::resolve_input(&catalog)?;
-                let canonical = fs::canonicalize(&catalog)?;
-                let parent = canonical
-                    .parent()
-                    .ok_or_else(|| invalid("work.se_catalog にはカタログのファイルを指定します"))?;
-                protected.push(parent.to_owned());
-                se::load_catalog(&catalog, path)?
-            }
-            None => embedded,
-        };
-        let labels = Labels::load(path, &assets)?;
-        Some(labels)
-    } else {
-        None
-    };
-    Ok((work, labels, protected))
 }
 
 #[expect(
@@ -593,8 +502,8 @@ fn execute_audition(
         .iter()
         .zip(&label_gains)
         .map(|(usage, gain)| {
-            if usage.binding.vocabulary_gain_db.is_some() {
-                json!([usage.cache_key, gain, "vocabulary"])
+            if usage.binding.gain_reference_lufs.is_some() {
+                json!([usage.cache_key, gain, "referenced"])
             } else {
                 json!([usage.cache_key, gain])
             }

@@ -19,8 +19,7 @@ pub use provenance::{ConfigProvenance, ProvenanceEntry, ValueOrigin};
 use serde_json::{Map, Value};
 use std::{
     collections::{BTreeMap, HashSet},
-    path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex},
+    sync::{Arc, LazyLock},
 };
 
 pub const VOCABULARY_SCHEMA_VERSION: &str = "vocabulary-1";
@@ -32,16 +31,19 @@ pub struct Vocabulary {
     pub reading_aliases: BTreeMap<String, BTreeMap<String, String>>,
 }
 
+static SHIPPED_VOCABULARY: LazyLock<Arc<Vocabulary>> = LazyLock::new(|| {
+    let vocab = std::str::from_utf8(Resource::Vocabulary.embedded())
+        .map_err(|e| err(e.to_string()))
+        .and_then(vocabulary_from_toml)
+        .expect("embedded vocabulary");
+    Arc::new(vocab)
+});
+
 impl Vocabulary {
     pub fn is_shipped(&self) -> bool {
-        static SHIPPED: LazyLock<Vocabulary> = LazyLock::new(|| {
-            std::str::from_utf8(Resource::Vocabulary.embedded())
-                .map_err(|e| err(e.to_string()))
-                .and_then(vocabulary_from_toml)
-                .expect("embedded vocabulary")
-        });
-        *self == *SHIPPED
+        *self == **SHIPPED_VOCABULARY
     }
+
     pub fn reading_alias(&self, surface: &str, kana: &str) -> Option<&str> {
         let aliases = self.reading_aliases.get(surface)?;
         aliases
@@ -164,11 +166,13 @@ mod resources;
 pub use resources::{machine_home, Resource};
 
 pub fn load_vocabulary() -> Result<Arc<Vocabulary>> {
-    load_vocabulary_at(&Resource::Vocabulary.resolve().map_err(err)?)
+    Ok(Arc::clone(&SHIPPED_VOCABULARY))
 }
+
 pub fn base_vocabulary_for(config: &ProjectConfig) -> Result<Arc<Vocabulary>> {
     config.vocabulary.clone().map_or_else(load_vocabulary, Ok)
 }
+
 pub fn vocabulary_for(config: &ProjectConfig) -> Result<Arc<Vocabulary>> {
     let base = base_vocabulary_for(config)?;
     if config.settings.structure.retake.markers.is_none()
@@ -180,6 +184,7 @@ pub fn vocabulary_for(config: &ProjectConfig) -> Result<Arc<Vocabulary>> {
     config.merge(&mut value);
     Ok(Arc::new(value))
 }
+
 fn vocabulary_from_toml(source: &str) -> Result<Vocabulary> {
     let invalid = || err("vocabulary resource is not valid TOML");
     if source.starts_with('\u{feff}') {
@@ -189,39 +194,12 @@ fn vocabulary_from_toml(source: &str) -> Result<Vocabulary> {
     parse_vocabulary(&vocabulary_field(doc))
 }
 
-pub fn load_vocabulary_at(path: &Path) -> Result<Arc<Vocabulary>> {
-    type Cached = (PathBuf, String, Arc<Vocabulary>);
-    static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
-    let source = std::fs::read(path).map_err(|e| err(format!("{}: {e}", path.display())))?;
-    let source = crate::diagnostics::decode_utf8(source)
-        .map_err(|e| err(format!("{}: {e}", path.display())))?;
-    let mut cache = CACHE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((previous, content, vocab)) = &*cache {
-        if previous == path && content == &source {
-            return Ok(vocab.clone());
-        }
-    }
-    let vocab =
-        vocabulary_from_toml(&source).map_err(|e| err(format!("{}: {e}", path.display())))?;
-    let result = Arc::new(vocab);
-    *cache = Some((path.to_owned(), source, result.clone()));
-    Ok(result)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn changed_vocabulary_is_not_cached() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("vocabulary.toml");
-        std::fs::write(&path, Resource::Vocabulary.embedded()).unwrap();
-        assert!(load_vocabulary_at(&path).unwrap().is_shipped());
-        assert!(load_vocabulary_at(&path).unwrap().is_shipped());
-        std::fs::write(&path, "schema_version='invalid'").unwrap();
-        assert!(load_vocabulary_at(&path).is_err());
+    fn shipped_vocabulary_loads_from_memory() {
+        assert!(load_vocabulary().expect("shipped vocab").is_shipped());
     }
     #[test]
     fn validation_order() {

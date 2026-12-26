@@ -48,25 +48,15 @@ fn unverified_asr_keeps_its_script_line_without_placing_it() {
 }
 
 #[test]
-fn intake_analyze_reports_per_line_reading_coverage() {
+fn analyze_reports_per_line_reading_coverage() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let work = coverage_work(root, "トラック１：夜明け\n", "おはよ。");
+    let script = work.join("script.txt");
+    let text = fs::read_to_string(&script).unwrap();
+    fs::write(&script, text.replace("[SE: ghost停止]\n", "")).unwrap();
     let out = root.join("analysis");
-    let command = recording_env_command(root.join("recording.json"));
-    let rejected = public_cli(command, root, &work, "analyze", &cli_args!["--out", out]);
-    assert!(
-        !rejected.status.success(),
-        "unbound SE stop unexpectedly accepted"
-    );
-    add_intake_marker(&work);
-    let report = recording_report(
-        root,
-        &work,
-        "analyze",
-        &cli_args!["--intake", "--out", out],
-        0,
-    );
+    let report = recording_report(root, &work, "analyze", &cli_args!["--out", out], 0);
     let document = load_json(reported_file(&report, "line-coverage.json"));
     assert_eq!(document["schema"], "otohane.line-coverage.v1");
     for key in ["snapshot_sha256", "script_sha256", "source_sha256"] {
@@ -384,7 +374,7 @@ fn verified_wav_analysis_derives_envelope_and_stereo_marker_pulses() {
     assert_fields(&check(0), complete.clone());
     let changed = text.replace(
         "audio: {edit: edit.wav}",
-        "audio: {edit: edit.wav, marker: marker.wav}\nmarker_detection: {threshold: 0.25, min_gap_frames: 1}",
+        "audio: {edit: edit.wav, marker: marker.wav}\nrecording: {marker_detection: {threshold: 0.25, min_gap_frames: 1}}",
     );
     fs::write(&config, changed).unwrap();
     let edit_path = work.join("edit.wav");
@@ -426,8 +416,8 @@ fn verified_wav_analysis_derives_envelope_and_stereo_marker_pulses() {
     assert_fields(
         envelope_method,
         json!({
-            "window_samples":"960", "calibration_status":"legacy-unvalidated","quiet_margin_db":"6",
-            "editing_profile_sha256":fixture.track.snapshot.profile().hash().to_hex()
+            "window_samples":"960",
+            "quiet_margin_db":"6",
         }),
     );
     let cutoff: f64 = envelope_method["threshold_dbfs"]
@@ -463,7 +453,7 @@ fn verified_wav_analysis_derives_envelope_and_stereo_marker_pulses() {
     fs::write(
         &config,
         changed.replace(
-            "marker_detection: {threshold: 0.25, min_gap_frames: 1}\n",
+            "recording: {marker_detection: {threshold: 0.25, min_gap_frames: 1}}\n",
             "",
         ),
     )
@@ -527,8 +517,8 @@ fn speaker_workflow(soundcraft: Option<std::path::PathBuf>) {
     use std::{ffi::OsStr, process::Command};
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    fs::write(root.join("otohane.yaml"), "work_id: synthetic\noutput: build\ntracks: [Tr1]\nspeakers: [a,b]\nscript: script.yaml\naudio: {edit: '{speaker}.wav'}\n").unwrap();
-    fs::write(root.join("script.yaml"), "schema: voice.script.v1\nvariant: recording\ncast: {a: {}, b: {}}\ntimeline:\n  - {id: b0001, kind: utterance, speaker: a, text: おはよう}\n  - {id: b0002, kind: utterance, speaker: b, text: こんにちは}\n").unwrap();
+    fs::write(root.join("otohane.yaml"), "schema: otohane.work.v1\nwork_id: synthetic\noutput: build\ncast:\n  a: {name: A}\n  b: {name: B}\nscript: script.yaml\ntracks:\n  - id: Tr1\n    voices:\n      a: {edit: a.wav}\n      b: {edit: b.wav}\n").unwrap();
+    fs::write(root.join("script.yaml"), "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}, b: {}}\ntimeline:\n  - {id: b0001, kind: utterance, speaker: a, text: おはよう}\n  - {id: b0002, kind: utterance, speaker: b, text: こんにちは}\n").unwrap();
     for (i, (speaker, text)) in [("a", "おはよう"), ("b", "こんにちは")]
         .into_iter()
         .enumerate()
@@ -565,22 +555,21 @@ fn speaker_workflow(soundcraft: Option<std::path::PathBuf>) {
         };
         fs::write(root.join(format!("{speaker}.json")),json!({"schema":"otohane.v2-recorded-asr.v1","edit_sha256":sha,"coverage":[[0,FRAMES]],"segments":[{"text":text,"range":asr_range,"position_verified":true}]}).to_string()).unwrap();
     }
-    fs::write(root.join("profile.json"), "{}").unwrap();
     let config = root.join("recording.json");
-    fs::write(&config,json!({"schema":"otohane.v2-recorded-inputs.v1","profile_id":"synthetic","profile_version":"v1","default_profile":"profile.json","soundcraft":soundcraft.as_deref().unwrap_or(Path::new("unused")),"tracks":{"Tr1:a":{"asr":"a.json"},"Tr1:b":{"asr":"b.json"}}}).to_string()).unwrap();
+    fs::write(&config,json!({"schema":"otohane.v2-recorded-inputs.v1","soundcraft":soundcraft.as_deref().unwrap_or(Path::new("unused")),"tracks":{"Tr1:a":{"asr":"a.json"},"Tr1:b":{"asr":"b.json"}}}).to_string()).unwrap();
     if soundcraft.is_some() {
         let work = root.join("otohane.yaml");
         fs::write(
             &work,
             format!(
-                "{}se_labels: labels.yaml\n",
+                "{}se: {{labels: labels.yaml}}\n",
                 fs::read_to_string(&work).unwrap()
             ),
         )
         .unwrap();
         fs::write(root.join("labels.yaml"),"pulse: {spatial_role: follow_actor, asset: effect, source_start_s: 0, source_end_s: 0.3}\n").unwrap();
         let script = root.join("script.yaml");
-        fs::write(&script, "schema: voice.script.v1\nvariant: recording\ncast: {a: {}, b: {}}\ntimeline:\n  - id: b0003\n    kind: unison\n    sync: per_line_speech_onset\n    lines:\n      - id: b0004\n        voices:\n          a: {id: b0001, text: おはよう, binaural: {angle: 90, distance_m: 0.1, voice: normal}, se_events: [{id: se0001, label: pulse, at: start, owner: a}]}\n          b: {id: b0002, text: こんにちは}\n").unwrap();
+        fs::write(&script, "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}, b: {}}\ntimeline:\n  - id: b0003\n    kind: unison\n    sync: per_line_speech_onset\n    lines:\n      - id: b0004\n        voices:\n          a: {id: b0001, text: おはよう, binaural: {angle: 90, distance_m: 0.1, voice: normal}, se_events: [{id: se0001, label: pulse, at: start, owner: a}]}\n          b: {id: b0002, text: こんにちは}\n").unwrap();
         write_wav(&root.join("effect.wav"), false, 100., 48000);
         fs::write(root.join("catalog.json"), "synthetic").unwrap();
         let mut settings: serde_json::Value =
@@ -740,9 +729,6 @@ fn speaker_workflow(soundcraft: Option<std::path::PathBuf>) {
             }
         }
         assert!((-1.11..=-0.995).contains(&(20. * peak.log10())), "{peak}");
-        let draft = Path::new(report["tracks"][0]["artifacts"][1].as_str().unwrap());
-        let receipt: serde_json::Value = serde_json::from_slice(&fs::read(draft).unwrap()).unwrap();
-        assert!(receipt["common_gain_db"].is_number());
         assert!(
             report["tracks"][0]["reasons"]
                 .as_array()
@@ -762,9 +748,15 @@ fn speaker_workflow(soundcraft: Option<std::path::PathBuf>) {
                 .any(|r| r["detail"]["finding"]["kind"] == "se_word_gain_default"),
             "{report}"
         );
+        args.pop();
+        let production = call("build", &args, 0);
+        let published = Path::new(
+            production["tracks"][0]["artifacts"][0]
+                .as_str()
+                .expect("published speaker QA"),
+        );
         let timeline: serde_json::Value =
-            serde_json::from_slice(&fs::read(draft.with_file_name("timeline.json")).unwrap())
-                .unwrap();
+            serde_json::from_slice(&fs::read(published.join("timeline.json")).unwrap()).unwrap();
         let onset = |s: &str| {
             let c = &timeline["lanes"][s]["clips"][0];
             c["program"][0].as_i64().unwrap() + c["speech"][0][0].as_i64().unwrap()
@@ -775,14 +767,6 @@ fn speaker_workflow(soundcraft: Option<std::path::PathBuf>) {
         assert_eq!(onset("a"), 9600);
         assert_eq!(onset("b"), 9600);
         assert_eq!(timeline["se"][0]["pan"], 0.75);
-        assert_eq!(receipt["gains"].as_object().unwrap().len(), 2);
-        args.pop();
-        let production = call("build", &args, 0);
-        let published = Path::new(
-            production["tracks"][0]["artifacts"][0]
-                .as_str()
-                .expect("published speaker QA"),
-        );
         let sealed = published.join("build-report.json");
         let production_doc: serde_json::Value =
             serde_json::from_slice(&fs::read(&sealed).unwrap()).unwrap();
@@ -832,32 +816,6 @@ fn speaker_workflow(soundcraft: Option<std::path::PathBuf>) {
         let sealed = published.join("build-report.json");
         call("status", &[], 0);
         call("check", &["--build-report".as_ref(), sealed.as_os_str()], 0);
-        let doc: serde_json::Value = serde_json::from_slice(&fs::read(&sealed).unwrap()).unwrap();
-        let pack = root.join("verify");
-        let mix_asr = root.join("mix-asr.json");
-        fs::write(&mix_asr,json!({"schema":"otohane.verify.post-mix-asr.v1","mix_sha256":doc["output_wav_sha256"]["mix"],"build_id":doc["build_id"],"timeline_sha256":doc["timeline_sha256"],"coverage":[[0,timeline["program_frames"]]],"segments":[{"range":[0,96000],"text":"おはよう"}]}).to_string()).unwrap();
-        let mut verify_args = vec![
-            "--track".as_ref(),
-            "Tr1".as_ref(),
-            "--build-report".as_ref(),
-            sealed.as_os_str(),
-            "--out".as_ref(),
-            pack.as_os_str(),
-            "--post-mix-asr".as_ref(),
-            mix_asr.as_os_str(),
-        ];
-        let verify = call("verify", &verify_args, 2);
-        let answers = root.join("answers.json");
-        fs::write(&answers,json!({"schema":"otohane.verify.answers.v1","build_id":doc["build_id"],"manifest_sha256":verify["manifest_sha256"],"verdicts":verify["missing_clip_ids"].as_array().unwrap().iter().map(|id|json!({"clip_id":id,"verdict":"pass"})).collect::<Vec<_>>()}).to_string()).unwrap();
-        verify_args.extend(["--answers".as_ref(), answers.as_os_str()]);
-        let reviewed = call("verify", &verify_args, 2);
-        assert_eq!(reviewed["missing_clip_ids"], json!([]));
-        assert_eq!(reviewed["non_passing_verdicts"], json!([]));
-        assert_eq!(reviewed["mechanical_checks"]["blocking"], true);
-        assert_eq!(
-            reviewed["mechanical_checks"]["warnings"],
-            json!([{"kind":"dropped_clips","state":"unmeasured","reason":"multi_speaker_dropped_clips_unmeasured","speakers":{"a":1}}])
-        );
         let mix_pack = root.join("mix-pack");
         let packed = Command::new(env!("CARGO_BIN_EXE_otohane"))
             .env("OTOHANE_HOME", root.join(".otohane"))
@@ -966,140 +924,5 @@ fn speaker_workflow(soundcraft: Option<std::path::PathBuf>) {
         assert!(rejected
             .to_string()
             .contains("excerpt cuts an active voice"));
-        let stem = published.join("soundcraft/voice_b.wav");
-        let mut wave = fs::read(&stem).unwrap();
-        let data = wave.windows(4).position(|bytes| bytes == b"data").unwrap() + 8;
-        wave[data..].fill(0);
-        fs::write(stem, wave).unwrap();
-        let failure = call("verify", &verify_args, 4);
-        assert!(
-            failure.to_string().contains("bus_sum_mismatch"),
-            "{failure}"
-        );
     }
-}
-
-#[test]
-fn standalone_resources_take_precedence_over_the_build_tree() {
-    use otohane_foundation::config::Resource;
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let work = recorded_work(&root, "おはよう。\n", json!([]));
-    let config = root.join(".otohane/config");
-    let resources = [Resource::Vocabulary, Resource::EditingProfile];
-    use otohane_perception::setup::{digest, CTC_MODEL_REVISION};
-    let model = root.join("model.onnx");
-    fs::write(&model, b"model").unwrap();
-    fs::write(
-        root.join("model-manifest.json"),
-        json!({
-            "revision": CTC_MODEL_REVISION, "sha256": digest(&model).unwrap(),
-            "precision": "fp32", "output": "logits", "stride": 320
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let ort = root.join("ort");
-    fs::write(&ort, b"library").unwrap();
-    let install = cli_command()
-        .current_dir(&root)
-        .env("OTOHANE_HOME", root.join(".otohane"))
-        .env("OTOHANE_TEMP_ROOT", root.join("temp"))
-        .env("OTOHANE_CTC_ONNX_DIR", &root)
-        .env("ORT_DYLIB_PATH", ort)
-        .args(["install", "--offline"])
-        .output()
-        .unwrap();
-    assert!(install.status.success(), "{install:?}");
-    let call = |verb: &str, args: &[&std::ffi::OsStr], expected| {
-        let mut command = recording_env_command(root.join("recording.json"));
-        command.current_dir(&root);
-        cli_report(command, &root, &work, verb, args, expected)
-    };
-    let run = |expected| call("check", &[], expected);
-    run(0);
-    let analysis = |name: &str| {
-        let report = call("analyze", &cli_args!["--out", root.join(name)], 0);
-        load_json(reported_file(&report, "line-coverage.json"))["snapshot_sha256"].clone()
-    };
-    let shipped = analysis("shipped");
-    let mut customized = Resource::Vocabulary.embedded().to_vec();
-    customized.extend_from_slice("\n'市場' = {'しじょう'='いちば'}\n".as_bytes());
-    fs::write(config.join(Resource::Vocabulary.name()), customized).unwrap();
-    assert_ne!(analysis("customized"), shipped);
-    fs::write(
-        config.join(Resource::Vocabulary.name()),
-        Resource::Vocabulary.embedded(),
-    )
-    .unwrap();
-    assert_eq!(analysis("restored"), shipped);
-    for resource in resources {
-        let path = config.join(resource.name());
-        fs::write(&path, "{}").unwrap();
-        assert!(run(4).to_string().contains(resource.name()));
-        fs::write(&path, resource.embedded()).unwrap();
-    }
-}
-
-#[test]
-fn invalid_vocabulary_stops_before_observation() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let work = recorded_work(
-        &root,
-        "おはよう。\n",
-        json!([{"text":"もう一度。","range":[0,96000],"position_verified":true}]),
-    );
-    let config = root.join(".otohane/config");
-    fs::create_dir_all(&config).unwrap();
-    fs::create_dir(config.join("vocabulary.toml")).unwrap();
-    let audio = work.join("raw.wav");
-    let out = root.join("out");
-    for (verb, args) in [
-        ("analyze", cli_args!["--out", out].to_vec()),
-        (
-            "transcript",
-            cli_args!["--track", "Tr1", "--audio", audio, "--out", out].to_vec(),
-        ),
-        (
-            "excerpt",
-            cli_args![
-                "--track", "Tr1", "--from", "final", "--audio", audio, "--lines", "1-1", "--out",
-                out
-            ]
-            .to_vec(),
-        ),
-        (
-            "build",
-            cli_args!["--edit", "edit.json", "--map", "map.json"].to_vec(),
-        ),
-        ("check", vec![]),
-        ("status", vec![]),
-    ] {
-        let command = recording_env_command(root.join("recording.json"));
-        let report = cli_report(command, &root, &work, verb, &args, 4);
-        let error = report["error"].as_str().unwrap_or_default();
-        assert!(
-            error.contains("vocabulary.toml") && error.contains("OTOHANE_HOME"),
-            "{verb}: {report}"
-        );
-        assert!(!out.exists() && !work.join("build").exists(), "{verb}");
-    }
-}
-
-#[test]
-fn invalid_distributed_profile_names_its_location() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let work = recorded_work(&root, "おはよう。\n", json!([]));
-    let config = root.join(".otohane/config");
-    fs::create_dir_all(&config).unwrap();
-    fs::create_dir(config.join("editing-profile.v1.json")).unwrap();
-    let command = cli_command();
-    let report = cli_report(command, &root, &work, "check", &[], 4);
-    let error = report["error"].as_str().unwrap_or_default();
-    assert!(
-        error.contains("editing-profile.v1.json") && error.contains("OTOHANE_HOME"),
-        "{report}"
-    );
 }

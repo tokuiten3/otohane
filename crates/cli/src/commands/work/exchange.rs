@@ -79,11 +79,7 @@ impl Runner<'_> {
     ) -> Result<excerpt::Outcome, VoicePassError> {
         if !track.voices.is_empty() && self.args.from.as_deref() == Some(Path::new("build")) {
             let report = if let Some(path) = &self.args.build_report {
-                if path.file_name().and_then(|s| s.to_str())
-                    != Some(crate::commands::voice_draft::REPORT)
-                {
-                    self.report_build(track, path)?;
-                }
+                self.report_build(track, path)?;
                 path.clone()
             } else {
                 let outcome = self.published(track, state, false)?;

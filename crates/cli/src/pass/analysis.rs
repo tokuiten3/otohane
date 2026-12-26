@@ -592,8 +592,6 @@ impl SealedRevision {
 pub struct BoundCoverage {
     pub(super) document: line_coverage::Document,
     pub(super) sha256: ContentHash,
-    pub(super) work_id: String,
-    pub(super) track_id: String,
 }
 
 fn coverage_ranges(document: &line_coverage::Document, frame_count: i64) -> io::Result<()> {
@@ -631,74 +629,6 @@ fn bind_coverage(document: &line_coverage::Document, current: &InputSnapshot) ->
         return Err(invalid("line coverage does not match the analysis inputs"));
     }
     coverage_ranges(document, source.media().frames())
-}
-
-#[derive(Deserialize)]
-struct IntakeScope {
-    schema: String,
-    work_id: String,
-    track_id: String,
-    source: IntakeSource,
-    provenance: IntakeProvenance,
-}
-
-#[derive(Deserialize)]
-struct IntakeSource {
-    sha256: String,
-    sample_rate: u32,
-    frame_count: i64,
-}
-
-#[derive(Deserialize)]
-struct IntakeProvenance {
-    script_revision: String,
-}
-
-pub fn load_intake_coverage(
-    root: &Path,
-    analysis_id: ContentHash,
-    work_id: &str,
-    track_id: &str,
-    source_sha: ContentHash,
-) -> io::Result<BoundCoverage> {
-    let sealed = SealedRevision::read(&root.join(analysis_id.to_hex()), Some(analysis_id))?;
-    let analysis_bytes = &sealed.bytes;
-    let scope: IntakeScope = serde_json::from_slice(analysis_bytes).or_invalid()?;
-    if scope.schema != otohane_plan::decisions::ANALYSIS_SCHEMA {
-        return Err(invalid(
-            "unsupported intake analysis schema; run analyze --intake again",
-        ));
-    }
-    if scope.work_id != work_id || scope.track_id != track_id {
-        return Err(invalid(
-            "intake analysis belongs to a different work or track",
-        ));
-    }
-    let source = ContentHash::parse_hex(&scope.source.sha256).or_invalid()?;
-    ensure!(
-        source == source_sha,
-        "intake analysis was recorded from a different edit file"
-    );
-    let (coverage_bytes, actual) = sealed
-        .sidecars
-        .get(&LineCoverage)
-        .ok_or_else(|| invalid("intake analysis has no line coverage"))?;
-    let document: line_coverage::Document = serde_json::from_slice(coverage_bytes).or_invalid()?;
-    if document.schema != "otohane.line-coverage.v1"
-        || document.snapshot_sha256 != sealed.snapshot.to_hex()
-        || document.source_sha256 != source_sha.to_hex()
-        || document.script_sha256 != scope.provenance.script_revision
-        || document.sample_rate != u64::from(scope.source.sample_rate)
-    {
-        return Err(invalid("intake coverage does not match its analysis"));
-    }
-    coverage_ranges(&document, scope.source.frame_count)?;
-    Ok(BoundCoverage {
-        document,
-        sha256: *actual,
-        work_id: work_id.to_owned(),
-        track_id: track_id.to_owned(),
-    })
 }
 
 pub(super) struct LoadedAnalysis {
@@ -744,8 +674,6 @@ pub(super) fn load_analysis(
             Ok(BoundCoverage {
                 document,
                 sha256: *sha256,
-                work_id: current.source_binding().work_id().as_str().to_owned(),
-                track_id: current.source_binding().track_id().as_str().to_owned(),
             })
         })
         .transpose()?;

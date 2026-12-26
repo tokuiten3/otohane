@@ -138,29 +138,6 @@ fn half_up_clamp_and_limits() {
 }
 
 #[test]
-fn vocabulary_gain_matches_manual_word_gain_with_one_common_gain() {
-    let input = [producer("A", Some(-58.2), -21.9)];
-    let GainOutcome::Ready(plan) = test_plan(&request(&input)).unwrap() else {
-        panic!("expected plan");
-    };
-    assert_eq!(plan.common_gain.db(), 20.9);
-    for (reference, word, expected) in [
-        (VOCABULARY_REFERENCE_LUFS, -28.93, [-8.0, -10.3]),
-        (-50.0, -13.39, [7.5, 5.3]),
-    ] {
-        let resolved = vocabulary_word_gain(-5.19, plan.median_lufs, reference).unwrap();
-        assert!((resolved - word).abs() < 1e-12);
-        for (layer, net) in [0.0, -2.25].into_iter().zip(expected) {
-            let gain = plan.se_gain(resolved, layer).unwrap();
-            assert_eq!(gain, plan.se_gain(word, layer).unwrap());
-            assert_eq!(gain.db(), net);
-        }
-    }
-    assert!(vocabulary_word_gain(f64::NAN, -58.2, -34.46).is_err());
-    assert!(vocabulary_word_gain(0.0, f64::MAX, -f64::MAX).is_err());
-}
-
-#[test]
 fn validation_collects_all_work_membership_measurement_and_mute_issues() {
     let input = [
         producer("A", None, -1.0),

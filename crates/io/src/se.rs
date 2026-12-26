@@ -12,10 +12,7 @@ use crate::{
     audio::{AudioInfo, VerifiedFileStamp},
     invalid,
 };
-use otohane_plan::{
-    gain_plan::{vocabulary_word_gain, VOCABULARY_REFERENCE_LUFS},
-    snapshot::ContentHash,
-};
+use otohane_plan::snapshot::ContentHash;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io, path::PathBuf};
 use unicode_normalization::UnicodeNormalization;
@@ -98,14 +95,12 @@ pub struct Binding {
     pub material: Material,
     pub gain_db: Option<f64>,
     pub gain_reference_lufs: Option<f64>,
-    pub vocabulary_gain_db: Option<f64>,
-    pub vocabulary_reference_lufs: Option<f64>,
     pub after_voice_gap_s: Option<Seconds>,
     pub after_se_gap_s: Option<Seconds>,
     pub end_post_roll_s: Option<Seconds>,
     pub default_length_s: Option<Seconds>,
     pub repeat_gap_s: Option<Seconds>,
-    pub spans_performed_sound: bool,
+    pub allow_nonverbal_overlap: bool,
 }
 impl Binding {
     pub fn word_gain_db(&self, voice_median_lufs: f64) -> io::Result<Option<f64>> {
@@ -113,16 +108,6 @@ impl Binding {
     }
 
     pub fn resolve_word_gain_db(&self, voice_median_lufs: f64) -> io::Result<Option<f64>> {
-        if let Some(db) = self.vocabulary_gain_db {
-            return vocabulary_word_gain(
-                db,
-                voice_median_lufs,
-                self.vocabulary_reference_lufs
-                    .unwrap_or(VOCABULARY_REFERENCE_LUFS),
-            )
-            .map(Some)
-            .map_err(invalid);
-        }
         resolve_word_gain_db(self.gain_db, self.gain_reference_lufs, voice_median_lufs)
     }
 }
@@ -133,9 +118,13 @@ pub fn resolve_word_gain_db(
     voice_median_lufs: f64,
 ) -> io::Result<Option<f64>> {
     match (gain_db, gain_reference_lufs) {
-        (Some(db), Some(ref_lufs)) => vocabulary_word_gain(db, voice_median_lufs, ref_lufs)
-            .map(Some)
-            .map_err(invalid),
+        (Some(db), Some(ref_lufs)) => {
+            let resolved = db + (voice_median_lufs - ref_lufs);
+            if !resolved.is_finite() {
+                return Err(invalid("non-finite SE gain_db"));
+            }
+            Ok(Some(resolved))
+        }
         (Some(db), None) => {
             if !db.is_finite() {
                 return Err(invalid("non-finite SE gain_db"));
@@ -212,27 +201,6 @@ pub fn se_category_display<'a>(
         return library::UNCLASSIFIED_CATEGORY;
     }
     trimmed
-}
-
-pub fn se_track_use_name<'a>(
-    category: &'a str,
-    config: &'a otohane_foundation::config::ProjectConfig,
-) -> &'a str {
-    if let Some(label) = config.settings.se_category_labels.get(category) {
-        return label;
-    }
-    match category {
-        "ambiguous.generic_sound" => "用途未確定",
-        "ambient.environment_or_crowd" => "環境音・ざわめき",
-        "body_contact.hug_or_close_contact" => "ハグ・密着",
-        "device.phone_or_notification" => "スマホ・通知",
-        "movement_object.bed_or_surface" => "ベッド・寝具",
-        "movement_object.body_movement" => "体の動き",
-        "movement_object.clothes_rustle_or_dress" => "衣擦れ・着替え",
-        "movement_object.door_or_entry" => "ドア・出入り",
-        "movement_object.furniture_or_tool" => "家具・小物",
-        _ => category,
-    }
 }
 
 #[cfg(test)]

@@ -605,7 +605,7 @@ fn synthetic_recorded_work_completes_one_workflow_pass() {
     println!(
         "excerpt: a foreign file in --out and a selection bound to another script are rejected (4)"
     );
-    let public_state = fixture.output.join(".otohane-v2/synthetic_Tr1.json");
+    let public_state = fixture.output.join(".otohane/synthetic_Tr1.json");
     let state_bytes = fs::read(&public_state).unwrap();
     fs::remove_file(&public_state).unwrap();
     let discovered = run("status", &[], 0);
@@ -650,13 +650,6 @@ fn synthetic_recorded_work_completes_one_workflow_pass() {
     let moved_args = os_args!["--edit", moved_ledger, "--map", moved_catalog];
     let original = fs::read(&moved_ledger).unwrap();
     run_at(&moved, "status", &[], 0);
-
-    let state_pointer = moved.join("output/.otohane-v2/synthetic_Tr1.json");
-    let pointer = mutate_json(&state_pointer, |legacy| {
-        legacy["decisions"] = legacy.fields_mut().remove("edit_ledger").unwrap()
-    });
-    run_at(&moved, "status", &[], 0);
-    fs::write(&state_pointer, pointer).unwrap();
 
     let mut changed = authored;
     changed["segments"][0]["note"] = json!("再確認した原音");
@@ -705,7 +698,7 @@ fn synthetic_recorded_work_completes_one_workflow_pass() {
     let newer_bytes = mutate_json(&newer_report, |v| v["status"] = json!("incomplete"));
     let pointed = run_at(&moved, "status", &[], 4);
     assert_eq!(pointed["reasons"][0]["kind"], "invalid_report");
-    let state_pointer = moved.join("output/.otohane-v2/synthetic_Tr1.json");
+    let state_pointer = moved.join("output/.otohane/synthetic_Tr1.json");
     let state_bytes = fs::read(&state_pointer).unwrap();
     fs::remove_file(&state_pointer).unwrap();
     let discovered = run_at(&moved, "status", &[], 4);

@@ -38,7 +38,6 @@ const VALLEY_PEAK_WINDOWS: usize = 3;
 #[serde(rename_all = "snake_case")]
 pub(super) enum ValleyMethod {
     #[default]
-    Legacy,
     LocalV2,
 }
 
@@ -174,24 +173,10 @@ impl Envelope {
         context: &ValleyContext<'_>,
     ) -> Option<i64> {
         match method {
-            ValleyMethod::Legacy => self.legacy_valley(range),
             ValleyMethod::LocalV2 => self
                 .strict_valley(range)
                 .or_else(|| self.local_valley(range, context)),
         }
-    }
-
-    fn legacy_valley(&self, [start, end]: Span) -> Option<i64> {
-        let middle = start + (end - start) / 2;
-        self.quiet_windows([start, end])
-            .map(|([from, to], level)| (level, from + (to - from) / 2))
-            .min_by(|(a, x), (b, y)| {
-                a.total_cmp(b)
-                    .then_with(|| x.abs_diff(middle).cmp(&y.abs_diff(middle)))
-                    .then_with(|| x.cmp(y))
-            })
-            .map(|(_, frame)| frame)
-            .filter(|&frame| start < frame && frame < end)
     }
 
     fn strict_valley(&self, range: Span) -> Option<i64> {
@@ -264,10 +249,6 @@ impl Envelope {
             .fold(None, |peak, level| {
                 Some(peak.map_or(level, |peak: f32| peak.max(level)))
             })
-    }
-
-    pub(crate) fn quiet_windows(&self, range: Span) -> impl Iterator<Item = (Span, f32)> + '_ {
-        self.windows_below(range, self.quiet_below)
     }
 
     pub(crate) fn mint_quiet_windows(&self, range: Span) -> impl Iterator<Item = (Span, f32)> + '_ {
@@ -652,19 +633,12 @@ mod tests {
     }
 
     #[test]
-    fn legacy_valley_keeps_the_single_window_contract() {
-        let levels = vec![-35.0, -36.0, -38.0, -90.0, -37.0, -36.0];
-        let source = envelope(levels);
-        assert_eq!(source.legacy_valley([0, 120]), Some(70));
-        assert!(local_valley(&source, [0, 120]).is_none());
-        assert!(matches!(
-            serde_json::from_str::<ValleyMethod>("\"legacy\"").unwrap(),
-            ValleyMethod::Legacy
-        ));
+    fn valley_method_accepts_local_v2_only() {
         assert!(matches!(
             serde_json::from_str::<ValleyMethod>("\"local_v2\"").unwrap(),
             ValleyMethod::LocalV2
         ));
+        assert!(serde_json::from_str::<ValleyMethod>("\"legacy\"").is_err());
         assert!(serde_json::from_str::<ValleyMethod>("\"unknown\"").is_err());
     }
 
@@ -684,7 +658,6 @@ mod tests {
             -35.0, -37.0, -40.0, -63.0, -66.0, -68.6, -65.0, -64.0, -62.5, -38.0, -36.0, -39.0,
         ];
         let source = envelope(levels);
-        assert_eq!(source.legacy_valley([0, 240]), None);
         let frame = local_valley(&source, [0, 240]).unwrap();
         assert!((60..180).contains(&frame), "{frame}");
         assert!(source.audible.is_empty());

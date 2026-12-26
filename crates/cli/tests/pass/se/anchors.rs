@@ -292,7 +292,7 @@ pub(super) fn cli_check_rejects_reversed_continuous_se_and_identifies_deleted_se
     replace_text(
         &labels,
         "after_voice_gap_s: 0.10, end_post_roll_s: 0.2}",
-        "after_voice_gap_s: 0.10, end_post_roll_s: 0.2, spans_performed_sound: true}",
+        "after_voice_gap_s: 0.10, end_post_roll_s: 0.2, allow_nonverbal_overlap: true}",
     );
     let stale_check = cli("check", &args, 4);
     let stale_err = stale_check["tracks"][0]["error"].text();

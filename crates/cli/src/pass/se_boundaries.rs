@@ -146,11 +146,11 @@ pub(super) fn measure(
         let LineKind::Se { label, .. } = &line.kind else {
             continue;
         };
-        let spans_performed_sound = track
+        let allow_nonverbal_overlap = track
             .labels
             .as_ref()
             .and_then(|l| l.bindings.get(label))
-            .is_some_and(|binding| binding.spans_performed_sound);
+            .is_some_and(|binding| binding.allow_nonverbal_overlap);
         let previous = script[..index]
             .iter()
             .rev()
@@ -175,7 +175,7 @@ pub(super) fn measure(
         }
         let after = following
             .find(|(l, _)| {
-                !spans_performed_sound || !matches!(&l.kind, LineKind::Dialogue(text) if allows_se_overlap(text, &track.project))
+                !allow_nonverbal_overlap || !matches!(&l.kind, LineKind::Dialogue(text) if allows_se_overlap(text, &track.project))
             })
             .map_or(&[][..], |(_, ranges)| ranges);
         let left = previous
@@ -188,7 +188,7 @@ pub(super) fn measure(
             .map(|r| r.start().value())
             .min()
             .unwrap_or(extent.end().value());
-        let section = if spans_performed_sound {
+        let section = if allow_nonverbal_overlap {
             (back_through(previous, left), on_through(after, right))
         } else {
             (left, right)

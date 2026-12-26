@@ -17,7 +17,7 @@ fn excerpt_final_uses_original_script_and_only_the_master() {
     let root = dir.path();
     let work = root.join("work");
     fs::create_dir(&work).unwrap();
-    fs::write(work.join("otohane.yaml"), "work_id: synthetic\noutput: build\ntracks: [Tr1, Tr2]\nscript: script-{n}.txt\naudio: {edit: 'raw-{n}.wav', marker: marker.wav}\nse_labels: missing.yaml\n").unwrap();
+    fs::write(work.join("otohane.yaml"), "schema: otohane.work.v1\nwork_id: synthetic\noutput: build\ntracks: [Tr1, Tr2]\nscript: script-{n}.txt\naudio: {edit: 'raw-{n}.wav', marker: marker.wav}\nse: {labels: missing.yaml}\n").unwrap();
     let script = work.join("script-2.txt");
     fs::write(&script, "[SE: bell 以降]\n台詞です\n").unwrap();
     let audio = root.join("master.wav");

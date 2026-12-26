@@ -57,7 +57,7 @@ fn render_pauses(fixture: PauseFixture) -> RenderedPauses {
     let binary = std::env::var_os("SOUNDCRAFT_TEST_BINARY").expect("SoundCraft executable");
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let config = "work_id: synthetic\ntracks: [Tr1]\nscript: script.txt\noutput: output\nse_labels: labels.yaml\naudio: {edit: edit.wav}\n";
+    let config = "schema: otohane.work.v1\nwork_id: synthetic\ntracks: [Tr1]\nscript: script.txt\noutput: output\nse: {labels: labels.yaml}\naudio: {edit: edit.wav}\n";
     let authored = matches!(fixture, PauseFixture::Authored);
     let config = if authored {
         config.replace("script.txt", "script.yaml")
@@ -79,7 +79,8 @@ fn render_pauses(fixture: PauseFixture) -> RenderedPauses {
         rows[1]["gap_override_s"] = 0.8.into();
         rows[2]["transition"] = "tight".into();
         rows[3]["transition"] = "overlap".into();
-        let script = serde_json::json!({"schema":"voice.script.v1","variant":"recording","cast":{"a":{}},"timeline":rows});
+        let script =
+            serde_json::json!({"schema":"otohane.script.v1","cast":{"a":{}},"timeline":rows});
         fs::write(root.join("script.yaml"), script.to_string()).unwrap();
     } else {
         fs::write(
@@ -168,15 +169,12 @@ fn render_pauses(fixture: PauseFixture) -> RenderedPauses {
         5 * UNIT,
     )];
     let prepare = |work: &Work| {
+        let profile = ProfileInput::from_work(work).unwrap();
         work.prepare_track_with_context(
             "Tr1",
             PrepareOptions {
                 clock_id: 7,
-                profile: ProfileInput {
-                    id: "synthetic".into(),
-                    version: "v1".into(),
-                    path: root.join("profile.json"),
-                },
+                profile,
                 catalog_path: Some(root.join("catalog.json")),
                 catalog: &catalog,
                 sync_profile: None,
@@ -279,7 +277,7 @@ fn render_pauses(fixture: PauseFixture) -> RenderedPauses {
     .unwrap();
     fs::write(
         root.join("otohane.yaml"),
-        format!("{config}discontinuous_pause_s: {{min_s: 0.3, max_s: 0.6}}\n"),
+        format!("{config}editing: {{pause: {{min_s: 0.3, max_s: 0.6}}}}\n"),
     )
     .unwrap();
     let work = Work::load(root).unwrap();
@@ -332,7 +330,6 @@ fn render_pauses(fixture: PauseFixture) -> RenderedPauses {
             referrals: vec![],
             recorded_script_match: None,
             live_script_match: None,
-            intake_coverage: None,
         },
         false,
         &PassCache::default(),

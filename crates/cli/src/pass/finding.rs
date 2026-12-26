@@ -6,28 +6,14 @@ use super::edit::AdjacentNonLexicalLine;
 #[derive(Clone, Copy)]
 pub(super) enum FindingFormat {
     Edit,
-    VerifyPack,
 }
 
 impl FindingFormat {
-    fn kind(self, edit: &'static str, verify_pack: &'static str) -> &'static str {
-        match self {
-            Self::Edit => edit,
-            Self::VerifyPack => verify_pack,
-        }
-    }
-
     pub(super) fn attribution(self, value: &PerformanceAttribution) -> Value {
         match value {
-            PerformanceAttribution::Use(id) => {
-                json!({"kind": self.kind("use", "Use"), "segment_id": id})
-            }
-            PerformanceAttribution::Drop(id) => {
-                json!({"kind": self.kind("drop", "Drop"), "segment_id": id})
-            }
-            PerformanceAttribution::Unassigned => {
-                json!({"kind": self.kind("unassigned", "Unassigned")})
-            }
+            PerformanceAttribution::Use(id) => json!({"kind": "use", "segment_id": id}),
+            PerformanceAttribution::Drop(id) => json!({"kind": "drop", "segment_id": id}),
+            PerformanceAttribution::Unassigned => json!({"kind": "unassigned"}),
         }
     }
 
@@ -37,13 +23,12 @@ impl FindingFormat {
             ($($variant:ident($tag:literal $(, $field:ident)+)),+ ; $($other:tt)*) => {
                 match finding {
                     $($variant { $($field),+ } => json!({
-                        "kind": self.kind($tag, stringify!($variant)), $(stringify!($field): $field),+
+                        "kind": $tag, $(stringify!($field): $field),+
                     }),)+
                     $($other)*
                 }
             };
         }
-        let frame_key = self.kind("frame", "source_frame");
         tags! {
             Unreviewed("unreviewed", segment_id),
             UnknownDialogueLine("unknown_dialogue_line", line_id, segment_id),
@@ -64,42 +49,40 @@ impl FindingFormat {
             MissingDropContent { segment_id } => json!({"kind": "missing_drop_content", "segment_id": segment_id}),
             PerformanceDroppedAsWaitOrNoise { segment_id } => json!({"kind": "performance_dropped_as_wait_or_noise", "segment_id": segment_id}),
             UniquePerformance { segment_id, replaced_by } => json!({
-                "kind": self.kind("unique_performance", "UniquePerformance"),
+                "kind": "unique_performance",
                 "segment_id": segment_id,
                 "replaced_by": replaced_by
             }),
             NonLexicalLineAdjacentDrop(drop) => AdjacentNonLexicalLine::from(drop).finding(drop.segment_id.as_str(), None),
-            AudibleSpansClockMismatch => json!({"kind": self.kind("audible_spans_clock_mismatch", "AudibleSpansClockMismatch")}),
+            AudibleSpansClockMismatch => json!({"kind": "audible_spans_clock_mismatch"}),
             DialogueRangeClockMismatch { line_id, range } => json!({
-                "kind": self.kind("dialogue_range_clock_mismatch", "DialogueRangeClockMismatch"),
+                "kind": "dialogue_range_clock_mismatch",
                 "line_id": line_id, "clock_id": range.clock().id(),
                 "source_frames": [range.start().value(), range.end().value()]
             }),
             SpliceEvidenceClockMismatch { boundary_id, point } => json!({
-                "kind": self.kind("splice_evidence_clock_mismatch", "SpliceEvidenceClockMismatch"),
-                "boundary_id": boundary_id, "clock_id": point.clock().id(), frame_key: point.value()
+                "kind": "splice_evidence_clock_mismatch",
+                "boundary_id": boundary_id, "clock_id": point.clock().id(), "frame": point.value()
             }),
             OrphanShortUse { segment_id, range } => json!({
-                "kind": self.kind("orphan_short_use", "OrphanShortUse"), "segment_id": segment_id,
+                "kind": "orphan_short_use", "segment_id": segment_id,
                 "duration_ms": range.len() as f64 * 1000.0 / f64::from(range.clock().rate().hz())
             }),
             ConflictingPerformanceLine { line_id, first, other } => json!({
-                "kind": self.kind("conflicting_performance_line", "ConflictingPerformanceLine"),
+                "kind": "conflicting_performance_line",
                 "line_id": line_id, "first": self.attribution(first), "other": self.attribution(other)
             }),
             MarkerPointClockMismatch { point } => {
-                let mut row = json!({"kind": self.kind("marker_point_clock_mismatch", "MarkerPointClockMismatch"), frame_key: point.value()});
-                if matches!(self, Self::VerifyPack) { row["clock_id"] = json!(point.clock().id()); }
-                row
+                json!({"kind": "marker_point_clock_mismatch", "frame": point.value()})
             }
             MarkerInsideUse { segment_id, point } => json!({
-                "kind": self.kind("marker_inside_use", "MarkerInsideUse"), "segment_id": segment_id, frame_key: point.value()
+                "kind": "marker_inside_use", "segment_id": segment_id, "frame": point.value()
             }),
             SeAnchorInsideDrop { anchor, nearest_retained_boundary } => {
                 let role = format!("{:?}", anchor.role);
-                json!({"kind": self.kind("se_anchor_inside_drop", "SeAnchorInsideDrop"),
+                json!({"kind": "se_anchor_inside_drop",
                     "se_key": anchor.se_key, "boundary_id": anchor.boundary_id,
-                    "role": match self { Self::Edit => role.to_ascii_lowercase(), Self::VerifyPack => role },
+                    "role": role.to_ascii_lowercase(),
                     "nearest_retained_boundary": nearest_retained_boundary})
             }
             LoudSpliceEdge { edge, acoustics } => {
@@ -113,29 +96,25 @@ impl FindingFormat {
                 let valley = acoustics.nearest_quiet_valley.as_ref().map(|valley| {
                     let at = valley.point.value();
                     let rms = db(valley.rms_dbfs_centi);
-                    match self {
-                        Self::Edit => json!({"source_frame": at, "offset_frames": at-frame, "offset_ms": (at-frame) as f64 * 1000.0 / rate, "rms_dbfs": rms}),
-                        Self::VerifyPack => json!({"source_frame": at, "rms_dbfs": rms}),
-                    }
+                    json!({"source_frame": at, "offset_frames": at-frame, "offset_ms": (at-frame) as f64 * 1000.0 / rate, "rms_dbfs": rms})
                 });
-                let mut row = match self {
-                    Self::Edit => json!({"kind": "loud_splice_edge", "boundary_id": edge.boundary.id,
-                        "origin": edge.boundary.origin, "direction": direction,
-                        "use_segment_id": edge.use_segment_id, "drop_segment_id": edge.drop_segment_id,
-                        "source_frame": frame, "source_seconds": frame as f64 / rate}),
-                    Self::VerifyPack => json!({"kind": "LoudSpliceEdge", "boundary_id": edge.boundary.id,
-                        "source_frame": frame, "direction": direction}),
-                };
-                row["before_rms_dbfs"] = json!(db(levels.before_dbfs_centi));
-                row["after_rms_dbfs"] = json!(db(levels.after_dbfs_centi));
-                if matches!(self, Self::Edit) {
-                    row["crossing_rms_dbfs"] = json!(levels.crossing_dbfs_centi.map(db));
-                    row["quiet_floor_dbfs"] = json!(db(levels.floor_dbfs_centi));
-                    row["quiet_below_dbfs"] = json!(db(levels.quiet_below_dbfs_centi));
-                }
-                row["threshold_dbfs"] = json!(db(levels.threshold_dbfs_centi));
-                row["nearest_quiet_valley"] = json!(valley);
-                row
+                json!({
+                    "kind": "loud_splice_edge",
+                    "boundary_id": edge.boundary.id,
+                    "origin": edge.boundary.origin,
+                    "direction": direction,
+                    "use_segment_id": edge.use_segment_id,
+                    "drop_segment_id": edge.drop_segment_id,
+                    "source_frame": frame,
+                    "source_seconds": frame as f64 / rate,
+                    "before_rms_dbfs": db(levels.before_dbfs_centi),
+                    "after_rms_dbfs": db(levels.after_dbfs_centi),
+                    "crossing_rms_dbfs": levels.crossing_dbfs_centi.map(db),
+                    "quiet_floor_dbfs": db(levels.floor_dbfs_centi),
+                    "quiet_below_dbfs": db(levels.quiet_below_dbfs_centi),
+                    "threshold_dbfs": db(levels.threshold_dbfs_centi),
+                    "nearest_quiet_valley": valley,
+                })
             }
         }
     }

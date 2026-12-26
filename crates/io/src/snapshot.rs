@@ -40,11 +40,21 @@ pub struct ProcessedInput {
     pub audio: AudioInput,
     pub sync_profile: SyncProfile,
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileInput {
     pub id: String,
     pub version: String,
-    pub path: PathBuf,
+    pub hash: ContentHash,
+}
+
+impl ProfileInput {
+    pub fn from_work(work: &crate::work::Work) -> io::Result<Self> {
+        Ok(Self {
+            id: "default".into(),
+            version: otohane_foundation::config::WORK_SCHEMA_VERSION.into(),
+            hash: ContentHash::parse_hex(&work.stage_hashes.analysis).map_err(invalid)?,
+        })
+    }
 }
 #[derive(Debug, Clone)]
 pub struct SnapshotInput {
@@ -563,16 +573,14 @@ fn media_fields(fields: &mut Sha256, role: &str, value: Option<&(MediaAsset, Con
 
 pub fn load_with_observation_cache(
     input: &SnapshotInput,
-    vocabulary: Option<ContentHash>,
     registry: &VerifiedAudioRegistry,
     cache: &ObservationCache,
 ) -> io::Result<LoadedSnapshot> {
-    load_snapshot(input, vocabulary, registry, cache, None, None)
+    load_snapshot(input, registry, cache, None, None)
 }
 
 pub(crate) fn load_snapshot(
     input: &SnapshotInput,
-    vocabulary: Option<ContentHash>,
     registry: &VerifiedAudioRegistry,
     cache: &ObservationCache,
     labels_hash: Option<ContentHash>,
@@ -625,7 +633,7 @@ pub(crate) fn load_snapshot(
     .map_err(|e| invalid(format!("{e:?}")))?;
     let config = crate::work::hash_analysis_config(&input.config)?;
     let script = hash_path(&input.script)?;
-    let profile_hash = hash_path(&input.profile.path)?;
+    let profile_hash = input.profile.hash;
     let profile = VersionedContent::new(
         input.profile.id.clone(),
         input.profile.version.clone(),
@@ -741,10 +749,6 @@ pub(crate) fn load_snapshot(
             field(&mut fields, id);
             field(&mut fields, category);
         }
-    }
-    if let Some(hash) = vocabulary {
-        field(&mut fields, "se-vocabulary");
-        field(&mut fields, hash.as_bytes());
     }
     for value in [se_labels, se_catalog, None] {
         match value {

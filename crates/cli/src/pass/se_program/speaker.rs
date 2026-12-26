@@ -37,15 +37,7 @@ pub(crate) fn standalone_lengths(
             .as_ref()
             .and_then(|l| l.bindings.get(label))
             .ok_or_else(|| invalid("standalone SE requires a bound label"))?;
-        let layers = select_layers(
-            line,
-            label,
-            binding,
-            rate,
-            &mut assets,
-            &track.vocabulary,
-            &mut adjustments,
-        )?;
+        let layers = select_layers(line, label, binding, rate, &mut assets, &mut adjustments)?;
         let lead = frames(binding.after_voice_gap_s.as_ref(), rate)?;
         let tail = match event.gap_override_s {
             Some(s) => override_frames(s, rate)?,
@@ -157,7 +149,6 @@ pub(crate) fn speaker_effects(
             binding,
             clock.rate(),
             &mut assets,
-            &track.vocabulary,
             &mut adjustments,
         )?;
         let word = binding.word_gain_db(median_lufs)?;
@@ -197,7 +188,7 @@ pub(crate) fn speaker_effects(
             layers,
             word_gain: GainDb::unity(),
             spacing: None,
-            spans_performed_sound: binding.spans_performed_sound,
+            allow_nonverbal_overlap: binding.allow_nonverbal_overlap,
             continuous_fades: [None, None],
         });
     }

@@ -95,7 +95,11 @@ pub(super) fn build_only_settings_reuse_analysis_but_rebuild_and_stale_the_previ
     let current = status(&gained, &fixture.output, &active, build_b).unwrap();
     assert_eq!(current.artifact.as_deref(), Some(path_b.as_path()));
 
-    replace_text(&config, "output: output", "mute: []\noutput: output");
+    replace_text(
+        &config,
+        "output: output",
+        "recording: {mute: []}\noutput: output",
+    );
     let muted = se_prepared(work);
     assert_eq!(muted.snapshot.identity(), gained.snapshot.identity());
     let now_stale = status(&muted, &fixture.output, &active, build_b).unwrap();
@@ -118,7 +122,7 @@ pub(super) fn build_only_settings_reuse_analysis_but_rebuild_and_stale_the_previ
     replace_text(
         &labels,
         "gain_db: -20, after_voice_gap_s: 0.10, end_post_roll_s: 0.25",
-        "gain_db: -20, after_voice_gap_s: 0.10, end_post_roll_s: 0.25, spans_performed_sound: true",
+        "gain_db: -20, after_voice_gap_s: 0.10, end_post_roll_s: 0.25, allow_nonverbal_overlap: true",
     );
     let changed = se_prepared(work);
     assert_ne!(
@@ -131,5 +135,5 @@ pub(super) fn build_only_settings_reuse_analysis_but_rebuild_and_stale_the_previ
         pass::VoicePassError::Workflow(WorkflowError::StaleSnapshot)
     ));
     assert_eq!(error.status().exit_code(), 4);
-    println!("label gain/timing and track gain kept the archive, rebuilt with new IDs and stale old ID; delivery mute changed the ID with the same IR; output moved under the same archive; spans_performed_sound invalidated the snapshot");
+    println!("label gain/timing and track gain kept the archive, rebuilt with new IDs and stale old ID; delivery mute changed the ID with the same IR; output moved under the same archive; allow_nonverbal_overlap invalidated the snapshot");
 }

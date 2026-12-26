@@ -32,7 +32,7 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let config = format!(
-            "work_id: work\noutput: out\ntracks: [Tr1]\nscript: script.txt\naudio: {{edit: 素材😀.wav, delivery: center.wav}}\n{extra_config}"
+            "schema: otohane.work.v1\nwork_id: work\noutput: out\ntracks: [Tr1]\nscript: script.txt\naudio: {{edit: 素材😀.wav, delivery: center.wav}}\n{extra_config}"
         );
         fs::write(root.join("otohane.yaml"), config.as_bytes()).unwrap();
         fs::write(root.join("script.txt"), b"synthetic").unwrap();
@@ -190,7 +190,7 @@ fn crossfade_is_carried_by_the_outgoing_region_of_every_lane() {
 
 #[test]
 fn center_mute_comes_from_snapshot_bound_work_config() {
-    for (config, muted) in [("", true), ("mute: []\n", false)] {
+    for (config, muted) in [("", true), ("recording: {mute: []}\n", false)] {
         let fixture = Fixture::new(48_000, config);
         let project = fixture.project(&fixture.overlap()).unwrap();
         assert_eq!(project.tracks[1].muted, muted);

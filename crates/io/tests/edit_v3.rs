@@ -458,7 +458,7 @@ fn unison_heads_share_program_frames_and_overlapping_source_probes_return_both_l
     use std::collections::BTreeMap;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("script.yaml");
-    std::fs::write(&path, "schema: voice.script.v1\nvariant: recording\ncast: {A: {}, B: {}}\ntimeline:\n  - kind: unison\n    id: b0001\n    sync: per_line_speech_onset\n    lines:\n      - id: b0002\n        voices: {A: {id: b0003, text: あ}, B: {id: b0004, text: い}}\n      - id: b0005\n        voices: {A: {id: b0006, text: う}, B: {id: b0007, text: え}}\n").unwrap();
+    std::fs::write(&path, "schema: otohane.script.v1\nvariant: recording\ncast: {A: {}, B: {}}\ntimeline:\n  - kind: unison\n    id: b0001\n    sync: per_line_speech_onset\n    lines:\n      - id: b0002\n        voices: {A: {id: b0003, text: あ}, B: {id: b0004, text: い}}\n      - id: b0005\n        voices: {A: {id: b0006, text: う}, B: {id: b0007, text: え}}\n").unwrap();
     let script = Script::load(&path).unwrap();
     let mut voices = serde_json::Map::new();
     for (speaker, ids) in [("A", ["b0003", "b0006"]), ("B", ["b0004", "b0007"])] {
@@ -558,7 +558,7 @@ fn unison_heads_share_program_frames_and_overlapping_source_probes_return_both_l
         both
     );
 
-    std::fs::write(&path, json!({"schema":"voice.script.v1","variant":"recording","cast":{"A":{},"B":{}},
+    std::fs::write(&path, json!({"schema":"otohane.script.v1","variant":"recording","cast":{"A":{},"B":{}},
         "timeline":[{"kind":"utterance","id":"b0003","speaker":"A","text":"あ"},
         {"kind":"utterance","id":"b0004","speaker":"B","text":"い","gap_override_s":0.001},
         {"kind":"parallel_group","id":"b0005","lead":{"id":"b0006","speaker":"A","text":"う"},
@@ -582,7 +582,7 @@ fn speaker_spacing_and_parallel_edit_controls_apply_on_the_program_clock() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("script.yaml");
     let plan = |timeline: Value, omit_b: bool| -> std::io::Result<Timeline> {
-        let doc = json!({"schema":"voice.script.v1","variant":"recording","cast":{"a":{},"b":{}},"timeline":timeline});
+        let doc = json!({"schema":"otohane.script.v1","variant":"recording","cast":{"a":{},"b":{}},"timeline":timeline});
         std::fs::write(&path, doc.to_string())?;
         let script = Script::load(&path)?;
         let mut voices = serde_json::Map::new();
@@ -678,7 +678,7 @@ fn speaker_spacing_and_parallel_edit_controls_apply_on_the_program_clock() {
     assert_eq!(spacing.excerpt("b0001", "b0001").unwrap(), [0, 30]);
 
     let doc = json!({
-        "schema":"voice.script.v1","variant":"recording","cast":{"a":{},"b":{}},
+        "schema":"otohane.script.v1","variant":"recording","cast":{"a":{},"b":{}},
         "timeline":[
             {"id":"b0001","kind":"utterance","speaker":"a","text":"あ"},
             {"id":"b0002","kind":"se_event","mode":"standalone_gap","gap_override_s":0.45,"se":{"id":"se0001","label":"bell"}},
@@ -776,7 +776,7 @@ fn speaker_spacing_and_parallel_edit_controls_apply_on_the_program_clock() {
     assert_eq!(make_seam(false).unwrap().se_anchors["se0001"], 60);
 
     let blocked_doc = json!({
-        "schema": "voice.script.v1",
+        "schema": "otohane.script.v1",
         "variant": "recording",
         "cast": {"a": {}, "b": {}},
         "timeline": [

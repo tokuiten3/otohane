@@ -412,18 +412,8 @@ mod tests {
             ),
         )
         .unwrap();
-        let profile_path = root.join("editing-profile.v1.json");
-        std::fs::write(
-            &profile_path,
-            otohane_foundation::config::Resource::EditingProfile.embedded(),
-        )
-        .unwrap();
-        let profile = ProfileInput {
-            id: "default".into(),
-            version: "otohane.editing-profile.v1".into(),
-            path: profile_path,
-        };
         let work = Work::load(root).unwrap();
+        let profile = ProfileInput::from_work(&work).unwrap();
         let prep = |name: &str, clock_id: u64| {
             work.prepare_track(
                 name,

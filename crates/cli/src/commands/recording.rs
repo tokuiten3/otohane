@@ -12,7 +12,7 @@ use otohane_dsp::synchronization::SyncProfile;
 use otohane_io::{
     se::CatalogEntry,
     snapshot::ProfileInput,
-    work::{PreparationContext, PrepareOptions, PreparedTrack, Profile, Track, Work},
+    work::{PreparationContext, PrepareOptions, PreparedTrack, Track, Work},
 };
 use otohane_perception::{
     observation::{load_ctc_replay, Binding},
@@ -43,9 +43,6 @@ const SOUNDCRAFT: &str = "soundcraft-cli";
 #[serde(deny_unknown_fields)]
 pub(super) struct Settings {
     schema: String,
-    profile_id: String,
-    profile_version: String,
-    default_profile: Option<PathBuf>,
     pub soundcraft: PathBuf,
     pub g2p_dictionary_sha256: Option<String>,
     pub acquisition: Option<Acquisition>,
@@ -68,9 +65,7 @@ pub(super) struct PreparationPolicy {
 
 impl PreparationPolicy {
     pub(super) fn same_as(&self, other: &Self) -> bool {
-        self.profile.id == other.profile.id
-            && self.profile.version == other.profile.version
-            && self.profile.path == other.profile.path
+        self.profile == other.profile
             && self.catalog == other.catalog
             && self.sync_profile == other.sync_profile
             && self.installed == other.installed
@@ -233,12 +228,8 @@ impl Settings {
         if let Some(acquisition) = &mut settings.acquisition {
             acquisition.resolve_paths(root);
         }
-        for path in settings
-            .default_profile
-            .iter_mut()
-            .chain(settings.catalog.iter_mut())
-        {
-            resolve(path);
+        if let Some(catalog) = &mut settings.catalog {
+            resolve(catalog);
         }
         for asset in &mut settings.assets {
             resolve(&mut asset.path);
@@ -265,9 +256,6 @@ impl Settings {
     }
 
     fn installed() -> io::Result<Self> {
-        let profile = otohane_foundation::config::Resource::EditingProfile
-            .resolve()
-            .map_err(invalid)?;
         let machine_soundcraft = otohane_foundation::config::machine_home()
             .ok()
             .and_then(|home| {
@@ -286,9 +274,6 @@ impl Settings {
         .unwrap_or_else(|| PathBuf::from(SOUNDCRAFT));
         Ok(Self {
             schema: String::new(),
-            profile_id: String::new(),
-            profile_version: String::new(),
-            default_profile: Some(profile),
             soundcraft,
             g2p_dictionary_sha256: None,
             acquisition: Some(Acquisition::Installed),
@@ -333,21 +318,13 @@ impl Settings {
         enabled: bool,
         prompt: Option<&str>,
     ) -> io::Result<Option<otohane_render::cutcheck::script::CloudScriptMatch>> {
-        if enabled {
-            return if matches!(self.acquisition, Some(Acquisition::Installed)) {
-                super::observation::final_asr(prompt).map(Some)
-            } else {
-                Err(invalid("--final-asr requires an installed ASR route"))
-            };
+        if !enabled {
+            return Ok(None);
         }
-        match env::var("OTOHANE_FINAL_ASR").as_deref() {
-            Err(env::VarError::NotPresent) | Ok("off") => Ok(None),
-            Ok("on") if matches!(self.acquisition, Some(Acquisition::Installed)) => {
-                super::observation::final_asr(prompt).map(Some)
-            }
-            _ => Err(invalid(
-                "OTOHANE_FINAL_ASR requires on/off and an installed ASR route",
-            )),
+        if matches!(self.acquisition, Some(Acquisition::Installed)) {
+            super::observation::final_asr(prompt).map(Some)
+        } else {
+            Err(invalid("--final-asr requires an installed ASR route"))
         }
     }
 
@@ -356,51 +333,15 @@ impl Settings {
         work: &Work,
         track: &Track,
     ) -> io::Result<PreparationPolicy> {
-        let path = match &work.profile {
-            Profile::Explicit(path) => path,
-            Profile::DistributedDefault => self
-                .default_profile
-                .as_ref()
-                .ok_or_else(|| invalid("既定の編集プロファイルの所在が設定されていません"))?,
-        };
         let installed = matches!(self.acquisition, Some(Acquisition::Installed));
-        let (profile_id, profile_version) = if installed {
-            #[derive(Deserialize)]
-            struct ProfileIdentity {
-                profile_id: String,
-                schema_version: String,
-            }
-            let profile: ProfileIdentity = read_json(path).map_err(|error| {
-                let hint = match &work.profile {
-                    Profile::Explicit(_) => "",
-                    Profile::DistributedDefault => {
-                        "。otohane install を実行するか、OTOHANE_HOME/config/editing-profile.v1.json を確認してください"
-                    }
-                };
-                io::Error::new(
-                    error.kind(),
-                    format!("編集プロファイルを読めません: {}: {error}{hint}", path.display()),
-                )
-            })?;
-            (profile.profile_id, profile.schema_version)
-        } else {
-            (self.profile_id.clone(), self.profile_version.clone())
-        };
-        let catalog = if work.is_intake() {
-            None
-        } else if work.is_v1() {
-            work.se_libraries.first().cloned()
-        } else if installed && work.se_labels.is_some() {
-            installed_catalog()?
-        } else {
-            self.catalog.clone()
-        };
+        let profile = ProfileInput::from_work(work)?;
+        let catalog = work
+            .se_libraries
+            .first()
+            .cloned()
+            .or_else(|| self.catalog.clone());
         Ok(PreparationPolicy {
-            profile: ProfileInput {
-                id: profile_id,
-                version: profile_version,
-                path: path.clone(),
-            },
+            profile,
             catalog,
             sync_profile: track.audio.processed.as_ref().and(self.synchronization),
             installed,
@@ -414,28 +355,13 @@ impl Settings {
         policy: &PreparationPolicy,
         context: &PreparationContext,
     ) -> io::Result<PreparedTrack> {
-        let installed_assets;
-        let assets: &[CatalogEntry] = if work.is_intake() || work.is_v1() {
-            &[]
-        } else if policy.installed && work.se_labels.is_some() {
-            installed_assets = policy
-                .catalog
-                .as_deref()
-                .zip(work.se_labels.as_deref())
-                .map(|(path, labels)| context.load_catalog(path, labels))
-                .transpose()?
-                .unwrap_or_default();
-            installed_assets.as_slice()
-        } else {
-            self.assets.as_slice()
-        };
         let prepared = work.prepare_lane(
             track,
             PrepareOptions {
                 clock_id: 7,
                 profile: policy.profile.clone(),
                 catalog_path: policy.catalog.clone(),
-                catalog: assets,
+                catalog: self.assets.as_slice(),
                 sync_profile: policy.sync_profile,
             },
             context,
@@ -492,37 +418,6 @@ fn find_soundcraft(explicit: Option<&OsStr>, path: Option<&OsStr>) -> Option<Pat
         .map(|dir| dir.join(otohane_foundation::platform::program(SOUNDCRAFT)))
         .filter_map(|path| path.canonicalize().ok())
         .find(|path| path.is_file() && require_executable(path).is_ok())
-}
-
-pub(super) fn audition_catalog() -> io::Result<(Option<PathBuf>, Vec<CatalogEntry>)> {
-    if test_input_override()?.is_some() {
-        let settings = Settings::open()?;
-        return Ok((settings.catalog, settings.assets));
-    }
-    Ok((installed_catalog()?, Vec::new()))
-}
-
-fn installed_catalog() -> io::Result<Option<PathBuf>> {
-    let machine = otohane_foundation::config::machine_home()?;
-    let configured = match fs::read(machine.join("machine.json")) {
-        Ok(bytes) => {
-            let value = otohane_persistence::strict_json_loads(&bytes).or_invalid()?;
-            otohane_perception::setup_machine::validate_machine(&value).or_invalid()?;
-            value
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    Ok(configured["work"]["se_catalog"].as_str().map(|value| {
-        let path = Path::new(value);
-        if let Ok(suffix) = path.strip_prefix("~") {
-            otohane_foundation::tempspace::home_dir()
-                .unwrap_or_default()
-                .join(suffix)
-        } else {
-            machine.join(path)
-        }
-    }))
 }
 
 impl RecordedInput {
@@ -714,9 +609,6 @@ mod tests {
         fs::write(&binary, "#!/bin/sh\n").unwrap();
         let mut settings = Settings {
             schema: String::new(),
-            profile_id: String::new(),
-            profile_version: String::new(),
-            default_profile: None,
             soundcraft: binary.clone(),
             g2p_dictionary_sha256: None,
             acquisition: None,

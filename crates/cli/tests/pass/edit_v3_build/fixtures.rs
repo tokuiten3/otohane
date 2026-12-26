@@ -1,8 +1,8 @@
 use crate::support::{
-    asset, binary, build_report, covering_clip, mutate_json, owner_confirm_drops, passing_verdicts,
-    prepare_catalog, public_cli, public_report, read_json as read, record_source_ctc,
-    recorded_segments, recorded_tracks, recording_command, replace_text, script_match_evidence,
-    source_edge, two_readings, write_frames, write_json as write, write_stereo_frames, JsonFields,
+    asset, binary, build_report, covering_clip, mutate_json, owner_confirm_drops, prepare_catalog,
+    public_cli, public_report, read_json as read, record_source_ctc, recorded_segments,
+    recorded_tracks, recording_command, replace_text, script_match_evidence, source_edge,
+    two_readings, write_frames, write_json as write, write_stereo_frames, JsonFields,
     LedgerMutator, RATE,
 };
 use otohane_io::script::Script;
@@ -46,9 +46,9 @@ impl Case {
         let root = tempfile::tempdir().unwrap();
         let path = root.path();
         let pause_bounds = matches!(scenario, Scenario::PauseBounds);
-        let mut config = "work_id: synthetic\ntracks: [Tr1, Tr2]\nscript: script.txt\noutput: output\nse_labels: labels.yaml\naudio: {edit: edit.wav, marker: marker.wav}\nmarker_detection: {threshold: 0.25, min_gap_frames: 1}\n".to_owned();
+        let mut config = "schema: otohane.work.v1\nwork_id: synthetic\ntracks: [Tr1, Tr2]\nscript: script.txt\noutput: output\nse: {labels: labels.yaml}\naudio: {edit: edit.wav, marker: marker.wav}\nrecording: {marker_detection: {threshold: 0.25, min_gap_frames: 1}}\n".to_owned();
         if pause_bounds {
-            config.push_str("discontinuous_pause_s: {min_s: 0.35, max_s: 0.45}\n");
+            config.push_str("editing: {pause: {min_s: 0.35, max_s: 0.45}}\n");
         }
         fs::write(path.join("otohane.yaml"), config).unwrap();
         let second = if matches!(scenario, Scenario::SpoofedRetake) {
@@ -160,7 +160,6 @@ impl Case {
             recorded_segments(&segments),
             FRAMES,
         );
-        inputs["default_profile"] = json!("profile.json");
         inputs["catalog"] = json!("catalog.json");
         inputs["assets"] = json!([{"id": catalog.id,"rate":RATE,"channels":2,"frames":catalog.frames,"sha256":catalog.sha256,"path":"effect.wav"}]);
         for name in ["Tr1", "Tr2"] {
@@ -414,44 +413,6 @@ impl Case {
         } else {
             report
         }
-    }
-
-    pub(super) fn verify_complete(&self, built: &Path) -> Value {
-        Self::verify_complete_at(self.root.path(), built, "verify")
-    }
-
-    pub(super) fn verify_args<'a>(root: &Path, report: &'a Path, out: &'a str) -> Vec<&'a str> {
-        let measured = read(report);
-        let timeline = read(report.with_file_name("timeline.json"));
-        write(
-            root.join("mix-asr.json"),
-            &json!({
-                "schema":"otohane.verify.post-mix-asr.v1","mix_sha256":measured["output_wav_sha256"]["mix"],
-                "coverage":[[0,timeline["program_frames"]]],"segments":[{"text":FIRST,"range":[24000,30000]}],
-            }),
-        );
-        vec![
-            "--track",
-            "Tr1",
-            "--build-report",
-            report.to_str().unwrap(),
-            "--out",
-            out,
-            "--post-mix-asr",
-            "mix-asr.json",
-        ]
-    }
-    pub(super) fn verify_complete_at(root: &Path, built: &Path, out: &str) -> Value {
-        let report = built.join("build-report.json");
-        let mut verify = Self::verify_args(root, &report, out);
-        Self::cli_at(root, "verify", &verify, 2);
-        let manifest = read(root.join(out).join("manifest.json"));
-        write(
-            root.join("verify-answers.json"),
-            &passing_verdicts(&manifest),
-        );
-        verify.extend(["--answers", "verify-answers.json"]);
-        Self::cli_at(root, "verify", &verify, 0)
     }
 }
 

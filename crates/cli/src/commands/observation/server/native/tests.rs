@@ -85,49 +85,45 @@ fn sample_wav(dir: &Path) -> (PathBuf, ContentHash) {
     (wav, hash)
 }
 
-fn write_perception_config(
+fn write_machine_config(
     home: &Path,
     first_url: &str,
     second_url: &str,
     when_unavailable: Option<&str>,
 ) {
-    let mut config = json!({
-        "schema_version": "otohane.perception-servers.v1",
-        "order": ["first", "second"],
-        "servers": {
-            "first": {
-                "launch": {
-                    "kind": "cloud-asr",
-                    "asr_provider": "openai-compatible",
-                    "asr_model": "first",
-                    "base_url": first_url
-                }
-            },
-            "second": {
-                "launch": {
-                    "kind": "cloud-asr",
-                    "asr_provider": "openai-compatible",
-                    "asr_model": "second",
-                    "base_url": second_url
-                }
-            }
-        }
-    });
-    if let Some(policy) = when_unavailable {
-        config["when_unavailable"] = json!(policy);
-    }
-    fs::write(home.join("perception.json"), config.to_string()).unwrap();
+    let policy = when_unavailable.unwrap_or("fail");
+    let config = format!(
+        r#"schema = "otohane.machine.v1"
+
+[asr]
+order = ["first", "second"]
+when_unavailable = "{policy}"
+
+[asr.providers.first]
+provider = "openai-compatible"
+model = "first"
+base_url = "{first_url}"
+
+[asr.providers.second]
+provider = "openai-compatible"
+model = "second"
+base_url = "{second_url}"
+"#
+    );
+    fs::write(
+        home.join(otohane_foundation::config::MACHINE_CONFIG_FILE),
+        config,
+    )
+    .unwrap();
 }
 
 #[test]
-fn missing_perception_config_returns_clear_error() {
+fn missing_machine_config_returns_clear_error() {
     let dir = tempfile::tempdir().unwrap();
-    let error = routes_from(dir.path(), None, None, None, None)
-        .err()
-        .unwrap();
+    let error = routes_from(dir.path(), None, None, None).err().unwrap();
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
     let message = error.to_string();
-    assert!(message.contains("perception.json"), "{message}");
+    assert!(message.contains("config.toml"), "{message}");
     assert!(message.contains("docs/setup.md"), "{message}");
 }
 
@@ -137,9 +133,9 @@ fn default_when_unavailable_does_not_fall_back_on_transient_error() {
     let (wav, hash) = sample_wav(dir.path());
     let first = MockAsrServer::start(503, r#"{"error":{"message":"temporarily unavailable"}}"#);
     let second = MockAsrServer::start(200, r#"{"text":"test"}"#);
-    write_perception_config(dir.path(), &first.url, &second.url, None);
+    write_machine_config(dir.path(), &first.url, &second.url, None);
 
-    let routes = routes_from(dir.path(), None, None, Some(dir.path().join("cache")), None).unwrap();
+    let routes = routes_from(dir.path(), None, Some(dir.path().join("cache")), None).unwrap();
     assert_eq!(routes.entries.len(), 1);
     let runtime = final_runtime(routes);
     assert!((runtime.transcribe)(&wav, hash, 48000, 4800, None).is_err());
@@ -156,9 +152,9 @@ fn explicit_next_does_not_fall_back_on_auth_error() {
         r#"{"error":{"message":"unauthorized","code":"invalid_api_key"}}"#,
     );
     let second = MockAsrServer::start(200, r#"{"text":"test"}"#);
-    write_perception_config(dir.path(), &first.url, &second.url, Some("next"));
+    write_machine_config(dir.path(), &first.url, &second.url, Some("next"));
 
-    let routes = routes_from(dir.path(), None, None, Some(dir.path().join("cache")), None).unwrap();
+    let routes = routes_from(dir.path(), None, Some(dir.path().join("cache")), None).unwrap();
     assert_eq!(routes.entries.len(), 2);
     let runtime = final_runtime(routes);
     assert!((runtime.transcribe)(&wav, hash, 48000, 4800, None).is_err());
@@ -172,9 +168,9 @@ fn explicit_next_falls_back_on_transient_error_and_reuses_only_matching_evidence
     let (wav, hash) = sample_wav(dir.path());
     let first = MockAsrServer::start(503, r#"{"error":{"message":"temporarily unavailable"}}"#);
     let second = MockAsrServer::start(200, r#"{"text":"test"}"#);
-    write_perception_config(dir.path(), &first.url, &second.url, Some("next"));
+    write_machine_config(dir.path(), &first.url, &second.url, Some("next"));
 
-    let routes = routes_from(dir.path(), None, None, Some(dir.path().join("cache")), None).unwrap();
+    let routes = routes_from(dir.path(), None, Some(dir.path().join("cache")), None).unwrap();
     assert_eq!(routes.entries.len(), 2);
     let runtime = final_runtime(routes);
     let mut envelope = (runtime.transcribe)(&wav, hash, 48000, 4800, None).unwrap();

@@ -10,17 +10,15 @@
 
 `otohane install` は `OTOHANE_HOME` 配下に次のファイル・ディレクトリを作成して検証します（既存ファイルの編集内容は維持し、内容が不正なファイルはエラーとして報告します）。
 
-- `machine.json`: 機器設定。効果音ライブラリを指す `work.se_catalog` などを含みます。
-- `config/vocabulary.toml`: 語彙と読み替え規則。
-- `config/editing-profile.v1.json`: 編集パラメータの既定値。
+- `config.toml`: 機器設定（ASR プロバイダ、SoundCraft バイナリ、効果音ライブラリなど）。
 - `secrets/`: ASR API キーの保存先（例: `openai.key`、Unix では権限 `600`）。
 - `runtime/`: SHA-256 検証済みの Beatrice v4 FP32 ONNX モデルと CPU 版 ONNX Runtime 共有ライブラリ。
 
 設定は次の順で優先適用されます。
 
-1. 作品ごとの上書き `otohane.profile.toml`（`otohane config init --preset default|narration|podcast|vocal` で生成。全項目は `otohane config schema --json` で確認）
-2. 機器設定 `$OTOHANE_HOME/config/`
-3. バイナリ内蔵の既定値（`crates/foundation/resources/`）
+1. 作品設定 `otohane.yaml`（`otohane.work.v1`。全項目は `otohane config schema --json` で確認）
+2. `extends:` で参照する共有プロファイルおよび機器設定 `$OTOHANE_HOME/config.toml`
+3. バイナリ内蔵のプリセットおよび既定語彙（`crates/foundation/resources/vocabulary.toml`）
 
 ## 2. 音素整列ランタイムを導入する
 

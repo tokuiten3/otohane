@@ -31,11 +31,9 @@ fn check_prepared_work(processed: bool) {
         ""
     };
     fs::write(work.join("otohane.yaml"), format!(
-        "work_id: synthetic\noutput: out\ntracks: [Tr1]\nscript: script.txt\nediting_profile: profile.json\naudio: {{edit: edit.wav, delivery: center.wav{processed_config}}}\n"
+        "schema: otohane.work.v1\nwork_id: synthetic\noutput: out\ntracks: [Tr1]\nscript: script.txt\naudio: {{edit: edit.wav, delivery: center.wav{processed_config}}}\n"
     )).unwrap();
     fs::write(work.join("script.txt"), "合成入力の台詞\n").unwrap();
-    let profile = work.join("profile.json");
-    fs::write(&profile, b"{}").unwrap();
     let level = |frame| {
         if (91_200..96_000).contains(&frame) || (117_600..124_800).contains(&frame) {
             32

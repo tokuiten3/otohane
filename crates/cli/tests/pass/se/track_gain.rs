@@ -1,7 +1,7 @@
-use super::fixtures::{mint_source_edge, write_se_config};
+use super::fixtures::{mint_source_edge, write_se_config, write_track_se_overrides};
 use crate::support::{
     append_text, binary, build_report, os_args, recorded_asset, recorded_cli, recorded_segments,
-    recorded_tracks, replace_text, write_json, write_wav, JsonFields, FRAMES,
+    recorded_tracks, write_json, write_wav, JsonFields, FRAMES,
 };
 use serde_json::{json, Value};
 use std::ffi::OsStr;
@@ -99,18 +99,24 @@ impl MultiTrackWork {
     }
 
     fn save_config(&self, adjustment: f64) {
-        write_se_config(self.work(), &format!("tracks:\n  - Tr1\n  - track: Tr2\n    se_gain_adjustments_db: {{'{}': {adjustment}}}",self.placement()), false);
+        write_se_config(self.work(), "tracks: [Tr1, Tr2]", false);
+        write_track_se_overrides(self.work(), "Tr1", json!({}));
+        write_track_se_overrides(
+            self.work(),
+            "Tr2",
+            json!({ self.placement(): { "label": "tap", "gain_db": adjustment } }),
+        );
     }
 
     fn save_label_config(&self, tr1: Option<f64>, tr2: Option<f64>) {
-        let track = |name: &str, gain: Option<f64>| match gain {
-            Some(gain) => {
-                format!("  - track: {name}\n    se_label_gain_adjustments_db: {{tap: {gain}}}\n")
-            }
-            None => format!("  - {name}\n"),
-        };
-        let tracks = format!("tracks:\n{}{}", track("Tr1", tr1), track("Tr2", tr2));
-        write_se_config(self.work(), tracks.trim_end(), false);
+        write_se_config(self.work(), "tracks: [Tr1, Tr2]", false);
+        for (name, gain) in [("Tr1", tr1), ("Tr2", tr2)] {
+            let overrides = match gain {
+                Some(gain) => json!({ "label-tap": { "label": "tap", "gain_db": gain } }),
+                None => json!({}),
+            };
+            write_track_se_overrides(self.work(), name, overrides);
+        }
     }
 
     fn configure_invalid_label(&self, label: &str) {
@@ -120,12 +126,13 @@ impl MultiTrackWork {
                 "unused: {asset: effect, source_start_s: 0, source_end_s: 0.4}\n",
             );
         }
-        self.save_label_config(Some(6.0), None);
-        replace_text(
-            &self.work().join("otohane.yaml"),
-            "tap: 6",
-            &format!("{label}: 6"),
+        write_se_config(self.work(), "tracks: [Tr1, Tr2]", false);
+        write_track_se_overrides(
+            self.work(),
+            "Tr1",
+            json!({ "label-invalid": { "label": label, "gain_db": 6.0 } }),
         );
+        write_track_se_overrides(self.work(), "Tr2", json!({}));
     }
 
     fn run(&self, verb: &str, args: &[&OsStr], expected: i32) -> Value {
@@ -161,33 +168,26 @@ fn use_label_gain_track_scripts(fixture: &MultiTrackWork, tr1: &str, tr2: &str) 
     fs::write(fixture.work().join("Tr1.txt"), tr1).unwrap();
     fs::write(fixture.work().join("Tr2.txt"), tr2).unwrap();
     fixture.save_label_config(Some(6.0), None);
-    let config = fixture.work().join("otohane.yaml");
-    fs::write(
-        &config,
-        fs::read_to_string(&config)
-            .unwrap()
-            .replace("  - track: Tr1\n", "  - track: Tr1\n    script: Tr1.txt\n")
-            .replace("  - Tr2\n", "  - track: Tr2\n    script: Tr2.txt\n"),
-    )
-    .unwrap();
+    write_se_config(
+        fixture.work(),
+        "tracks:\n  - id: Tr1\n    script: Tr1.txt\n  - id: Tr2\n    script: Tr2.txt",
+        false,
+    );
 }
 
 pub(super) fn cli_check_rejects_invalid_label_gain() {
     let plain = "はじめのことばです\n";
     let with_cue = "はじめのことばです\n[SE: tap]\nおわりのしらせです\n";
-    for (setting, scripts, label, reason) in [
-        ("未知: 6", None, "未知", "unknown_label"),
-        ("unused: 6", None, "unused", "unused_label"),
-        ("tap: 6", Some((plain, with_cue)), "tap", "unused_label"),
-        ("tap: 6", Some((plain, plain)), "tap", "unused_label"),
-        ("' tap ': 6, 'tap　': 3", None, "tap", "invalid_input"),
+    for (scripts, label, reason) in [
+        (None, "未知", "unknown_label"),
+        (None, "unused", "unused_label"),
+        (Some((plain, with_cue)), "tap", "unused_label"),
+        (Some((plain, plain)), "tap", "unused_label"),
+        (None, "   ", "invalid_input"),
     ] {
         let fixture = MultiTrackWork::new(Path::new("/usr/bin/true"));
         if let Some((first, second)) = scripts {
             use_label_gain_track_scripts(&fixture, first, second);
-        } else if reason == "invalid_input" {
-            fixture.save_label_config(Some(6.0), None);
-            replace_text(&fixture.work().join("otohane.yaml"), "tap: 6", setting);
         } else {
             fixture.configure_invalid_label(label);
         }
@@ -376,7 +376,7 @@ pub(super) fn cli_build_stops_on_unknown_label_gain() {
     let before = contents();
     let draft = fixture
         .work()
-        .join("output/.otohane-v2/drafts/synthetic_Tr1.wav");
+        .join("output/.otohane/drafts/synthetic_Tr1.wav");
     assert!(!draft.exists());
     for (label, reason, is_draft) in [
         ("未知", "unknown_label", false),

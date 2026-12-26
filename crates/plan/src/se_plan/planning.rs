@@ -1,6 +1,6 @@
 use super::{
     placement::ResolvedLayer,
-    resources::{conflicting_physical_resources, conflicting_resources, kind},
+    resources::{conflicting_physical_resources, conflicting_resources},
     timing::{
         apply_voice_lead, crosses_continuous, extents, required_spacing_end, shifted,
         start_position, LeadAction,
@@ -307,8 +307,7 @@ pub(super) fn plan_spacing(
             placement: p,
             cue_id: existing.map_or(p.id().as_str(), |m| &m.cue_id),
             content_hash: existing.and_then(|m| m.content_hash),
-            vocabulary: existing.map_or(&[], |m| m.vocabulary.as_slice()),
-            spans_performed_sound: existing.is_some_and(|m| m.spans_performed_sound),
+            allow_nonverbal_overlap: existing.is_some_and(|m| m.allow_nonverbal_overlap),
             existing: true,
         });
     }
@@ -321,8 +320,7 @@ pub(super) fn plan_spacing(
             placement: p,
             cue_id: &cue.id,
             content_hash: layer.content_hash,
-            vocabulary: &layer.vocabulary,
-            spans_performed_sound: cue.spans_performed_sound,
+            allow_nonverbal_overlap: cue.allow_nonverbal_overlap,
             existing: false,
         });
     }
@@ -330,7 +328,7 @@ pub(super) fn plan_spacing(
     let mut overlaps = BTreeMap::new();
     for single in metadata
         .iter()
-        .filter(|p| p.placement.playback() == Playback::Once && !p.spans_performed_sound)
+        .filter(|p| p.placement.playback() == Playback::Once && !p.allow_nonverbal_overlap)
     {
         for continuous in metadata
             .iter()
@@ -359,19 +357,11 @@ pub(super) fn plan_spacing(
                 Some(OverlapBasis::StreamConflict {
                     resources: physical_conflicts,
                 })
-            } else if continuous.lacks_existing_evidence() && single.has_new_evidence()?
-                || single.lacks_existing_evidence() && continuous.has_new_evidence()?
+            } else if continuous.lacks_existing_evidence() && single.has_new_evidence()
+                || single.lacks_existing_evidence() && continuous.has_new_evidence()
             {
                 Some(OverlapBasis::Undetermined {
-                    reason: "existing placement lacks content hash and vocabulary for material comparison",
-                })
-            } else if let (Some((thing, single_actions)), Some((other, continuous_actions))) =
-                (kind(single, true)?, kind(continuous, true)?)
-            {
-                (thing == other).then_some(OverlapBasis::SameThing {
-                    thing,
-                    single_actions,
-                    continuous_actions,
+                    reason: "existing placement lacks content hash for material comparison",
                 })
             } else {
                 None
@@ -408,7 +398,7 @@ pub(super) fn plan_spacing(
             {
                 continue;
             }
-            let resources = conflicting_resources(left.cue, right.cue)?;
+            let resources = conflicting_resources(left.cue, right.cue);
             if !resources.is_empty() {
                 overlaps.insert(
                     (left.cue.id.clone(), right.cue.id.clone()),
@@ -527,11 +517,10 @@ mod tests {
                     gain: GainDb::unity(),
                     pan: Pan::center(),
                     content_hash: None,
-                    vocabulary: vec![],
                 }],
                 word_gain: GainDb::unity(),
                 spacing: None,
-                spans_performed_sound: allow_overlap,
+                allow_nonverbal_overlap: allow_overlap,
                 continuous_fades: [None; 2],
             })
         }

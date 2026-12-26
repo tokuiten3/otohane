@@ -24,9 +24,7 @@ mod analysis;
 pub(crate) use analysis::{
     analyze_loaded_pcm, excerpt_observations, observe_loaded_pcm, AnalysisSidecar, SealedRevision,
 };
-pub use analysis::{
-    analyze_measured_pcm, analyze_recorded, load_intake_coverage, AnalysisInputs, BoundCoverage,
-};
+pub use analysis::{analyze_measured_pcm, analyze_recorded, AnalysisInputs, BoundCoverage};
 pub mod dialogue;
 mod dialogue_gaps;
 pub(crate) use dialogue_gaps::{Reading, Receipt as GapInputs, FILE as DIALOGUE_GAP_FILE};
@@ -74,7 +72,6 @@ pub(crate) mod transcript;
 mod verification;
 pub use verification::check_published_edit;
 pub(crate) use verification::{check_published_edit_cached, PublicationInputs};
-pub(crate) mod verify_pack;
 mod work_gain;
 pub use work_gain::WorkGainTrack;
 pub(crate) use work_gain::{lane_plan, PassCache};
@@ -88,7 +85,6 @@ pub struct VoicePassOptions<'a> {
     pub referrals: Vec<Referral>,
     pub recorded_script_match: Option<&'a RecordedScriptMatch>,
     pub live_script_match: Option<CloudScriptMatch>,
-    pub intake_coverage: Option<&'a BoundCoverage>,
 }
 
 #[derive(Debug)]
@@ -222,7 +218,6 @@ pub(crate) fn archived_coverage(
 
 pub(crate) fn unmeasured_fallback(
     coverage: Option<&BoundCoverage>,
-    intake: bool,
     script: Option<&otohane_io::script::Script>,
     snapshot: Option<&otohane_plan::snapshot::InputSnapshot>,
     reasons: &[OutcomeReason],
@@ -231,11 +226,6 @@ pub(crate) fn unmeasured_fallback(
     let inspection = post_build::unmeasured(
         post_build::InspectionContext {
             coverage,
-            origin: if intake {
-                post_build::Origin::Intake
-            } else {
-                post_build::Origin::Archive
-            },
             script,
             snapshot,
             reasons,

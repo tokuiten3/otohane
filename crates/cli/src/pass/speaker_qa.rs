@@ -656,11 +656,7 @@ pub(crate) fn publish(input: Publication<'_>) -> io::Result<BuildId> {
     let inputs = speakers.measurements.iter().map(|(speaker,qa)| (speaker,json!({
         "map":qa.map_sha256, "heard":qa.heard_sha256, "script_match":qa.script_match_input_sha256
     }))).collect::<BTreeMap<_,_>>();
-    let recording = script
-        .compiled
-        .as_ref()
-        .and_then(|doc| doc["base_compiled_sha256"].as_str())
-        .unwrap_or(&script.sha256);
+    let recording = &script.sha256;
     let analysis_config = json!({
         "contract":"otohane.multi-speaker.v1",
         "speakers":timeline.lanes,

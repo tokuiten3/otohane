@@ -1,6 +1,5 @@
 use super::{
-    hash_analysis_config, ContinuousSeOnset, Profile, SeLabelGainError, SeLabelGainErrorKind,
-    Track, Work,
+    hash_analysis_config, ContinuousSeOnset, SeLabelGainError, SeLabelGainErrorKind, Track, Work,
 };
 use crate::{
     invalid, observation_cache::ObservationCache, script::BlockKind, se::SePreparationCache,
@@ -44,50 +43,12 @@ fn validate_label_gain_usage(
     Ok(())
 }
 
-fn inspect_loop_v1(layer: &crate::se::Layer) -> io::Result<()> {
-    let asset = &layer.asset;
-    let sha = ContentHash::parse_hex(&asset.sha256).map_err(invalid)?;
-    crate::audio::with_verified_audio(&asset.path, sha, |reader| {
-        let info = reader.info();
-        if (info.sample_rate, info.channels, info.frames)
-            != (asset.rate, asset.channels, asset.frames)
-        {
-            return Err(invalid("SE loop asset geometry differs from its snapshot"));
-        }
-        let frames = usize::try_from(info.frames).map_err(invalid)?;
-        let channels = info.channels as usize;
-        let mut samples = vec![
-            0.0;
-            frames
-                .checked_mul(channels)
-                .ok_or_else(|| invalid("SE loop size overflow"))?
-        ];
-        if reader.read_frames(&mut samples)? != frames {
-            return Err(invalid("unexpected end of SE loop asset"));
-        }
-        let start = usize::try_from(layer.start).map_err(invalid)?;
-        let end = usize::try_from(layer.end).map_err(invalid)?;
-        let report = otohane_dsp::loop_seam::inspect_samples(
-            &samples,
-            channels,
-            info.sample_rate,
-            start,
-            end,
-        )
-        .map_err(invalid)?;
-        if !report.findings.is_empty() {
-            return Err(invalid(report.summary()));
-        }
-        Ok(())
-    })
-}
-
 fn apply_library_gain_references(
     labels: &mut crate::se::Labels,
     libraries: &[crate::se::library::LoadedSeLibrary],
 ) {
     for (label_name, binding) in &mut labels.bindings {
-        if binding.gain_reference_lufs.is_some() || binding.vocabulary_gain_db.is_some() {
+        if binding.gain_reference_lufs.is_some() {
             continue;
         }
         let first_asset_id = match &binding.material {
@@ -362,7 +323,6 @@ pub struct PrepareOptions<'a> {
 pub struct PreparedTrack {
     pub project: std::sync::Arc<otohane_foundation::config::ProjectConfig>,
     pub edit_audio: PathBuf,
-    pub vocabulary: crate::se_vocabulary::Vocabulary,
     pub snapshot: otohane_plan::snapshot::InputSnapshot,
     pub processed_sync: Option<crate::snapshot::ProcessedSyncEvidence>,
     pub script: crate::script::Script,
@@ -395,8 +355,9 @@ impl PreparedTrack {
         let expected_profile = self.snapshot.profile();
         if expected_profile.id().as_str() != profile.id
             || expected_profile.version() != profile.version
+            || expected_profile.hash() != profile.hash
         {
-            return Err(invalid("prepared editing profile identity changed"));
+            return Err(invalid("prepared profile identity changed"));
         }
 
         let verify = |role: &str,
@@ -431,22 +392,6 @@ impl PreparedTrack {
             false,
             hash_path,
         )?;
-        if self
-            .script
-            .compiled
-            .as_ref()
-            .is_some_and(|doc| doc["variant"] == "editing")
-        {
-            let cast = (!work.cast.is_empty()).then_some(&work.cast);
-            crate::script::Script::load_with_cast(&track.script, cast)?;
-        }
-        verify(
-            "editing profile",
-            Some(&profile.path),
-            Some(expected_profile.hash()),
-            false,
-            hash_path,
-        )?;
         verify(
             "SE labels",
             work.se_labels.as_deref(),
@@ -454,11 +399,7 @@ impl PreparedTrack {
             false,
             crate::se::hash_analysis_labels,
         )?;
-        let effective_catalog = if work.is_v1() {
-            catalog.or_else(|| work.se_libraries.first().map(PathBuf::as_path))
-        } else {
-            catalog
-        };
+        let effective_catalog = catalog.or_else(|| work.se_libraries.first().map(PathBuf::as_path));
         verify(
             "SE catalog",
             effective_catalog,
@@ -466,21 +407,6 @@ impl PreparedTrack {
             false,
             hash_path,
         )?;
-        if !work.is_v1() {
-            if let Some(catalog) = catalog.filter(|_| {
-                self.labels
-                    .as_ref()
-                    .is_some_and(|labels| !labels.bindings.is_empty())
-            }) {
-                verify(
-                    "SE vocabulary",
-                    Some(&catalog.with_file_name("vocabulary.yaml")),
-                    self.vocabulary.hash,
-                    true,
-                    hash_path,
-                )?;
-            }
-        }
         Ok(())
     }
 
@@ -533,14 +459,6 @@ impl Work {
             se::{Labels, Material},
             snapshot::{load_snapshot, AudioInput, LoadedSnapshot, ProcessedInput, SnapshotInput},
         };
-        if track.se_interpretation.is_some() {
-            return Err(super::unsupported_interpretation());
-        }
-        if let Profile::Explicit(path) = &self.profile {
-            if std::fs::canonicalize(path)? != std::fs::canonicalize(&options.profile.path)? {
-                return Err(invalid("profile provenance does not match configured path"));
-            }
-        }
         let item = |role: &str, path: &PathBuf| AudioInput {
             id: format!("{}:{role}", track.project_id),
             path: path.clone(),
@@ -628,49 +546,30 @@ impl Work {
                 )));
             }
         }
-        let (loaded_catalog, labels, effective_catalog_path) = if self.is_v1() {
-            let loaded_libraries = super::config::load_se_libraries(&self.se_libraries)?;
-            let mut labels = self
-                .se_labels
-                .as_deref()
-                .map(|path| Labels::load_with_libraries(path, &self.work_root, &loaded_libraries))
-                .transpose()?;
-            if let Some(labels) = &mut labels {
-                apply_library_gain_references(labels, &loaded_libraries);
+        let loaded_libraries = super::config::load_se_libraries(&self.se_libraries)?;
+        let mut entries: Vec<crate::se::CatalogEntry> = options.catalog.to_vec();
+        let mut seen_entries: BTreeSet<String> = entries.iter().map(|e| e.id.clone()).collect();
+        for lib in &loaded_libraries {
+            for entry in lib.catalog_entries() {
+                if seen_entries.insert(entry.id.clone()) {
+                    entries.push(entry);
+                }
             }
-            let catalog_path = options
-                .catalog_path
-                .or_else(|| self.se_libraries.first().cloned());
-            (None, labels, catalog_path)
-        } else {
-            let loaded_catalog = options
-                .catalog_path
-                .as_deref()
-                .zip(self.se_labels.as_deref())
-                .map(|(catalog, labels)| {
-                    context.se.loaded_catalog(options.catalog, catalog, labels)
-                })
-                .transpose()?
-                .flatten();
-            let labels = self
-                .se_labels
-                .as_deref()
-                .map(|path| {
-                    if let Some(loaded) = &loaded_catalog {
-                        Labels::load_verified(&loaded.labels, options.catalog, &context.se)
-                    } else {
-                        Labels::load_with_cache(path, options.catalog, &context.se)
-                    }
-                })
-                .transpose()?
-                .map(|labels| (*labels).clone());
-            if options.catalog_path.is_none()
-                && labels.as_ref().is_some_and(|l| !l.bindings.is_empty())
-            {
-                return Err(invalid("SE catalog is required for se_labels"));
-            }
-            (loaded_catalog, labels, options.catalog_path)
-        };
+        }
+        let mut labels = self
+            .se_labels
+            .as_deref()
+            .map(|path| {
+                Labels::load_in_work_with_cache(path, &self.work_root, &entries, &context.se)
+            })
+            .transpose()?
+            .map(|labels| (*labels).clone());
+        if let Some(labels) = &mut labels {
+            apply_library_gain_references(labels, &loaded_libraries);
+        }
+        let effective_catalog_path = options
+            .catalog_path
+            .or_else(|| self.se_libraries.first().cloned());
         let mut checked_loops = std::collections::BTreeSet::new();
         let mut used_labels = BTreeSet::new();
         for line in &script.lines {
@@ -705,12 +604,7 @@ impl Work {
                         )));
                     };
                     if checked_loops.insert((&layer.asset.id, layer.start, layer.end)) {
-                        let check = if self.is_v1() {
-                            inspect_loop_v1(layer)
-                        } else {
-                            crate::se::inspect_loop_cached(layer, &context.se)
-                        };
-                        check.map_err(|e| {
+                        crate::se::inspect_loop_cached(layer, &context.se).map_err(|e| {
                             invalid(format!("行 {} 継続SE「{label}」: {e}", line.line_number))
                         })?;
                     }
@@ -736,27 +630,16 @@ impl Work {
             })
             .collect();
         for asset in bound_assets.values() {
-            if self.is_v1() {
-                let hash = ContentHash::parse_hex(&asset.sha256).map_err(invalid)?;
-                context.audio_files.verify(&asset.path, hash)?;
-            } else {
-                let verified = context.se.verified_asset(asset)?;
+            if let Ok(verified) = context.se.verified_asset(asset) {
                 let hash = ContentHash::parse_hex(&verified.asset.sha256).map_err(invalid)?;
                 context
                     .audio_files
                     .register_known(verified.info, hash, &verified.stamp)?;
+            } else {
+                let hash = ContentHash::parse_hex(&asset.sha256).map_err(invalid)?;
+                context.audio_files.verify(&asset.path, hash)?;
             }
         }
-        let vocabulary = if self.is_v1() {
-            Default::default()
-        } else {
-            effective_catalog_path
-                .as_deref()
-                .filter(|_| !bound_assets.is_empty())
-                .map(crate::se_vocabulary::Vocabulary::load)
-                .transpose()?
-                .unwrap_or_default()
-        };
         let LoadedSnapshot {
             snapshot,
             processed_sync,
@@ -781,20 +664,15 @@ impl Work {
                     .collect(),
                 se_catalog: effective_catalog_path,
             },
-            vocabulary.hash,
             &context.audio_files,
             &context.observation_cache,
-            loaded_catalog
+            labels
                 .as_ref()
-                .zip(labels.as_ref())
-                .map(|(_, labels)| ContentHash::parse_hex(&labels.sha256))
+                .map(|labels| ContentHash::parse_hex(&labels.sha256))
                 .transpose()
                 .map_err(invalid)?,
-            loaded_catalog.as_ref().map(|catalog| catalog.sha256),
+            None,
         )?;
-        if let Some(catalog) = &loaded_catalog {
-            catalog.verify_current()?;
-        }
         if snapshot.config().to_hex() != self.config_sha256
             || snapshot.script().to_hex() != script.sha256
             || snapshot.se_labels().map(|h| h.to_hex()) != labels.as_ref().map(|l| l.sha256.clone())
@@ -819,7 +697,6 @@ impl Work {
         Ok(PreparedTrack {
             project: self.project.clone(),
             edit_audio: track.audio.edit.clone(),
-            vocabulary,
             snapshot,
             processed_sync,
             script,

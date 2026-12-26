@@ -64,8 +64,8 @@ fn transcript_reads_only_the_given_audio_and_the_script() {
     fs::rename(work.join("finished.wav"), &delivered).unwrap();
     fs::write(
         work.join("otohane.yaml"),
-        "work_id: synthetic\noutput: build\ntracks: [Tr1]\nscript: script.txt\n\
-         se_labels: missing-labels.json\n\
+        "schema: otohane.work.v1\nwork_id: synthetic\noutput: build\ntracks: [Tr1]\nscript: script.txt\n\
+         se: {labels: missing-labels.json}\n\
          audio: {edit: missing-edit.wav, processed: missing-processed.wav}\n",
     )
     .unwrap();

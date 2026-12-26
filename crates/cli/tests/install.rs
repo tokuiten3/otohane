@@ -18,7 +18,7 @@ fn write_executable(path: &Path, content: &str) {
 
 #[test]
 fn install_json_keeps_runtime_setup_diagnostics_on_stderr() {
-    use otohane_foundation::config::Resource;
+    use otohane_foundation::config::MACHINE_CONFIG_FILE;
     use otohane_perception::setup::{digest, CTC_MODEL_REVISION};
 
     let fixture = tempfile::tempdir().unwrap();
@@ -85,7 +85,6 @@ fn install_json_keeps_runtime_setup_diagnostics_on_stderr() {
         cmd
     };
 
-    let config = home.join("config");
     assert_eq!(
         fs::metadata(home.join("secrets"))
             .unwrap()
@@ -94,40 +93,34 @@ fn install_json_keeps_runtime_setup_diagnostics_on_stderr() {
             & 0o777,
         0o700
     );
-    for resource in [Resource::Vocabulary, Resource::EditingProfile] {
-        let path = config.join(resource.name());
-        assert_eq!(fs::read(&path).unwrap(), resource.embedded());
-        fs::remove_file(&path).unwrap();
-        let failed = installed().arg("--verify").output().unwrap();
-        assert_eq!(failed.status.code(), Some(4));
-        assert!(String::from_utf8_lossy(&failed.stdout).contains(resource.name()));
-        assert!(!path.exists());
-        assert!(installed().output().unwrap().status.success());
-        assert_eq!(fs::read(&path).unwrap(), resource.embedded());
-        for invalid in ["{", "{}", "schema_version='unsupported'"] {
-            fs::write(&path, invalid).unwrap();
-            for args in [&["--verify"][..], &[]] {
-                let failed = installed().args(args).output().unwrap();
-                assert_eq!(failed.status.code(), Some(4));
-                assert!(String::from_utf8_lossy(&failed.stdout).contains(resource.name()));
-                assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
-            }
-        }
-        let mut custom = resource.embedded().to_vec();
-        custom.extend_from_slice(b"\n  \n");
-        fs::write(&path, &custom).unwrap();
-        assert!(installed().output().unwrap().status.success());
-        assert_eq!(fs::read(&path).unwrap(), custom);
-    }
+    assert!(!home.join("config/editing-profile.v1.json").exists());
+    assert!(!home.join("config/vocabulary.toml").exists());
 
-    let path = config.join("vocabulary.toml");
-    let original = base.join("original");
-    fs::rename(&path, &original).unwrap();
+    let machine_config = home.join(MACHINE_CONFIG_FILE);
+    for invalid in ["schema = 'unsupported'", "{"] {
+        fs::write(&machine_config, invalid).unwrap();
+        for args in [&["--verify"][..], &[]] {
+            let failed = installed().args(args).output().unwrap();
+            assert_eq!(failed.status.code(), Some(4));
+            assert!(String::from_utf8_lossy(&failed.stdout).contains(MACHINE_CONFIG_FILE));
+            assert_eq!(fs::read_to_string(&machine_config).unwrap(), invalid);
+        }
+    }
+    fs::write(&machine_config, "schema = \"otohane.machine.v1\"\n").unwrap();
+    assert!(installed()
+        .arg("--verify")
+        .output()
+        .unwrap()
+        .status
+        .success());
+
+    let original = base.join("original.toml");
+    fs::rename(&machine_config, &original).unwrap();
     #[expect(
         clippy::disallowed_methods,
         reason = "exercise configuration symlink rejection"
     )]
-    std::os::unix::fs::symlink(&original, &path).unwrap();
+    std::os::unix::fs::symlink(&original, &machine_config).unwrap();
     assert!(!installed().output().unwrap().status.success());
     assert!(!installed()
         .arg("--verify")
@@ -135,8 +128,8 @@ fn install_json_keeps_runtime_setup_diagnostics_on_stderr() {
         .unwrap()
         .status
         .success());
-    fs::remove_file(&path).unwrap();
-    fs::rename(original, path).unwrap();
+    fs::remove_file(&machine_config).unwrap();
+    fs::rename(original, machine_config).unwrap();
 
     let runtime = PathBuf::from(report["runtime"].as_str().unwrap());
     fs::write(runtime.join("onnxruntime"), b"tampered").unwrap();

@@ -76,7 +76,7 @@ fn parse_catalog(
         path: PathBuf,
         content_sha256: String,
         #[serde(default)]
-        act_groups: Option<Vec<String>>,
+        category: Option<String>,
     }
 
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -94,12 +94,10 @@ fn parse_catalog(
                 crate::filesystem::resolve_input(&root.join(material.path)).map_err(context)?;
             let info = AudioReader::open(&path).map_err(context)?.info();
             let category_id = material
-                .act_groups
-                .into_iter()
-                .flatten()
+                .category
                 .map(|category| category.trim().to_owned())
-                .find(|category| !category.is_empty())
-                .unwrap_or_else(|| "ambiguous.generic_sound".into());
+                .filter(|category| !category.is_empty())
+                .unwrap_or_else(|| super::super::library::UNCLASSIFIED_CATEGORY.into());
             Ok(CatalogEntry {
                 id: material.id,
                 category_id: Some(category_id),

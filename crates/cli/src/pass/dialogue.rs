@@ -259,11 +259,7 @@ fn analyze_edits(
         input.script_readings,
         input.script,
     );
-    let long_wait_s = project_config
-        .settings
-        .editing
-        .get("long_wait_s")
-        .and_then(Value::as_f64);
+    let long_wait_s = project_config.settings.long_wait_s;
     analyze_with_gaps_excluding_with_long_wait(
         DialogueInput {
             restart_targets: &restart_targets,

@@ -761,7 +761,6 @@ pub(super) fn a_later_report_never_loses_the_evidence_it_replaces() {
 
 pub(super) fn a_build_from_receipted_facts_stays_verifiable() {
     let case = unheard(Case::render_case(Scenario::Clean));
-    let root = case.root.path();
     drop_pack(&case, &[], "all");
     let log = recorded_session(&case, "all", "session-1", "noise");
     for out in ["facts-1.json", "facts-2.json"] {
@@ -783,9 +782,6 @@ pub(super) fn a_build_from_receipted_facts_stays_verifiable() {
         .unwrap()
         .values()
         .all(|proof| proof == "log_verified"));
-    let verify = Case::verify_args(root, &report, "verify");
-    let verified = case.cli("verify", &verify, 2);
-    assert_eq!(verified["mechanical_checks"]["edit_findings"], json!([]));
 }
 
 pub(super) fn merged_facts_keep_the_log_that_proved_each_range() {

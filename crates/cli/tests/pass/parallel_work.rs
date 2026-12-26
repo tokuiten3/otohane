@@ -36,10 +36,9 @@ impl ParallelFixture {
         let home = root.path().join("home");
         fs::create_dir_all(&work).unwrap();
         fs::create_dir_all(&home).unwrap();
-        fs::write(work.join("profile.json"), b"{}").unwrap();
         fs::write(
             work.join("otohane.yaml"),
-            "work_id: parallel-fixture\noutput: output\nscript: 'script/Tr{n}.txt'\nediting_profile: profile.json\naudio: {edit: 'recording/Tr{n}.wav'}\ntracks: [Tr3, Tr1, Tr4, Tr2]\n",
+            "schema: otohane.work.v1\nwork_id: parallel-fixture\noutput: output\nscript: 'script/Tr{n}.txt'\naudio: {edit: 'recording/Tr{n}.wav'}\ntracks: [Tr3, Tr1, Tr4, Tr2]\n",
         )
         .unwrap();
         fs::create_dir_all(work.join("script")).unwrap();
@@ -231,8 +230,8 @@ fn manifest(root: &Path) -> BTreeMap<String, (u64, String)> {
 }
 
 fn assert_no_staging(output_root: &Path, run: &Output) {
-    const STAGING: &[u8] = b".otohane-v2/staging";
-    assert!(!output_root.join(".otohane-v2/staging").exists());
+    const STAGING: &[u8] = b".otohane/staging";
+    assert!(!output_root.join(".otohane/staging").exists());
     assert!(!run
         .stdout
         .windows(STAGING.len())
@@ -352,7 +351,7 @@ fn parallel_build_one_track_failure_matches_serial_attempts_and_artifacts() {
     let built = fixture.compare_builds(4, || {
         let crashed = fixture
             .output
-            .join(".otohane-v2/staging/run-crashed/parallel-fixture_Tr3");
+            .join(".otohane/staging/run-crashed/parallel-fixture_Tr3");
         fs::create_dir_all(&crashed).unwrap();
         fs::write(crashed.join("mix.wav"), b"partial").unwrap();
     });
@@ -366,6 +365,6 @@ fn parallel_build_one_track_failure_matches_serial_attempts_and_artifacts() {
             assert!(!array(&track["artifacts"]).is_empty());
         }
         let attempt = format!("parallel-fixture_{}.json", TRACKS[index]);
-        load_json(fixture.output.join(".otohane-v2/attempts").join(attempt));
+        load_json(fixture.output.join(".otohane/attempts").join(attempt));
     }
 }

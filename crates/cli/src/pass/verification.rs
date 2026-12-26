@@ -232,9 +232,8 @@ fn verify_publication(
     let decisions_hash = edit::identity(ledger)?;
     let settings = context.track.build_settings_sha256;
     let binding = build_decisions_binding(decisions_hash, context.gain, settings)?;
-    let expected_id = |unmeasured, intake: Option<ContentHash>| {
+    let expected_id = |unmeasured| {
         let contract = script_match_contract(context.options, unmeasured)?;
-        let contract = post_build::intake_contract(contract, intake)?;
         let contract = drop_proof_contract(contract, ready.drop_proofs())?;
         Ok::<_, io::Error>(BuildId::from_inputs_bound_to_decisions(
             BuildInputs {
@@ -248,13 +247,7 @@ fn verify_publication(
             binding,
         ))
     };
-    let measured_id = expected_id(
-        None,
-        context
-            .options
-            .intake_coverage
-            .map(|coverage| coverage.sha256),
-    )?;
+    let measured_id = expected_id(None)?;
     let build_id = requested_build.unwrap_or(measured_id);
     let inspected = match inspect_build(&context.output, build_id, context.executable.checkout())? {
         BuildArtifacts::Missing => {
@@ -289,14 +282,7 @@ fn verify_publication(
         .get(SCRIPT_MATCH_CHECK)
         .filter(|check| check.state == "unmeasured")
         .and_then(|check| check.reason.as_deref());
-    let report_intake = report
-        .acceptance_inspection
-        .as_ref()
-        .and_then(|inspection| inspection.binding.explicit_intake_sha256.as_deref())
-        .map(ContentHash::parse_hex)
-        .transpose()
-        .or_invalid()?;
-    if build_id != expected_id(unmeasured, report_intake)?
+    if build_id != expected_id(unmeasured)?
         || report.build_id != build_id.to_hex()
         || report.build_settings_sha256.as_deref() != Some(settings.to_hex().as_str())
         || report.analysis_id != analysis_id.to_hex()
@@ -571,11 +557,7 @@ fn remeasured_checks_match(
         },
     )
     .map_err(VoicePassError::Publication)?;
-    let local_voice_diff_lu = if context.work.is_v1() {
-        Some(context.work.resolved_settings.qc.local_voice_diff_lu)
-    } else {
-        context.track.project.settings.local_voice_diff_lu
-    };
+    let local_voice_diff_lu = Some(context.work.resolved_settings.qc.local_voice_diff_lu);
     measured.se_levels = check_archived_se_levels_with_limit(
         snapshot,
         ir,

@@ -90,18 +90,6 @@ pub(crate) fn finish_edit_with_drop_energy_cached(
         ..
     } = inputs;
     let snapshot = &track.snapshot;
-    if let Some(coverage) = inputs.options.intake_coverage {
-        let binding = snapshot.source_binding();
-        let edit = snapshot
-            .audio(otohane_plan::snapshot::AudioRole::Edit)
-            .ok_or_else(|| invalid("intake coverage needs the edit audio identity"))?;
-        if coverage.work_id != binding.work_id().as_str()
-            || coverage.track_id != binding.track_id().as_str()
-            || coverage.document.source_sha256 != edit.sha256().to_hex()
-        {
-            return Err(invalid("intake coverage does not match this track's inputs").into());
-        }
-    }
     let PreparedPublication {
         work,
         archived,
@@ -218,10 +206,6 @@ fn publish_voice_pass(
             _ => None,
         },
     )?;
-    let contract = post_build::intake_contract(
-        contract,
-        options.intake_coverage.map(|coverage| coverage.sha256),
-    )?;
     let contract = drop_proof_contract(contract, &staged.drop_proofs)?;
     let id = BuildId::from_inputs_bound_to_decisions(
         BuildInputs {
@@ -235,17 +219,10 @@ fn publish_voice_pass(
         build_decisions_binding(decisions_hash, &staged.gain, track.build_settings_sha256)?,
     );
     let checks = check_receipts(&evidence.qc, &staged.script_reviews, &staged.se_notes)?;
-    let coverage = options.intake_coverage.or(archive.coverage.as_ref());
-    let origin = if options.intake_coverage.is_some() {
-        post_build::Origin::Intake
-    } else {
-        post_build::Origin::Archive
-    };
     let inspection = post_build::measured(
         post_build::InspectionContext {
             snapshot: Some(snapshot),
-            coverage,
-            origin,
+            coverage: archive.coverage.as_ref(),
             script: Some(script),
             reasons: &result.reasons,
             diagnostics: &staged.input_diagnostics,
@@ -255,7 +232,6 @@ fn publish_voice_pass(
             checks: &checks,
             decisions: decisions_hash,
             timeline: evidence.timeline_sha256,
-            editing_coverage: archive.coverage.as_ref(),
         },
     );
     let checkout = executable.checkout();
@@ -445,17 +421,13 @@ fn render_voice_pass(
             .map(|bounds| (bounds.min_s, bounds.max_s)),
     };
     let labels = track.labels.as_ref().map(|labels| labels.sha256.as_str());
-    let voice_input_sha256 = if work.is_v1() {
-        voice_input_identity_with_fade(
-            &edit_sha256,
-            pause,
-            labels,
-            work.resolved_settings.editing.fade,
-        )
-        .map_err(not_run)?
-    } else {
-        voice_input_identity(&edit_sha256, pause, labels).map_err(not_run)?
-    };
+    let voice_input_sha256 = voice_input_identity_with_fade(
+        &edit_sha256,
+        pause,
+        labels,
+        work.resolved_settings.editing.fade,
+    )
+    .map_err(not_run)?;
     let runtime = VoiceBuildRuntime {
         cache: RenderCacheContext {
             voice_input_sha256: Some(voice_input_sha256),
@@ -546,22 +518,6 @@ fn render_voice_pass(
     })
 }
 
-fn voice_input_identity(
-    edit_sha256: &str,
-    pause: Option<(f64, f64)>,
-    labels: Option<&str>,
-) -> io::Result<String> {
-    sha256_json(&serde_json::json!({
-        "schema":"otohane.voice-build-inputs.v1",
-        "edit_sha256":edit_sha256,
-        "discontinuous_pause_s":pause.map(|(min, max)| serde_json::json!({
-            "min_s_bits":min.to_bits(),
-            "max_s_bits":max.to_bits(),
-        })),
-        "se_labels_sha256":labels,
-    }))
-}
-
 fn voice_input_identity_with_fade(
     edit_sha256: &str,
     pause: Option<(f64, f64)>,
@@ -588,22 +544,34 @@ fn voice_input_identity_with_fade(
 
 #[cfg(test)]
 mod tests {
-    use super::voice_input_identity;
+    use super::voice_input_identity_with_fade;
+    use otohane_foundation::config::FadeParams;
 
     #[test]
-    fn voice_input_identity_covers_the_edit_pause_and_labels() {
-        let base = voice_input_identity("edit-a", Some((0.3, 0.5)), Some("labels")).unwrap();
+    fn voice_input_identity_covers_the_edit_pause_fade_and_labels() {
+        let fade = FadeParams::default();
+        let base = voice_input_identity_with_fade("edit-a", Some((0.3, 0.5)), Some("labels"), fade)
+            .unwrap();
         assert_eq!(
             base,
-            voice_input_identity("edit-a", Some((0.3, 0.5)), Some("labels")).unwrap()
+            voice_input_identity_with_fade("edit-a", Some((0.3, 0.5)), Some("labels"), fade)
+                .unwrap()
         );
+        let mut alt_fade = fade;
+        alt_fade.cut_in_ms += 1.0;
         for changed in [
-            voice_input_identity("edit-b", Some((0.3, 0.5)), Some("labels")).unwrap(),
-            voice_input_identity("edit-a", Some((0.3001, 0.5)), Some("labels")).unwrap(),
-            voice_input_identity("edit-a", Some((0.3, 0.5001)), Some("labels")).unwrap(),
-            voice_input_identity("edit-a", None, Some("labels")).unwrap(),
-            voice_input_identity("edit-a", Some((0.3, 0.5)), Some("other")).unwrap(),
-            voice_input_identity("edit-a", Some((0.3, 0.5)), None).unwrap(),
+            voice_input_identity_with_fade("edit-b", Some((0.3, 0.5)), Some("labels"), fade)
+                .unwrap(),
+            voice_input_identity_with_fade("edit-a", Some((0.3001, 0.5)), Some("labels"), fade)
+                .unwrap(),
+            voice_input_identity_with_fade("edit-a", Some((0.3, 0.5001)), Some("labels"), fade)
+                .unwrap(),
+            voice_input_identity_with_fade("edit-a", None, Some("labels"), fade).unwrap(),
+            voice_input_identity_with_fade("edit-a", Some((0.3, 0.5)), Some("other"), fade)
+                .unwrap(),
+            voice_input_identity_with_fade("edit-a", Some((0.3, 0.5)), None, fade).unwrap(),
+            voice_input_identity_with_fade("edit-a", Some((0.3, 0.5)), Some("labels"), alt_fade)
+                .unwrap(),
         ] {
             assert_ne!(base, changed);
         }

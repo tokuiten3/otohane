@@ -477,12 +477,6 @@ pub enum ConfigCommand {
         json: bool,
         expect_hash: Option<String>,
     },
-    Init {
-        preset: String,
-    },
-    ProjectProfile {
-        work: PathBuf,
-    },
 }
 
 impl ConfigCommand {
@@ -582,45 +576,6 @@ impl ConfigCommand {
                     json,
                     expect_hash,
                 })
-            }
-            "init" => {
-                if json {
-                    return Err(invalid(super::config::HELP));
-                }
-                let mut preset: Option<String> = None;
-                while let Some(word) = cursor.next() {
-                    match word {
-                        "--preset" => {
-                            if preset.is_some() {
-                                return Err(invalid("引数が重複しています --preset"));
-                            }
-                            let value = cursor
-                                .value()
-                                .ok_or_else(|| invalid("--preset に値が必要です"))?;
-                            preset = Some(value.to_owned());
-                        }
-                        other => return Err(invalid(format!("未対応の引数 {other}"))),
-                    }
-                }
-                let preset = preset.ok_or_else(|| invalid(super::config::HELP))?;
-                Ok(Self::Init { preset })
-            }
-            "project-profile" => {
-                if json {
-                    return Err(invalid(super::config::HELP));
-                }
-                let mut work: Option<PathBuf> = None;
-                while let Some(word) = cursor.next() {
-                    if word.starts_with('-') {
-                        return Err(invalid(format!("未対応の引数 {word}")));
-                    }
-                    if work.is_some() {
-                        return Err(invalid(format!("余分な位置引数 {word}")));
-                    }
-                    work = Some(PathBuf::from(word));
-                }
-                let work = work.ok_or_else(|| invalid(super::config::HELP))?;
-                Ok(Self::ProjectProfile { work })
             }
             _ => Err(invalid(super::config::HELP)),
         }

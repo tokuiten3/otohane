@@ -8,17 +8,12 @@ use otohane_io::work::Work;
 
 use super::fixtures::{
     catalog_entry, prepare_build_track, prepare_options, prepare_track, prepare_with_catalog,
-    project, two_track_catalog, two_track_work_config, write, write_two_track_inputs,
+    project, two_track_catalog, two_track_work_config, write, write_se_overrides,
+    write_two_track_inputs,
 };
 
-fn two_track_config(cue: &str, gain: Option<f64>) -> String {
-    let track = match gain {
-        Some(gain) => {
-            format!("  - track: Tr2\n    se_gain_adjustments_db: {{'se:{cue}:0': {gain}}}\n")
-        }
-        None => "  - Tr2\n".into(),
-    };
-    two_track_work_config("  - Tr1\n", &track)
+fn two_track_config() -> String {
+    two_track_work_config("  - Tr1\n", "  - Tr2\n")
 }
 
 fn two_track_labels() -> &'static str {
@@ -39,7 +34,17 @@ fn two_track_files(root: &Path) -> Vec<CatalogEntry> {
 }
 
 pub(super) fn build_only_settings_change_the_build_digest_not_the_snapshot() {
-    let dir = project(&[("voice01.wav", 4800), ("asset.wav", 4800)], &[("Tr1.txt", "こんにちは\n[SE: 波]\n"), ("profile", "profile"), ("catalog.yaml", "catalog"), ("otohane.yaml", "work_id: W\noutput: out\ntracks: [Tr1]\nscript: '{track}.txt'\naudio: {edit: 'voice{nn}.wav'}\nse_labels: labels.yaml\n")]);
+    let dir = project(
+        &[("voice01.wav", 4800), ("asset.wav", 4800)],
+        &[
+            ("Tr1.txt", "こんにちは\n[SE: 波]\n"),
+            ("catalog.yaml", "catalog"),
+            (
+                "otohane.yaml",
+                "schema: otohane.work.v1\nwork_id: W\noutput: out\ntracks: [Tr1]\nscript: '{track}.txt'\naudio: {edit: 'voice{nn}.wav'}\nse: {labels: labels.yaml}\n",
+            ),
+        ],
+    );
     let root = dir.path();
     write(
         root,
@@ -47,7 +52,7 @@ pub(super) fn build_only_settings_change_the_build_digest_not_the_snapshot() {
         "波:\n  asset: wave\n  source_start_s: 0\n  source_end_s: 0.05\n  gain_db: -1\n  after_voice_gap_s: 0.5\n",
     );
     let catalog = [catalog_entry("wave", &root.join("asset.wav"))];
-    let prepare = || prepare_with_catalog(root, "Tr1", "profile", &catalog).unwrap();
+    let prepare = || prepare_with_catalog(root, "Tr1", &catalog).unwrap();
     let baseline = prepare();
     let cue = &baseline
         .script
@@ -57,10 +62,17 @@ pub(super) fn build_only_settings_change_the_build_digest_not_the_snapshot() {
         .unwrap()
         .id;
 
-    write(root, "otohane.yaml", format!(
-            "mute: [edit]\noutput: moved\nscript: '{{track}}.txt'\nwork_id: W\nse_labels: labels.yaml\naudio: {{edit: 'voice{{nn}}.wav'}}\ntracks:\n  - track: Tr1\n    se_gain_adjustments_db: {{'se:{cue}:1': -2}}\n"
-        ));
-    write(root, "labels.yaml", "波:\n  gain_db: -2\n  source_start_s: 0.0\n  source_end_s: 0.050\n  asset: wave\n  end_post_roll_s: 0.1\n");
+    write(
+        root,
+        "otohane.yaml",
+        "schema: otohane.work.v1\nrecording: {mute: [edit]}\noutput: moved\nscript: '{track}.txt'\nwork_id: W\nse: {labels: labels.yaml}\naudio: {edit: 'voice{nn}.wav'}\ntracks: [Tr1]\n",
+    );
+    write_se_overrides(root, "Tr1", &[(&format!("se:{cue}:1"), "波", -2.0)]);
+    write(
+        root,
+        "labels.yaml",
+        "波:\n  gain_db: -2\n  source_start_s: 0.0\n  source_end_s: 0.050\n  asset: wave\n  end_post_roll_s: 0.1\n",
+    );
     let changed = prepare();
     assert_eq!(changed.snapshot.identity(), baseline.snapshot.identity());
     assert_eq!(changed.snapshot.config(), baseline.snapshot.config());
@@ -91,13 +103,13 @@ pub(super) fn build_only_settings_change_the_build_digest_not_the_snapshot() {
     for content in [
         "波:\n  asset: wave\n  source_start_s: 0.01\n  source_end_s: 0.05\n",
         "波:\n  asset: wave\n  source_start_s: 0\n  source_end_s: 0.06\n",
-        "波:\n  asset: wave\n  spans_performed_sound: true\n",
+        "波:\n  asset: wave\n  allow_nonverbal_overlap: true\n",
     ] {
         write(root, "labels.yaml", content);
         assert_ne!(prepare().snapshot.identity(), changed.snapshot.identity());
     }
     write(root, "labels.yaml", "波:\n  asset: missing\n");
-    assert!(prepare_with_catalog(root, "Tr1", "profile", &catalog).is_err());
+    assert!(prepare_with_catalog(root, "Tr1", &catalog).is_err());
     let pattern = |at: &str| {
         format!(
             "波:\n  patterns:\n    - layers:\n        - {{asset: wave, source_start_s: 0, source_end_s: 0.02, at_s: 0}}\n        - {{asset: wave, source_start_s: 0, source_end_s: 0.02, at_s: {at}}}\n"
@@ -108,7 +120,11 @@ pub(super) fn build_only_settings_change_the_build_digest_not_the_snapshot() {
     write(root, "labels.yaml", pattern("0.002"));
     let offset_b = prepare();
     assert_ne!(offset_a.snapshot.se_labels(), offset_b.snapshot.se_labels());
-    write(root, "labels.yaml", "波:\n  default_length_s: 0.1\n  repeat_gap_s: 1.5\n  patterns:\n    - layers:\n        - {asset: wave, source_start_s: 0, source_end_s: 0.02, at_s: 0}\n        - {asset: wave, source_start_s: 0, source_end_s: 0.02, at_s: 0.002, gain_db: -3}\n");
+    write(
+        root,
+        "labels.yaml",
+        "波:\n  default_length_s: 0.1\n  repeat_gap_s: 1.5\n  patterns:\n    - layers:\n        - {asset: wave, source_start_s: 0, source_end_s: 0.02, at_s: 0}\n        - {asset: wave, source_start_s: 0, source_end_s: 0.02, at_s: 0.002, gain_db: -3}\n",
+    );
     let tuned = prepare();
     assert_eq!(tuned.snapshot.se_labels(), offset_b.snapshot.se_labels());
     assert_eq!(tuned.snapshot.identity(), offset_b.snapshot.identity());
@@ -141,35 +157,26 @@ pub(super) fn build_only_settings_change_the_build_digest_not_the_snapshot() {
     }
     for bad in ["  after_se_gap_s: -0.5\n", "  after_se_gap_s: soon\n"] {
         write(root, "labels.yaml", gap(bad));
-        assert!(prepare_with_catalog(root, "Tr1", "profile", &catalog).is_err());
+        assert!(prepare_with_catalog(root, "Tr1", &catalog).is_err());
     }
 }
 
 pub(super) fn discontinuous_pause_bounds_are_build_only() {
-    use otohane_io::work::{AuditionWork, PauseBoundsConfig};
+    use otohane_io::work::PauseBoundsConfig;
 
-    let dir = project(
-        &[("voice.wav", 4800)],
-        &[("script.txt", "台詞です\n"), ("profile", "{}")],
-    );
+    let dir = project(&[("voice.wav", 4800)], &[("script.txt", "台詞です\n")]);
     let root = dir.path();
     let set = |setting: &str| {
         write(
             root,
             "otohane.yaml",
             format!(
-                "work_id: W\noutput: out\ntracks: [Tr1]\nscript: script.txt\naudio: {{edit: voice.wav}}\n{setting}"
+                "schema: otohane.work.v1\nwork_id: W\noutput: out\ntracks: [Tr1]\nscript: script.txt\naudio: {{edit: voice.wav}}\n{setting}"
             ),
         );
     };
-    let prepare = |work: &Work| {
-        prepare_track(
-            work,
-            "Tr1",
-            prepare_options(root.join("profile"), None, &[]),
-        )
-        .unwrap()
-    };
+    let prepare =
+        |work: &Work| prepare_track(work, "Tr1", prepare_options(work, None, &[])).unwrap();
     set("");
     let unset = Work::load(root).unwrap();
     assert_eq!(unset.discontinuous_pause_s, None);
@@ -177,7 +184,7 @@ pub(super) fn discontinuous_pause_bounds_are_build_only() {
     let mut previous = baseline.build_settings_sha256;
     for (min_s, max_s) in [(0.0, 0.0), (0.5, 2.0), (0.5, 3.0)] {
         set(&format!(
-            "discontinuous_pause_s: {{min_s: {min_s}, max_s: {max_s}}}\n"
+            "editing:\n  pause: {{min_s: {min_s}, max_s: {max_s}}}\n"
         ));
         let work = Work::load(root).unwrap();
         assert_eq!(
@@ -189,9 +196,8 @@ pub(super) fn discontinuous_pause_bounds_are_build_only() {
         assert_eq!(track.snapshot.identity(), baseline.snapshot.identity());
         assert_ne!(track.build_settings_sha256, previous);
         previous = track.build_settings_sha256;
-        assert_eq!(AuditionWork::load(root).unwrap().projects, ["W_Tr1"]);
     }
-    set("discontinuous_pause_s: null");
+    set("editing:\n  pause: {min_s: null, max_s: null}\n");
     assert_eq!(Work::load(root).unwrap().discontinuous_pause_s, None);
     for fields in [
         "min_s: -.inf, max_s: 2",
@@ -200,28 +206,32 @@ pub(super) fn discontinuous_pause_bounds_are_build_only() {
         "min_s: 0, max_s: .nan",
         "min_s: -0.1, max_s: 2",
         "min_s: 2, max_s: 1",
-        "min_s: 0",
         "min_s: 0, max_s: 1, other: 3",
     ] {
-        set(&format!("discontinuous_pause_s: {{{fields}}}"));
+        set(&format!("editing:\n  pause: {{{fields}}}\n"));
         assert_eq!(
             Work::load(root).unwrap_err().kind(),
-            std::io::ErrorKind::InvalidData
+            std::io::ErrorKind::InvalidData,
+            "{fields}"
         );
     }
-    set("discontinuous_pause_typo_s: {min_s: 1, max_s: 2}");
-    assert!(AuditionWork::load(root).is_err());
 }
 
 pub(super) fn build_settings_are_scoped_to_track_gain_adjustments() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let catalog = two_track_files(root);
-    write(root, "otohane.yaml", two_track_config("placeholder", None));
+    write(root, "otohane.yaml", two_track_config());
     let cue = Script::load(&root.join("Tr2.txt")).unwrap().lines[1]
         .id
         .clone();
-    let save_config = |gain: Option<f64>| write(root, "otohane.yaml", two_track_config(&cue, gain));
+    let tr1_cue = Script::load(&root.join("Tr1.txt")).unwrap().lines[1]
+        .id
+        .clone();
+    let save_override = |gain: Option<f64>| match gain {
+        Some(g) => write_se_overrides(root, "Tr2", &[(&format!("se:{cue}:0"), "shared", g)]),
+        None => write_se_overrides(root, "Tr2", &[]),
+    };
     let pair = || {
         (
             prepare_build_track(root, &catalog, "Tr1"),
@@ -229,7 +239,7 @@ pub(super) fn build_settings_are_scoped_to_track_gain_adjustments() {
         )
     };
 
-    save_config(None);
+    save_override(None);
     let baseline = pair();
     let check_changes = |settings: [bool; 2], snapshots: [bool; 2]| {
         let current = pair();
@@ -249,19 +259,18 @@ pub(super) fn build_settings_are_scoped_to_track_gain_adjustments() {
             );
         }
     };
-    let equivalent = "# reordered\nediting_profile: profile.json\nse_labels: labels.yaml\naudio: {edit: 'voice{nn}.wav'}\nscript: '{track}.txt'\noutput: out\nwork_id: W\ntracks:\n  - {track: Tr1}\n  - track: Tr2\n    se_gain_adjustments_db: {}\n";
 
     for gain in [4.0, 6.0] {
-        save_config(Some(gain));
+        save_override(Some(gain));
         check_changes([false, true], [false; 2]);
     }
-    save_config(None);
+    save_override(None);
     assert_eq!(
         pair().1.build_settings_sha256,
         baseline.1.build_settings_sha256
     );
 
-    save_config(Some(0.0));
+    save_override(Some(0.0));
     let zero = pair();
     assert_eq!(
         zero.0.build_settings_sha256,
@@ -271,7 +280,7 @@ pub(super) fn build_settings_are_scoped_to_track_gain_adjustments() {
         zero.1.build_settings_sha256,
         baseline.1.build_settings_sha256
     );
-    save_config(Some(-0.0));
+    save_override(Some(-0.0));
     let negative_zero = pair();
     assert_eq!(
         negative_zero.1.build_settings_sha256,
@@ -281,29 +290,35 @@ pub(super) fn build_settings_are_scoped_to_track_gain_adjustments() {
         negative_zero.1.snapshot.identity(),
         zero.1.snapshot.identity()
     );
+    save_override(None);
 
-    let tr1_config = two_track_config(&cue, None).replace(
-        "  - Tr1\n",
-        &format!(
-            "  - track: Tr1\n    se_gain_adjustments_db: {{'se:{}:0': 4.0}}\n",
-            Script::load(&root.join("Tr1.txt")).unwrap().lines[1].id
-        ),
-    );
+    write_se_overrides(root, "Tr1", &[(&format!("se:{tr1_cue}:0"), "shared", 4.0)]);
+    check_changes([true, false], [false; 2]);
+    write_se_overrides(root, "Tr1", &[]);
+
+    let equivalent = "# reordered\nschema: otohane.work.v1\nse: {labels: labels.yaml}\naudio: {edit: 'voice{nn}.wav'}\nscript: '{track}.txt'\noutput: out\nwork_id: W\ntracks:\n  - {id: Tr1}\n  - {id: Tr2}\n";
     for (config, expected) in [
         (equivalent.to_owned(), [false; 2]),
-        (tr1_config, [true, false]),
-        (two_track_config(&cue, None).replace("output: out", "output: moved"), [true; 2]),
-        (two_track_config(&cue, None).replace("se_labels: labels.yaml", "mute: [edit]\nse_labels: labels.yaml"), [true; 2]),
-        (two_track_config(&cue, None).replace(
-            "editing_profile: profile.json",
-            "continuous_se_onset: require_voice_overlap\nediting_profile: profile.json\ndiscontinuous_pause_s: {min_s: 0, max_s: 0.5}",
-        ), [true; 2]),
+        (
+            two_track_config().replace(
+                "se: {labels: labels.yaml}",
+                "recording: {mute: [edit]}\nse: {labels: labels.yaml}",
+            ),
+            [true; 2],
+        ),
+        (
+            format!(
+                "{}editing:\n  se: {{continuous_onset: require_voice_overlap}}\n  pause: {{min_s: 0, max_s: 0.5}}\n",
+                two_track_config()
+            ),
+            [true; 2],
+        ),
     ] {
         write(root, "otohane.yaml", config);
         check_changes(expected, [false; 2]);
     }
 
-    save_config(None);
+    write(root, "otohane.yaml", two_track_config());
     let original_labels = two_track_labels();
     write(
         root,
@@ -340,22 +355,17 @@ pub(super) fn build_settings_are_scoped_to_track_gain_adjustments() {
     write(
         root,
         "labels.yaml",
-        two_track_labels().replace("shared:\n", "shared:\n  spans_performed_sound: true\n"),
+        two_track_labels().replace("shared:\n", "shared:\n  allow_nonverbal_overlap: true\n"),
     );
     check_changes([true; 2], [true; 2]);
 
-    write(root, "labels.yaml", two_track_labels());
-    save_config(Some(f64::NAN));
-    let error = Work::load(root).unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-    save_config(None);
     write(
         root,
         "labels.yaml",
         two_track_labels().replace("gain_db: -20", "gain_db: .nan"),
     );
     assert_eq!(
-        prepare_with_catalog(root, "Tr1", "profile.json", &catalog)
+        prepare_with_catalog(root, "Tr1", &catalog)
             .err()
             .unwrap()
             .kind(),
@@ -373,13 +383,16 @@ pub(super) fn every_se_build_setting_is_bound_to_referencing_track() {
         catalog_entry("a", &root.join("a.wav")),
         catalog_entry("b", &root.join("b.wav")),
     ];
-    write(root, "profile", "profile");
     write(root, "catalog.yaml", "catalog");
     write(root, "script.txt", "こんにちは\n[SE: used]\n");
-    write(root, "otohane.yaml", "work_id: W\noutput: out\ntracks: [Tr1]\nscript: script.txt\naudio: {edit: voice.wav}\nse_labels: labels.yaml\n");
-    let prepare = || prepare_with_catalog(root, "Tr1", "profile", &catalog).unwrap();
+    write(
+        root,
+        "otohane.yaml",
+        "schema: otohane.work.v1\nwork_id: W\noutput: out\ntracks: [Tr1]\nscript: script.txt\naudio: {edit: voice.wav}\nse: {labels: labels.yaml}\n",
+    );
+    let prepare = || prepare_with_catalog(root, "Tr1", &catalog).unwrap();
     let base = "used:\n  asset: a\n  source_start_s: 0.01\n  source_end_s: 0.05\n  gain_db: -20\n  after_voice_gap_s: 0.1\n  after_se_gap_s: 0.1\n  end_post_roll_s: 0.1\n";
-    let vocabulary = "used:\n  asset: a\n  source_start_s: 0.01\n  source_end_s: 0.05\n  vocabulary_gain_db: -20\n  vocabulary_reference_lufs: -24\n";
+    let referenced = "used:\n  asset: a\n  source_start_s: 0.01\n  source_end_s: 0.05\n  gain_db: -20\n  gain_reference_lufs: -24\n";
     let pattern = "used:\n  default_length_s: 0.5\n  repeat_gap_s: 0.5\n  patterns:\n    - layers:\n        - {asset: a, source_start_s: 0.01, source_end_s: 0.05, at_s: 0}\n        - {asset: a, source_start_s: 0.01, source_end_s: 0.05, at_s: 0.1, gain_db: -20}\n";
     type SettingChange<'a> = (&'a str, &'a str, bool);
     let cases: &[(&str, &[SettingChange<'_>])] = &[
@@ -393,18 +406,18 @@ pub(super) fn every_se_build_setting_is_bound_to_referencing_track() {
                 ("asset: a", "asset: b", true),
                 (
                     "  gain_db: -20",
-                    "  gain_db: -20\n  spans_performed_sound: true",
+                    "  gain_db: -20\n  allow_nonverbal_overlap: true",
                     true,
                 ),
             ],
         ),
         (
-            vocabulary,
+            referenced,
             &[
-                ("vocabulary_gain_db: -20", "vocabulary_gain_db: -18", false),
+                ("gain_db: -20", "gain_db: -18", false),
                 (
-                    "vocabulary_reference_lufs: -24",
-                    "vocabulary_reference_lufs: -22",
+                    "gain_reference_lufs: -24",
+                    "gain_reference_lufs: -22",
                     false,
                 ),
             ],
@@ -444,26 +457,23 @@ pub(super) fn build_settings_guard_rejects_changes_during_preparation() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let catalog = two_track_files(root);
-    let cue = Script::load(&root.join("Tr2.txt")).unwrap().lines[1]
-        .id
-        .clone();
-    let config = two_track_config(&cue, None);
-    for changed in [
-        two_track_config(&cue, Some(4.0)),
+    let config = two_track_config();
+    write(root, "otohane.yaml", &config);
+    let baseline = prepare_build_track(root, &catalog, "Tr1");
+    write(
+        root,
+        "otohane.yaml",
         format!("{config}\n# raw byte change\n"),
-    ] {
-        write(root, "otohane.yaml", &config);
-        let baseline = prepare_build_track(root, &catalog, "Tr1");
-        write(root, "otohane.yaml", changed);
-        assert!(baseline
-            .load_build_work(root)
-            .unwrap_err()
-            .to_string()
-            .contains("work settings changed during build preparation"));
-        let fresh = prepare_build_track(root, &catalog, "Tr1");
-        assert_eq!(fresh.build_settings_sha256, baseline.build_settings_sha256);
-        assert!(fresh.load_build_work(root).is_ok());
-    }
+    );
+    assert!(baseline
+        .load_build_work(root)
+        .unwrap_err()
+        .to_string()
+        .contains("work settings changed during build preparation"));
+    let fresh = prepare_build_track(root, &catalog, "Tr1");
+    assert_eq!(fresh.build_settings_sha256, baseline.build_settings_sha256);
+    assert!(fresh.load_build_work(root).is_ok());
+
     let labels = two_track_labels();
     for (original, changed) in [
         (
@@ -505,14 +515,17 @@ proptest::proptest! {
     fn build_only_values_never_reach_the_snapshot_and_always_reach_the_build_digest(
         settings in proptest::array::uniform2(build_only()),
     ) {
-        let dir = project(&[("voice01.wav", 4800), ("asset.wav", 4800)], &[("Tr1.txt", "こんにちは\n[SE: 波]\n"), ("profile", "profile"), ("catalog.yaml", "catalog")]);
+        let dir = project(
+            &[("voice01.wav", 4800), ("asset.wav", 4800)],
+            &[("Tr1.txt", "こんにちは\n[SE: 波]\n"), ("catalog.yaml", "catalog")],
+        );
         let root = dir.path();
         let catalog = [catalog_entry("wave", &root.join("asset.wav"))];
         let prepared = settings.map(|(gain, after_voice, post_roll, after_se, mute)| {
             let tenths = |value: u8| f64::from(value) / 10.0;
             write(root, "otohane.yaml", format!(
-                "work_id: W\noutput: out{post_roll}\ntracks: [Tr1]\nscript: '{{track}}.txt'\naudio: {{edit: 'voice{{nn}}.wav'}}\nse_labels: labels.yaml\n{}",
-                if mute { "mute: [edit]\n" } else { "" },
+                "schema: otohane.work.v1\nwork_id: W\noutput: out{post_roll}\ntracks: [Tr1]\nscript: '{{track}}.txt'\naudio: {{edit: 'voice{{nn}}.wav'}}\nse: {{labels: labels.yaml}}\n{}",
+                if mute { "recording: {mute: [edit]}\n" } else { "" },
             ));
             write(root, "labels.yaml", format!(
                 "波:\n  asset: wave\n  source_start_s: 0\n  source_end_s: 0.05\n  gain_db: {}\n  after_voice_gap_s: {}\n  end_post_roll_s: {}\n{}",
@@ -521,7 +534,7 @@ proptest::proptest! {
                 tenths(post_roll),
                 after_se.map(|gap| format!("  after_se_gap_s: {}\n", tenths(gap))).unwrap_or_default(),
             ));
-            prepare_with_catalog(root, "Tr1", "profile", &catalog).unwrap()
+            prepare_with_catalog(root, "Tr1", &catalog).unwrap()
         });
         proptest::prop_assert_eq!(prepared[0].snapshot.identity(), prepared[1].snapshot.identity());
         proptest::prop_assert_eq!(

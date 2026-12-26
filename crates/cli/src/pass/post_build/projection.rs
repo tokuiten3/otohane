@@ -1,11 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use otohane_io::script::Script;
 use otohane_plan::timeline::TimelineIr;
 
-use super::{
-    Finding, InspectionRow, Origin, ProjectedSpan, Recommendation, RowVoice, TakeProjection,
-};
+use super::{Finding, InspectionRow, ProjectedSpan, Recommendation, RowVoice, TakeProjection};
 use crate::pass::line_coverage;
 use crate::pass::line_coverage::{Row as CoverageRow, Status as CoverageStatus};
 
@@ -62,56 +59,15 @@ struct Mapping {
     editing_line_id: Option<String>,
 }
 
-fn map_rows(
-    document: &line_coverage::Document,
-    origin: Origin,
-    script: Option<&Script>,
-) -> (Vec<Mapping>, bool) {
-    let mapping = |number, id: &str| Mapping {
-        editing_line_number: Some(number),
-        editing_line_id: Some(id.to_owned()),
-    };
-    if origin == Origin::Archive {
-        return (
-            document
-                .rows
-                .iter()
-                .map(|row| mapping(row.line.line_number, &row.line.line_id))
-                .collect(),
-            true,
-        );
-    }
-    if let Some(script) = script {
-        let slots: Vec<_> = script
-            .lines
-            .iter()
-            .filter_map(|line| Some((line_coverage::line_text(&line.kind)?, line)))
-            .collect();
-        let matched = slots.iter().map(|(key, _)| *key).eq(document
-            .rows
-            .iter()
-            .map(|row| (row.line.kind.as_str(), row.line.expected_text.as_str())));
-        if matched {
-            return (
-                slots
-                    .into_iter()
-                    .map(|(_, line)| mapping(line.line_number, &line.id))
-                    .collect(),
-                true,
-            );
-        }
-    }
-    (
-        document
-            .rows
-            .iter()
-            .map(|_| Mapping {
-                editing_line_number: None,
-                editing_line_id: None,
-            })
-            .collect(),
-        false,
-    )
+fn archive_mappings(document: &line_coverage::Document) -> Vec<Mapping> {
+    document
+        .rows
+        .iter()
+        .map(|row| Mapping {
+            editing_line_number: Some(row.line.line_number),
+            editing_line_id: Some(row.line.line_id.clone()),
+        })
+        .collect()
 }
 
 fn line_finding(
@@ -306,22 +262,10 @@ fn order_findings(rows: &[InspectionRow]) -> Vec<Finding> {
 
 pub(super) fn build_rows(
     document: &line_coverage::Document,
-    origin: Origin,
-    script: Option<&Script>,
     ir: Option<&TimelineIr>,
     trusted: bool,
-    editing: Option<&line_coverage::Document>,
-) -> (Vec<InspectionRow>, Vec<Finding>, bool) {
-    let (mappings, mapped) = map_rows(document, origin, script);
-    let editing_rows: BTreeMap<&str, &CoverageRow> = editing
-        .map(|document| {
-            document
-                .rows
-                .iter()
-                .map(|row| (row.line.line_id.as_str(), row))
-                .collect()
-        })
-        .unwrap_or_default();
+) -> (Vec<InspectionRow>, Vec<Finding>) {
+    let mappings = archive_mappings(document);
     let mut rows: Vec<InspectionRow> = Vec::with_capacity(document.rows.len());
     let mut findings = Vec::new();
     let voice = ir.map(VoiceClips::new);
@@ -337,19 +281,7 @@ pub(super) fn build_rows(
                     .unwrap_or_default()
             })
             .collect();
-        let (mut status, mut verdict) =
-            row_verdict(coverage, &projections, trusted && ir.is_some(), mapped);
-        if matches!(verdict, Some((_, _, Recommendation::Rerecord, _)))
-            && editing_coverage_disagrees(&editing_rows, mapping.editing_line_id.as_deref())
-        {
-            status = RowVoice::Uncertain;
-            verdict = Some((
-                status,
-                "intake_and_editing_evidence_disagree",
-                Recommendation::ProducerReview,
-                &[],
-            ));
-        }
+        let (status, verdict) = row_verdict(coverage, &projections, trusted && ir.is_some(), true);
         let takes = coverage
             .takes
             .iter()
@@ -360,7 +292,7 @@ pub(super) fn build_rows(
             })
             .collect();
         let row = InspectionRow {
-            recording_line_number: (origin == Origin::Intake).then_some(coverage.line.line_number),
+            recording_line_number: None,
             editing_line_number: mapping.editing_line_number,
             editing_line_id: mapping.editing_line_id,
             line: coverage.line.clone(),
@@ -383,30 +315,15 @@ pub(super) fn build_rows(
         }
         rows.push(row);
     }
-    if ir.is_some() && trusted && mapped {
+    if ir.is_some() && trusted {
         findings.extend(order_findings(&rows));
     }
-    (rows, findings, mapped)
-}
-
-fn editing_coverage_disagrees(
-    editing_rows: &BTreeMap<&str, &CoverageRow>,
-    editing_line_id: Option<&str>,
-) -> bool {
-    let Some(row) = editing_line_id.and_then(|id| editing_rows.get(id).copied()) else {
-        return false;
-    };
-    row.takes.iter().any(|take| take.source_frames.is_some())
-        || row
-            .ctc
-            .as_ref()
-            .is_some_and(|ctc| ctc.matched_source_frames.is_some())
+    (rows, findings)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use otohane_io::script::LineKind;
 
     fn coverage_row(line: usize, kind: &str, text: &str, occurrence: usize) -> CoverageRow {
         let mut row = CoverageRow::new(line, &format!("L{line}"), kind, text, occurrence);
@@ -524,131 +441,16 @@ mod tests {
         }
     }
 
-    fn script_line(number: usize, kind: LineKind) -> otohane_io::script::Line {
-        otohane_io::script::Line {
-            id: format!("line-{number}"),
-            line_number: number,
-            kind,
-        }
-    }
-
-    fn editing_script(lines: Vec<otohane_io::script::Line>) -> Script {
-        Script {
-            compiled: None,
-            readings: Default::default(),
-            events: Default::default(),
-            sha256: "b".repeat(64),
-            lines,
-        }
-    }
-
-    #[test]
-    fn intake_rows_map_through_inserted_nonvoice_lines() {
-        let document = document(vec![
-            coverage_row(1, "dialogue", "一つ目", 1),
-            coverage_row(2, "performance", "演じて", 1),
-        ]);
-        let script = editing_script(vec![
-            script_line(1, LineKind::Dialogue("一つ目".into())),
-            script_line(
-                2,
-                LineKind::Se {
-                    label: "ghost".into(),
-                    mode: otohane_io::script::CueMode::OneShot,
-                    linked_start: None,
-                },
-            ),
-            script_line(3, LineKind::Performance("演じて".into())),
-        ]);
-        let (mappings, mapped) = map_rows(&document, Origin::Intake, Some(&script));
-        assert!(mapped);
-        assert_eq!(mappings[0].editing_line_number, Some(1));
-        assert_eq!(mappings[1].editing_line_number, Some(3));
-        assert_eq!(mappings[1].editing_line_id.as_deref(), Some("line-3"));
-    }
-
-    #[test]
-    fn intake_rows_refuse_silent_shift_on_script_drift() {
-        let document = document(vec![
-            coverage_row(1, "dialogue", "同じ", 1),
-            coverage_row(2, "dialogue", "同じ", 2),
-        ]);
-        let script = editing_script(vec![
-            script_line(1, LineKind::Dialogue("同じ".into())),
-            script_line(2, LineKind::StageDirection("間".into())),
-            script_line(3, LineKind::Dialogue("同じ".into())),
-            script_line(4, LineKind::Dialogue("追加".into())),
-        ]);
-        let (mappings, mapped) = map_rows(&document, Origin::Intake, Some(&script));
-        assert!(!mapped);
-        assert!(mappings.iter().all(|m| m.editing_line_number.is_none()));
-    }
-
     #[test]
     fn archive_rows_keep_their_editing_lines() {
         let document = document(vec![coverage_row(7, "dialogue", "既存", 1)]);
-        let (mappings, mapped) = map_rows(&document, Origin::Archive, None);
-        assert!(mapped);
+        let mappings = archive_mappings(&document);
         assert_eq!(mappings[0].editing_line_number, Some(7));
         assert_eq!(mappings[0].editing_line_id.as_deref(), Some("L7"));
     }
 
     #[test]
-    fn conflicting_editing_evidence_downgrades_rerecord() {
-        use crate::pass::test_support::{hash, snapshot, voice_timeline};
-        use otohane_plan::time::{Clock, SampleRate};
-        let clock = Clock::new(1, SampleRate::new(48_000).unwrap()).unwrap();
-        let snapshot = snapshot(clock, 4_800, hash('1'), None, None);
-        let ir = voice_timeline(&snapshot, 1, &[0, 4_800]);
-
-        let mut intake_row = coverage_row(1, "dialogue", "未収録", 1);
-        missing_reading(&mut intake_row, None);
-        let intake = document(vec![intake_row]);
-        let script = Script {
-            compiled: None,
-            readings: Default::default(),
-            events: Default::default(),
-            sha256: "b".repeat(64),
-            lines: vec![script_line(1, LineKind::Dialogue("未収録".into()))],
-        };
-        let mut editing_row = coverage_row(1, "dialogue", "未収録", 1);
-        editing_row.line.line_id = "line-1".into();
-        editing_row.takes = vec![take([100, 200], CoverageStatus::Covered)];
-        let editing = document(vec![editing_row]);
-
-        let (rows, findings, mapped) = build_rows(
-            &intake,
-            Origin::Intake,
-            Some(&script),
-            Some(&ir),
-            true,
-            Some(&editing),
-        );
-        assert!(mapped);
-        assert_eq!(rows[0].status, CoverageStatus::Missing);
-        assert_eq!(rows[0].final_voice, RowVoice::Uncertain);
-        assert!(
-            findings.iter().any(|finding| matches!(
-                finding,
-                Finding::Line {
-                    reason,
-                    recommendation: Recommendation::ProducerReview,
-                    ..
-                } if reason == "intake_and_editing_evidence_disagree"
-            )),
-            "{findings:?}"
-        );
-        assert!(
-            !findings.iter().any(|finding| matches!(
-                finding,
-                Finding::Line {
-                    recommendation: Recommendation::Rerecord,
-                    ..
-                }
-            )),
-            "{findings:?}"
-        );
-
+    fn ctc_matched_range_does_not_yield_rerecord() {
         let mut ctc_row = coverage_row(1, "dialogue", "未収録", 1);
         missing_reading(&mut ctc_row, Some([10, 90]));
         let (status, verdict) = row_verdict(&ctc_row, &[], true, true);

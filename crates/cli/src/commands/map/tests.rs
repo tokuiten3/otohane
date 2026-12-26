@@ -215,13 +215,10 @@ fn map_valley_method_defaults_old_catalogs_to_legacy() {
     let mut value = serde_json::to_value(&map).unwrap();
     assert_eq!(value["valley_method"], "local_v2");
     value.as_object_mut().unwrap().remove("valley_method");
-    let old: Map = serde_json::from_value(value.clone()).unwrap();
-    assert_eq!(old.valley_method, audio::ValleyMethod::Legacy);
+    let defaulted: Map = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(defaulted.valley_method, audio::ValleyMethod::LocalV2);
     value["valley_method"] = serde_json::json!("legacy");
-    assert_eq!(
-        serde_json::from_value::<Map>(value).unwrap().valley_method,
-        audio::ValleyMethod::Legacy
-    );
+    assert!(serde_json::from_value::<Map>(value).is_err());
     let mut invalid = serde_json::to_value(map).unwrap();
     invalid["valley_method"] = serde_json::json!("unknown");
     assert!(serde_json::from_value::<Map>(invalid).is_err());
@@ -399,11 +396,11 @@ pub(in crate::commands) fn multi_speaker_fixture(
     write_pcm24_tone_wav(&dir.join("b.wav"), rate, frames, [48_000, 96_000])?;
     fs::write(
         dir.join("script.yaml"),
-        "schema: voice.script.v1\nvariant: recording\ncast: {a: {}, b: {}}\ntimeline:\n  - id: b0001\n    kind: utterance\n    speaker: a\n    text: はじめのことばです\n  - id: b0002\n    kind: utterance\n    speaker: b\n    text: つぎのことばです\n",
+        "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}, b: {}}\ntimeline:\n  - id: b0001\n    kind: utterance\n    speaker: a\n    text: はじめのことばです\n  - id: b0002\n    kind: utterance\n    speaker: b\n    text: つぎのことばです\n",
     )?;
     fs::write(
         dir.join("otohane.yaml"),
-        "work_id: synthetic\noutput: build\nspeakers: [a, b]\nscript: script.yaml\ntracks:\n  - track: Tr1\n    voices:\n      a: {edit: a.wav, reference_lufs: -24}\n      b: {edit: b.wav, reference_lufs: -24}\n",
+        "schema: otohane.work.v1\nwork_id: synthetic\noutput: build\ncast:\n  a: {name: A}\n  b: {name: B}\nscript: script.yaml\ntracks:\n  - id: Tr1\n    voices:\n      a: {edit: a.wav, reference_lufs: -24}\n      b: {edit: b.wav, reference_lufs: -24}\n",
     )?;
     let work = Work::load(dir)?;
     let paths = crate::pass::destinations::WorkPaths::from_work(&work)?;
@@ -414,13 +411,7 @@ pub(in crate::commands) fn multi_speaker_fixture(
         .find(|t| t.name == "Tr1")
         .ok_or_else(|| invalid("missing Tr1"))?;
     let ctx = otohane_io::work::PreparationContext::new(None);
-    let profile_path = dir.join("profile.json");
-    fs::write(&profile_path, "{}")?;
-    let profile = otohane_io::snapshot::ProfileInput {
-        id: "synthetic".into(),
-        version: "v1".into(),
-        path: profile_path,
-    };
+    let profile = otohane_io::snapshot::ProfileInput::from_work(&work)?;
     for (lane, asr_rows) in track.lanes().into_iter().zip([asr_a, asr_b]) {
         let prepared = work.prepare_lane(
             &lane,

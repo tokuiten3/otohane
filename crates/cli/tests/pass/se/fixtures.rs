@@ -60,19 +60,39 @@ pub(crate) fn se_prepared(work: &Path) -> PreparedTrack {
     prepare_catalog(work, "Tr1", "synthetic", Some(&se_catalog(work)))
 }
 
-pub(super) fn track_settings(work: &Path) -> impl Fn(&str) {
-    let file = work.join("otohane.yaml");
-    let base = fs::read_to_string(&file).unwrap();
-    move |settings| {
-        let track = format!("tracks:\n  - track: Tr1\n{settings}");
-        fs::write(&file, base.replace("tracks: [Tr1]", &track)).unwrap();
+pub(super) fn write_track_se_overrides(work: &Path, track: &str, mut overrides: Value) {
+    let dir = work.join("decisions");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{track}.json"));
+    if overrides.as_object().is_some_and(serde_json::Map::is_empty) {
+        if path.exists() {
+            fs::remove_file(&path).unwrap();
+        }
+        return;
     }
+    if let Some(map) = overrides.as_object_mut() {
+        for entry in map.values_mut() {
+            if let Some(obj) = entry.as_object_mut() {
+                obj.entry("context_fingerprint")
+                    .or_insert_with(|| json!(""));
+            }
+        }
+    }
+    write_json(
+        &path,
+        &json!({
+            "schema": "otohane.decisions.v1",
+            "se_overrides": overrides,
+        }),
+    );
 }
 
 pub(super) fn set_placement_gain(work: &Path, placement: &str, gain: f64) {
-    track_settings(work)(&format!(
-        "    se_gain_adjustments_db: {{'{placement}': {gain}}}"
-    ));
+    write_track_se_overrides(
+        work,
+        "Tr1",
+        json!({ placement: { "label": "override", "gain_db": gain } }),
+    );
 }
 
 pub(super) fn write_se_config(work: &Path, tracks: &str, delivery: bool) {
@@ -81,7 +101,7 @@ pub(super) fn write_se_config(work: &Path, tracks: &str, delivery: bool) {
     } else {
         "{edit: edit.wav}"
     };
-    write_config(work, tracks, audio, "se_labels: labels.yaml\n");
+    write_config(work, tracks, audio, "se: {labels: labels.yaml}\n");
 }
 
 pub(super) fn se_fixture_inner(
@@ -142,21 +162,6 @@ pub(crate) fn se_fixture_with_labels(
             for (id, amplitude) in [("effect", 2_000.0), ("accent", 2_001.0)] {
                 write_wav(&work.join(format!("{id}.wav")), false, amplitude, 48_960);
             }
-            let vocabulary: Vec<_> = se_catalog(work)
-                .iter()
-                .map(|entry| {
-                    json!({"mode":"continuous","asset":entry.id,"asset_sha256":entry.sha256,
-                    "source_start_s":0,"source_end_s":0.4,"thing":"bell","action":entry.id})
-                })
-                .collect();
-            fs::write(
-                work.join("vocabulary.yaml"),
-                json!({
-                    "schema":"biz.se-vocabulary.v1","items":vocabulary,
-                })
-                .to_string(),
-            )
-            .unwrap();
             se_prepared(work)
         },
         ["はじめのことばです", "おわりのしらせです"],

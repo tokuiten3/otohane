@@ -6,35 +6,27 @@ use super::{
 use otohane_foundation::config::{
     params::{PartialAnalysisParams, PartialEditingParams, PartialQcParams, ResolvedSettings},
     schema::{machine_schema, profile_schema, se_labels_schema, se_library_schema, work_schema},
-    CastMember, ConfigProvenance, Preset, ProfileDocument, ProjectConfig, Resource,
-    WORK_SCHEMA_VERSION,
+    CastMember, ConfigProvenance, Preset, ProfileDocument, ProjectConfig, WORK_SCHEMA_VERSION,
 };
-use otohane_io::work::profile::{self, load_project, FILE};
+use otohane_io::work::profile::load_project;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    fs::{self, OpenOptions},
-    io::{self, Write},
+    fs, io,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-pub(super) fn load(root: &Path, override_path: Option<PathBuf>) -> io::Result<Arc<ProjectConfig>> {
-    let home = otohane_foundation::config::machine_home()?;
-    let mut config = load_project(root, override_path)?;
-    if config.profile.is_none() && config.diff.get("editing").is_some() {
-        config.profile = Some(profile::editing_file(&config, &home.join("profiles"))?);
-    }
-    Ok(config.into())
+pub(super) fn load(root: &Path) -> io::Result<Arc<ProjectConfig>> {
+    Ok(load_project(root)?.into())
 }
 
 pub(super) const HELP: &str = r"config: 設定スキーマ・実効値・由来・検証を扱います。
   otohane config schema [--kind work|profile|machine|se-library|se-labels] [--json]
   otohane config show <WORK> [--json]
   otohane config explain <WORK> [KEY] [--json]
-  otohane config validate <WORK> --json [--expect-hash SHA256]
-  otohane config init --preset default|narration|podcast|vocal";
+  otohane config validate <WORK> --json [--expect-hash SHA256]";
 
 #[derive(Clone, Debug)]
 pub(super) struct WorkTrackEntry {
@@ -73,7 +65,6 @@ pub(super) struct WorkSeInfo {
     pub(super) root: PathBuf,
     pub(super) work_id: String,
     pub(super) output: PathBuf,
-    pub(super) is_v1: bool,
     pub(super) cast: BTreeMap<String, CastMember>,
     pub(super) script_template: Option<String>,
     pub(super) tracks: Vec<WorkTrackEntry>,
@@ -219,7 +210,7 @@ fn parse_work_v1(root: PathBuf, yaml_path: PathBuf, doc: &Value) -> io::Result<W
         Some(value) => serde_json::from_value(value.clone()).or_invalid()?,
     };
 
-    let tracks = parse_tracks_array(map.get("tracks"), true)?;
+    let tracks = parse_tracks_array(map.get("tracks"))?;
 
     Ok(WorkV1 {
         root,
@@ -239,7 +230,7 @@ fn parse_work_v1(root: PathBuf, yaml_path: PathBuf, doc: &Value) -> io::Result<W
     })
 }
 
-fn parse_tracks_array(value: Option<&Value>, v1: bool) -> io::Result<Vec<WorkTrackEntry>> {
+fn parse_tracks_array(value: Option<&Value>) -> io::Result<Vec<WorkTrackEntry>> {
     let items = value
         .and_then(Value::as_array)
         .ok_or_else(|| invalid("otohane.yaml tracks must be a non-empty list"))?;
@@ -257,12 +248,10 @@ fn parse_tracks_array(value: Option<&Value>, v1: bool) -> io::Result<Vec<WorkTra
                 });
             }
             Value::Object(obj) => {
-                let id_key = if v1 { "id" } else { "track" };
                 let id = obj
-                    .get(id_key)
-                    .or_else(|| if v1 { None } else { obj.get("id") })
+                    .get("id")
                     .and_then(Value::as_str)
-                    .ok_or_else(|| invalid(format!("track entry requires string {id_key}")))?;
+                    .ok_or_else(|| invalid("track entry requires string id"))?;
                 validate_identifier(id)?;
                 let script = match obj.get("script") {
                     None | Some(Value::Null) => None,
@@ -311,62 +300,26 @@ pub(super) fn extract_work_cast(
 }
 
 pub(super) fn extract_work_se_info(work_dir: &Path) -> io::Result<WorkSeInfo> {
-    let (root, yaml_path, doc) = read_work_yaml(work_dir)?;
-    let map = doc
-        .as_object()
-        .ok_or_else(|| invalid("otohane.yaml must be a YAML mapping"))?;
-    if map.get("schema").and_then(Value::as_str) == Some(WORK_SCHEMA_VERSION) {
-        let work = parse_work_v1(root.clone(), yaml_path, &doc)?;
-        let se_libraries = work
-            .se_libraries
-            .iter()
-            .map(|raw| resolve_work_path(&work.root, raw))
-            .collect::<io::Result<Vec<_>>>()?;
-        let se_labels = work
-            .se_labels
-            .as_deref()
-            .map(|raw| resolve_work_path(&work.root, raw))
-            .transpose()?;
-        let output = work.root.join(&work.output);
-        return Ok(WorkSeInfo {
-            root: work.root,
-            work_id: work.work_id,
-            output,
-            is_v1: true,
-            cast: work.cast,
-            script_template: work.script,
-            tracks: work.tracks,
-            se_libraries,
-            se_labels,
-        });
-    }
-
-    let work_id = map
-        .get("work_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid("otohane.yaml requires work_id"))?
-        .to_owned();
-    let output_rel = map.get("output").and_then(Value::as_str).unwrap_or("build");
-    let script_template = map.get("script").and_then(Value::as_str).map(str::to_owned);
-    let tracks = parse_tracks_array(map.get("tracks"), false)?;
-    let se_labels = map
-        .get("se_labels")
-        .and_then(Value::as_str)
-        .map(|raw| resolve_work_path(&root, raw))
+    let work = load_work_v1(work_dir)?;
+    let se_libraries = work
+        .se_libraries
+        .iter()
+        .map(|raw| resolve_work_path(&work.root, raw))
+        .collect::<io::Result<Vec<_>>>()?;
+    let se_labels = work
+        .se_labels
+        .as_deref()
+        .map(|raw| resolve_work_path(&work.root, raw))
         .transpose()?;
-    let cast = match map.get("cast").filter(|v| !v.is_null()) {
-        Some(v) => parse_cast_value(v)?,
-        None => BTreeMap::new(),
-    };
+    let output = work.root.join(&work.output);
     Ok(WorkSeInfo {
-        output: root.join(output_rel),
-        root,
-        work_id,
-        is_v1: false,
-        cast,
-        script_template,
-        tracks,
-        se_libraries: Vec::new(),
+        root: work.root,
+        work_id: work.work_id,
+        output,
+        cast: work.cast,
+        script_template: work.script,
+        tracks: work.tracks,
+        se_libraries,
         se_labels,
     })
 }
@@ -392,30 +345,11 @@ fn resolve_work_path(root: &Path, raw: &str) -> io::Result<PathBuf> {
 }
 
 fn embedded_default_retake_markers() -> io::Result<Vec<String>> {
-    let text = std::str::from_utf8(Resource::Vocabulary.embedded()).or_invalid()?;
-    let mut markers = Vec::new();
-    let mut in_markers = false;
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
-        if !in_markers {
-            if line.starts_with("markers") && line.contains('[') {
-                in_markers = true;
-            }
-            continue;
-        }
-        if line.starts_with(']') {
-            break;
-        }
-        let cleaned = line.trim_end_matches(',').trim();
-        if cleaned.starts_with('"') && cleaned.ends_with('"') && cleaned.len() >= 2 {
-            let parsed: String = serde_json::from_str(cleaned).or_invalid()?;
-            markers.push(parsed);
-        }
-    }
-    if markers.is_empty() {
+    let vocab = otohane_foundation::config::load_vocabulary().or_invalid()?;
+    if vocab.retake_markers.is_empty() {
         return Err(invalid("embedded default retake_markers could not be read"));
     }
-    Ok(markers)
+    Ok(vocab.retake_markers.clone())
 }
 
 pub(super) fn resolve_work_v1(work: &WorkV1) -> io::Result<ResolvedWorkConfig> {
@@ -458,19 +392,7 @@ pub(super) fn resolve_work_v1(work: &WorkV1) -> io::Result<ResolvedWorkConfig> {
 
 fn schema_for_kind(kind: Option<SchemaKind>) -> Value {
     match kind {
-        None => {
-            let mut schema = profile::schema();
-            schema["x-edit-contracts"] = json!({
-                "voices": {
-                    "schema": "otohane.edit.v4",
-                    "minProperties": 1,
-                    "required": ["edit", "allocations"]
-                },
-                "audio": "otohane.edit.v3"
-            });
-            schema
-        }
-        Some(SchemaKind::Work) => work_schema(),
+        None | Some(SchemaKind::Work) => work_schema(),
         Some(SchemaKind::Profile) => profile_schema(),
         Some(SchemaKind::Machine) => machine_schema(),
         Some(SchemaKind::SeLibrary) => se_library_schema(),
@@ -538,11 +460,6 @@ fn explain_payload(work_dir: &Path, key: Option<&str>) -> io::Result<Value> {
     }
 }
 
-fn is_work_v1(root: &Path) -> io::Result<bool> {
-    let (_, _, doc) = read_work_yaml(root)?;
-    Ok(doc.get("schema").and_then(Value::as_str) == Some(WORK_SCHEMA_VERSION))
-}
-
 fn write_value(value: &Value, json: bool) {
     if json {
         super::write_stdout(&value.to_string());
@@ -554,15 +471,6 @@ fn write_value(value: &Value, json: bool) {
 pub(super) fn run(args: &[String]) -> io::Result<i32> {
     let command = ConfigCommand::parse(args)?;
     match command {
-        ConfigCommand::ProjectProfile { work } => {
-            if let Some(path) = profile::project_profile(&work)? {
-                super::write_stdout(
-                    path.canonicalize()?
-                        .to_str()
-                        .ok_or_else(|| invalid("profile path is not UTF-8"))?,
-                );
-            }
-        }
         ConfigCommand::Schema { kind, json } => {
             let schema = schema_for_kind(kind);
             write_value(&schema, json);
@@ -575,14 +483,6 @@ pub(super) fn run(args: &[String]) -> io::Result<i32> {
             let payload = explain_payload(&work, key.as_deref())?;
             write_value(&payload, json);
         }
-        ConfigCommand::Init { preset } => {
-            if !profile::PRESETS.contains(&preset.as_str()) {
-                return Err(invalid("unknown preset"));
-            }
-            let mut file = OpenOptions::new().create_new(true).write(true).open(FILE)?;
-            writeln!(file, "extends = \"{preset}\"")?;
-            super::write_stdout(FILE);
-        }
         ConfigCommand::Validate {
             work,
             json,
@@ -594,44 +494,25 @@ pub(super) fn run(args: &[String]) -> io::Result<i32> {
             if !work.join("otohane.yaml").is_file() {
                 return Err(invalid("missing otohane.yaml"));
             }
-            if is_work_v1(&work)? {
-                let parsed = load_work_v1(&work)?;
-                let resolved = resolve_work_v1(&parsed)?;
-                if expect_hash
-                    .as_deref()
-                    .is_some_and(|expected| expected != resolved.config_sha256)
-                {
-                    return Err(invalid(format!(
-                        "config hash mismatch: {}",
-                        resolved.config_sha256
-                    )));
-                }
-                let payload = json!({
-                    "valid": true,
-                    "schema": WORK_SCHEMA_VERSION,
-                    "config_sha256": resolved.config_sha256,
-                    "effective": resolved.settings,
-                    "provenance": resolved.provenance,
-                });
-                write_value(&payload, json);
-            } else {
-                let config = load_project(&work, None)?;
-                let (effective, provenance) = profile::effective(&work, &config)?;
-                if expect_hash
-                    .as_deref()
-                    .is_some_and(|expected| expected != config.hash)
-                {
-                    return Err(invalid(format!("config hash mismatch: {}", config.hash)));
-                }
-                let payload = json!({
-                    "valid": true,
-                    "config_sha256": config.hash,
-                    "diff": config.diff,
-                    "effective": effective,
-                    "provenance": provenance,
-                });
-                write_value(&payload, json);
+            let parsed = load_work_v1(&work)?;
+            let resolved = resolve_work_v1(&parsed)?;
+            if expect_hash
+                .as_deref()
+                .is_some_and(|expected| expected != resolved.config_sha256)
+            {
+                return Err(invalid(format!(
+                    "config hash mismatch: {}",
+                    resolved.config_sha256
+                )));
             }
+            let payload = json!({
+                "valid": true,
+                "schema": WORK_SCHEMA_VERSION,
+                "config_sha256": resolved.config_sha256,
+                "effective": resolved.settings,
+                "provenance": resolved.provenance,
+            });
+            write_value(&payload, json);
         }
     }
     Ok(0)
@@ -647,10 +528,7 @@ mod tests {
 
     #[test]
     fn embedded_retake_markers_match_shipped_vocabulary() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("vocabulary.toml");
-        fs::write(&path, Resource::Vocabulary.embedded()).expect("write vocab");
-        let vocab = otohane_foundation::config::load_vocabulary_at(&path).expect("load vocab");
+        let vocab = otohane_foundation::config::load_vocabulary().expect("load vocab");
         assert_eq!(
             embedded_default_retake_markers().expect("embedded markers"),
             vocab.retake_markers
@@ -658,11 +536,10 @@ mod tests {
     }
 
     #[test]
-    fn schema_kinds_return_rust_generated_schemas_and_keep_legacy_default() {
-        let legacy = schema_for_kind(None);
+    fn schema_kinds_return_rust_generated_schemas() {
         assert_eq!(
-            legacy["properties"]["editing"]["properties"]["head_margin_seconds"]["x-unit"],
-            "s"
+            schema_for_kind(None)["properties"]["schema"]["const"],
+            WORK_SCHEMA_VERSION
         );
         assert_eq!(
             schema_for_kind(Some(SchemaKind::Work))["properties"]["schema"]["const"],

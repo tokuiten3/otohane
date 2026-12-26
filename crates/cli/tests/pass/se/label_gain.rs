@@ -1,16 +1,14 @@
 use super::fixtures::{
     analyze_selected_se, archive_selected_se, placement_cue, se_catalog, se_fixture,
-    se_fixture_with_labels, se_prepared, selected_edit, set_placement_gain, track_settings,
-    SE_ANCHORS,
+    se_fixture_with_labels, se_prepared, selected_edit, set_placement_gain,
+    write_track_se_overrides, SE_ANCHORS,
 };
 use crate::support::{
-    binary, load_edit, public_cli, public_report, read_json, verified_pcm, write_wav, Fixture,
-    JsonFields,
+    binary, load_edit, public_report, read_json, verified_pcm, write_wav, Fixture, JsonFields,
 };
 use otohane_io::work::PreparedTrack;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -29,7 +27,6 @@ accent:
     let binary = binary();
     let fixture = se_fixture_with_labels(false, None, false, write_wav, LABELS, "[SE: accent]\n");
     let work = fixture.root.path();
-    let set_config = track_settings(work);
     let (analysis_id, archive, ids) = archive_selected_se(&fixture, &fixture.asr);
     let build = selection_renderer(&fixture, &binary, analysis_id, &archive, &SE_ANCHORS);
     use crate::support::read_json as read;
@@ -57,7 +54,7 @@ accent:
     assert!(accent_ids.contains(&overridden));
     accent_ids.sort();
 
-    set_config("    se_label_gain_adjustments_db: {}\n");
+    write_track_se_overrides(work, "Tr1", json!({}));
     let empty = se_prepared(work);
     assert_eq!(
         empty.build_settings_sha256,
@@ -70,10 +67,14 @@ accent:
     );
     compare_audio(&empty_artifact, &baseline, IDENTICAL_AUDIO);
 
-    set_config(&format!(
-        "    se_label_gain_adjustments_db: {{accent: 6}}\n    se_gain_adjustments_db: {{'{}': 0}}\n",
-        overridden
-    ));
+    write_track_se_overrides(
+        work,
+        "Tr1",
+        json!({
+            "label-accent": { "label": "accent", "gain_db": 6.0 },
+            overridden.as_str(): { "label": "accent", "gain_db": 0.0 },
+        }),
+    );
     let labeled = se_prepared(work);
     let labeled_artifact = build(&labeled);
     let labeled_placements = read(labeled_artifact.join("se-placements.json"));
@@ -88,12 +89,16 @@ accent:
     }
     assert!(accent_ids.iter().any(|id| id != &accent_id));
 
-    let individual = accent_ids
+    let individual: serde_json::Map<String, Value> = accent_ids
         .iter()
-        .map(|id| format!("'{}': {}", id, if id == &overridden { 0 } else { 6 }))
-        .collect::<Vec<_>>()
-        .join(", ");
-    set_config(&format!("    se_gain_adjustments_db: {{{individual}}}\n"));
+        .map(|id| {
+            (
+                id.clone(),
+                json!({ "label": "accent", "gain_db": if id == &overridden { 0.0 } else { 6.0 } }),
+            )
+        })
+        .collect();
+    write_track_se_overrides(work, "Tr1", Value::Object(individual));
     let individual_track = se_prepared(work);
     let individual_artifact = build(&individual_track);
     assert_eq!(
@@ -127,7 +132,15 @@ pub(super) fn label_gain_applies_to_continuous_se() {
     use crate::support::read_json as read;
     let baseline = build(&fixture.track);
     let baseline_json = read(baseline.join("se-placements.json"));
-    track_settings(work)("    se_label_gain_adjustments_db: {loop: 6, fast: -3, accent: 0}\n");
+    write_track_se_overrides(
+        work,
+        "Tr1",
+        json!({
+            "label-loop": { "label": "loop", "gain_db": 6.0 },
+            "label-fast": { "label": "fast", "gain_db": -3.0 },
+            "label-accent": { "label": "accent", "gain_db": 0.0 },
+        }),
+    );
     let adjusted = build(&se_prepared(work));
     let adjusted_json = read(adjusted.join("se-placements.json"));
     assert_eq!(adjusted_json["stops"], baseline_json["stops"]);
@@ -172,12 +185,12 @@ pub(super) fn label_gain_applies_to_continuous_se() {
 }
 
 pub(super) fn vocabulary_gain_matches_manual_soundcraft_build_and_published_audition() {
-    const LABELS: &str = "loop: {asset: effect, source_start_s: 0, source_end_s: 0.4, vocabulary_gain_db: -7.1, after_voice_gap_s: 0.05, end_post_roll_s: 0.2}
+    const LABELS: &str = "loop: {asset: effect, source_start_s: 0, source_end_s: 0.4, gain_db: -7.1, gain_reference_lufs: -23.0, after_voice_gap_s: 0.05, end_post_roll_s: 0.2}
 accent:
-  vocabulary_gain_db: -6.4
-  vocabulary_reference_lufs: -39.6
+  gain_db: -6.4
+  gain_reference_lufs: -39.6
   end_post_roll_s: 0.2
-  spans_performed_sound: true
+  allow_nonverbal_overlap: true
   patterns:
     - layers:
         - {asset: accent, source_start_s: 0, source_end_s: 0.10, at_s: 0}
@@ -213,47 +226,49 @@ accent:
     };
     let read = |path: &Path, name: &str| -> Value { read_json(path.join(name)) };
 
-    let machine = work.join(".otohane");
-    fs::create_dir(&machine).unwrap();
-    fs::write(
-        machine.join("machine.json"),
-        r#"{"schema_version":"otohane_machine_v1","work":{"se_catalog":"../audition-catalog.json"}}"#,
-    )
-    .unwrap();
-    let materials: Vec<_> = se_catalog(work)
+    let assets: Vec<_> = se_catalog(work)
         .into_iter()
         .map(|asset| {
-            json!({"id":asset.id,"path":asset.path.file_name().unwrap().to_str().unwrap(),"content_sha256":asset.sha256})
+            json!({"id":asset.id,"path":asset.path.file_name().unwrap().to_str().unwrap(),"sha256":asset.sha256})
         })
         .collect();
     fs::write(
-        work.join("audition-catalog.json"),
-        json!({"materials":materials}).to_string(),
+        work.join("se-library.yaml"),
+        json!({"schema":"otohane.se-library.v1","id":"audition","assets":assets}).to_string(),
+    )
+    .unwrap();
+    let yaml_path = work.join("otohane.yaml");
+    let yaml = fs::read_to_string(&yaml_path).unwrap();
+    fs::write(
+        &yaml_path,
+        yaml.replace(
+            "se: {labels: labels.yaml}",
+            "se: {libraries: [se-library.yaml], labels: labels.yaml}",
+        ),
     )
     .unwrap();
     let preview = tempfile::tempdir().unwrap();
     let audition = || {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_otohane"));
-        command
+        let output = Command::new(env!("CARGO_BIN_EXE_otohane"))
             .env_remove("OTOHANE_RECORDING")
-            .env_remove("OTOHANE_MACHINE");
-        public_report(
-            public_cli(
-                command,
-                work,
-                work,
-                "audition-se",
-                &[OsStr::new("--out"), preview.path().as_os_str()],
-            ),
-            "audition-se",
-            0,
-        )
+            .env_remove("OTOHANE_MACHINE")
+            .env("HOME", work)
+            .env("TMPDIR", std::env::temp_dir())
+            .env("OTOHANE_HOME", work.join(".otohane"))
+            .args(["se", "audition"])
+            .arg(work)
+            .arg("--out")
+            .arg(preview.path())
+            .arg("--json")
+            .output()
+            .unwrap();
+        public_report(output, "se audition", 0)
     };
     let entry =
         |manifest: &Value, label: &str| manifest["entries"].row("label", &json!(label)).clone();
     let fallback = audition();
     assert_eq!(fallback["mix_reference"]["kind"], "standard_voice");
-    assert_eq!(fallback["mix_reference"]["voice_median_lufs"], -34.46);
+    assert_eq!(fallback["mix_reference"]["voice_median_lufs"], -23.0);
     let fallback_loop = entry(&fallback, "loop");
     assert_eq!(fallback_loop["label_gain_db"], -7.1);
     assert_eq!(
@@ -270,7 +285,7 @@ accent:
     let common = report_a["gain"]["common_gain_db"].number();
     assert!((-60.0..=-55.0).contains(&median), "median {median}");
     assert!(common > 20.0, "common {common}");
-    let loop_word = -7.1 + (median - (-34.46));
+    let loop_word = -7.1 + (median - (-23.0));
     let pattern_word = -6.4 + (median - (-39.6));
     let loop_id = format!("se:{}:0", ids[&2]);
     let pattern_ids = [format!("se:{}:0", ids[&3]), format!("se:{}:1", ids[&3])];
@@ -287,7 +302,7 @@ accent:
         );
     }
 
-    let publication = fixture.output.join(".otohane-v2");
+    let publication = fixture.output.join(".otohane");
     fs::create_dir(&publication).unwrap();
     fs::write(
         publication.join("synthetic_Tr1.json"),
@@ -326,9 +341,12 @@ accent:
     fs::write(
         &labels,
         LABELS
-            .replace("vocabulary_gain_db: -7.1", &format!("gain_db: {loop_word}"))
             .replace(
-                "vocabulary_gain_db: -6.4\n  vocabulary_reference_lufs: -39.6",
+                "gain_db: -7.1, gain_reference_lufs: -23.0",
+                &format!("gain_db: {loop_word}"),
+            )
+            .replace(
+                "gain_db: -6.4\n  gain_reference_lufs: -39.6",
                 &format!("gain_db: {pattern_word}"),
             ),
     )

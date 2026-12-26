@@ -28,13 +28,11 @@ mod se_divergence;
 mod state;
 mod transcript;
 pub(crate) mod util;
-mod verify;
-mod voice_draft;
 pub(crate) mod wav;
 mod work;
 use arguments::{
-    Arguments, Command, ANALYZE_HELP, AUDITION_SE_HELP, HELP, INPUT_HELP, MAP_HELP, OUTPUT_HELP,
-    PROBE_HELP, RUNTIME_HELP, TRANSCRIPT_HELP,
+    Arguments, Command, ANALYZE_HELP, HELP, INPUT_HELP, MAP_HELP, OUTPUT_HELP, PROBE_HELP,
+    RUNTIME_HELP, TRANSCRIPT_HELP,
 };
 use report::Report;
 
@@ -72,7 +70,7 @@ pub fn main() -> i32 {
             return 0;
         }
         [flag] if flag == "--help" || flag == "-h" => {
-            write_stdout(&format!("{HELP}\n\n{INPUT_HELP}\n\n{ANALYZE_HELP}\n\n{OUTPUT_HELP}\n\n{}\n\n{PROBE_HELP}\n\n{TRANSCRIPT_HELP}\n\n{}\n\n{MAP_HELP}\n\n{}\n\n{}\n\n{AUDITION_SE_HELP}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{RUNTIME_HELP}", mix::HELP, align::HELP, propose::HELP, verify::HELP, pass::pack::HELP, pass::attest::HELP, pass::reconcile::HELP, lifecycle::HELP));
+            write_stdout(&format!("{HELP}\n\n{INPUT_HELP}\n\n{ANALYZE_HELP}\n\n{OUTPUT_HELP}\n\n{}\n\n{PROBE_HELP}\n\n{TRANSCRIPT_HELP}\n\n{}\n\n{MAP_HELP}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{RUNTIME_HELP}", mix::HELP, align::HELP, propose::HELP, pass::pack::HELP, pass::attest::HELP, pass::reconcile::HELP, lifecycle::HELP));
             return 0;
         }
         [command, flag] if flag == "--help" || flag == "-h" => {
@@ -94,8 +92,6 @@ pub fn main() -> i32 {
                 "probe" => Some((PROBE_HELP, true)),
                 "transcript" => Some((TRANSCRIPT_HELP, true)),
                 "map" => Some((MAP_HELP, true)),
-                "verify" => Some((verify::HELP, true)),
-                "audition-se" => Some((AUDITION_SE_HELP, true)),
                 _ => None,
             };
             if let Some((details, include_work_input)) = details {
@@ -172,10 +168,6 @@ fn dispatch(args: &[String], json: bool) -> Result<i32, VoicePassError> {
             print_artifacts(map::run(input)?, json);
             return Ok(0);
         }
-        Some("verify") => {
-            pass::prepare_resources()?;
-            return Ok(verify::print(&verify::run(&args[1..])?, json));
-        }
         _ => (),
     }
     let input = Arguments::parse(args)?;
@@ -183,14 +175,10 @@ fn dispatch(args: &[String], json: bool) -> Result<i32, VoicePassError> {
         otohane_render::build_cache::BuildCache::disable_for_process();
     }
     pass::prepare_resources()?;
-    let config = config::load(&input.work, input.profile.clone())?;
+    let config = config::load(&input.work)?;
     let command = match input.command {
         Command::Probe => {
             print_artifacts(probe::run(input)?, json);
-            return Ok(0);
-        }
-        Command::AuditionSe => {
-            print_artifacts(audition_se::run(input)?, json);
             return Ok(0);
         }
         Command::Analyze => work::TrackCommand::Analyze,

@@ -165,93 +165,6 @@ fn parse_voice_ja(voice: &str) -> Option<&'static str> {
     }
 }
 
-fn parse_voice_legacy(voice: &str) -> Option<&'static str> {
-    parse_voice_ja(voice).or(match voice {
-        "normal" => Some("normal"),
-        "voiced_whisper" => Some("voiced_whisper"),
-        "unvoiced_whisper" => Some("unvoiced_whisper"),
-        _ => None,
-    })
-}
-
-fn parse_legacy_binaural_prefix(
-    input: &str,
-    line_no: usize,
-) -> io::Result<Option<(InspectBinaural, &str)>> {
-    let Some(after_open) = input.strip_prefix('[') else {
-        return Ok(None);
-    };
-    let Some((inner, rest)) = after_open.split_once(']') else {
-        return Ok(None);
-    };
-    let Some((tag, body)) = inner.split_once(char::is_whitespace) else {
-        return Ok(None);
-    };
-    if !tag.eq_ignore_ascii_case("BINAURAL") {
-        return Ok(None);
-    }
-    let mut fields = BTreeMap::new();
-    for token in body.split_whitespace() {
-        let (key, val) = token
-            .split_once('=')
-            .ok_or_else(|| line_err(line_no, "invalid BINAURAL tag"))?;
-        if !matches!(key, "angle" | "distance" | "voice" | "overlap_ok")
-            || val.is_empty()
-            || fields.insert(key, val).is_some()
-        {
-            return Err(line_err(line_no, "invalid BINAURAL tag"));
-        }
-    }
-    let angle_raw = fields
-        .get("angle")
-        .copied()
-        .ok_or_else(|| line_err(line_no, "incomplete BINAURAL tag"))?;
-    let angle_num = normalize_digits(angle_raw.strip_suffix('°').unwrap_or(angle_raw));
-    let angle_f: f64 = angle_num
-        .parse()
-        .map_err(|_| line_err(line_no, "invalid BINAURAL angle"))?;
-    if !angle_f.is_finite()
-        || angle_f.fract() != 0.0
-        || !(0.0..=360.0).contains(&angle_f)
-        || angle_f == 180.0
-    {
-        return Err(line_err(line_no, "BINAURAL angle out of range"));
-    }
-    let angle = angle_f as u16;
-    let dist_raw = fields
-        .get("distance")
-        .copied()
-        .ok_or_else(|| line_err(line_no, "incomplete BINAURAL tag"))?;
-    let dist_num = normalize_digits(dist_raw.strip_suffix('m').unwrap_or(dist_raw));
-    let distance_m: f64 = dist_num
-        .parse()
-        .map_err(|_| line_err(line_no, "invalid BINAURAL distance"))?;
-    if !distance_m.is_finite() || distance_m <= 0.0 {
-        return Err(line_err(line_no, "BINAURAL distance out of range"));
-    }
-    let voice_raw = fields
-        .get("voice")
-        .copied()
-        .ok_or_else(|| line_err(line_no, "incomplete BINAURAL tag"))?;
-    let voice = parse_voice_legacy(voice_raw)
-        .ok_or_else(|| line_err(line_no, "invalid BINAURAL voice"))?
-        .to_owned();
-    let overlap_ok = match fields.get("overlap_ok").copied() {
-        None | Some("false") => false,
-        Some("true") => true,
-        Some(_) => return Err(line_err(line_no, "invalid BINAURAL overlap_ok")),
-    };
-    Ok(Some((
-        InspectBinaural {
-            angle,
-            distance_m,
-            voice,
-            overlap_ok,
-        },
-        rest,
-    )))
-}
-
 fn line_err(line_no: usize, detail: impl std::fmt::Display) -> io::Error {
     invalid(format!("{line_no}行: {detail}"))
 }
@@ -1556,12 +1469,7 @@ pub fn parse_script_txt(
             return Err(line_err(line_no, "話者見出しが必要です"));
         }
 
-        let binaural_match = if let Some((binaural, rest)) = parse_japanese_binaural_prefix(line) {
-            Some((binaural, rest))
-        } else {
-            parse_legacy_binaural_prefix(line, line_no)?
-        };
-        if let Some((binaural, rest)) = binaural_match {
+        if let Some((binaural, rest)) = parse_japanese_binaural_prefix(line) {
             if active.len() != 1 {
                 return Err(line_err(line_no, "定位の対象は1話者です"));
             }

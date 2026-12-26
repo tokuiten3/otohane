@@ -27,11 +27,10 @@ pub(super) fn compiled_script_places_simultaneous_se_and_bakes_the_session_media
             let yaml = fs::read_to_string(&config)
                 .unwrap()
                 .replace("script.txt", "script.yaml");
-            fs::write(config, format!("{yaml}se_labels: labels.yaml\n")).unwrap();
+            fs::write(config, format!("{yaml}se: {{labels: labels.yaml}}\n")).unwrap();
             fs::write(
                 work.join("script.yaml"),
-                r#"schema: voice.script.v1
-variant: recording
+                r#"schema: otohane.script.v1
 cast: {a: {}}
 timeline:
   - id: b0001
@@ -70,17 +69,14 @@ timeline:
             fs::write(side, bytes).unwrap();
             let mut catalog = se_catalog(work);
             catalog[0].channels = 1;
-            Work::load(work)
-                .unwrap()
+            let loaded = Work::load(work).unwrap();
+            let profile = ProfileInput::from_work(&loaded).unwrap();
+            loaded
                 .prepare_track(
                     "Tr1",
                     PrepareOptions {
                         clock_id: 7,
-                        profile: ProfileInput {
-                            id: "synthetic".into(),
-                            version: "v1".into(),
-                            path: work.join("profile.json"),
-                        },
+                        profile,
                         catalog_path: Some(work.join("catalog.json")),
                         catalog: &catalog,
                         sync_profile: None,

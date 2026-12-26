@@ -11,7 +11,7 @@ fn final_response_aligns_without_cloud_credentials() {
     let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/dialogue-duet");
     let script = fs::read_to_string(data.join("script_a.txt")).unwrap();
     fs::write(root.join("script.txt"), &script).unwrap();
-    fs::write(root.join("otohane.yaml"),"work_id: synthetic\noutput: build\ntracks: [Tr1]\nscript: script.txt\naudio: {edit: final.wav}\n").unwrap();
+    fs::write(root.join("otohane.yaml"),"schema: otohane.work.v1\nwork_id: synthetic\noutput: build\ntracks: [Tr1]\nscript: script.txt\naudio: {edit: final.wav}\n").unwrap();
     assert!(
         Command::new(otohane_perception::setup::local_ffmpeg().unwrap())
             .args(["-v", "error", "-i"])

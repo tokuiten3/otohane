@@ -1,10 +1,9 @@
-use crate::python::python_trim;
 pub use crate::setup::RuntimeSourceOverrides;
 use crate::Error;
 use crate::Result;
 use otohane_foundation::config::{
-    load_vocabulary_at, AsrProviderEntry, AsrProviderKind, FallbackPolicy,
-    MachineConfig as MachineTomlConfig, Resource, MACHINE_CONFIG_FILE,
+    AsrProviderEntry, AsrProviderKind, FallbackPolicy, MachineConfig as MachineTomlConfig,
+    MACHINE_CONFIG_FILE,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -181,48 +180,6 @@ impl SetupMachineResult {
     }
 }
 
-pub fn machine_default() -> Value {
-    json!({"schema_version":"otohane_machine_v1"})
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MachineConfig<'a> {
-    schema_version: &'a str,
-    #[serde(borrow, default, deserialize_with = "present")]
-    work: Option<MachineWork<'a>>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MachineWork<'a> {
-    #[serde(default, deserialize_with = "present")]
-    se_catalog: Option<&'a str>,
-}
-
-fn present<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(
-    input: D,
-) -> std::result::Result<Option<T>, D::Error> {
-    T::deserialize(input).map(Some)
-}
-
-pub fn validate_machine(value: &Value) -> Result<()> {
-    let invalid = |message| Error::new("invalid_machine", message);
-    let machine = <MachineConfig as serde::Deserialize>::deserialize(value)
-        .map_err(|e| invalid(format!("invalid machine.json: {e}")))?;
-    if machine.schema_version != "otohane_machine_v1" {
-        return Err(invalid("machine.json uses an unsupported version".into()));
-    }
-    if machine
-        .work
-        .and_then(|work| work.se_catalog)
-        .is_some_and(|path| python_trim(path).is_empty())
-    {
-        return Err(invalid("work.se_catalog は空でない path 文字列です".into()));
-    }
-    Ok(())
-}
-
 pub fn require_safe_layout(home: &Path, temp_root: &Path) -> Result<(PathBuf, PathBuf)> {
     let home = std::path::PathBuf::from(home);
     let temp_root = std::path::PathBuf::from(temp_root);
@@ -283,62 +240,16 @@ fn regular_file(path: &Path) -> Result<bool> {
 }
 
 fn ensure_configuration(home: &Path, verify: bool) -> Result<()> {
-    let missing =
-        |path: &Path| Error::value(format!("missing {}; run otohane install", path.display()));
-    let machine = home.join("machine.json");
-    if !regular_file(&machine)? {
-        if verify {
-            return Err(missing(&machine));
-        }
-        otohane_persistence::create_immutable_json(
-            &machine,
-            &machine_default(),
-            Default::default(),
-        )?;
-    }
-    let value = otohane_persistence::read_json(&machine)
-        .map_err(|e| Error::value(format!("{}: {e}", machine.display())))?;
-    validate_machine(&value)?;
-    let config = home.join("config");
+    let secrets = home.join("secrets");
     if !verify {
-        otohane_persistence::durable_mkdirs(&config, 0o700)?;
-        let secrets = home.join("secrets");
         otohane_persistence::durable_mkdirs(&secrets, 0o700)?;
         require_private_directory(&secrets, "secrets")?;
+    } else if secrets.exists() || std::fs::symlink_metadata(&secrets).is_ok() {
+        require_private_directory(&secrets, "secrets")?;
     }
-    match std::fs::symlink_metadata(&config) {
-        Ok(m) if m.is_dir() && !otohane_foundation::platform::link(&m) => (),
-        Ok(_) => {
-            return Err(Error::value(format!(
-                "unsafe config directory: {}",
-                config.display()
-            )))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(missing(&config)),
-        Err(e) => return Err(e.into()),
-    }
-    for resource in [Resource::Vocabulary, Resource::EditingProfile] {
-        let path = config.join(resource.name());
-        if !regular_file(&path)? {
-            if verify {
-                return Err(missing(&path));
-            }
-            otohane_persistence::publish_file_in(
-                &path,
-                &config,
-                |file| Ok(file.write_all(resource.embedded())?),
-                0o600,
-            )?;
-        }
-        match resource {
-            Resource::Vocabulary => {
-                load_vocabulary_at(&path).map_err(|e| Error::value(e.to_string()))?;
-            }
-            Resource::EditingProfile => {
-                otohane_io::work::profile::read_editing_profile(&path)
-                    .map_err(|e| Error::value(e.to_string()))?;
-            }
-        }
+    let config_toml = home.join(MACHINE_CONFIG_FILE);
+    if regular_file(&config_toml)? {
+        MachineTomlConfig::load_from_home(home).map_err(|e| Error::value(e.to_string()))?;
     }
     Ok(())
 }
@@ -1164,13 +1075,6 @@ pub fn diagnose_machine(home: &Path) -> MachineDiagnostics {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn defaults_and_invalid() {
-        let mut v = machine_default();
-        assert!(validate_machine(&v).is_ok());
-        v["work"] = json!({"se_catalog": " "});
-        assert!(validate_machine(&v).is_err());
-    }
     #[test]
     fn typed_error_data() {
         let mut details = serde_json::Map::new();

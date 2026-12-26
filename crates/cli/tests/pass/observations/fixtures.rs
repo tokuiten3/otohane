@@ -134,9 +134,9 @@ fn build_replay(root: &Path, scenario: ObservationScenario) -> ReplayFixture {
     fs::write(
         root.join("otohane.yaml"),
         concat!(
-            "work_id: local\ntracks: [Tr1]\nscript: script.txt\nediting_profile: profile.json\n",
+            "schema: otohane.work.v1\nwork_id: local\ntracks: [Tr1]\nscript: script.txt\n",
             "audio: {edit: edit.wav, marker: marker.wav}\n",
-            "marker_detection: {threshold: 0.25, min_gap_frames: 1}\noutput: output\n",
+            "recording: {marker_detection: {threshold: 0.25, min_gap_frames: 1}}\noutput: output\n",
         ),
     )
     .unwrap();
@@ -152,12 +152,11 @@ fn build_replay(root: &Path, scenario: ObservationScenario) -> ReplayFixture {
         let yaml = fs::read_to_string(&config)
             .unwrap()
             .replace("script.txt", "script.yaml");
-        fs::write(config, format!("{yaml}se_labels: labels.yaml\n")).unwrap();
+        fs::write(config, format!("{yaml}se: {{labels: labels.yaml}}\n")).unwrap();
         fs::write(
             root.join("script.yaml"),
             format!(
-                r#"schema: voice.script.v1
-variant: recording
+                r#"schema: otohane.script.v1
 cast: {{a: {{}}}}
 timeline:
   - kind: utterance
@@ -359,8 +358,8 @@ impl ReplayCase {
         fs::create_dir(root.join("home")).unwrap();
         let data = build_replay(root, scenario);
         let mut settings = json!({
-            "schema":"otohane.v2-recorded-inputs.v1", "profile_id":"synthetic",
-            "profile_version":"v1", "soundcraft":env!("CARGO_BIN_EXE_otohane"),
+            "schema":"otohane.v2-recorded-inputs.v1",
+            "soundcraft":env!("CARGO_BIN_EXE_otohane"),
             "g2p_dictionary_sha256":data.local["g2p_dictionary_sha256"],
             "tracks":{"Tr1":{"asr":"asr.json","local_alignment":"local.json"}},
         });

@@ -14,7 +14,6 @@ pub mod stage;
 
 pub mod emission;
 pub mod observation_windows;
-mod python;
 pub mod setup;
 pub mod setup_machine;
 pub mod whitespace;

@@ -284,9 +284,6 @@ impl Runner<'_> {
                 .as_ref()
                 .is_some_and(|path| path.is_dir());
         let path = supplied.or(previous);
-        path.as_deref()
-            .map(pass::facts::refuse_legacy)
-            .transpose()?;
         if optional {
             if let Some(path) = &path {
                 match fs::symlink_metadata(path) {
@@ -548,7 +545,6 @@ impl Runner<'_> {
             &rendered,
         )
         .map_err(invalid)?;
-        use crate::commands::voice_draft;
         let edit = self
             .edit_path(track, true, &self.args.edit, "edit.json")?
             .ok_or_else(|| invalid("missing voice edit"))?;
@@ -585,7 +581,7 @@ impl Runner<'_> {
             }
             let mut inputs = Vec::new();
             for (speaker, prepared, transcripts, gain) in &lanes {
-                let options = self.options(prepared, transcripts.as_ref(), &[], None)?;
+                let options = self.options(prepared, transcripts.as_ref(), &[])?;
                 inputs.push((speaker, prepared, options, *gain));
             }
             let measured: Vec<_> = std::thread::scope(|scope| {
@@ -771,70 +767,13 @@ impl Runner<'_> {
                 pending_build: Some(pending_build),
             });
         }
-        let receipt = voice_draft::Receipt {
-            artifact_contract: Some("otohane.build-artifacts.v2".into()),
-            project: track.project_id.clone(),
-            script_sha256: Script::load_with_cast(&track.script, cast)?.sha256,
-            timeline_sha256: hash.clone(),
-            snapshot_sha256: snapshot.clone(),
-            analysis_id: pass::digest(
-                &serde_json::to_vec(
-                    &timeline
-                        .lanes
-                        .iter()
-                        .map(|(k, l)| (k, &l.analysis_id))
-                        .collect::<BTreeMap<_, _>>(),
-                )
-                .map_err(invalid)?,
-            )?
-            .to_hex(),
-            decisions_sha256: hash_path(&edit)?.to_hex(),
-            mix_sha256: bounce.wavs["mix"].wav_sha256.clone(),
-            common_gain_db: common,
-            gains,
-        };
-        let receipt_bytes = serde_json::to_vec_pretty(&receipt).map_err(invalid)?;
-        let drafts = self.state_root().join("drafts").join(&track.project_id);
-        fs::create_dir_all(&drafts)?;
-        let id = BuildId::parse_hex(&pass::digest(&receipt_bytes)?.to_hex())?;
-        let bundle = drafts.join(id.to_hex());
-        let publish = |stage: &Path| -> io::Result<()> {
-            fs::write(
-                stage.join("timeline.json"),
-                serde_json::to_vec(timeline).map_err(invalid)?,
-            )?;
-            fs::write(stage.join(voice_draft::REPORT), &receipt_bytes)?;
-            let media = assets.join("se-render.json");
-            if media.is_file() {
-                otohane_io::filesystem::clone_or_copy(
-                    &media,
-                    &stage.join("se-render.json"),
-                    otohane_io::filesystem::CopyStrategy::Auto,
-                )?;
-            }
-            otohane_io::filesystem::clone_or_copy(
-                &rendered.join("mix.wav"),
-                &stage.join("mix.wav"),
-                otohane_io::filesystem::CopyStrategy::Auto,
-            )?;
-            Ok(())
-        };
-        otohane_io::build_artifacts::publish_build(
-            &drafts,
-            id,
-            otohane_io::build_artifacts::BuildCheckout::UncommittedOrUnknown,
-            publish,
-        )?;
-        voice_draft::verify_bundle(&bundle, &track.project_id, &receipt_bytes)?;
         let mix = pass::replace_draft_mix(
             &self.work.output,
             self.work,
             track,
             &rendered.join("mix.wav"),
         )?;
-        report
-            .artifacts
-            .extend([mix, bundle.join(voice_draft::REPORT)]);
+        report.artifacts.push(mix);
         report.draft_mix_sha256 = Some(bounce.wavs["mix"].wav_sha256.clone());
         Ok(ComputedTrack::from_result(report))
     }

@@ -41,8 +41,6 @@ mod speakers;
 mod support;
 #[path = "pass/transcript.rs"]
 mod transcript;
-#[path = "pass/verify.rs"]
-mod verify;
 #[path = "pass/work_gain.rs"]
 mod work_gain;
 #[path = "pass/workflow.rs"]

@@ -10,17 +10,15 @@ This guide covers machine home layout (`OTOHANE_HOME`), phoneme alignment runtim
 
 `otohane install` creates and verifies the following paths under `OTOHANE_HOME` (existing files keep your edits, and an invalid file is reported as an error):
 
-- `machine.json`: machine-level settings, including `work.se_catalog` for the sound-effect library path.
-- `config/vocabulary.toml`: vocabulary and reading rules.
-- `config/editing-profile.v1.json`: default editing profile values.
+- `config.toml`: machine-level settings (ASR provider, SoundCraft binary, SE libraries).
 - `secrets/`: private ASR API keys (such as `openai.key`, mode `600` on Unix).
 - `runtime/`: SHA-256 verified Beatrice v4 FP32 ONNX model and CPU ONNX Runtime shared library.
 
 Configuration resolves in this order (highest precedence first):
 
-1. Per-work overrides in `otohane.profile.toml` (created by `otohane config init --preset default|narration|podcast|vocal`; inspect keys with `otohane config schema --json`)
-2. Machine overrides under `$OTOHANE_HOME/config/`
-3. Embedded defaults compiled into the binary (`crates/foundation/resources/`)
+1. Per-work settings in `otohane.yaml` (`otohane.work.v1`; inspect keys with `otohane config schema --json`)
+2. Shared profile files referenced by `extends:` and machine overrides in `$OTOHANE_HOME/config.toml`
+3. Built-in presets and defaults compiled into the binary (`crates/foundation/resources/vocabulary.toml`)
 
 ## 2. Install the alignment runtime
 

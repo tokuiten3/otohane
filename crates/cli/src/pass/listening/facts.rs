@@ -254,18 +254,6 @@ pub(crate) fn load_store(path: &Path) -> io::Result<(Vec<u8>, FactStore)> {
     Ok((bytes, store))
 }
 
-pub(crate) fn refuse_legacy(path: &Path) -> io::Result<()> {
-    let retired = path.with_file_name("drop-heard.json");
-    if !path.try_exists()? && retired != path && retired.is_file() {
-        return Err(invalid(format!(
-            "unsupported drop-facts schema in {}: create {} with `otohane attest`",
-            retired.display(),
-            path.display()
-        )));
-    }
-    Ok(())
-}
-
 pub(crate) fn verified_bytes(path: &Path) -> io::Result<Vec<u8>> {
     Ok(load_store(path)?.0)
 }

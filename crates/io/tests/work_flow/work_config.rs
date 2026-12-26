@@ -8,11 +8,10 @@ pub(super) fn input_errors_are_not_guessed() {
     let dir = project(&[("v.wav", 4800)], &[("script.txt", "[SE: 波]\n")]);
     let root = dir.path();
     let config =
-        "work_id: W\noutput: out\ntracks: [Tr1]\nscript: script.txt\naudio: {edit: v.wav}\n";
+        "schema: otohane.work.v1\nwork_id: W\noutput: out\ntracks: [Tr1]\nscript: script.txt\naudio: {edit: v.wav}\n";
     write(root, "otohane.yaml", config);
     let work = Work::load(root).unwrap();
-    write(root, "profile", b"default");
-    let opts = || prepare_options(root.join("profile"), None, &[]);
+    let opts = || prepare_options(&work, None, &[]);
     assert!(work
         .prepare_track_with_context(
             "Tr1",
@@ -50,7 +49,11 @@ pub(super) fn track_number_and_existing_output_parent() {
     let dir = project(&[("voice03.wav", 4800)], &[("script3.txt", "hello\n")]);
     let root = dir.path();
     fs::create_dir(root.join("ガ")).unwrap();
-    write(root, "otohane.yaml", "work_id: W\noutput: 'ガ/output'\ntracks: ['Tr03']\nscript: 'script{n}.txt'\naudio: {edit: 'voice{nn}.wav'}\n");
+    write(
+        root,
+        "otohane.yaml",
+        "schema: otohane.work.v1\nwork_id: W\noutput: 'ガ/output'\ntracks: ['Tr03']\nscript: 'script{n}.txt'\naudio: {edit: 'voice{nn}.wav'}\n",
+    );
     let work = Work::load(root).unwrap();
     assert_eq!(work.tracks[0].audio.edit, root.join("voice03.wav"));
     assert!(fs::metadata(work.output.parent().unwrap())
@@ -64,15 +67,17 @@ pub(super) fn rejects_legacy_audio_sequences_and_tuple_tracks() {
         &[("Tr1.txt", "hello")],
     );
     let root = dir.path();
-    let common = "work_id: W\noutput: out\nscript: Tr1.txt\naudio: {edit: voice01.wav}\n";
+    let common =
+        "schema: otohane.work.v1\nwork_id: W\noutput: out\nscript: Tr1.txt\naudio: {edit: voice01.wav}\n";
     for tracks in [
-        "tracks: [{track: Tr1, audio: [voice01.wav, center01.wav]}]\n",
+        "tracks: [{id: Tr1, audio: [voice01.wav, center01.wav]}]\n",
         "tracks: [[Tr1, Tr1.txt, [voice01.wav, center01.wav]]]\n",
     ] {
         write(root, "otohane.yaml", format!("{common}{tracks}"));
         assert!(Work::load(root).is_err());
     }
 }
+
 pub(super) fn work_text_fields_require_yaml_strings() {
     let dir = project(&[("voice.wav", 4800)], &[("script", "hello")]);
     let root = dir.path();
@@ -92,6 +97,7 @@ pub(super) fn work_text_fields_require_yaml_strings() {
     write(root, "otohane.yaml", good);
     assert!(Work::load(root).is_ok());
 }
+
 pub(super) fn identifiers_and_canonically_duplicate_tracks_are_rejected() {
     let dir = project(&[("voice.wav", 4800)], &[("script", "hello")]);
     let root = dir.path();
@@ -108,6 +114,12 @@ pub(super) fn identifiers_and_canonically_duplicate_tracks_are_rejected() {
         root,
         "otohane.yaml",
         base.replace("tracks: [Tr1]", "tracks: ['Trガ', 'Trガ']"),
+    );
+    assert!(Work::load(root).is_err());
+    write(
+        root,
+        "otohane.yaml",
+        base.replace("tracks: [Tr1]", "tracks: [Tr1, Tr1]"),
     );
     assert!(Work::load(root)
         .unwrap_err()

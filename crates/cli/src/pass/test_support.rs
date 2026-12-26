@@ -161,7 +161,6 @@ pub(super) fn dialogue_track(
     otohane_io::work::PreparedTrack {
         project: Default::default(),
         edit_audio: Default::default(),
-        vocabulary: Default::default(),
         script: Script {
             compiled: None,
             readings: Default::default(),

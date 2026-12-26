@@ -5,8 +5,8 @@ use otohane_io::work::Work;
 
 use super::fixtures::{
     catalog_entry, prepare_build_track, prepare_options, prepare_track, prepare_with_catalog,
-    two_track_catalog, two_track_work_config, wav, write, write_two_track_inputs,
-    write_wav_samples,
+    two_track_catalog, two_track_work_config, wav, write, write_se_overrides,
+    write_two_track_inputs, write_wav_samples,
 };
 
 fn tone_wav(path: &Path, frames: u32) {
@@ -16,22 +16,11 @@ fn tone_wav(path: &Path, frames: u32) {
     });
 }
 
-fn gain_config(tr1: &str, tr2: &str) -> String {
-    let track = |name: &str, entries: &str| {
-        if entries.is_empty() {
-            format!("  - {name}\n")
-        } else {
-            format!("  - track: {name}\n    se_label_gain_adjustments_db: {{{entries}}}\n")
-        }
-    };
-    two_track_work_config(&track("Tr1", tr1), &track("Tr2", tr2))
-}
-
 fn label_gain_work(
     tr1_script: &str,
     tr2_script: &str,
-    tr1_entries: &str,
-    tr2_entries: &str,
+    tr1_entries: &[(&str, f64)],
+    tr2_entries: &[(&str, f64)],
 ) -> (tempfile::TempDir, Vec<CatalogEntry>) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -48,7 +37,31 @@ fn label_gain_work(
         [tr1_script, tr2_script],
         "足音: {asset: shared, source_start_s: 0, source_end_s: 0.05, gain_db: -20}\n衣擦れ: {asset: exclusive1, source_start_s: 0, source_end_s: 0.05}\n",
     );
-    write(root, "otohane.yaml", gain_config(tr1_entries, tr2_entries));
+    write(
+        root,
+        "otohane.yaml",
+        two_track_work_config("  - Tr1\n", "  - Tr2\n"),
+    );
+    let tr1_overrides: Vec<_> = tr1_entries
+        .iter()
+        .enumerate()
+        .map(|(i, &(label, db))| (format!("lbl-{i}"), label, db))
+        .collect();
+    let tr1_refs: Vec<_> = tr1_overrides
+        .iter()
+        .map(|(k, l, d)| (k.as_str(), *l, *d))
+        .collect();
+    write_se_overrides(root, "Tr1", &tr1_refs);
+    let tr2_overrides: Vec<_> = tr2_entries
+        .iter()
+        .enumerate()
+        .map(|(i, &(label, db))| (format!("lbl-{i}"), label, db))
+        .collect();
+    let tr2_refs: Vec<_> = tr2_overrides
+        .iter()
+        .map(|(k, l, d)| (k.as_str(), *l, *d))
+        .collect();
+    write_se_overrides(root, "Tr2", &tr2_refs);
     (dir, catalog)
 }
 
@@ -56,8 +69,8 @@ pub(super) fn prepare_track_loads_label_gain_adjustments_and_scopes_them_to_the_
     let (dir, catalog) = label_gain_work(
         "はじめ\n[SE: 足音]\n[SE: 足音]\nおわり\n",
         "はじめ\n[SE: 足音]\nおわり\n",
-        "足音: 6",
-        "",
+        &[("足音", 6.0)],
+        &[],
     );
     let root = dir.path();
     let tr1 = prepare_build_track(root, &catalog, "Tr1");
@@ -70,8 +83,8 @@ pub(super) fn prepare_track_matches_normalized_script_label() {
     let (dir, catalog) = label_gain_work(
         "はじめ\n[SE: 足音]\nおわり\n",
         "はじめ\nおわり\n",
-        "'  足音　': 6",
-        "",
+        &[("  足音　", 6.0)],
+        &[],
     );
     let track = prepare_build_track(dir.path(), &catalog, "Tr1");
     assert_eq!(track.se_label_gain_adjustments["足音"].db(), 6.0);
@@ -81,8 +94,8 @@ pub(super) fn prepare_track_accepts_continuous_label_gain() {
     let (dir, mut catalog) = label_gain_work(
         "はじめ\n[SE: 足音、以降]\n[SE: 足音 停止]\nおわり\n",
         "はじめ\nおわり\n",
-        "足音: 6",
-        "",
+        &[("足音", 6.0)],
+        &[],
     );
     let root = dir.path();
     tone_wav(&root.join("voice01.wav"), 48_000);
@@ -129,8 +142,8 @@ pub(super) fn prepare_track_rejects_unknown_unused_and_other_track_only_label_ga
             SeLabelGainErrorKind::UnusedLabel,
         ),
     ] {
-        let (dir, catalog) = label_gain_work(tr1, tr2, &format!("{label}: 6"), "");
-        let Err(error) = prepare_with_catalog(dir.path(), "Tr1", "profile.json", &catalog) else {
+        let (dir, catalog) = label_gain_work(tr1, tr2, &[(label, 6.0)], &[]);
+        let Err(error) = prepare_with_catalog(dir.path(), "Tr1", &catalog) else {
             panic!("invalid label gain must be rejected");
         };
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
@@ -146,38 +159,29 @@ pub(super) fn prepare_track_rejects_unknown_unused_and_other_track_only_label_ga
 }
 
 pub(super) fn prepare_track_rejects_label_gain_without_se_cues() {
-    let (dir, catalog) = label_gain_work("はじめ\n", "はじめ\n", "足音: 6", "");
-    let Err(error) = prepare_with_catalog(dir.path(), "Tr1", "profile.json", &catalog) else {
+    let (dir, catalog) = label_gain_work("はじめ\n", "はじめ\n", &[("足音", 6.0)], &[]);
+    let Err(error) = prepare_with_catalog(dir.path(), "Tr1", &catalog) else {
         panic!("label gain without SE cues must be rejected");
     };
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
     assert!(error.to_string().contains("unused SE label"));
 }
 
-pub(super) fn intake_and_final_excerpt_ignore_label_gain_usage() {
-    let (dir, _) = label_gain_work("はじめ\n", "はじめ\n", "未知: 6", "");
+pub(super) fn final_excerpt_ignores_label_gain_usage() {
+    let (dir, _) = label_gain_work("はじめ\n", "はじめ\n", &[("未知", 6.0)], &[]);
     let root = dir.path();
-    for work in [
-        Work::load_for_intake(root, &["Tr1".into()]),
-        Work::load_final_excerpt(root, "Tr1", &root.join("voice01.wav")),
-    ] {
-        let track = prepare_track(
-            &work.unwrap(),
-            "Tr1",
-            prepare_options(root.join("profile.json"), None, &[]),
-        )
-        .unwrap();
-        assert!(track.se_label_gain_adjustments.is_empty());
-        assert!(track.labels.is_none());
-    }
+    let work = Work::load_final_excerpt(root, "Tr1", &root.join("voice01.wav")).unwrap();
+    let track = prepare_track(&work, "Tr1", prepare_options(&work, None, &[])).unwrap();
+    assert!(track.se_label_gain_adjustments.is_empty());
+    assert!(track.labels.is_none());
 }
 
 pub(super) fn build_settings_are_scoped_to_track_label_gain() {
     let (dir, catalog) = label_gain_work(
         "はじめ\n[SE: 足音]\nおわり\n",
         "はじめ\n[SE: 足音]\nおわり\n",
-        "足音: 0",
-        "足音: -3",
+        &[("足音", 0.0)],
+        &[("足音", -3.0)],
     );
     let root = dir.path();
     let pair = || {
@@ -196,7 +200,7 @@ pub(super) fn build_settings_are_scoped_to_track_label_gain() {
         baseline.1.snapshot.identity(),
     );
 
-    write(root, "otohane.yaml", gain_config("足音: 6", "足音: -3"));
+    write_se_overrides(root, "Tr1", &[("lbl-0", "足音", 6.0)]);
     let changed = pair();
     assert_ne!(
         changed.0.build_settings_sha256,
@@ -213,7 +217,7 @@ pub(super) fn build_settings_are_scoped_to_track_label_gain() {
         snapshots
     );
 
-    write(root, "otohane.yaml", gain_config("足音: 6", "足音: 0"));
+    write_se_overrides(root, "Tr2", &[("lbl-0", "足音", 0.0)]);
     let changed_tr2 = pair();
     assert_eq!(
         changed_tr2.0.build_settings_sha256,
@@ -234,17 +238,19 @@ pub(super) fn label_gain_equivalent_spellings_signed_zero_comments_and_key_order
     let (dir, catalog) = label_gain_work(
         "はじめ\n[SE: 足音]\n[SE: 衣擦れ]\n",
         "はじめ\n",
-        "足音: 0, 衣擦れ: 6",
-        "",
+        &[("足音", 0.0), ("衣擦れ", 6.0)],
+        &[],
     );
     let root = dir.path();
     let baseline = prepare_build_track(root, &catalog, "Tr1");
-    for entries in ["衣擦れ: 6.0, 足音: -0.0", "' 足音　': 0.0, '衣擦れ': 6"] {
-        write(root, "otohane.yaml", gain_config(entries, ""));
-        let track = prepare_build_track(root, &catalog, "Tr1");
-        assert_eq!(track.build_settings_sha256, baseline.build_settings_sha256);
-        assert_eq!(track.snapshot.identity(), baseline.snapshot.identity());
-    }
+    write_se_overrides(
+        root,
+        "Tr1",
+        &[("lbl-0", "足音", -0.0), ("lbl-1", "衣擦れ", 6.0)],
+    );
+    let track = prepare_build_track(root, &catalog, "Tr1");
+    assert_eq!(track.build_settings_sha256, baseline.build_settings_sha256);
+    assert_eq!(track.snapshot.identity(), baseline.snapshot.identity());
     let config = root.join("otohane.yaml");
     fs::write(
         &config,
@@ -258,15 +264,23 @@ pub(super) fn label_gain_equivalent_spellings_signed_zero_comments_and_key_order
 }
 
 pub(super) fn label_gain_changes_preserve_analysis_snapshot_and_raw_config_change_guard() {
-    let (dir, catalog) = label_gain_work("はじめ\n[SE: 足音]\n", "はじめ\n", "足音: 0", "");
+    let (dir, catalog) = label_gain_work("はじめ\n[SE: 足音]\n", "はじめ\n", &[("足音", 0.0)], &[]);
     let root = dir.path();
     let baseline = prepare_build_track(root, &catalog, "Tr1");
-    write(root, "otohane.yaml", gain_config("足音: 6", ""));
+    write_se_overrides(root, "Tr1", &[("lbl-0", "足音", 6.0)]);
     let changed = prepare_build_track(root, &catalog, "Tr1");
     assert_eq!(changed.snapshot.identity(), baseline.snapshot.identity());
     assert_ne!(
         changed.build_settings_sha256,
         baseline.build_settings_sha256
+    );
+    write(
+        root,
+        "otohane.yaml",
+        format!(
+            "# change\n{}",
+            two_track_work_config("  - Tr1\n", "  - Tr2\n")
+        ),
     );
     assert!(baseline
         .load_build_work(root)

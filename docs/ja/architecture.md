@@ -57,9 +57,8 @@ flowchart TD
 
 設定の解決と識別子には次の規則を適用します。
 
-- 埋め込み既定値（`crates/foundation/resources/vocabulary.toml`・`crates/foundation/resources/editing-profile.v1.json`）は、`$OTOHANE_HOME/config/` 配下の対応ファイルがない場合だけ使います。内容が不正な場合は既定値へ戻さず失敗します。
-- 語彙キャッシュのヒットにはパスと内容の一致を要求し、各作品設定は読み込み時の語彙を保持し続けます。
-- 編集既定値、作品ごとの上書き（`otohane.profile.toml`）、語彙は設定ハッシュに含まれ、独自設定を使うと解析と build の識別子も変わるため、古い結果を誤って再利用しません。
+- 埋め込み既定値（`crates/foundation/resources/vocabulary.toml`）はバイナリから直接読み込み、作品ごとのプリセット・プロファイル・上書きは `otohane.yaml`（`otohane.work.v1`）と `$OTOHANE_HOME/config.toml` で解決します。
+- 解決済みの作品設定・プロファイル・語彙は設定ハッシュに含まれ、独自設定を使うと解析と build の識別子も変わるため、古い結果を誤って再利用しません。
 
 ## 1. 区間台帳と確定の抑止
 
@@ -442,7 +441,7 @@ stereo_correlation = Σ LR / sqrt(Σ L² × Σ R²)
 | 必須確認区間と確定 | [`edit_v3/checks.rs`](../../crates/plan/src/edit_v3/checks.rs)、[`edit_v3/non_lexical.rs`](../../crates/plan/src/edit_v3/non_lexical.rs)、[`edit_v3/voice.rs`](../../crates/plan/src/edit_v3/voice.rs) |
 | 聴取パック・独立証跡照合・指摘突合 | [`pack.rs`](../../crates/cli/src/pass/listening/pack.rs)、[`attest.rs`](../../crates/cli/src/pass/listening/attest.rs)、[`rollout.rs`](../../crates/cli/src/pass/listening/rollout.rs)、[`log_check.rs`](../../crates/cli/src/pass/listening/log_check.rs)、[`waveform.rs`](../../crates/cli/src/pass/listening/waveform.rs)、[`receipt.rs`](../../crates/cli/src/pass/listening/receipt.rs)、[`facts.rs`](../../crates/cli/src/pass/listening/facts.rs)、[`reconcile.rs`](../../crates/cli/src/pass/listening/reconcile.rs) |
 | 自動採用案と区間統合 | [`propose.rs`](../../crates/cli/src/commands/propose.rs)、[`map/planning.rs`](../../crates/cli/src/commands/map/planning.rs) |
-| 適用ゲインと確認索引 | [`drop_levels.rs`](../../crates/cli/src/pass/drop_levels.rs)、[`verify_pack.rs`](../../crates/cli/src/pass/verify_pack.rs) |
+| 適用ゲインと削除区間レベル | [`drop_levels.rs`](../../crates/cli/src/pass/drop_levels.rs) |
 | 音声窓と再整列 | [`observation_windows.rs`](../../crates/perception/src/observation_windows.rs)、[`asr_alignment.rs`](../../crates/perception/src/asr_alignment.rs) |
 | 語頭回復 | [`marker_recovery.rs`](../../crates/perception/src/observation/dialogue/marker_recovery.rs) |
 | 文字起こしパック | [`pass/listening/pack/asr.rs`](../../crates/cli/src/pass/listening/pack/asr.rs) |

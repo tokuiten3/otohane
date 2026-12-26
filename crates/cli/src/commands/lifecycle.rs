@@ -2,7 +2,6 @@ use otohane_foundation::config::MACHINE_CONFIG_FILE;
 use otohane_perception::setup_machine::{RuntimeSourceOverrides, SetupFailure};
 use serde_json::{json, Value};
 use std::{
-    ffi::OsStr,
     io,
     path::{Path, PathBuf},
 };
@@ -140,24 +139,13 @@ fn install_machine(
 }
 
 fn transcription_setup(home: &Path) -> Vec<String> {
-    transcription_setup_with(
-        home,
-        std::env::var_os("OTOHANE_PERCEPTION_CONFIG").as_deref(),
-    )
-}
-
-fn transcription_setup_with(home: &Path, configured_env: Option<&OsStr>) -> Vec<String> {
-    let perception_config = home.join("perception.json");
     let machine_config = home.join(MACHINE_CONFIG_FILE);
-    let configured = configured_env.is_some_and(|value| !value.is_empty())
-        || perception_config.exists()
-        || machine_config.exists();
-    if configured {
+    if machine_config.exists() {
         return Vec::new();
     }
     vec![format!(
         "クラウド ASR やローカル互換サーバーを使う場合は {} に接続先を登録してください（align や pack asr + --asr-transcript のオフライン運用のみなら不要です）。設定例は docs/setup.md にあります。",
-        perception_config.display()
+        machine_config.display()
     )]
 }
 
@@ -510,28 +498,24 @@ mod tests {
         let home = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir(home.path().join("secrets")).expect("mkdir secrets");
         let key = home.path().join("secrets/openai.key");
-        let perception = home.path().join("perception.json");
+        let machine_config = home.path().join(MACHINE_CONFIG_FILE);
         let report = human_report(
-            &json!({"status": "complete", "next_actions": [format!("write {}", perception.display())]}),
+            &json!({"status": "complete", "next_actions": [format!("write {}", machine_config.display())]}),
         );
         assert_eq!(
             report,
             format!(
                 "status: complete\n\n次にすること\n  write {}",
-                perception.display()
+                machine_config.display()
             )
         );
         std::fs::write(&key, "key").expect("write key");
-        let actions = transcription_setup_with(home.path(), None);
+        let actions = transcription_setup(home.path());
         assert_eq!(actions.len(), 1);
-        assert!(actions[0].contains("perception.json"), "{actions:?}");
+        assert!(actions[0].contains(MACHINE_CONFIG_FILE), "{actions:?}");
         assert!(actions[0].contains("docs/setup.md"), "{actions:?}");
-        assert!(!transcription_setup_with(home.path(), Some(OsStr::new(""))).is_empty());
-        assert!(
-            transcription_setup_with(home.path(), Some(OsStr::new("/tmp/perception.json")))
-                .is_empty()
-        );
-        std::fs::write(&perception, "{}").expect("write perception");
-        assert!(transcription_setup_with(home.path(), None).is_empty());
+        std::fs::write(&machine_config, "schema = \"otohane.machine.v1\"\n")
+            .expect("write config.toml");
+        assert!(transcription_setup(home.path()).is_empty());
     }
 }

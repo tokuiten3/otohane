@@ -20,8 +20,6 @@ struct Document<'a> {
     schema: &'a str,
     variant: &'a str,
     timeline: Vec<BlockHeader>,
-    #[serde(borrow)]
-    base_compiled_sha256: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -144,56 +142,6 @@ fn stream_id(event: &Value) -> io::Result<&str> {
     }
 }
 
-fn strip_editable(node: &mut Value) {
-    if let Some(map) = node.as_object_mut() {
-        for key in [
-            "se_events",
-            "transition",
-            "gap_override_s",
-            "cues",
-            "offset_ms",
-            "max_overrun_ms",
-            "allow_solo",
-        ] {
-            map.remove(key);
-        }
-        for key in ["lead", "concurrent", "lines"] {
-            if let Some(child) = map.get_mut(key) {
-                strip_editable(child);
-            }
-        }
-        if let Some(voices) = map.get_mut("voices").and_then(Value::as_object_mut) {
-            for voice in voices.values_mut() {
-                strip_editable(voice);
-            }
-            let ordered = std::mem::take(voices)
-                .into_iter()
-                .map(|(name, voice)| Value::Array(vec![Value::String(name), voice]))
-                .collect();
-            map.insert("voices".into(), Value::Array(ordered));
-        }
-    } else if let Some(list) = node.as_array_mut() {
-        for child in list {
-            strip_editable(child);
-        }
-    }
-}
-fn structure(mut doc: Value) -> Value {
-    let Some(top) = doc.as_object_mut() else {
-        return doc;
-    };
-    for key in ["variant", "base_compiled_sha256", "next_ids"] {
-        top.remove(key);
-    }
-    if let Some(blocks) = top.get_mut("timeline").and_then(Value::as_array_mut) {
-        blocks.retain(|b| b["kind"] != "se_event");
-        for block in blocks {
-            strip_editable(block);
-        }
-    }
-    doc
-}
-
 fn indexed_nodes<'a>(node: &'a Value, ids: &mut BTreeMap<&'a str, &'a Value>) {
     match node {
         Value::Object(map) => {
@@ -240,42 +188,6 @@ fn validate_next_ids(doc: &Value) -> io::Result<()> {
             .is_some_and(|n| n >= limit)
         {
             return Err(invalid(format!("script ID {id} exceeds next_ids.{key}")));
-        }
-    }
-    Ok(())
-}
-
-fn validate_edit_ids(edit: &Value, base: &Value) -> io::Result<()> {
-    let mut issued = BTreeMap::new();
-    let mut current = BTreeMap::new();
-    indexed_nodes(&base["timeline"], &mut issued);
-    indexed_nodes(&edit["timeline"], &mut current);
-    let (edit_block, edit_se) = next_id_counters(edit)?;
-    let (base_block, base_se) = next_id_counters(base)?;
-    if edit_block < base_block || edit_se < base_se {
-        return Err(invalid("next_ids decreased"));
-    }
-    for (id, node) in current {
-        if let Some(original) = issued.get(id) {
-            if let Some(cues) = original["cues"].as_object() {
-                for (key, cue) in cues {
-                    if node["cues"].get(key) != Some(cue) {
-                        return Err(invalid(format!("recording cue changed: {id}.{key}")));
-                    }
-                }
-            }
-        } else {
-            let (base_limit, rest) = if let Some(rest) = id.strip_prefix("se") {
-                (base_se, Some(rest))
-            } else {
-                (base_block, id.strip_prefix('b'))
-            };
-            if rest
-                .and_then(|n| n.parse::<u64>().ok())
-                .is_some_and(|n| n < base_limit)
-            {
-                return Err(invalid(format!("retired script ID {id}")));
-            }
         }
     }
     Ok(())
@@ -545,64 +457,31 @@ fn id(node: &Value, prefix: &str, seen: &mut BTreeSet<String>) -> io::Result<Str
     Ok(value.into())
 }
 
-pub(super) fn base_path(path: &Path) -> io::Result<std::path::PathBuf> {
-    Ok(path
-        .parent()
-        .and_then(Path::parent)
-        .ok_or_else(|| invalid("missing compiled script directory"))?
-        .join("compiled")
-        .join(
-            path.file_name()
-                .ok_or_else(|| invalid("missing script filename"))?,
-        ))
-}
-
-pub(super) fn load(path: &Path, text: &str, sha256: String, interpret: bool) -> io::Result<Script> {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let raw: Value = serde_yaml::from_str(text).map_err(invalid)?;
-    load_parsed(Some(path), raw, sha256, interpret)
-}
-
-pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Result<Script> {
-    load_parsed(None, raw, sha256, interpret)
-}
-
-fn load_parsed(
-    path: Option<&Path>,
-    raw: Value,
+pub(super) fn load(
+    _path: &Path,
+    text: &str,
     sha256: String,
     interpret: bool,
 ) -> io::Result<Script> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let raw: Value = serde_yaml::from_str(text).map_err(invalid)?;
+    load_parsed(raw, sha256, interpret)
+}
+
+pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Result<Script> {
+    load_parsed(raw, sha256, interpret)
+}
+
+fn load_parsed(raw: Value, sha256: String, interpret: bool) -> io::Result<Script> {
     let doc = Document::deserialize(&raw).map_err(invalid)?;
     if !raw["cast"].is_object() {
         return Err(invalid("invalid script cast"));
     }
-    if !matches!(doc.schema, txt::SCRIPT_SCHEMA_VERSION | "voice.script.v1") {
+    if doc.schema != txt::SCRIPT_SCHEMA_VERSION {
         return Err(invalid("unsupported compiled script schema"));
     }
-    match doc.variant {
-        "recording" if doc.base_compiled_sha256.is_none() => (),
-        "editing" => {
-            let path = path.ok_or_else(|| invalid("editing script requires a source path"))?;
-            let base = base_path(path)?;
-            let mut bytes = Vec::new();
-            open_source(&base)?.read_to_end(&mut bytes)?;
-            let digest = format!("{:x}", Sha256::digest(&bytes));
-            let base_text = std::str::from_utf8(&bytes).map_err(invalid)?;
-            let recording: Value =
-                serde_yaml::from_str(base_text.strip_prefix('\u{feff}').unwrap_or(base_text))
-                    .map_err(invalid)?;
-            validate_edit_ids(&raw, &recording)?;
-            if doc.base_compiled_sha256 != Some(digest.as_str())
-                || recording["variant"] != "recording"
-                || structure(raw.clone()) != structure(recording)
-            {
-                return Err(invalid(
-                    "editing script differs from its bound recording structure",
-                ));
-            }
-        }
-        _ => return Err(invalid("invalid compiled script variant or base")),
+    if doc.variant != "recording" || raw.get("base_compiled_sha256").is_some() {
+        return Err(invalid("invalid compiled script variant"));
     }
     validate_next_ids(&raw)?;
     let mut seen = BTreeSet::new();

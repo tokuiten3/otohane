@@ -2,8 +2,7 @@ use super::fixtures::{
     build_artifact, finding, Case, Scenario, FIRST, FRAMES, NOT_RECORDED, SECOND,
 };
 use crate::support::{
-    build_report, passing_verdicts, read_json as read, verified_pcm, write_json as write,
-    JsonFields, LedgerMutator,
+    build_report, read_json as read, verified_pcm, write_json as write, JsonFields, LedgerMutator,
 };
 use otohane_io::audio::AudioReader;
 use otohane_io::snapshot::hash_path;
@@ -65,7 +64,7 @@ pub(super) fn draft_build_replaces_only_the_working_mix() {
     let published = case.build_track(2);
     let build = Path::new(published["tracks"][0]["artifacts"][0].text());
     let output = build.parent().unwrap().parent().unwrap();
-    let state = output.join(".otohane-v2");
+    let state = output.join(".otohane");
     let pointer = state.join("synthetic_Tr1.json");
     let attempt = state.join("attempts/synthetic_Tr1.json");
     let before = (fs::read(&pointer).unwrap(), fs::read(&attempt).unwrap());
@@ -184,51 +183,9 @@ pub(super) fn edit_build_publishes_reordered_voice_and_boundary_anchored_se() {
         "--drop-heard",
         "facts-{n}.json",
     ];
-    let verify_args = Case::verify_args(root, &report, "verify");
-    let verify = |ledger, answers, code| {
-        let mut args = verify_args.clone();
-        if let Some(path) = ledger {
-            args.extend(["--edit", path]);
-        }
-        if answers {
-            args.extend(["--answers", "verify-answers.json"]);
-        }
-        case.cli("verify", &args, code)
-    };
     let error = |result: &Value, message| {
         assert!(result["error"].text().contains(message), "{result}");
     };
-    verify(None, false, 2);
-    let published_edit = built.join("edit.json");
-    let bound = read(&published_edit);
-    for (pointer, value) in [
-        ("/segments/3/heard", json!("different-excerpt")),
-        (
-            "/se_anchors/0/boundary_id",
-            bound["segments"][0]["end"].clone(),
-        ),
-    ] {
-        let mut changed = bound.clone();
-        *changed.pointer_mut(pointer).unwrap() = value;
-        write(root.join("different-edit.json"), &changed);
-        error(
-            &verify(Some("different-edit.json"), false, 4),
-            "build が束縛した編集台帳",
-        );
-    }
-    let edit = published_edit.to_str();
-    verify(edit, false, 2);
-    let manifest = read(root.join("verify/manifest.json"));
-    write(
-        root.join("verify-answers.json"),
-        &passing_verdicts(&manifest),
-    );
-    let incomplete = verify(edit, true, 2);
-    assert_eq!(incomplete["missing_clip_ids"], json!([]));
-    assert_eq!(
-        incomplete["mechanical_checks"]["build_status"],
-        "incomplete"
-    );
 
     let unbound = measured["checks"]["voice.script_check"]["findings"]
         .rows()
@@ -269,26 +226,6 @@ pub(super) fn edit_build_publishes_reordered_voice_and_boundary_anchored_se() {
     assert!(read(built.join("edit.json"))
         .get("accepted_findings")
         .is_none());
-
-    let verified = verify(edit, true, 0);
-    let checks = &verified["mechanical_checks"];
-    checks.assert_fields(json!({
-        "build_status": "complete", "omitted_lines": baseline["omitted_lines"],
-        "edit_findings": [],
-    }));
-    checks["warnings"][0].assert_fields(json!({
-        "kind": "MarkerInsideUse",
-        "segment_id": warning["detail"]["finding"]["segment_id"],
-    }));
-    let report_bytes = fs::read(&report).unwrap();
-    let mut tampered = promoted;
-    tampered["acceptance"]["verdict"]["answers"][0]["reason"] = json!("改変");
-    write(&report, &tampered);
-    error(
-        &verify(edit, true, 4),
-        "updated verdict does not match its seal",
-    );
-    fs::write(&report, report_bytes).unwrap();
 
     accepted["accepted_findings"][0]["reason"] = json!("演技としてアドリブを残す");
     write(case.ledger(1), &accepted);
@@ -332,11 +269,6 @@ pub(super) fn edit_v3_build_and_verify_use_the_adopted_retake() {
     assert_eq!(
         read(built.join("se-placements.json"))["stops"][0]["source_frame"],
         249_600
-    );
-
-    assert_eq!(
-        case.verify_complete(&built)["mechanical_checks"]["edit_findings"],
-        json!([])
     );
 
     let report_path = built.join("build-report.json");
@@ -419,20 +351,6 @@ pub(super) fn reviewed_noise_next_to_performance_builds_and_requires_listening_a
         info
     );
 
-    let root = case.root.path();
-    let verified = Case::verify_complete_at(root, path, "verify");
-    let warnings = verified["mechanical_checks"]["warnings"].rows();
-    assert!(warnings.contains(&json!({
-        "kind":"non_quiet_wait_drop", "clip_id":"drop-002", "segment_id":"wait",
-    })));
-    assert!(warnings.iter().any(|warning| {
-        warning["kind"] == "non_lexical_line_adjacent_drop"
-            && warning["segment_id"] == "wait"
-            && warning["post_gain_audible"] == true
-    }));
-    let manifest = read(root.join("verify").join("manifest.json"));
-    assert!(manifest["required_clips"].has_row("clip_id", &json!("drop-002")));
-
     let mut silence = adjacent.clone();
     silence["segments"][1]["content"] = json!("silence");
     write(&ledger_path, &silence);
@@ -463,10 +381,6 @@ pub(super) fn edit_v3_build_and_verify_accept_pause_trimming_and_wait_borrowing(
     assert!(sources[0][1].as_i64().unwrap() > 69_600, "{sources:?}");
     assert!(sources[0][1].as_i64().unwrap() > 71_040, "{sources:?}");
     assert!(sources[2][1].as_i64().unwrap() < 167_040, "{sources:?}");
-    assert_eq!(
-        case.verify_complete(&built)["mechanical_checks"]["edit_findings"],
-        json!([])
-    );
 
     let mut ledger = read(case.ledger(1));
     ledger["seam_crossfades"] = json!([{

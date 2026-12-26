@@ -1,4 +1,4 @@
-use crate::python::python_whitespace;
+use crate::whitespace::is_python_whitespace;
 use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -77,8 +77,9 @@ pub fn reading_kana(text: &str) -> Option<String> {
         match c {
             'ー' => kana.push(vowel(kana.chars().next_back()?)?),
             'ぁ'..='ゖ' => kana.push(c),
-            _ if python_whitespace(c) || PHRASE_PUNCTUATION.contains(c) || "♪―—–".contains(c) =>
-                {}
+            _ if is_python_whitespace(c)
+                || PHRASE_PUNCTUATION.contains(c)
+                || "♪―—–".contains(c) => {}
             _ => return None,
         }
     }

@@ -27,10 +27,6 @@ impl Runner<'_> {
         let catalog = self.edit_path(track, selected, &self.args.map, "map.json")?;
         let drop_heard =
             self.edit_path(track, selected, &self.args.drop_heard, "drop-facts.json")?;
-        drop_heard
-            .as_deref()
-            .map(crate::pass::facts::refuse_legacy)
-            .transpose()?;
         Ok(Some((
             edit,
             EditReference {
@@ -197,22 +193,6 @@ impl Runner<'_> {
             .transpose()
     }
 
-    pub(super) fn load_intake(
-        &self,
-        track: &Track,
-        prepared: &PreparedTrack,
-    ) -> io::Result<Option<pass::BoundCoverage>> {
-        let Some(dir) = self.args.intake_analysis.as_ref() else {
-            return Ok(None);
-        };
-        let source = prepared
-            .snapshot
-            .audio(AudioRole::Edit)
-            .ok_or_else(|| invalid("intake coverage needs the edit audio identity"))?
-            .sha256();
-        read_intake(dir, self.work, track, source).map(Some)
-    }
-
     pub(super) fn fallback_inspection(
         &self,
         track: &Track,
@@ -227,17 +207,6 @@ impl Runner<'_> {
         } else {
             None
         };
-        if let Some(inspection) = coverage_fallback(
-            self.args,
-            self.work,
-            track,
-            script.as_ref(),
-            snapshot.as_ref(),
-            reasons,
-            "build_not_completed",
-        ) {
-            return Some(inspection);
-        }
         let coverage = snapshot.as_ref().and_then(|snapshot| {
             let (ledger, reference) = self.edit_reference(track, true).ok()??;
             let archive = self.edit_analysis(track, reference.paths(&ledger)).ok()?;
@@ -245,7 +214,6 @@ impl Runner<'_> {
         });
         pass::unmeasured_fallback(
             coverage.as_ref(),
-            false,
             script.as_ref(),
             snapshot.as_ref(),
             reasons,
@@ -259,7 +227,6 @@ impl Runner<'_> {
         prepared: &PreparedTrack,
         recorded_script_match: Option<&'a RecordedScriptMatch>,
         work_gain_tracks: &'a [WorkGainTrack<'a>],
-        intake: Option<&'a pass::BoundCoverage>,
     ) -> io::Result<VoicePassOptions<'a>> {
         Ok(VoicePassOptions {
             work_root: self.work_root,
@@ -270,58 +237,13 @@ impl Runner<'_> {
             referrals: vec![],
             recorded_script_match,
             live_script_match: if recorded_script_match.is_none() {
-                let prompt = if self.work.is_v1() {
-                    self.work.resolved_settings.analysis.asr_prompt.as_deref()
-                } else {
-                    prepared.project.settings.gemini_prompt.as_deref()
-                };
+                let prompt = self.work.resolved_settings.analysis.asr_prompt.as_deref();
                 self.settings.final_asr(self.args.final_asr, prompt)?
             } else {
                 None
             },
-            intake_coverage: intake,
         })
     }
-}
-
-fn read_intake(
-    dir: &Path,
-    work: &Work,
-    track: &Track,
-    source: ContentHash,
-) -> io::Result<pass::BoundCoverage> {
-    let root = dir.join(project_component(&track.project_id).as_ref());
-    let id = latest_analysis(&root)?;
-    pass::load_intake_coverage(&root, id, &work.work_id, &track.name, source)
-}
-
-fn coverage_fallback(
-    args: &Arguments,
-    work: &Work,
-    track: &Track,
-    script: Option<&Script>,
-    snapshot: Option<&otohane_plan::snapshot::InputSnapshot>,
-    reasons: &[OutcomeReason],
-    reason: &str,
-) -> Option<serde_json::Value> {
-    let dir = args.intake_analysis.as_ref()?;
-    let coverage = hash_path(&track.audio.edit)
-        .ok()
-        .and_then(|source| read_intake(dir, work, track, source).ok());
-    let intake = coverage.is_some();
-    pass::unmeasured_fallback(
-        coverage.as_ref(),
-        intake,
-        script,
-        snapshot,
-        reasons,
-        if intake {
-            reason
-        } else {
-            "intake_analysis_unavailable"
-        },
-    )
-    .ok()
 }
 
 pub(super) fn build_input_failure(args: &Arguments, work: &Work, error: &VoicePassError) -> Report {
@@ -334,26 +256,14 @@ pub(super) fn build_input_failure(args: &Arguments, work: &Work, error: &VoicePa
             let mut result =
                 TrackResult::failed(track, args.command, error, error.to_string(), None);
             let script = Script::load_without_se(&track.script).ok();
-            result.acceptance_inspection = coverage_fallback(
-                args,
-                work,
-                track,
+            result.acceptance_inspection = pass::unmeasured_fallback(
+                None,
                 script.as_ref(),
                 None,
                 &reasons,
                 "build_input_failed",
             )
-            .or_else(|| {
-                pass::unmeasured_fallback(
-                    None,
-                    false,
-                    script.as_ref(),
-                    None,
-                    &reasons,
-                    "build_input_failed",
-                )
-                .ok()
-            });
+            .ok();
             result
         })
         .collect();
@@ -476,7 +386,7 @@ mod tests {
         std::fs::create_dir(&work_dir).unwrap();
         std::fs::write(
             work_dir.join("otohane.yaml"),
-            "work_id: demo\noutput: build\ntracks: [Tr1, Tr3]\nscript: '{track}.txt'\naudio: {edit: '{track}.wav'}\n",
+            "schema: otohane.work.v1\nwork_id: demo\noutput: build\ntracks: [Tr1, Tr3]\nscript: '{track}.txt'\naudio: {edit: '{track}.wav'}\n",
         )
         .unwrap();
         for track in ["Tr1", "Tr3"] {
@@ -533,7 +443,6 @@ mod tests {
             std::fs::write(work_dir.join(format!("{track}.wav")), b"").unwrap();
         }
         let work = Work::load(&work_dir).unwrap();
-        assert!(work.is_v1());
         assert_eq!(work.state_dir_name(), ".otohane");
         assert_eq!(
             work.gain_reference_path(),

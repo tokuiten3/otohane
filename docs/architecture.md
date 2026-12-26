@@ -57,9 +57,8 @@ Text recognition (from transcription APIs or offline `pack asr` transcripts), lo
 
 Configuration resolution and identity follow these rules:
 
-- Embedded defaults (`crates/foundation/resources/vocabulary.toml`, `crates/foundation/resources/editing-profile.v1.json`) apply only when the corresponding file under `$OTOHANE_HOME/config/` is absent; an invalid override fails rather than falling back.
-- Vocabulary cache hits require matching paths and contents, and each work configuration retains the vocabulary it loaded.
-- The configuration hash includes edited defaults, per-work overrides (`otohane.profile.toml`), and vocabulary so custom rules change analysis and build identities and prevent stale reuse.
+- Built-in defaults (`crates/foundation/resources/vocabulary.toml`) are loaded directly from the binary; work-level presets, profiles, and overrides resolve through `otohane.yaml` (`otohane.work.v1`) and `$OTOHANE_HOME/config.toml`.
+- Configuration hashes cover resolved work settings, profiles, and vocabulary so custom rules change analysis and build identities and prevent stale reuse.
 
 ## 1. Gapless ledger and finalization gate
 
@@ -442,7 +441,7 @@ Four PlusCal/TLA+ models under `formal/` check critical state-machine and concur
 | Review and finalization | [`edit_v3/checks.rs`](../crates/plan/src/edit_v3/checks.rs), [`edit_v3/non_lexical.rs`](../crates/plan/src/edit_v3/non_lexical.rs), [`edit_v3/voice.rs`](../crates/plan/src/edit_v3/voice.rs) |
 | Listening and reconciliation | [`pack.rs`](../crates/cli/src/pass/listening/pack.rs), [`attest.rs`](../crates/cli/src/pass/listening/attest.rs), [`rollout.rs`](../crates/cli/src/pass/listening/rollout.rs), [`log_check.rs`](../crates/cli/src/pass/listening/log_check.rs), [`waveform.rs`](../crates/cli/src/pass/listening/waveform.rs), [`receipt.rs`](../crates/cli/src/pass/listening/receipt.rs), [`facts.rs`](../crates/cli/src/pass/listening/facts.rs), [`reconcile.rs`](../crates/cli/src/pass/listening/reconcile.rs) |
 | Take selection and merging | [`propose.rs`](../crates/cli/src/commands/propose.rs), [`map/planning.rs`](../crates/cli/src/commands/map/planning.rs) |
-| Gain and manifest | [`drop_levels.rs`](../crates/cli/src/pass/drop_levels.rs), [`verify_pack.rs`](../crates/cli/src/pass/verify_pack.rs) |
+| Applied gain and drop levels | [`drop_levels.rs`](../crates/cli/src/pass/drop_levels.rs) |
 | Windows and alignment | [`observation_windows.rs`](../crates/perception/src/observation_windows.rs), [`asr_alignment.rs`](../crates/perception/src/asr_alignment.rs) |
 | Onset recovery | [`marker_recovery.rs`](../crates/perception/src/observation/dialogue/marker_recovery.rs) |
 | Transcription packs | [`pass/listening/pack/asr.rs`](../crates/cli/src/pass/listening/pack/asr.rs) |

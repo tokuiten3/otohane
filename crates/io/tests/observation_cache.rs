@@ -390,10 +390,9 @@ fn processed_sync_cold_warm_and_disabled_cache_preserve_snapshot_identity() {
         sample,
     );
     fs::write(temp.path().join("script.txt"), "hello\n").unwrap();
-    fs::write(temp.path().join("profile.json"), b"{}").unwrap();
     fs::write(
         temp.path().join("otohane.yaml"),
-        "work_id: W\noutput: out\ntracks: [Tr1]\nscript: script.txt\naudio: {edit: edit.wav, processed: processed.wav}\n",
+        "schema: otohane.work.v1\nwork_id: W\noutput: out\ntracks: [Tr1]\nscript: script.txt\naudio: {edit: edit.wav, processed: processed.wav}\n",
     )
     .unwrap();
     let input = SnapshotInput {
@@ -416,9 +415,9 @@ fn processed_sync_cold_warm_and_disabled_cache_preserve_snapshot_identity() {
         config: temp.path().join("otohane.yaml"),
         script: temp.path().join("script.txt"),
         profile: ProfileInput {
-            id: "p".into(),
-            version: "v1".into(),
-            path: temp.path().join("profile.json"),
+            id: "default".into(),
+            version: "otohane.work.v1".into(),
+            hash: ContentHash::from([1; 32]),
         },
         se_labels: None,
         se_assets: Vec::new(),
@@ -428,7 +427,7 @@ fn processed_sync_cold_warm_and_disabled_cache_preserve_snapshot_identity() {
     reset_sync_stats();
     let root = temp.path().join("cache");
     let load = |cache| {
-        otohane_io::snapshot::load_with_observation_cache(&input, None, &Default::default(), &cache)
+        otohane_io::snapshot::load_with_observation_cache(&input, &Default::default(), &cache)
             .unwrap()
     };
     let cold = load(ObservationCache::with_root_for_testing(root.clone()));

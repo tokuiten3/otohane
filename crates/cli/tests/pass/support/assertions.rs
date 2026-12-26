@@ -1,15 +1,5 @@
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::path::Path;
-
-pub(crate) fn passing_verdicts(manifest: &Value) -> Value {
-    let verdicts: Vec<_> = manifest["required_clips"]
-        .rows()
-        .iter()
-        .map(|clip| json!({"clip_id":clip["clip_id"],"verdict":"pass"}))
-        .collect();
-    json!({"schema":"otohane.verify.answers.v1","build_id":manifest["build_id"],
-        "manifest_sha256":manifest["manifest_sha256"],"verdicts":verdicts})
-}
 
 pub(crate) trait JsonFields {
     fn assert_fields(&self, expected: Value);

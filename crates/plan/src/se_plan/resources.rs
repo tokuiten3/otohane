@@ -1,6 +1,5 @@
-use super::{Cue, Placed, VocabularyEntry};
-use crate::{bundle::MediaId, interval::AssetRange, snapshot::ContentHash, Error, Result};
-use std::collections::{BTreeMap, BTreeSet};
+use super::{Cue, Placed};
+use std::collections::BTreeMap;
 
 fn non_empty<'a>(map: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
     map.get(key)
@@ -36,92 +35,18 @@ pub(super) fn conflicting_physical_resources(
     resources
 }
 
-pub(super) fn conflicting_resources(left: &Cue, right: &Cue) -> Result<Vec<String>> {
-    let mut resources = conflicting_physical_resources(&left.physical, &right.physical);
-    if !resources.iter().any(|item| item.starts_with("object=")) {
-        let object = |cue: &Cue| -> Result<Option<String>> {
-            if let Some(object) = non_empty(&cue.physical, "object") {
-                return Ok(Some(object.to_owned()));
-            }
-            let [layer] = cue.layers.as_slice() else {
-                return Ok(None);
-            };
-            if layer.content_hash.is_none() {
-                return Ok(None);
-            }
-            Ok(vocabulary_kind(
-                layer.asset.media().id(),
-                layer.source,
-                layer.content_hash,
-                &layer.vocabulary,
-            )?
-            .map(|(thing, _)| thing))
-        };
-        if let (Some(a), Some(b)) = (object(left)?, object(right)?) {
-            if a == b {
-                resources.insert(0, format!("object={a}"));
-            }
-        }
-    }
-    Ok(resources)
+pub(super) fn conflicting_resources(left: &Cue, right: &Cue) -> Vec<String> {
+    conflicting_physical_resources(&left.physical, &right.physical)
 }
+
 impl Placed<'_> {
-    pub(super) fn has_new_evidence(&self) -> Result<bool> {
-        Ok(!self.existing && (self.content_hash.is_some() || kind(self, false)?.is_some()))
+    pub(super) fn has_new_evidence(&self) -> bool {
+        !self.existing && self.content_hash.is_some()
     }
 
     pub(super) fn lacks_existing_evidence(&self) -> bool {
-        self.existing && self.content_hash.is_none() && self.vocabulary.is_empty()
+        self.existing && self.content_hash.is_none()
     }
-}
-
-pub(super) fn kind(
-    layer: &Placed<'_>,
-    require_hash: bool,
-) -> Result<Option<(String, Vec<String>)>> {
-    if require_hash && layer.content_hash.is_none() {
-        return Ok(None);
-    }
-    vocabulary_kind(
-        layer.placement.asset().media().id(),
-        layer.placement.source(),
-        layer.content_hash,
-        layer.vocabulary,
-    )
-}
-
-fn vocabulary_kind(
-    asset: &MediaId,
-    source: AssetRange,
-    hash: Option<ContentHash>,
-    vocabulary: &[VocabularyEntry],
-) -> Result<Option<(String, Vec<String>)>> {
-    let mut things = BTreeSet::new();
-    let mut actions = BTreeSet::new();
-    for entry in vocabulary {
-        if entry.asset_id != *asset
-            || hash.is_some_and(|hash| hash != entry.content_hash)
-            || entry.thing.trim().is_empty()
-            || entry.action.trim().is_empty()
-        {
-            continue;
-        }
-        if entry.range.clock() != source.clock() {
-            return Err(Error::ClockMismatch);
-        }
-        if entry.range.contains(source)? {
-            things.insert(entry.thing.clone());
-            actions.insert(entry.action.clone());
-        }
-    }
-    Ok(if things.len() == 1 {
-        Some((
-            things.into_iter().next().expect("one thing"),
-            actions.into_iter().collect(),
-        ))
-    } else {
-        None
-    })
 }
 
 #[cfg(test)]

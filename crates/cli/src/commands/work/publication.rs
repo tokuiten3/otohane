@@ -46,7 +46,7 @@ fn check_non_symlink_dir(path: &Path) -> io::Result<Option<fs::Metadata>> {
 impl PublicationStaging {
     #[cfg(test)]
     pub(super) fn create(output: &Path) -> io::Result<Self> {
-        Self::create_in(output, ".otohane-v2")
+        Self::create_in(output, otohane_foundation::config::STATE_DIR)
     }
 
     pub(super) fn create_in(output: &Path, state_dir_name: &str) -> io::Result<Self> {
@@ -119,18 +119,11 @@ impl Runner<'_> {
     }
 
     fn commit_analysis(&self, pending: PendingAnalysis) -> Result<(), VoicePassError> {
-        let PendingAnalysis {
-            root,
-            project,
-            id,
-            intake,
-        } = pending;
-        let mut lock_targets = vec![state::normalize_output_path(
-            self.args.out.as_deref().expect("analyze output"),
-        )?];
-        if !intake {
-            lock_targets.push(state::normalize_output_path(&self.work.output)?);
-        }
+        let PendingAnalysis { root, project, id } = pending;
+        let mut lock_targets = vec![
+            state::normalize_output_path(self.args.out.as_deref().expect("analyze output"))?,
+            state::normalize_output_path(&self.work.output)?,
+        ];
         lock_targets.sort();
         lock_targets.dedup();
         let state_dir_name = self.work.state_dir_name();
@@ -138,9 +131,7 @@ impl Runner<'_> {
             .into_iter()
             .map(|target| state::lock_work_run_in(&target, state_dir_name))
             .collect::<io::Result<Vec<_>>>()?;
-        if !intake {
-            state::register(&self.state_root(), self.work_root, &project, &root, id)?;
-        }
+        state::register(&self.state_root(), self.work_root, &project, &root, id)?;
         write_json(&root.join("latest.json"), &id.to_hex())?;
         Ok(())
     }
@@ -407,11 +398,7 @@ impl Runner<'_> {
                     .map(ContentHash::to_hex);
                 let recorded = self.transcripts(&lane)?;
                 let live = if recorded.is_none() {
-                    let prompt = if self.work.is_v1() {
-                        self.work.resolved_settings.analysis.asr_prompt.as_deref()
-                    } else {
-                        prepared.project.settings.gemini_prompt.as_deref()
-                    };
+                    let prompt = self.work.resolved_settings.analysis.asr_prompt.as_deref();
                     self.settings.final_asr(self.args.final_asr, prompt)?
                 } else {
                     None
@@ -503,7 +490,7 @@ impl Runner<'_> {
         }
         let transcripts = self.transcripts(track)?;
         let gain_tracks = gain_tracks(&published.companions, &companions);
-        let options = self.options(&prepared, transcripts.as_ref(), &gain_tracks, None)?;
+        let options = self.options(&prepared, transcripts.as_ref(), &gain_tracks)?;
         let reference = published.edit.as_ref().expect("checked published edit");
         let paths = reference.paths(&published.edit_ledger);
         let checked = self.checked_edit(&prepared, track, root, id, paths)?;
@@ -698,10 +685,15 @@ fn report_path(report: &Path) -> io::Result<(PathBuf, BuildId)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use otohane_foundation::config::STATE_DIR;
+
     #[test]
     fn publication_staging_replaces_stale_runs_and_is_removed_on_panic() {
         let temp = tempfile::tempdir().unwrap();
-        let stale = temp.path().join(".otohane-v2/staging/run-crashed/project");
+        let stale = temp
+            .path()
+            .join(STATE_DIR)
+            .join("staging/run-crashed/project");
         fs::create_dir_all(&stale).unwrap();
         let result = std::panic::catch_unwind(|| {
             let staging = PublicationStaging::create(temp.path()).unwrap();
@@ -710,8 +702,8 @@ mod tests {
             panic!("expected worker panic");
         });
         assert!(result.is_err());
-        assert!(!temp.path().join(".otohane-v2/staging").exists());
-        assert!(temp.path().join(".otohane-v2").is_dir());
+        assert!(!temp.path().join(STATE_DIR).join("staging").exists());
+        assert!(temp.path().join(STATE_DIR).is_dir());
     }
 
     #[cfg(unix)]
@@ -726,13 +718,14 @@ mod tests {
 
         let symlink_state = temp.path().join("state-link");
         fs::create_dir_all(&symlink_state).unwrap();
-        std::os::unix::fs::symlink(&victim, symlink_state.join(".otohane-v2")).unwrap();
+        std::os::unix::fs::symlink(&victim, symlink_state.join(STATE_DIR)).unwrap();
         assert!(PublicationStaging::create(&symlink_state).is_err());
         assert!(sentinel.is_file());
 
         let symlink_staging = temp.path().join("staging-link");
-        fs::create_dir_all(symlink_staging.join(".otohane-v2")).unwrap();
-        std::os::unix::fs::symlink(&victim, symlink_staging.join(".otohane-v2/staging")).unwrap();
+        fs::create_dir_all(symlink_staging.join(STATE_DIR)).unwrap();
+        std::os::unix::fs::symlink(&victim, symlink_staging.join(STATE_DIR).join("staging"))
+            .unwrap();
         assert!(PublicationStaging::create(&symlink_staging).is_err());
         assert!(sentinel.is_file());
     }

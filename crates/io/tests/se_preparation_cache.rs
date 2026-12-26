@@ -48,10 +48,9 @@ impl Fixture {
             "room: {asset: effect, source_start_s: 0, source_end_s: 0.4}\n",
         )
         .unwrap();
-        fs::write(root.join("profile.json"), b"{}").unwrap();
         fs::write(
             root.join("otohane.yaml"),
-            "work_id: W\noutput: out\ntracks: [Tr1, Tr2]\nscript: script.txt\naudio: {edit: voice.wav}\nse_labels: labels.yaml\n",
+            "schema: otohane.work.v1\nwork_id: W\noutput: out\ntracks: [Tr1, Tr2]\nscript: script.txt\naudio: {edit: voice.wav}\nse: {labels: labels.yaml}\n",
         )
         .unwrap();
         let effect = root.join("effect.wav");
@@ -78,11 +77,7 @@ impl Fixture {
         )
         .unwrap();
         let work = Work::load(root).unwrap();
-        let profile = ProfileInput {
-            id: "p".into(),
-            version: "v1".into(),
-            path: root.join("profile.json"),
-        };
+        let profile = ProfileInput::from_work(&work).unwrap();
         let labels_path = root.join("labels.yaml");
         Self {
             _temp: temp,
@@ -178,21 +173,14 @@ fn prepared_catalog_binds_the_version_that_selected_the_categories() {
     let _guard = test_lock();
     let fixture = Fixture::new();
     let context = PreparationContext::new(None);
-    let catalog = context
-        .load_catalog(&fixture.catalog_path, &fixture.labels_path)
-        .unwrap();
     let bytes = fs::read(&fixture.catalog_path).unwrap();
     let mut document: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    document["materials"][0]["act_groups"] = serde_json::json!(["ambience.room"]);
+    document["materials"][0]["category"] = serde_json::json!("ambience.room");
     fs::write(
         &fixture.catalog_path,
         serde_json::to_vec(&document).unwrap(),
     )
     .unwrap();
-    assert!(fixture
-        .work
-        .prepare_track_with_context("Tr1", fixture.options(&catalog), &context)
-        .is_err());
 
     let catalog = context
         .load_catalog(&fixture.catalog_path, &fixture.labels_path)

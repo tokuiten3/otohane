@@ -224,14 +224,10 @@ pub(super) fn resolve_cached_with_reference(
         })
         .collect::<io::Result<BTreeMap<_, _>>>()
         .map_err(not_run)?;
-    let gain_cache_root = if work.is_v1() {
-        options
-            .output
-            .join(work.state_dir_name())
-            .join("retained-gain")
-    } else {
-        options.output.join(".otohane-retained-gain")
-    };
+    let gain_cache_root = options
+        .output
+        .join(work.state_dir_name())
+        .join("retained-gain");
     let (outcome, measurements, frozen_reference) = if let Some(target) = target_lufs {
         let reference_path = options
             .output

@@ -10,7 +10,7 @@ use std::{fs, path::Path};
 fn installed_check_reports_measured_processed_pair() {
     let dir = tempfile::tempdir().unwrap();
     let work = dir.path();
-    fs::write(work.join("otohane.yaml"), "work_id: synthetic\noutput: build\ntracks: [Tr1]\nscript: script.txt\naudio: {edit: original.wav, processed: denoised.wav}\n").unwrap();
+    fs::write(work.join("otohane.yaml"), "schema: otohane.work.v1\nwork_id: synthetic\noutput: build\ntracks: [Tr1]\nscript: script.txt\naudio: {edit: original.wav, processed: denoised.wav}\n").unwrap();
     fs::write(work.join("script.txt"), "台詞です\n").unwrap();
     let hash = |name| file_sha(&work.join(name));
     for (name, divisor) in [("original.wav", 1), ("denoised.wav", 2)] {
@@ -48,7 +48,7 @@ fn check_separates_edited_tracks_from_reference_audio_with_durations() {
         fs::write(
             work.join("otohane.yaml"),
             format!(
-                "work_id: synthetic\noutput: build\ntracks: [Tr1, Tr2]\nscript: script.txt\naudio: {{edit: 'target{{n}}.wav'}}\nreferences: {references}\n"
+                "schema: otohane.work.v1\nwork_id: synthetic\noutput: build\ntracks: [Tr1, Tr2]\nscript: script.txt\naudio: {{edit: 'target{{n}}.wav'}}\nreferences: {references}\n"
             ),
         )
         .unwrap();

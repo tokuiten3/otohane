@@ -13,15 +13,13 @@ use std::process::Command;
 
 pub(super) fn rendered_asr_opt_in_without_an_installed_server_stops_the_build() {
     let case = Case::fixture(Scenario::Clean, true);
-    for value in ["on", "yes"] {
-        let mut command = case.command();
-        command.env("OTOHANE_FINAL_ASR", value);
-        let args = BUILD_EDIT_ARGS.iter().map(OsStr::new).collect::<Vec<_>>();
-        let root = case.root.path();
-        let report = public_report(public_cli(command, root, root, "build", &args), "build", 4);
-        assert!(report.to_string().contains("OTOHANE_FINAL_ASR"), "{report}");
-        assert!(!root.join("output/synthetic_Tr1").exists());
-    }
+    let command = case.command();
+    let mut args = BUILD_EDIT_ARGS.iter().map(OsStr::new).collect::<Vec<_>>();
+    args.push(OsStr::new("--final-asr"));
+    let root = case.root.path();
+    let report = public_report(public_cli(command, root, root, "build", &args), "build", 4);
+    assert!(report.to_string().contains("--final-asr"), "{report}");
+    assert!(!root.join("output/synthetic_Tr1").exists());
 }
 
 pub(super) fn edit_v3_help_matches_map_requirements() {
@@ -39,14 +37,20 @@ pub(super) fn edit_v3_help_matches_map_requirements() {
     assert!(help.contains(
         "otohane check <work> --build-report FILE [--analysis DIR] [--edit PATH] [--map PATH]"
     ));
-    assert!(help.contains("otohane install [--offline] [--verify] [--machine-home DIR] [--json]"));
+    assert!(help.contains(
+        "otohane install [--offline] [--verify] [--machine-home DIR] [--onnx-dir DIR] [--ort-lib FILE] [--json]"
+    ));
     assert!(help.contains("otohane check <work> [--track ID] [--json]"));
     for retired in [
         "otohane listen ",
+        "otohane verify ",
+        "otohane audition-se ",
         "carry-decisions",
         "--decisions",
         "--old-analysis",
         "--review-range",
+        "--intake",
+        "--lane-draft",
     ] {
         assert!(!help.contains(retired), "{retired}");
     }
@@ -76,12 +80,10 @@ pub(super) fn check_warns_about_unconfigured_marker_audio() {
     let root = temp.path();
     fs::create_dir(root.join("recording")).unwrap();
     fs::write(root.join("script.txt"), FIRST).unwrap();
-    fs::write(root.join("profile.json"), "{}").unwrap();
     write(
         root.join("recording.json"),
         &json!({
-            "schema": "otohane.v2-recorded-inputs.v1", "profile_id": "test", "profile_version": "v1",
-            "default_profile": "profile.json", "soundcraft": "unused", "tracks": {},
+            "schema": "otohane.v2-recorded-inputs.v1", "soundcraft": "unused", "tracks": {},
         }),
     );
     let configure = |tracks: &str, marker: Option<&str>| {
@@ -89,9 +91,9 @@ pub(super) fn check_warns_about_unconfigured_marker_audio() {
         fs::write(
             root.join("otohane.yaml"),
             format!(
-                "work_id: synthetic\ntracks: [{tracks}]\nscript: script.txt\noutput: output\n\
+                "schema: otohane.work.v1\nwork_id: synthetic\ntracks: [{tracks}]\nscript: script.txt\noutput: output\n\
              audio: {{edit: 'recording/{{track}}.wav'{marker}}}\n\
-             marker_detection: {{threshold: 0.25, min_gap_frames: 1}}\n"
+             recording: {{marker_detection: {{threshold: 0.25, min_gap_frames: 1}}}}\n"
             ),
         )
         .unwrap();
@@ -141,9 +143,9 @@ pub(super) fn check_warns_about_unconfigured_marker_audio() {
     write_frames(&root.join(sibling_marker), 1, SECOND_FRAME, |_| 0);
     fs::write(
         root.join("otohane.yaml"),
-        "work_id: synthetic\ntracks: [Tr1]\nscript: script.txt\noutput: output\n\
+        "schema: otohane.work.v1\nwork_id: synthetic\ntracks: [Tr1]\nscript: script.txt\noutput: output\n\
          audio: {edit: 'Original/KU100_track{nn}.wav'}\n\
-         marker_detection: {threshold: 0.25, min_gap_frames: 1}\n",
+         recording: {marker_detection: {threshold: 0.25, min_gap_frames: 1}}\n",
     )
     .unwrap();
     assert_eq!(

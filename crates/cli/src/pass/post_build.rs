@@ -1,5 +1,4 @@
-use crate::commands::util::InvalidResultExt;
-use std::{collections::BTreeMap, io};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -56,21 +55,6 @@ pub(super) enum Recommendation {
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Origin {
-    Intake,
-    Archive,
-}
-
-impl Origin {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Intake => "explicit_intake",
-            Self::Archive => "editing_archive",
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(super) struct Binding {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -81,8 +65,6 @@ pub(super) struct Binding {
     pub coverage_script_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coverage_origin: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub explicit_intake_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -195,17 +177,12 @@ pub(super) struct Inspection {
     pub findings: Vec<Finding>,
 }
 
-fn coverage_binding(
-    document: &line_coverage::Document,
-    sha256: ContentHash,
-    origin: Origin,
-) -> Binding {
+fn coverage_binding(document: &line_coverage::Document, sha256: ContentHash) -> Binding {
     Binding {
         coverage_sha256: Some(sha256.to_hex()),
         coverage_snapshot_sha256: Some(document.snapshot_sha256.clone()),
         coverage_script_sha256: Some(document.script_sha256.clone()),
-        coverage_origin: Some(origin.as_str().into()),
-        explicit_intake_sha256: (origin == Origin::Intake).then(|| sha256.to_hex()),
+        coverage_origin: Some("editing_archive".into()),
         source_sha256: Some(document.source_sha256.clone()),
         source_sample_rate: Some(document.sample_rate),
         ..Binding::default()
@@ -231,7 +208,6 @@ fn geometry_trusted(checks: &BTreeMap<String, CheckReceipt>) -> bool {
 
 pub(crate) struct InspectionContext<'a> {
     pub coverage: Option<&'a BoundCoverage>,
-    pub origin: Origin,
     pub script: Option<&'a Script>,
     pub snapshot: Option<&'a InputSnapshot>,
     pub reasons: &'a [OutcomeReason],
@@ -243,7 +219,6 @@ pub(super) struct RenderEvidence<'a> {
     pub checks: &'a BTreeMap<String, CheckReceipt>,
     pub decisions: ContentHash,
     pub timeline: ContentHash,
-    pub editing_coverage: Option<&'a BoundCoverage>,
 }
 
 enum FinalEvidence<'a> {
@@ -262,13 +237,12 @@ pub(crate) fn unmeasured(context: InspectionContext<'_>, reason: &str) -> Inspec
 fn inspect(context: InspectionContext<'_>, final_evidence: FinalEvidence<'_>) -> Inspection {
     let InspectionContext {
         coverage,
-        origin,
-        script,
+        script: _script,
         snapshot,
         reasons,
         diagnostics,
     } = context;
-    let (render, trusted, mut reason) = match &final_evidence {
+    let (render, trusted, reason) = match &final_evidence {
         FinalEvidence::Rendered(render) => {
             let trusted = geometry_trusted(render.checks);
             let reason = if !trusted {
@@ -284,18 +258,14 @@ fn inspect(context: InspectionContext<'_>, final_evidence: FinalEvidence<'_>) ->
     };
     let ir = render.map(|render| render.ir);
     let checks = render.map(|render| render.checks);
-    let editing = render
-        .filter(|_| origin == Origin::Intake)
-        .and_then(|render| render.editing_coverage)
-        .map(|coverage| &coverage.document);
-    let (rows, row_findings, mapped) = coverage.map_or_else(
-        || (Vec::new(), Vec::new(), true),
-        |coverage| build_rows(&coverage.document, origin, script, ir, trusted, editing),
+    let (rows, row_findings) = coverage.map_or_else(
+        || (Vec::new(), Vec::new()),
+        |coverage| build_rows(&coverage.document, ir, trusted),
     );
     let mut findings = classify_reasons(reasons, diagnostics, checks);
     findings.extend(row_findings);
     let mut binding = coverage
-        .map(|coverage| coverage_binding(&coverage.document, coverage.sha256, origin))
+        .map(|coverage| coverage_binding(&coverage.document, coverage.sha256))
         .unwrap_or_default();
     if let Some(snapshot) = snapshot {
         binding.editing_snapshot_sha256 = Some(snapshot.identity().to_hex());
@@ -314,13 +284,6 @@ fn inspect(context: InspectionContext<'_>, final_evidence: FinalEvidence<'_>) ->
             .get("mix.geometry")
             .map(|check| check.pcm_sha256.clone());
         binding.program_sample_rate = Some(u64::from(render.ir.clock().rate().hz()));
-    }
-    if !mapped && (ir.is_none() || reason.is_none()) {
-        findings.push(Finding::Build {
-            reason: "editing_script_drift".into(),
-            recommendation: Recommendation::ProducerReview,
-        });
-        reason.get_or_insert("editing_script_drift");
     }
     Inspection {
         schema: SCHEMA.into(),
@@ -349,22 +312,5 @@ pub(crate) fn command_unmeasured(reason: &str) -> Inspection {
             reason: "production_dependency".into(),
             recommendation: Recommendation::ProductionDependency,
         }],
-    }
-}
-
-pub(crate) fn intake_contract(
-    existing: ContentHash,
-    intake_sha: Option<ContentHash>,
-) -> io::Result<ContentHash> {
-    match intake_sha {
-        Some(hash) => super::digest(
-            &serde_json::to_vec(&(
-                "otohane.intake-inspection.v1",
-                existing.to_hex(),
-                hash.to_hex(),
-            ))
-            .or_invalid()?,
-        ),
-        None => Ok(existing),
     }
 }

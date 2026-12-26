@@ -4,7 +4,6 @@ use otohane_io::se_recipe_length as recipes;
 use otohane_io::{
     script::{CueMode, Line},
     se::{Asset, Binding, Layer as InputLayer, Material, Seconds},
-    se_vocabulary::Vocabulary,
     work::PreparedTrack,
 };
 use otohane_plan::{
@@ -146,11 +145,10 @@ pub(super) fn select_layers(
     binding: &Binding,
     rate: SampleRate,
     assets: &mut BTreeMap<String, SeAsset>,
-    vocabulary: &Vocabulary,
     adjustments: &mut GainAdjustments<'_>,
 ) -> io::Result<Vec<Layer>> {
     let mut layers = match &binding.material {
-        Material::Asset(input) => Ok(vec![layer(line, 0, input, 0, assets, vocabulary)?]),
+        Material::Asset(input) => Ok(vec![layer(line, 0, input, 0, assets)?]),
         Material::Patterns(patterns) => {
             let candidates = patterns
                 .iter()
@@ -172,7 +170,7 @@ pub(super) fn select_layers(
                     let source = pattern
                         .get(source)
                         .ok_or_else(|| invalid("SE pattern layer is missing"))?;
-                    layer(line, index, source, offset, assets, vocabulary)
+                    layer(line, index, source, offset, assets)
                 })
                 .collect::<io::Result<Vec<_>>>()
         }
@@ -215,7 +213,6 @@ fn layer(
     input: &InputLayer,
     offset: i64,
     assets: &mut BTreeMap<String, SeAsset>,
-    vocabulary: &Vocabulary,
 ) -> io::Result<Layer> {
     let bound = &input.asset;
     let asset = if let Some(asset) = assets.get(&bound.id) {
@@ -231,7 +228,6 @@ fn layer(
     Ok(Layer {
         id: SePlacementId::new(format!("se:{}:{index}", line.id)).or_invalid()?,
         source: AssetRange::from_values(asset.clock(), from, to).or_invalid()?,
-        vocabulary: vocabulary.entries(&asset, hash)?,
         asset,
         semantic_offset: 0,
         layer_offset: offset,

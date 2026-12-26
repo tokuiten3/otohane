@@ -1536,7 +1536,7 @@ mod tests {
             Labels::load_with_libraries(&labels_path, root, &[lib]).expect("load with libs");
         let binding = &loaded_labels.bindings["ドア 開け"];
         assert_eq!(binding.gain_reference_lufs, Some(-34.46));
-        assert!(binding.spans_performed_sound);
+        assert!(binding.allow_nonverbal_overlap);
         let word_gain = binding
             .resolve_word_gain_db(-24.46)
             .expect("resolve gain")

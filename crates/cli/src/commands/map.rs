@@ -32,14 +32,12 @@ pub use review::ReviewQuestion;
 #[cfg(test)]
 pub(super) mod tests;
 
-pub(crate) use clips::{bind_clip_ranges, chapter_clip_ranges};
+pub(crate) use clips::bind_clip_ranges;
 use clips::{render_chapters, render_short, render_takes};
 use dialogue::dialogue_take_ranges;
 pub(crate) use dialogue::{v3_dialogue_positions, v3_dialogue_ranges};
 use evidence::splice_edge_hints;
-pub(crate) use evidence::{
-    analysis_id, collect_loud_splice_evidence, edit_evidence, MapEditEvidence,
-};
+pub(crate) use evidence::{analysis_id, edit_evidence, MapEditEvidence};
 
 type Span = [i64; 2];
 pub(crate) type ClipFrameRanges = BTreeMap<String, Vec<Span>>;

@@ -9,8 +9,6 @@ const NON_QUIET_FLOOR_EXCESS_DB: f64 = 12.0;
 
 pub(super) struct Levels {
     pub(super) peak_dbfs: [f64; 2],
-    pub(super) rms_dbfs: f64,
-    pub(super) max_window_dbfs: f64,
     pub(super) floor_excess_db: Option<f64>,
 }
 
@@ -29,24 +27,9 @@ impl Levels {
     }
 }
 
-pub(super) fn measure(
-    reader: &mut AudioReader,
-    range: [i64; 2],
-    applied_gain_db: f64,
-    quiet_floor_dbfs: Option<f64>,
-) -> io::Result<Levels> {
-    let levels = measure_power(reader, range)?;
-    Ok(apply_gain_and_floor(
-        &levels,
-        applied_gain_db,
-        quiet_floor_dbfs,
-    ))
-}
-
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Power {
     peak_power: [f64; 2],
-    rms_power: f64,
     max_window_power: f64,
 }
 
@@ -59,8 +42,6 @@ pub(super) fn apply_gain_and_floor(
     let max_window_dbfs = dbfs(levels.max_window_power);
     Levels {
         peak_dbfs: levels.peak_power.map(dbfs),
-        rms_dbfs: dbfs(levels.rms_power),
-        max_window_dbfs,
         floor_excess_db: quiet_floor_dbfs
             .map(|floor| max_window_dbfs - (floor + applied_gain_db).max(-200.0)),
     }
@@ -74,7 +55,6 @@ pub(super) fn measure_power(reader: &mut AudioReader, range: [i64; 2]) -> io::Re
     let mut window = vec![[0.0; 2]; window_frames];
     let mut position = 0;
     let mut peak: [f64; 2] = [0.0; 2];
-    let mut total = [0.0; 2];
     let mut window_sum: [f64; 2] = [0.0; 2];
     let mut max_window: f64 = 0.0;
     let mut samples = vec![0.0; 4096 * channels];
@@ -90,7 +70,6 @@ pub(super) fn measure_power(reader: &mut AudioReader, range: [i64; 2]) -> io::Re
             let oldest = &mut window[position % window_frames];
             for channel in 0..2 {
                 peak[channel] = peak[channel].max(power[channel]);
-                total[channel] += power[channel];
                 window_sum[channel] += power[channel] - oldest[channel];
             }
             *oldest = power;
@@ -102,7 +81,6 @@ pub(super) fn measure_power(reader: &mut AudioReader, range: [i64; 2]) -> io::Re
     }
     Ok(Power {
         peak_power: peak,
-        rms_power: total[0].max(total[1]) / frames as f64,
         max_window_power: max_window / window_frames as f64,
     })
 }

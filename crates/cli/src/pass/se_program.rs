@@ -97,7 +97,6 @@ pub(super) fn validate_for_check(
                 binding,
                 ir.clock().rate(),
                 &mut assets,
-                &track.vocabulary,
                 &mut adjustments,
             )?;
         }
@@ -168,15 +167,7 @@ pub(super) fn plan(
                 reason: "CAL-04 の語 gain が未指定のため 0 dB を使用".into(),
             });
         }
-        let mut layers = select_layers(
-            line,
-            label,
-            binding,
-            rate,
-            &mut assets,
-            &track.vocabulary,
-            &mut adjustments,
-        )?;
+        let mut layers = select_layers(line, label, binding, rate, &mut assets, &mut adjustments)?;
         let event = track.script.events.get(&line.id);
         let override_pan = bindings.pans.get(line.id.as_str()).copied();
         let pan = override_pan.unwrap_or(
@@ -265,7 +256,7 @@ pub(super) fn plan(
             layers,
             word_gain: GainDb::new(word_db.unwrap_or(0.0)).or_invalid()?,
             spacing: space.spacing,
-            spans_performed_sound: binding.spans_performed_sound,
+            allow_nonverbal_overlap: binding.allow_nonverbal_overlap,
             continuous_fades: space.continuous_fades,
         });
     }
@@ -393,11 +384,6 @@ pub(super) fn check_plan(
             OverlapBasis::StreamConflict { resources } => (Severity::Review,"継続SEの物理的な割り当てが競合しています",json!({"kind":"stream_conflict","resources":resources})),
             OverlapBasis::SameAsset => (Severity::Review, "単発SEと継続SEの素材が一致します", json!({"kind": "same_asset"})),
             OverlapBasis::Undetermined { reason } => (Severity::Report, *reason, json!({"kind":"undetermined"})),
-            OverlapBasis::SameThing { thing, single_actions, continuous_actions } => (
-                Severity::Review,
-                "単発SEと継続SEの語彙が同じ thing を示します",
-                json!({"kind": "same_thing", "thing": thing, "single_actions": single_actions, "continuous_actions": continuous_actions}),
-            ),
         };
         record(
             format!("{}.{}.{}", if matches!(&overlap.basis,OverlapBasis::StreamConflict{..}) {"se_stream_conflict"} else {"se_one_shot_over_continuous"},overlap.single_cue, overlap.continuous_cue),

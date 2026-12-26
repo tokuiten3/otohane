@@ -12,7 +12,7 @@ use otohane_io::{
 use super::{support, work_yaml};
 
 pub(super) const SINGLE_TRACK: &str =
-    "work_id: W\noutput: out\ntracks: [Tr1]\nscript: script\naudio: {edit: voice.wav}\n";
+    "schema: otohane.work.v1\nwork_id: W\noutput: out\ntracks: [Tr1]\nscript: script\naudio: {edit: voice.wav}\n";
 
 pub(super) fn project(wavs: &[(&str, u32)], files: &[(&str, &str)]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
@@ -26,7 +26,11 @@ pub(super) fn project(wavs: &[(&str, u32)], files: &[(&str, &str)]) -> tempfile:
 }
 
 pub(super) fn write(root: &Path, name: &str, content: impl AsRef<[u8]>) {
-    fs::write(root.join(name), content).unwrap();
+    let path = root.join(name);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, content).unwrap();
 }
 
 pub(super) fn prepare_track(
@@ -40,18 +44,15 @@ pub(super) fn prepare_track(
         &otohane_io::work::PreparationContext::new(None),
     )
 }
-pub(super) fn prepare_options(
-    profile_path: PathBuf,
+
+pub(super) fn prepare_options<'a>(
+    work: &Work,
     catalog_path: Option<PathBuf>,
-    catalog: &[CatalogEntry],
-) -> PrepareOptions<'_> {
+    catalog: &'a [CatalogEntry],
+) -> PrepareOptions<'a> {
     PrepareOptions {
         clock_id: 1,
-        profile: ProfileInput {
-            id: "default".into(),
-            version: "v1".into(),
-            path: profile_path,
-        },
+        profile: ProfileInput::from_work(work).unwrap(),
         catalog_path,
         catalog,
         sync_profile: None,
@@ -91,14 +92,11 @@ pub(super) fn catalog_entry(id: &str, path: &Path) -> CatalogEntry {
 pub(super) fn prepare_with_catalog(
     root: &Path,
     name: &str,
-    profile: &str,
     catalog: &[CatalogEntry],
 ) -> std::io::Result<otohane_io::work::PreparedTrack> {
-    prepare_track(
-        &Work::load(root)?,
-        name,
-        prepare_options(root.join(profile), Some(root.join("catalog.yaml")), catalog),
-    )
+    let work = Work::load(root)?;
+    let opts = prepare_options(&work, Some(root.join("catalog.yaml")), catalog);
+    prepare_track(&work, name, opts)
 }
 
 pub(super) fn prepare_build_track(
@@ -106,7 +104,7 @@ pub(super) fn prepare_build_track(
     catalog: &[CatalogEntry],
     name: &str,
 ) -> otohane_io::work::PreparedTrack {
-    prepare_with_catalog(root, name, "profile.json", catalog).unwrap()
+    prepare_with_catalog(root, name, catalog).unwrap()
 }
 
 pub(super) fn two_track_catalog(root: &Path) -> Vec<CatalogEntry> {
@@ -132,13 +130,38 @@ pub(super) fn two_track_catalog(root: &Path) -> Vec<CatalogEntry> {
 
 pub(super) fn two_track_work_config(tr1: &str, tr2: &str) -> String {
     work_yaml::work_yaml(&format!("{tr1}{tr2}"), "{track}.txt", "voice{nn}.wav")
-        + "se_labels: labels.yaml\nediting_profile: profile.json\n"
+        + "se: {labels: labels.yaml}\n"
 }
 
 pub(super) fn write_two_track_inputs(root: &Path, scripts: [&str; 2], labels: &str) {
-    write(root, "profile.json", "profile");
     write(root, "catalog.yaml", "catalog");
     write(root, "Tr1.txt", scripts[0]);
     write(root, "Tr2.txt", scripts[1]);
     write(root, "labels.yaml", labels);
+}
+
+pub(super) fn write_se_overrides(root: &Path, track: &str, overrides: &[(&str, &str, f64)]) {
+    let path = root.join("decisions").join(format!("{track}.json"));
+    if overrides.is_empty() {
+        let _ = fs::remove_file(path);
+        return;
+    }
+    let mut decisions = otohane_plan::edit::TrackDecisions::default();
+    for &(key, label, gain_db) in overrides {
+        decisions.se_overrides.insert(
+            key.to_owned(),
+            otohane_plan::edit::SeOverride {
+                label: label.to_owned(),
+                anchor_id: None,
+                context_fingerprint: String::new(),
+                gain_db: Some(gain_db),
+                pan: None,
+            },
+        );
+    }
+    write(
+        root,
+        &format!("decisions/{track}.json"),
+        serde_json::to_vec_pretty(&decisions).unwrap(),
+    );
 }

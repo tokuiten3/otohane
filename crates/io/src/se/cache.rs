@@ -69,7 +69,6 @@ pub(crate) struct CachedCatalog {
     entries: Arc<Vec<CatalogEntry>>,
     pub(crate) labels: Arc<StableText>,
     stamp: VerifiedFileStamp,
-    pub(crate) sha256: ContentHash,
 }
 
 impl CachedCatalog {
@@ -83,6 +82,7 @@ impl CachedCatalog {
 struct LabelsKey {
     labels_sha256: ContentHash,
     catalog_identity: ContentHash,
+    work_root: Option<PathBuf>,
 }
 
 #[derive(Debug, Default)]
@@ -111,7 +111,6 @@ impl SePreparationCache {
             Ok(CachedCatalog {
                 entries: Arc::new(entries),
                 stamp: catalog.stamp,
-                sha256: catalog.sha256,
                 labels: Arc::new(labels),
             })
         })?;
@@ -119,23 +118,18 @@ impl SePreparationCache {
         Ok(Arc::clone(&cached.entries))
     }
 
-    pub(crate) fn loaded_catalog(
-        &self,
-        entries: &[CatalogEntry],
-        path: &Path,
-        labels: &Path,
-    ) -> io::Result<Option<CachedCatalog>> {
-        let path = resolve_input(path)?;
-        let labels = resolve_input(labels)?;
-        let cached = self.catalogs.values().into_iter().find(|catalog| {
-            catalog.stamp.path() == path
-                && catalog.labels.stamp.path() == labels
-                && std::ptr::eq(catalog.entries.as_slice(), entries)
-        });
-        if let Some(catalog) = &cached {
-            catalog.verify_current()?;
+    pub(crate) fn inspect_loop_or_cache(&self, layer: &Layer) -> io::Result<()> {
+        let key = loop_key(layer)?;
+        if let Ok(verified) = self.verified_asset(&layer.asset) {
+            self.loops.get_or_try_init(key, || {
+                inspect_loop_uncached(layer)?;
+                verified.stamp.verify_current()
+            })?;
+            return verified.stamp.verify_current();
         }
-        Ok(cached)
+        self.loops
+            .get_or_try_init(key, || inspect_loop_uncached(layer))?;
+        Ok(())
     }
 
     pub(crate) fn verified_asset(&self, asset: &Asset) -> io::Result<Arc<VerifiedSeAsset>> {
@@ -199,13 +193,7 @@ impl VerifiedSeAsset {
 }
 
 pub(crate) fn inspect_loop_cached(layer: &Layer, cache: &SePreparationCache) -> io::Result<()> {
-    let verified = cache.verified_asset(&layer.asset)?;
-    let key = loop_key(layer)?;
-    cache.loops.get_or_try_init(key, || {
-        inspect_loop_uncached(layer)?;
-        verified.stamp.verify_current()
-    })?;
-    verified.stamp.verify_current()
+    cache.inspect_loop_or_cache(layer)
 }
 
 fn loop_key(layer: &Layer) -> io::Result<LoopInspectionKey> {
@@ -325,6 +313,25 @@ impl Labels {
         Self::load_verified(&input, catalog, cache)
     }
 
+    pub(crate) fn load_in_work_with_cache(
+        path: &Path,
+        work_root: &Path,
+        catalog: &[CatalogEntry],
+        cache: &SePreparationCache,
+    ) -> io::Result<Arc<Self>> {
+        let input = StableText::read(path)?;
+        let key = LabelsKey {
+            labels_sha256: input.sha256,
+            catalog_identity: catalog_identity(catalog),
+            work_root: Some(work_root.to_path_buf()),
+        };
+        let labels = cache.labels.get_or_try_init(key, || {
+            Self::from_text_in_root(&input.text, Some(work_root), catalog, cache)
+        })?;
+        input.stamp.verify_current()?;
+        Ok(labels)
+    }
+
     pub(crate) fn load_verified(
         input: &StableText,
         catalog: &[CatalogEntry],
@@ -333,6 +340,7 @@ impl Labels {
         let key = LabelsKey {
             labels_sha256: input.sha256,
             catalog_identity: catalog_identity(catalog),
+            work_root: None,
         };
         let labels = cache
             .labels

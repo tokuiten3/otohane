@@ -37,7 +37,6 @@ fn layer(id: &str, gain: f64) -> Layer {
     Layer {
         id: SePlacementId::new(id).unwrap(),
         source: AssetRange::from_values(asset.clock(), 0, 48_000).unwrap(),
-        vocabulary: vec![],
         asset,
         semantic_offset: 0,
         layer_offset: 0,
@@ -307,7 +306,7 @@ fn timing_cue(fixture: &TimingFixture, source_frame: i64, spacing: Option<Spacin
         layers: vec![short_layer()],
         word_gain: GainDb::unity(),
         spacing,
-        spans_performed_sound: false,
+        allow_nonverbal_overlap: false,
         continuous_fades: [None, None],
     }
 }
@@ -578,10 +577,9 @@ fn standalone_gap_override_sets_post_gap_and_requests_spacing_activity() {
     let root = dir.path();
     std::fs::write(
         root.join("otohane.yaml"),
-        "work_id: synthetic\ntracks: [Tr1]\nscript: script.yaml\noutput: output\nse_labels: labels.yaml\naudio: {edit: edit.wav}\n",
+        "schema: otohane.work.v1\nwork_id: synthetic\ntracks: [Tr1]\nscript: script.yaml\noutput: output\nse: {labels: labels.yaml}\naudio: {edit: edit.wav}\n",
     )
     .unwrap();
-    std::fs::write(root.join("profile.json"), "{}").unwrap();
     std::fs::write(root.join("catalog.json"), "{}").unwrap();
     std::fs::write(
         root.join("labels.yaml"),
@@ -608,21 +606,18 @@ fn standalone_gap_override_sets_post_gap_and_requests_spacing_activity() {
         std::fs::write(
             root.join("script.yaml"),
             format!(
-                "schema: voice.script.v1\nvariant: recording\ncast: {{a: {{}}}}\ntimeline:\n  - {{id: b0001, kind: utterance, speaker: a, text: 前です}}\n  - {{id: b0002, kind: se_event, mode: {mode}{extra}, se: {{id: se0001, label: test}}}}\n  - {{id: b0003, kind: utterance, speaker: a, text: 後です}}\n"
+                "schema: otohane.script.v1\nvariant: recording\ncast: {{a: {{}}}}\ntimeline:\n  - {{id: b0001, kind: utterance, speaker: a, text: 前です}}\n  - {{id: b0002, kind: se_event, mode: {mode}{extra}, se: {{id: se0001, label: test}}}}\n  - {{id: b0003, kind: utterance, speaker: a, text: 後です}}\n"
             ),
         )
         .unwrap();
-        let track = Work::load(root)
-            .unwrap()
+        let work = Work::load(root).unwrap();
+        let profile = ProfileInput::from_work(&work).unwrap();
+        let track = work
             .prepare_track(
                 "Tr1",
                 PrepareOptions {
                     clock_id: 7,
-                    profile: ProfileInput {
-                        id: "synthetic".into(),
-                        version: "v1".into(),
-                        path: root.join("profile.json"),
-                    },
+                    profile,
                     catalog_path: Some(root.join("catalog.json")),
                     catalog: &catalog,
                     sync_profile: None,

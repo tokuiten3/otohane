@@ -3,12 +3,7 @@ use std::{collections::BTreeSet, io};
 
 use otohane_dsp::fade::{envelope, FadeLaw};
 use otohane_io::timeline;
-use otohane_plan::{
-    decisions::{BindingInput, SourceBinding},
-    se::resampled_length,
-    snapshot::ContentHash,
-    time::{Clock as FrameClock, SampleRate},
-};
+use otohane_plan::{se::resampled_length, snapshot::ContentHash, time::SampleRate};
 use serde::Deserialize;
 use serde_json::{json, Number, Value};
 
@@ -138,32 +133,6 @@ enum Base<'a> {
     Gap(&'a Gap),
 }
 
-pub(crate) struct SourceContext<'a>(Vec<(Span, Base<'a>)>);
-
-impl SourceContext<'_> {
-    pub(crate) fn project(&self, range: Span) -> Vec<Value> {
-        let first = self
-            .0
-            .partition_point(|(program, _)| program[1] <= range[0]);
-        self.0[first..]
-            .iter()
-            .take_while(|(program, _)| program[0] < range[1])
-            .filter_map(|(program, base)| {
-                let program = intersect(range, *program)?;
-                let source = |voice: &Contribution<'_>| {
-                    json!({"clip_id": voice.voice.id, "source_frames": shift(program, voice.source_offset)})
-                };
-                let sources = match base {
-                    Base::Voice(voice) => vec![source(voice)],
-                    Base::Crossfade { left, right, .. } => vec![source(left), source(right)],
-                    Base::Gap(_) => Vec::new(),
-                };
-                Some(json!({"program_frames": program, "sources": sources}))
-            })
-            .collect()
-    }
-}
-
 fn intersect(a: Span, b: Span) -> Option<Span> {
     let start = a[0].max(b[0]);
     let end = a[1].min(b[1]);
@@ -227,35 +196,6 @@ impl Timeline {
 
     pub(crate) fn program_geometry(&self) -> (u32, i64) {
         (self.program.sample_rate, self.program_frames)
-    }
-
-    pub(crate) fn source_binding(&self, work: &str, track: &str) -> io::Result<SourceBinding> {
-        let edit = self.edit()?;
-        let rate = SampleRate::new(self.source.sample_rate).or_invalid()?;
-        SourceBinding::parse(BindingInput {
-            work_id: work.into(),
-            track_id: track.into(),
-            source_id: edit.media_id.clone(),
-            sha256: edit.sha256.clone(),
-            clock: FrameClock::new(self.source.id, rate).or_invalid()?,
-            frame_count: edit.frames,
-        })
-        .map_err(|error| invalid(format!("{error:?}")))
-    }
-
-    pub(crate) fn seam_frames(&self) -> impl Iterator<Item = i64> + '_ {
-        self.seams.iter().map(|seam| seam.frame)
-    }
-
-    pub(crate) fn retained_sources(&self) -> impl Iterator<Item = Span> + '_ {
-        self.retained_ranges().map(|(source, _)| source)
-    }
-
-    pub(crate) fn retained_ranges(&self) -> impl Iterator<Item = (Span, Span)> + '_ {
-        self.items.iter().filter_map(|item| match item {
-            Item::Voice(voice) => Some((voice.source, voice.program)),
-            Item::Silence(_) => None,
-        })
     }
 
     fn validate(&self, source_frames: i64) -> io::Result<()> {
@@ -375,10 +315,6 @@ impl Timeline {
             }
         }
         Ok(segments)
-    }
-
-    pub(crate) fn source_context(&self) -> io::Result<SourceContext<'_>> {
-        Ok(SourceContext(self.base_segments()?))
     }
 
     pub(super) fn project(

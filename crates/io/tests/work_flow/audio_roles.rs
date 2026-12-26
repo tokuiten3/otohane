@@ -55,20 +55,15 @@ pub(super) fn overrides_marker_and_measured_processed_audio() {
     let processed: Vec<_> = source.iter().map(|[l, r]| [l / 2, r / 2]).collect();
     write_frames("processed.wav", &processed);
     write(root, "script1.txt", "hello\n");
+    write(root, "special.txt", "【左・近・有声音囁き】\nhello\n");
     write(
         root,
-        "special.txt",
-        "[BINAURAL angle=left distance=near voice=soft]\nhello\n",
+        "otohane.yaml",
+        "schema: otohane.work.v1\nwork_id: W\noutput: out\ntracks:\n  - Tr1\n  - id: Tr2\n    script: special.txt\n    audio: {edit: special.wav, processed: processed.wav, marker: marker.wav}\nscript: 'script{n}.txt'\naudio: {edit: 'voice{n}.wav', processed: processed.wav}\nrecording:\n  marker_detection: {threshold: 0.25, min_gap_frames: 1}\n",
     );
-    write(root, "profile", b"profile");
-    write(root, "otohane.yaml", "work_id: W\noutput: out\ntracks:\n  - Tr1\n  - track: Tr2\n    script: special.txt\n    audio: {edit: special.wav, processed: processed.wav, marker: marker.wav}\nscript: 'script{n}.txt'\naudio: {edit: 'voice{n}.wav', processed: processed.wav}\nmarker_detection: {threshold: 0.25, min_gap_frames: 1}\n");
     let work = Work::load(root).unwrap();
     assert_eq!(work.tracks[1].audio.edit, root.join("special.wav"));
-    let profile = || ProfileInput {
-        id: "p".into(),
-        version: "v1".into(),
-        path: root.join("profile"),
-    };
+    let profile = || ProfileInput::from_work(&work).unwrap();
     let opts = || PrepareOptions {
         clock_id: 7,
         profile: profile(),
@@ -195,59 +190,48 @@ pub(super) fn overrides_marker_and_measured_processed_audio() {
     }
 }
 
-pub(super) fn explicit_null_override_and_unsupported_interpretation() {
-    let dir = project(&[("voice.wav", 4800), ("marker.wav", 4800)], &[("script", "hello"), ("profile", "profile"), ("interpretation.json", "{}"), ("otohane.yaml", "work_id: W\noutput: out\ntracks:\n - track: Tr1\n   audio: {marker: null}\n - track: Tr2\n   se_interpretation: interpretation.json\nscript: script\naudio: {edit: voice.wav, marker: marker.wav}\nmarker_detection: {threshold: 0.25, min_gap_frames: 1}\n")]);
-    let root = dir.path();
-    let error = Work::load(root).unwrap_err();
-    let config = root.join("otohane.yaml");
-    let content = std::fs::read_to_string(&config).unwrap();
-    std::fs::write(
-        config,
-        content.replace(
-            "   se_interpretation: interpretation.json
-",
-            "",
-        ),
-    )
-    .unwrap();
-    let work = Work::load(root).unwrap();
+pub(super) fn explicit_null_override_clears_inherited_marker() {
+    let dir = project(
+        &[("voice.wav", 4800), ("marker.wav", 4800)],
+        &[
+            ("script", "hello"),
+            (
+                "otohane.yaml",
+                "schema: otohane.work.v1\nwork_id: W\noutput: out\ntracks:\n - id: Tr1\n   audio: {marker: null}\n - id: Tr2\nscript: script\naudio: {edit: voice.wav, marker: marker.wav}\nrecording:\n  marker_detection: {threshold: 0.25, min_gap_frames: 1}\n",
+            ),
+        ],
+    );
+    let work = Work::load(dir.path()).unwrap();
     assert!(work.tracks[0].audio.marker.is_none());
     assert!(work.tracks[1].audio.marker.is_some());
-    assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
-    assert_eq!(
-        error.to_string(),
-        "SE interpretation input (otohane.se-interpretation.v2) is not supported by this version"
-    );
 }
-pub(super) fn processed_is_consistent_across_tracks_after_overrides() {
+
+pub(super) fn processed_is_allowed_per_track_after_overrides() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     for name in ["voice1.wav", "voice2.wav", "processed.wav"] {
         wav(&root.join(name), 4800);
     }
     write(root, "script", "hello");
-    let base = "work_id: W\noutput: out\nscript: script\naudio: {edit: 'voice{n}.wav'}\n";
+    let base = "schema: otohane.work.v1\nwork_id: W\noutput: out\nscript: script\naudio: {edit: 'voice{n}.wav'}\n";
     let config = root.join("otohane.yaml");
-    let processed = " - track: Tr1\n   audio: {processed: processed.wav}\n";
+    let processed = " - id: Tr1\n   audio: {processed: processed.wav}\n";
     for (tracks, expected) in [
-        (" [Tr1, Tr2]\n".into(), Some(false)),
+        (" [Tr1, Tr2]\n".into(), [false, false]),
         (
             format!("\n{processed}{}", processed.replace("Tr1", "Tr2")),
-            Some(true),
+            [true, true],
         ),
-        (format!("\n{processed} - Tr2\n"), None),
+        (format!("\n{processed} - Tr2\n"), [true, false]),
     ] {
         fs::write(&config, format!("{base}tracks:{tracks}")).unwrap();
-        let result = Work::load(root);
-        if let Some(expected) = expected {
-            assert!(result
-                .unwrap()
-                .tracks
-                .iter()
-                .all(|t| t.audio.processed.is_some() == expected));
-        } else {
-            assert!(result.is_err());
-        }
+        let work = Work::load(root).unwrap();
+        let actual: Vec<bool> = work
+            .tracks
+            .iter()
+            .map(|t| t.audio.processed.is_some())
+            .collect();
+        assert_eq!(actual, expected);
     }
 }
 
@@ -260,9 +244,9 @@ pub(super) fn explicit_delivery_mute_requires_delivery() {
     let base = SINGLE_TRACK;
     for (config, valid) in [
         (base.to_owned(), true),
-        (format!("{base}mute: [delivery]\n"), false),
+        (format!("{base}recording:\n  mute: [delivery]\n"), false),
         (
-            format!("{base}mute: [delivery]\n")
+            format!("{base}recording:\n  mute: [delivery]\n")
                 .replace("edit: voice.wav", "edit: voice.wav, delivery: center.wav"),
             true,
         ),
@@ -271,6 +255,7 @@ pub(super) fn explicit_delivery_mute_requires_delivery() {
         assert_eq!(Work::load(root).is_ok(), valid);
     }
 }
+
 pub(super) fn audio_roles_cannot_share_same_file_or_inode() {
     let dir = project(
         &[("voice.wav", 4800), ("center.wav", 4800)],
@@ -278,7 +263,7 @@ pub(super) fn audio_roles_cannot_share_same_file_or_inode() {
     );
     let root = dir.path();
     support::link_fixture(root.join("voice.wav"), root.join("alias.wav"), false);
-    let base = "work_id: W\noutput: out\ntracks: [Tr1]\nscript: script\n";
+    let base = "schema: otohane.work.v1\nwork_id: W\noutput: out\ntracks: [Tr1]\nscript: script\n";
     for audio in [
         "{edit: voice.wav, marker: ./voice.wav}",
         "{edit: voice.wav, delivery: alias.wav}",

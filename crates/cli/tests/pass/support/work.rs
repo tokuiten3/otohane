@@ -29,10 +29,11 @@ pub(crate) fn prepared_track(work: &Path, track_name: &str) -> PreparedTrack {
 pub(crate) fn prepare_catalog(
     work: &Path,
     track_name: &str,
-    profile: &str,
+    _profile: &str,
     catalog: Option<&[otohane_io::se::CatalogEntry]>,
 ) -> PreparedTrack {
     let config = Work::load(work).unwrap();
+    let profile = ProfileInput::from_work(&config).unwrap();
     let lane = config
         .tracks
         .iter()
@@ -47,11 +48,7 @@ pub(crate) fn prepare_catalog(
             &lane,
             PrepareOptions {
                 clock_id: 7,
-                profile: ProfileInput {
-                    id: profile.into(),
-                    version: "v1".into(),
-                    path: work.join("profile.json"),
-                },
+                profile,
                 catalog_path: catalog.map(|_| work.join("catalog.json")),
                 catalog: catalog.unwrap_or_default(),
                 sync_profile: None,
@@ -135,13 +132,12 @@ impl Fixture {
         let temporary = tempfile::tempdir().unwrap();
         let work = temporary.path();
         let track_list = if companion {
-            "tracks:\n  - Tr1\n  - track: Tr2\n    audio: {edit: second.wav}"
+            "tracks:\n  - id: Tr1\n  - id: Tr2\n    audio: {edit: second.wav}"
         } else {
             "tracks: [Tr1]"
         };
         write_config(work, track_list, audio, "");
         fs::write(work.join("script.txt"), "台詞です\n別の台詞です\n").unwrap();
-        fs::write(work.join("profile.json"), b"{}").unwrap();
         write_edit(&work.join("edit.wav"), stepped_joins, 2_000.0, audible_head);
         write_extra(work);
         if companion {
@@ -318,7 +314,11 @@ pub(crate) fn asset(work: &Path, id: &str, frames: i64) -> otohane_io::se::Catal
 }
 
 pub(crate) fn write_config(work: &Path, tracks: &str, audio: &str, extra: &str) {
-    fs::write(work.join("otohane.yaml"), format!("work_id: synthetic\n{tracks}\nscript: script.txt\nediting_profile: profile.json\naudio: {audio}\noutput: output\n{extra}")).unwrap();
+    fs::write(
+        work.join("otohane.yaml"),
+        format!("schema: otohane.work.v1\nwork_id: synthetic\n{tracks}\nscript: script.txt\naudio: {audio}\noutput: output\n{extra}"),
+    )
+    .unwrap();
 }
 
 impl Fixture {
@@ -406,7 +406,6 @@ pub(crate) fn recorded_work(root: &Path, script: &str, segments: Value) -> PathB
         root.join("asr.json"),
         &recorded_asr_frames(file_sha(&wav), FRAMES, segments),
     );
-    save_json(root.join("profile.json"), &json!({}));
     save_json(
         root.join("recording.json"),
         &profile_recording("synthetic", json!({"Tr1":{"asr":"asr.json"}})),
@@ -428,17 +427,6 @@ pub(crate) fn coverage_work(root: &Path, heading: &str, repeated_read: &str) -> 
     ]
     .map(|(text, start, end)| json!({"text":text, "range":[start,end], "position_verified":true}));
     recorded_work(root, &script, json!(segments))
-}
-
-pub(crate) fn add_intake_marker(work: &Path) {
-    let config = work.join("otohane.yaml");
-    let text = fs::read_to_string(&config).unwrap();
-    fs::write(
-        config,
-        text.replace("{edit: raw.wav}", "{edit: raw.wav, marker: marker.wav}"),
-    )
-    .unwrap();
-    write_wav(&work.join("marker.wav"), false, 2_000.0, 48_000);
 }
 
 impl Fixture {
@@ -543,7 +531,7 @@ pub(crate) fn synthetic_work(work: &Path, edit: &str) {
     fs::write(
         work.join("otohane.yaml"),
         format!(
-            "work_id: synthetic\noutput: build\ntracks: [Tr1]\nscript: script.txt\naudio: {{edit: {edit}}}\n"
+            "schema: otohane.work.v1\nwork_id: synthetic\noutput: build\ntracks: [Tr1]\nscript: script.txt\naudio: {{edit: {edit}}}\n"
         ),
     )
     .unwrap();

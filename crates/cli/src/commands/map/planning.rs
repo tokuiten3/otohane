@@ -2123,6 +2123,5 @@ mod tests {
             .collect::<Vec<_>>()
         };
         assert_eq!(valleys(ValleyMethod::LocalV2), [39 * WINDOW / 2]);
-        assert!(valleys(ValleyMethod::Legacy).is_empty());
     }
 }

@@ -10,8 +10,6 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
-pub const VOCABULARY_REFERENCE_LUFS: f64 = -34.46;
-
 pub fn common_from_mix_peak(measured_peak: f64, measurement_gain_db: f64) -> Result<f64> {
     if !measured_peak.is_finite()
         || measured_peak <= 0.
@@ -26,18 +24,6 @@ pub fn common_from_mix_peak(measured_peak: f64, measurement_gain_db: f64) -> Res
         return Err(Error::OutOfBounds);
     }
     Ok(gain)
-}
-
-pub fn vocabulary_word_gain(
-    vocabulary_gain_db: f64,
-    voice_median_lufs: f64,
-    reference_lufs: f64,
-) -> Result<f64> {
-    let word_db = vocabulary_gain_db + (voice_median_lufs - reference_lufs);
-    if !word_db.is_finite() {
-        return Err(Error::Invalid("nonfinite SE vocabulary gain"));
-    }
-    Ok(word_db)
 }
 
 #[derive(Debug, Clone, PartialEq)]

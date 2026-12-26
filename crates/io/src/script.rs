@@ -29,10 +29,6 @@ pub enum LineKind {
         distance: String,
         voice: String,
     },
-    Section {
-        track: String,
-        fields: std::collections::BTreeMap<String, String>,
-    },
     Se {
         label: String,
         mode: CueMode,
@@ -220,17 +216,7 @@ impl Script {
             std::fs::write(stage.join("script.txt"), bytes)?;
             return Ok("script.txt");
         }
-        let doc: serde_json::Value = serde_yaml::from_slice(bytes).map_err(invalid)?;
         let name = "script/active/script.yaml";
-        if doc["variant"] == "editing" {
-            let mut base = Vec::new();
-            open_source(&compiled::base_path(path)?)?.read_to_end(&mut base)?;
-            if doc["base_compiled_sha256"] != format!("{:x}", Sha256::digest(&base)) {
-                return Err(invalid("compiled recording changed before publication"));
-            }
-            std::fs::create_dir_all(stage.join("script/compiled"))?;
-            std::fs::write(stage.join("script/compiled/script.yaml"), base)?;
-        }
         std::fs::create_dir_all(stage.join("script/active"))?;
         std::fs::write(stage.join(name), bytes)?;
         Ok(name)
@@ -403,68 +389,6 @@ impl Script {
                     return Err(invalid("empty performance"));
                 }
                 LineKind::Performance(norm(value))
-            } else if text
-                .strip_prefix('[')
-                .and_then(|s| s.strip_suffix(']'))
-                .and_then(|s| s.split_once(char::is_whitespace))
-                .is_some_and(|(name, _)| name.eq_ignore_ascii_case("BINAURAL"))
-            {
-                let body = text
-                    .strip_prefix('[')
-                    .and_then(|s| s.strip_suffix(']'))
-                    .and_then(|s| s.split_once(char::is_whitespace))
-                    .expect("checked BINAURAL tag")
-                    .1;
-                let mut fields = std::collections::BTreeMap::new();
-                for token in body.split_whitespace() {
-                    let (key, value) = token
-                        .split_once('=')
-                        .ok_or_else(|| invalid("invalid BINAURAL tag"))?;
-                    if !["angle", "distance", "voice"].contains(&key)
-                        || value.is_empty()
-                        || fields.insert(key, value).is_some()
-                    {
-                        return Err(invalid("invalid BINAURAL tag"));
-                    }
-                }
-                let get = |key| {
-                    fields
-                        .get(key)
-                        .copied()
-                        .map(str::to_owned)
-                        .ok_or_else(|| invalid("incomplete BINAURAL tag"))
-                };
-                LineKind::Binaural {
-                    angle: get("angle")?,
-                    distance: get("distance")?,
-                    voice: get("voice")?,
-                }
-            } else if let Some(body) = text
-                .strip_prefix("[トラック")
-                .and_then(|inner| inner.strip_suffix(']'))
-            {
-                let (track, rest) = body
-                    .split_once('/')
-                    .ok_or_else(|| invalid("invalid track section"))?;
-                let track = norm(track);
-                if track.is_empty() {
-                    return Err(invalid("empty track section"));
-                }
-                let mut fields = std::collections::BTreeMap::new();
-                for part in rest.split('/') {
-                    let (key, value) = part
-                        .split_once([':', '：'])
-                        .ok_or_else(|| invalid("invalid track section field"))?;
-                    let key = norm(key);
-                    let value = norm(value);
-                    if key.is_empty() || value.is_empty() || fields.insert(key, value).is_some() {
-                        return Err(invalid("invalid track section field"));
-                    }
-                }
-                if !fields.contains_key("区間") {
-                    return Err(invalid("track section missing 区間"));
-                }
-                LineKind::Section { track, fields }
             } else if let Some(value) = text
                 .strip_prefix("///")
                 .or_else(|| text.strip_prefix("／／／"))
@@ -523,7 +447,6 @@ impl Script {
                         distance,
                         voice,
                     } => format!("binaural:{angle:?}:{distance:?}:{voice:?}"),
-                    LineKind::Section { track, fields } => format!("section:{track:?}:{fields:?}"),
                     LineKind::Se { label, mode, .. } => format!("se:{label:?}:{mode:?}"),
                     LineKind::Other(s) => format!("other:{s}"),
                 };
@@ -672,22 +595,29 @@ mod tests {
     }
 
     #[test]
-    fn compiled_loader_accepts_both_otohane_and_legacy_schema_versions() {
+    fn compiled_loader_accepts_only_otohane_script_v1() {
         let dir = tempfile::tempdir().expect("tempdir");
-        for schema in [txt::SCRIPT_SCHEMA_VERSION, "voice.script.v1"] {
-            let path = dir.path().join(format!("{schema}.yaml"));
-            fs::write(
-                &path,
-                format!(
-                    "schema: {schema}\nvariant: recording\ncast: {{a: {{}}}}\ntimeline:\n  - {{id: b0001, kind: utterance, speaker: a, text: おはよう}}\n"
-                ),
-            )
-            .expect("write yaml");
-            let script = Script::load(&path).expect("load compiled");
-            assert!(script.compiled.is_some());
-            assert_eq!(script.lines.len(), 1);
-            let inspected = Script::inspect_json(&path, None).expect("inspect compiled");
-            assert_eq!(inspected["schema"], txt::SCRIPT_INSPECT_SCHEMA_VERSION);
-        }
+        let valid = dir.path().join("valid.yaml");
+        fs::write(
+            &valid,
+            format!(
+                "schema: {}\nvariant: recording\ncast: {{a: {{}}}}\ntimeline:\n  - {{id: b0001, kind: utterance, speaker: a, text: おはよう}}\n",
+                txt::SCRIPT_SCHEMA_VERSION
+            ),
+        )
+        .expect("write yaml");
+        let script = Script::load(&valid).expect("load compiled");
+        assert!(script.compiled.is_some());
+        assert_eq!(script.lines.len(), 1);
+        let inspected = Script::inspect_json(&valid, None).expect("inspect compiled");
+        assert_eq!(inspected["schema"], txt::SCRIPT_INSPECT_SCHEMA_VERSION);
+
+        let legacy = dir.path().join("legacy.yaml");
+        fs::write(
+            &legacy,
+            "schema: voice.script.v1\nvariant: recording\ncast: {a: {}}\ntimeline:\n  - {id: b0001, kind: utterance, speaker: a, text: おはよう}\n",
+        )
+        .expect("write legacy yaml");
+        assert!(Script::load(&legacy).is_err());
     }
 }

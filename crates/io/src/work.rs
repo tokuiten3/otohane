@@ -5,7 +5,7 @@ mod paths;
 mod prepare;
 
 pub(crate) use config::hash_analysis_config;
-use config::ParsedWork;
+use config::RawWorkV1;
 pub use paths::expand_track_path;
 pub use prepare::{PreparationContext, PrepareOptions, PreparedTrack};
 
@@ -43,11 +43,6 @@ pub enum Role {
     Edit,
     Delivery,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Profile {
-    Explicit(PathBuf),
-    DistributedDefault,
-}
 #[derive(Debug, Clone)]
 pub struct AudioPaths {
     pub recording_session: String,
@@ -78,7 +73,6 @@ pub struct Track {
     pub audio: AudioPaths,
     pub voices: BTreeMap<String, AudioPaths>,
     pub speaker: Option<String>,
-    pub se_interpretation: Option<PathBuf>,
     se_gain_adjustments: BTreeMap<SePlacementId, GainDb>,
     se_label_gain_adjustments: BTreeMap<String, GainDb>,
     pub overlay_gain_db: f64,
@@ -126,8 +120,7 @@ pub struct ReferenceAudio {
 
 #[derive(Debug, Clone)]
 enum WorkMode {
-    Edit(ParsedWork),
-    Intake,
+    Edit(Box<RawWorkV1>),
     Final,
 }
 
@@ -145,7 +138,6 @@ pub struct Work {
     pub mute: Vec<Role>,
     pub se_labels: Option<PathBuf>,
     pub continuous_se_onset: ContinuousSeOnset,
-    pub profile: Profile,
     pub discontinuous_pause_s: Option<PauseBoundsConfig>,
     pub(crate) marker_detection: Option<crate::observations::MarkerSettings>,
     pub resolved_settings: ResolvedSettings,
@@ -154,24 +146,15 @@ pub struct Work {
     pub cast: BTreeMap<String, CastMember>,
     pub se_libraries: Vec<PathBuf>,
     work_root: PathBuf,
-    schema_v1: bool,
 }
 
 impl Work {
-    pub fn is_v1(&self) -> bool {
-        self.schema_v1
-    }
-
     pub fn work_root(&self) -> &Path {
         &self.work_root
     }
 
     pub fn state_dir_name(&self) -> &'static str {
-        if self.schema_v1 {
-            STATE_DIR
-        } else {
-            ".otohane-v2"
-        }
+        STATE_DIR
     }
 
     pub fn gain_reference_path(&self) -> PathBuf {
@@ -279,13 +262,6 @@ pub fn save_gain_reference(path: &Path, reference: &GainReference) -> io::Result
     crate::filesystem::publish_file(path, |file| file.write_all(&bytes))
 }
 
-pub struct AuditionWork {
-    pub work_id: String,
-    pub output: PathBuf,
-    pub projects: Vec<String>,
-    pub se_labels: Option<PathBuf>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeLabelGainErrorKind {
     UnknownLabel,
@@ -307,7 +283,7 @@ impl std::fmt::Display for SeLabelGainError {
         };
         write!(
             formatter,
-            "track {}: se_label_gain_adjustments_db names an {reason}: {:?}",
+            "track {}: se_overrides names an {reason}: {:?}",
             self.track, self.label
         )
     }
@@ -319,11 +295,4 @@ impl SeLabelGainError {
     pub fn into_io_error(self) -> io::Error {
         io::Error::new(io::ErrorKind::InvalidData, self)
     }
-}
-
-fn unsupported_interpretation() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::Unsupported,
-        "SE interpretation input (otohane.se-interpretation.v2) is not supported by this version",
-    )
 }

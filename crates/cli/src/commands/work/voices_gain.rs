@@ -123,9 +123,9 @@ mod tests {
     fn session_reference_excludes_whispers_and_applies_across_tracks() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        fs::write(root.join("otohane.yaml"),"work_id: synthetic\noutput: build\nspeakers: [a,b]\ntracks: [Tr1, Tr2]\nscript: '{track}.yaml'\naudio: {edit: '{track}-{speaker}.wav', recording_session: booth, reference_lufs: -42}\n").unwrap();
+        fs::write(root.join("otohane.yaml"),"schema: otohane.work.v1\nwork_id: synthetic\noutput: build\ncast: {a: {name: A}, b: {name: B}}\ntracks: [Tr1, Tr2]\nscript: '{track}.yaml'\naudio: {edit: '{track}-{speaker}.wav', recording_session: booth, reference_lufs: -42}\n").unwrap();
         for (track, voice, amplitude) in [("Tr1", "normal", 0.1), ("Tr2", "whisper", 0.01)] {
-            fs::write(root.join(format!("{track}.yaml")), format!("schema: voice.script.v1\nvariant: recording\ncast: {{a: {{}}, b: {{}}}}\ntimeline:\n  - {{id: b0001, kind: utterance, speaker: a, text: あ, binaural: {{angle: 0, distance_m: 1, voice: {voice}}}}}\n  - {{id: b0002, kind: utterance, speaker: b, text: い, binaural: {{angle: 0, distance_m: 1, voice: normal}}}}\n")).unwrap();
+            fs::write(root.join(format!("{track}.yaml")), format!("schema: otohane.script.v1\nvariant: recording\ncast: {{a: {{}}, b: {{}}}}\ntimeline:\n  - {{id: b0001, kind: utterance, speaker: a, text: あ, binaural: {{angle: 0, distance_m: 1, voice: {voice}}}}}\n  - {{id: b0002, kind: utterance, speaker: b, text: い, binaural: {{angle: 0, distance_m: 1, voice: normal}}}}\n")).unwrap();
             let mut samples = pcm24_wave_header(48000, 48000, 1).unwrap();
             append_pcm24(
                 &(0..48000)

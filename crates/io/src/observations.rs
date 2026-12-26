@@ -82,16 +82,7 @@ pub fn observe_edit_envelope(
         BTreeMap::from([
             ("window_samples".into(), window.to_string()),
             ("hop_samples".into(), window.to_string()),
-            ("activity".into(), "legacy_mono_rms_relative_floor".into()),
-            ("calibration_status".into(), "legacy-unvalidated".into()),
-            (
-                "editing_profile_id".into(),
-                snapshot.profile().id().as_str().into(),
-            ),
-            (
-                "editing_profile_sha256".into(),
-                snapshot.profile().hash().to_hex(),
-            ),
+            ("activity".into(), "mono_rms_relative_floor".into()),
             ("floor_quantile".into(), FLOOR_QUANTILE.to_string()),
             ("floor_dbfs".into(), floor.to_string()),
             ("quiet_margin_db".into(), QUIET_MARGIN_DB.to_string()),

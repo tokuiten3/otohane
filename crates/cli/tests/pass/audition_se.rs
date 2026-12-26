@@ -14,7 +14,7 @@ door-open: {asset: door, source_start_s: 0.0, source_end_s: 0.01, gain_db: -6.0}
 door-close: {asset: door, source_start_s: 0.01, source_end_s: 0.02}
 window-open: {asset: door, source_start_s: 0.0, source_end_s: 0.01}
 pattern:
-  spans_performed_sound: true
+  allow_nonverbal_overlap: true
   gain_db: -6.0
   patterns:
     - layers:
@@ -37,9 +37,9 @@ fn write_asset(library: &Path, amplitude: i16) {
     set_right_channel(&path, |_, left| -left / 2);
     let sha = hash_path(&path).unwrap();
     fs::write(
-        library.join("catalog.yaml"),
+        library.join("library.yaml"),
         format!(
-            "materials:\n  - id: door\n    path: door.wav\n    content_sha256: {sha}\n",
+            "schema: otohane.se-library.v1\nid: fixture\nassets:\n  - id: door\n    path: door.wav\n    sha256: {sha}\n",
             sha = sha.to_hex()
         ),
     )
@@ -55,27 +55,23 @@ fn configure_audition(root: &Path, labels: &str, assets: &[&str]) {
     }
     fs::write(
         work.join("otohane.yaml"),
-        "work_id: FIXTURE\noutput: edit\ntracks: [Tr1]\nse_labels: se_labels.yaml\n\
+        "schema: otohane.work.v1\nwork_id: FIXTURE\noutput: edit\ntracks: [Tr1]\n\
+         se:\n  libraries: [../se/library.yaml]\n  labels: se_labels.yaml\n\
          script: script.txt\naudio: {edit: voice.wav}\n",
     )
     .unwrap();
     fs::write(work.join("se_labels.yaml"), labels).unwrap();
-    fs::write(
-        machine.join("machine.json"),
-        r#"{"schema_version":"otohane_machine_v1","work":{"se_catalog":"../se/catalog.yaml"}}"#,
-    )
-    .unwrap();
-    let materials: Vec<_> = assets
+    let entries: Vec<_> = assets
         .iter()
         .map(|id| {
             let filename = format!("{id}.wav");
             let sha = hash_path(&se.join(&filename)).unwrap().to_hex();
-            json!({"id": id, "path": filename, "content_sha256": sha})
+            json!({"id": id, "path": filename, "sha256": sha})
         })
         .collect();
     fs::write(
-        se.join("catalog.yaml"),
-        json!({"materials": materials}).to_string(),
+        se.join("library.yaml"),
+        json!({"schema": "otohane.se-library.v1", "id": "fixture", "assets": entries}).to_string(),
     )
     .unwrap();
 }
@@ -88,29 +84,35 @@ fn audition_command() -> Command {
     command
 }
 
+fn se_audition_report(root: &Path, work: &Path, args: &[&OsStr], expected: i32) -> Value {
+    let mut command = audition_command();
+    let output = command
+        .args(["se", "audition"])
+        .arg(work)
+        .args(args)
+        .arg("--json")
+        .env("HOME", root)
+        .env("TMPDIR", std::env::temp_dir())
+        .env("OTOHANE_HOME", root.join(".otohane"))
+        .output()
+        .unwrap();
+    public_report(output, "se audition", expected)
+}
+
 fn cached_audition(root: &Path, out: &Path, cache: &Path, record: bool, expected: i32) -> Value {
     let verdict = root.join("verdict.json");
     let mut args = cli_args!["--out", out, "--cache", cache].to_vec();
     if record {
         args.extend(cli_args!["--record-verdict", verdict]);
     }
-    cli_report(
-        audition_command(),
-        root,
-        &root.join("work"),
-        "audition-se",
-        &args,
-        expected,
-    )
+    se_audition_report(root, &root.join("work"), &args, expected)
 }
 
 fn audition_pattern(root: &Path, labels: &str, assets: &[&str]) -> Value {
     configure_audition(root, labels, assets);
-    let manifest = cli_report(
-        audition_command(),
+    let manifest = se_audition_report(
         root,
         &root.join("work"),
-        "audition-se",
         &cli_args!["--out", root.join("preview")],
         0,
     );
@@ -142,7 +144,7 @@ fn audition_pattern_mono_center_matches_the_minus_three_db_pan_law() {
         root,
         r"
 pattern:
-  spans_performed_sound: true
+  allow_nonverbal_overlap: true
   patterns:
     - layers:
         - {asset: stereo, source_start_s: 0, source_end_s: 0.01, at_s: 0}
@@ -180,7 +182,7 @@ fn audition_pattern_selects_the_production_range_after_whole_asset_rate_conversi
         root,
         r"
 pattern:
-  spans_performed_sound: true
+  allow_nonverbal_overlap: true
   patterns:
     - layers:
         - {asset: native, source_start_s: 0.01002267573696145, source_end_s: 0.02, at_s: 0}
@@ -254,7 +256,7 @@ pattern:
         if let Some(steps) = steps {
             args.extend([OsStr::new("--steps"), OsStr::new(steps)]);
         }
-        cli_report(audition_command(), root, &work, "audition-se", &args, 0)
+        se_audition_report(root, &work, &args, 0)
     };
     let manifest = audition(Some("-6,0,6,12"));
     assert_eq!(manifest, load_json(out.join("audition-manifest.json")));
@@ -424,16 +426,12 @@ fn audition_pack_pcm_and_cache_follow_the_current_ranges_and_roles() {
     }
     fs::write(
         work.join("otohane.yaml"),
-        "work_id: TEST\noutput: edit\ntracks: [Tr1]\nse_labels: se_labels.yaml\n",
+        "schema: otohane.work.v1\nwork_id: TEST\noutput: edit\ntracks: [Tr1]\n\
+         se:\n  libraries: [../se/library.yaml]\n  labels: se_labels.yaml\n",
     )
     .unwrap();
     let labels = work.join("se_labels.yaml");
     fs::write(&labels, LABELS).unwrap();
-    fs::write(
-        root.join(".otohane/machine.json"),
-        r#"{"schema_version":"otohane_machine_v1","work":{"se_catalog":"../se/catalog.yaml"}}"#,
-    )
-    .unwrap();
     write_asset(&library, 8192);
 
     let cache = root.join("cache.json");
@@ -614,7 +612,7 @@ fn audition_pack_pcm_and_cache_follow_the_current_ranges_and_roles() {
     let build = "a".repeat(64);
     let project = "TEST_Tr1";
     let artifacts = work.join("edit").join(project).join(&build);
-    let publications = work.join("edit/.otohane-v2");
+    let publications = work.join("edit/.otohane");
     fs::create_dir_all(&artifacts).unwrap();
     fs::create_dir(&publications).unwrap();
     let mix = artifacts.join("mix.wav");
@@ -633,7 +631,7 @@ fn audition_pack_pcm_and_cache_follow_the_current_ranges_and_roles() {
     .unwrap();
     fs::write(
         publications.join(format!("{project}.json")),
-        json!({"build_id":build,"analysis_id":build,"analysis_root":"analysis","decisions":"decisions"})
+        json!({"build_id":build,"analysis_id":build,"analysis_root":"analysis","edit_ledger":"decisions"})
             .to_string(),
     )
     .unwrap();

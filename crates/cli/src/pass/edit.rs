@@ -208,8 +208,6 @@ pub(super) struct AdjacentNonLexicalLine {
     se_anchor_ids: Vec<String>,
     source_audible: bool,
     verified_non_performance: bool,
-    #[serde(skip)]
-    pub(super) claimed_silence: bool,
 }
 
 impl From<&NonLexicalDrop> for AdjacentNonLexicalLine {
@@ -223,7 +221,6 @@ impl From<&NonLexicalDrop> for AdjacentNonLexicalLine {
                 .collect(),
             source_audible: drop.source_audible || drop.non_quiet,
             verified_non_performance: drop.verified_non_performance,
-            claimed_silence: drop.claimed_silence,
         }
     }
 }

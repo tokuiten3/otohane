@@ -11,7 +11,7 @@ mod support;
 use bundle::{ChannelBundle, Channels};
 use interval::{AssetRange, ProgramRange};
 use se::{GainDb, Pan, Playback, SeAsset, SePlacement, SePlacementId};
-use se_plan::{Anchor, Cue, Duration, Layer, NextVoice, OverlapBasis, Spacing, VocabularyEntry};
+use se_plan::{Anchor, Cue, Duration, Layer, NextVoice, OverlapBasis, Spacing};
 use time::{Asset, Clock, Program, SampleRate, Source};
 use timeline::TimelineIr;
 
@@ -36,7 +36,6 @@ fn voice_to_se_to_ir_consumer() {
         gain: GainDb::new(gain).unwrap(),
         pan: Pan::new(0.5).unwrap(),
         content_hash: None,
-        vocabulary: vec![],
     };
     let track_id = gain_zero.tracks.as_slice()[0].track_id.clone();
     let cues = vec![
@@ -53,7 +52,7 @@ fn voice_to_se_to_ir_consumer() {
                 minimum_gap: 5,
                 insertion_at: Some(program.at(80).unwrap()),
             }),
-            spans_performed_sound: false,
+            allow_nonverbal_overlap: false,
             continuous_fades: [None; 2],
         },
         Cue {
@@ -68,7 +67,7 @@ fn voice_to_se_to_ir_consumer() {
             layers: vec![layer("loop1", 0, 0.0)],
             word_gain: GainDb::unity(),
             spacing: None,
-            spans_performed_sound: false,
+            allow_nonverbal_overlap: false,
             continuous_fades: [None; 2],
         },
     ];
@@ -143,22 +142,18 @@ fn voice_to_se_to_ir_consumer() {
         .unwrap()
         .overlaps
         .is_empty());
-    for (index, hash) in [(0, hash1), (1, hash2)] {
-        let layer = &mut different[index].layers[0];
-        layer.vocabulary.push(VocabularyEntry {
-            asset_id: layer.asset.media().id().clone(),
-            content_hash: hash,
-            range: layer.source,
-            thing: "water".into(),
-            action: format!("action-{index}"),
-        });
+    for index in [0, 1] {
+        different[index]
+            .physical
+            .insert("object".into(), "water".into());
     }
-    assert!(matches!(
+    assert_eq!(
         plan(&ir, &different, &gain_zero).unwrap().overlaps[0].basis,
-        OverlapBasis::SameThing { .. }
-    ));
-    different[1].layers[0].vocabulary[0].range =
-        AssetRange::from_values(other_clock, 1, 25).unwrap();
+        OverlapBasis::StreamConflict {
+            resources: vec!["object=water".into()],
+        }
+    );
+    different[1].physical.insert("object".into(), "wood".into());
     assert!(plan(&ir, &different, &gain_zero)
         .unwrap()
         .overlaps
@@ -341,10 +336,9 @@ impl SpacingFixture {
                 gain: GainDb::unity(),
                 pan: Pan::center(),
                 content_hash: None,
-                vocabulary: vec![],
             }],
             word_gain: GainDb::unity(),
-            spans_performed_sound: false,
+            allow_nonverbal_overlap: false,
             continuous_fades: [None; 2],
             spacing: Some(Spacing {
                 next_voice: NextVoice::Start(second.source().start()),

@@ -16,7 +16,6 @@ use super::invalid;
 pub(super) struct Published {
     pub analysis_root: PathBuf,
     pub analysis_id: String,
-    #[serde(alias = "decisions")]
     pub edit_ledger: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit: Option<EditReference>,
@@ -49,7 +48,6 @@ pub(super) struct AnalysisReference {
     pub track: String,
     pub root: PathBuf,
     pub id: String,
-    #[serde(alias = "decisions")]
     pub edit_ledger: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit: Option<EditReference>,

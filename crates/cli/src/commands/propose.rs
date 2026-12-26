@@ -13,7 +13,7 @@ use crate::pass::destinations::{speaker_map_manifest, WorkPaths};
 
 pub(super) const HELP: &str = "\
 otohane propose <work> --track ID [--analysis DIR] [--map [SPEAKER=]PATH ...] [--cache drop-facts.json]
-  [--lane-draft --speaker ID] [--out FILE] [--json]
+  [--out FILE] [--json]
 
 propose は台詞全体を読み切った最後のテイクを採用候補とし、先行テイクを replaced_by 付き retake にして、
 隣接する同じ操作を連続区間へ統合した編集案を新しいファイルへ書きます。既存の --out は上書きしません。
@@ -23,13 +23,11 @@ propose は台詞全体を読み切った最後のテイクを採用候補とし
 --analysis 省略時は <output>/tracks/<track>/analysis、--out 省略時は <output>/tracks/<track>/edit.proposed.json を使います。
 audio: の作品は otohane.edit.v3 を出力します。voices: の作品で --map DIR（話者接頭辞なしのディレクトリ）を渡すと
 <DIR>/<speaker>/map.json を全話者分自動探索し、未採用の台詞が残る場合も未採用箇所を unreviewed 区間として残した
-統合 otohane.edit.v4 を出力します。話者ごとの途中案は --lane-draft --speaker ID で書き出します。";
+統合 otohane.edit.v4 を出力します。";
 
 #[derive(Default)]
 struct Args {
     track: Option<String>,
-    speaker: Option<String>,
-    lane_draft: bool,
     analysis: Option<PathBuf>,
     maps: BTreeMap<Option<String>, PathBuf>,
     cache: Option<PathBuf>,
@@ -46,18 +44,12 @@ fn set<T>(slot: &mut Option<T>, flag: &str, value: T) -> io::Result<()> {
 fn parse(cursor: &mut ArgCursor<'_>) -> io::Result<Args> {
     let mut args = Args::default();
     while let Some(flag) = cursor.next() {
-        match flag {
-            "--json" => continue,
-            "--lane-draft" => {
-                args.lane_draft = true;
-                continue;
-            }
-            _ => {}
+        if flag == "--json" {
+            continue;
         }
         let mut value = || cursor.value().ok_or_else(|| invalid(HELP));
         match flag {
             "--track" => set(&mut args.track, flag, value()?.to_owned())?,
-            "--speaker" => set(&mut args.speaker, flag, value()?.to_owned())?,
             "--analysis" => set(&mut args.analysis, flag, value()?.into())?,
             "--cache" => set(&mut args.cache, flag, value()?.into())?,
             "--out" => set(&mut args.out, flag, value()?.into())?,
@@ -210,23 +202,11 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
     let analysis = paths.resolve_analysis_dir(&track.name, args.analysis.as_deref());
     let out = paths.resolve_proposed_edit(&track.name, args.out.as_deref());
     let has_voices = !track.voices.is_empty();
-    if args.lane_draft != args.speaker.is_some() || (args.lane_draft && !has_voices) {
-        return Err(invalid(
-            "--lane-draft と --speaker は voices: の話者別下書きを書くときに一緒に指定します",
-        ));
-    }
     let lanes = if has_voices {
         track.lanes()
     } else {
         vec![track.clone()]
     };
-    let lanes: Vec<_> = lanes
-        .into_iter()
-        .filter(|lane| args.speaker.is_none() || lane.speaker == args.speaker)
-        .collect();
-    if lanes.is_empty() {
-        return Err(invalid("--speaker が voices: にありません"));
-    }
     let lane_maps = resolve_lane_maps(&lanes, has_voices, &args.maps)?;
 
     let mut proposals = Vec::with_capacity(lanes.len());
@@ -240,7 +220,7 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
         )?);
     }
 
-    let single = !has_voices || args.lane_draft;
+    let single = !has_voices;
     let has_unadopted = proposals.iter().any(|proposal| proposal.unadopted > 0);
     let summaries: Vec<Value> = lanes
         .iter()
@@ -293,14 +273,10 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
         "schema": "otohane.propose.v1",
         "work_id": work.work_id,
         "track_id": track.name,
-        "speaker": args.speaker,
+        "speaker": Value::Null,
         "out": out,
         "has_unadopted": has_unadopted,
-        "output": match (has_voices, args.lane_draft) {
-            (false, _) => "edit_v3",
-            (true, true) => "lane_draft",
-            (true, false) => "edit_v4",
-        },
+        "output": if has_voices { "edit_v4" } else { "edit_v3" },
     });
     match (single, summaries.as_slice()) {
         (true, [summary]) => {

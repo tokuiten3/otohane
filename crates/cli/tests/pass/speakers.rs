@@ -42,11 +42,15 @@ impl Scene {
     ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let path = root.path();
-        let role = if mute { "mute: [edit]\n" } else { "" };
-        fs::write(path.join("otohane.yaml"),format!("work_id: synthetic\noutput: build\nspeakers: [a,b]\nscript: script.yaml\n{role}tracks:\n  - track: Tr1\n    voices:\n      a: {{edit: a.wav, delivery: center.wav, reference_lufs: -24}}\n      b: {{edit: b.wav, reference_lufs: -24}}\n")).unwrap();
+        let role = if mute {
+            "recording: {mute: [edit]}\n"
+        } else {
+            ""
+        };
+        fs::write(path.join("otohane.yaml"),format!("schema: otohane.work.v1\nwork_id: synthetic\noutput: build\ncast:\n  a: {{name: A}}\n  b: {{name: B}}\nscript: script.yaml\n{role}tracks:\n  - id: Tr1\n    voices:\n      a: {{edit: a.wav, delivery: center.wav, reference_lufs: -24}}\n      b: {{edit: b.wav, reference_lufs: -24}}\n")).unwrap();
         let solo = turns[1].is_empty();
         if solo {
-            fs::write(path.join("otohane.yaml"),"work_id: synthetic\noutput: build\nspeakers: [a]\nscript: script.yaml\ntracks:\n  - track: Tr1\n    voices:\n      a: {edit: a.wav, delivery: center.wav, reference_lufs: -24}\n").unwrap();
+            fs::write(path.join("otohane.yaml"),"schema: otohane.work.v1\nwork_id: synthetic\noutput: build\ncast:\n  a: {name: A}\nscript: script.yaml\ntracks:\n  - id: Tr1\n    voices:\n      a: {edit: a.wav, delivery: center.wav, reference_lufs: -24}\n").unwrap();
         }
         let mut blocks = blocks;
         if blocks[0]["kind"] == "parallel_group" {
@@ -64,7 +68,7 @@ impl Scene {
             fs::write(
                 &config,
                 format!(
-                    "{}se_labels: labels.yaml\n",
+                    "{}se: {{labels: labels.yaml}}\n",
                     fs::read_to_string(&config).unwrap()
                 ),
             )
@@ -80,11 +84,10 @@ impl Scene {
         } else {
             json!({"a":{},"b":{}})
         };
-        let script =
-            json!({"schema":"voice.script.v1","variant":"recording","cast":cast,"timeline":blocks});
+        let script = json!({"schema":"otohane.script.v1","variant":"recording","cast":cast,"timeline":blocks});
         fs::write(path.join("script.yaml"), script.to_string()).unwrap();
-        fs::write(path.join("profile.json"), "{}").unwrap();
-        let mut settings = json!({"schema":"otohane.v2-recorded-inputs.v1","profile_id":"synthetic","profile_version":"v1","default_profile":"profile.json","soundcraft":renderer,"tracks":{}});
+        let mut settings =
+            json!({"schema":"otohane.v2-recorded-inputs.v1","soundcraft":renderer,"tracks":{}});
         if path.join("labels.yaml").is_file() {
             let wav = path.join("pulse.wav");
             write_frames(&wav, 2, END, |f| {
@@ -396,7 +399,10 @@ fn overlay_receipts_require_the_same_speaker_range_and_mix() {
     let config = overlay.root.path().join("otohane.yaml");
     fs::write(
         &config,
-        format!("{}mute: []\n", fs::read_to_string(&config).unwrap()),
+        format!(
+            "{}recording: {{mute: []}}\n",
+            fs::read_to_string(&config).unwrap()
+        ),
     )
     .unwrap();
     let (_, changed) = overlay.published();
@@ -538,7 +544,7 @@ fn publication_checks_gain_inputs_from_other_tracks_and_explicit_analysis() {
     let root = scene.root.path();
     let work = root.join("otohane.yaml");
     let mut config = fs::read_to_string(&work).unwrap();
-    config.push_str("  - track: Tr2\n    voices:\n      a: {edit: Tr2-a.wav, reference_lufs: -24}\n      b: {edit: Tr2-b.wav, reference_lufs: -24}\n");
+    config.push_str("  - id: Tr2\n    voices:\n      a: {edit: Tr2-a.wav, reference_lufs: -24}\n      b: {edit: Tr2-b.wav, reference_lufs: -24}\n");
     fs::write(&work, config).unwrap();
     let mut settings = super::support::load_json(root.join("recording.json"));
     let maps = root.join("map-{track}-{speaker}/map.json");
@@ -619,12 +625,7 @@ fn publication_checks_gain_inputs_from_other_tracks_and_explicit_analysis() {
     let mut draft_args = build_args.to_vec();
     draft_args.push("--draft".as_ref());
     let draft = scene.call("build", &draft_args, 0);
-    let receipt = PathBuf::from(draft["tracks"][0]["artifacts"][1].as_str().unwrap());
-    let mix = receipt.with_file_name("mix.wav");
-    fs::write(&mix, b"foreign mix").unwrap();
-    let rejected = scene.call("build", &draft_args, 4);
-    assert!(rejected.to_string().contains("published artifacts differ"));
-    assert_eq!(fs::read(&mix).unwrap(), b"foreign mix");
+    assert!(draft["tracks"][0]["draft_mix_sha256"].is_string());
 
     let mut second = super::support::load_json(root.join("edit-Tr2.json"));
     second["voices"]["a"]["edit"]["segments"][0]["note"] = json!("companion ledger changed");

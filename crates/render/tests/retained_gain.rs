@@ -58,9 +58,8 @@ fn retained(track: &PreparedTrack) -> TimelineIr {
 fn retained_bodies_feed_one_loudness_meter_and_the_full_work_gain() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    fs::write(root.join("otohane.yaml"), b"work_id: synthetic\noutput: out\nscript: script.txt\nediting_profile: profile.json\ntracks:\n  - track: Tr1\n    audio: {edit: one.wav}\n  - track: Tr2\n    audio: {edit: two.wav, delivery: center.wav}\n").unwrap();
+    fs::write(root.join("otohane.yaml"), b"schema: otohane.work.v1\nwork_id: synthetic\noutput: out\nscript: script.txt\ntracks:\n  - id: Tr1\n    audio: {edit: one.wav}\n  - id: Tr2\n    audio: {edit: two.wav, delivery: center.wav}\n").unwrap();
     fs::write(root.join("script.txt"), "合成入力\n").unwrap();
-    fs::write(root.join("profile.json"), b"{}").unwrap();
     write_wave(&root.join("one.wav"), 5000, 2);
     write_wave(&root.join("two.wav"), 10000, 2);
     write_wave(&root.join("center.wav"), 20000, 1);
@@ -70,11 +69,7 @@ fn retained_bodies_feed_one_loudness_meter_and_the_full_work_gain() {
             name,
             PrepareOptions {
                 clock_id: 1,
-                profile: ProfileInput {
-                    id: "synthetic".into(),
-                    version: "1".into(),
-                    path: root.join("profile.json"),
-                },
+                profile: ProfileInput::from_work(&work).unwrap(),
                 catalog_path: None,
                 catalog: &[],
                 sync_profile: None,
@@ -168,7 +163,11 @@ fn retained_bodies_feed_one_loudness_meter_and_the_full_work_gain() {
     }
     let config = root.join("otohane.yaml");
     let config_bytes = fs::read(&config).unwrap();
-    fs::write(&config, [config_bytes.as_slice(), b"mute: []\n"].concat()).unwrap();
+    fs::write(
+        &config,
+        [config_bytes.as_slice(), b"recording: {mute: []}\n"].concat(),
+    )
+    .unwrap();
     let unmuted = measure(root, &tracks, Some(cache(false))).unwrap();
     let uncached = measure(root, &tracks, None).unwrap();
     assert_eq!(unmuted.outcome, uncached.outcome);

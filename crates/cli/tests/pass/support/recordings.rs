@@ -61,18 +61,15 @@ pub(crate) fn recorded_asr_frames(sha: impl AsRef<str>, frames: i64, segments: V
 }
 
 pub(crate) fn recording_inputs(
-    profile: &str,
+    _profile: &str,
     renderer: impl serde::Serialize,
     tracks: Value,
 ) -> Value {
-    json!({"schema":"otohane.v2-recorded-inputs.v1","profile_id":profile,"profile_version":"v1",
-        "soundcraft":renderer,"tracks":tracks})
+    json!({"schema":"otohane.v2-recorded-inputs.v1","soundcraft":renderer,"tracks":tracks})
 }
 
 pub(crate) fn profile_recording(profile: &str, tracks: Value) -> Value {
-    let mut settings = recording_inputs(profile, env!("CARGO_BIN_EXE_otohane"), tracks);
-    settings["default_profile"] = json!("profile.json");
-    settings
+    recording_inputs(profile, env!("CARGO_BIN_EXE_otohane"), tracks)
 }
 
 pub(crate) fn recorded_segments(segments: &[(&str, i64, i64, bool)]) -> Value {

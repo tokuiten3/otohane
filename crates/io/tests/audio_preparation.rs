@@ -37,18 +37,13 @@ fn fixture() -> (
     let root = temp.path();
     fixture_audio(&root.join("voice1.wav"), Container::Riff, 24);
     fs::write(root.join("script1.txt"), "hello\n").unwrap();
-    fs::write(root.join("profile.json"), b"{}").unwrap();
     fs::write(
         root.join("otohane.yaml"),
-        "work_id: W\noutput: out\ntracks: [Tr1]\nscript: 'script{n}.txt'\naudio: {edit: 'voice{n}.wav'}\n",
+        "schema: otohane.work.v1\nwork_id: W\noutput: out\ntracks: [Tr1]\nscript: 'script{n}.txt'\naudio: {edit: 'voice{n}.wav'}\n",
     )
     .unwrap();
     let work = Work::load(root).unwrap();
-    let profile = ProfileInput {
-        id: "p".into(),
-        version: "v1".into(),
-        path: root.join("profile.json"),
-    };
+    let profile = ProfileInput::from_work(&work).unwrap();
     let options = PrepareOptions {
         clock_id: 7,
         profile: profile.clone(),

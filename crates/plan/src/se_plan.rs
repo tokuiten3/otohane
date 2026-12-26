@@ -6,7 +6,6 @@ mod timing;
 use planning::plan_spacing;
 
 use crate::{
-    bundle::MediaId,
     decisions::Id,
     gain_plan::GainPlan,
     interval::AssetRange,
@@ -52,15 +51,6 @@ pub struct Layer {
     pub gain: GainDb,
     pub pan: Pan,
     pub content_hash: Option<ContentHash>,
-    pub vocabulary: Vec<VocabularyEntry>,
-}
-#[derive(Debug, Clone)]
-pub struct VocabularyEntry {
-    pub asset_id: MediaId,
-    pub content_hash: ContentHash,
-    pub range: AssetRange,
-    pub thing: String,
-    pub action: String,
 }
 #[derive(Debug, Clone, Copy)]
 pub enum Duration {
@@ -77,7 +67,7 @@ pub struct Cue {
     pub layers: Vec<Layer>,
     pub word_gain: GainDb,
     pub spacing: Option<Spacing>,
-    pub spans_performed_sound: bool,
+    pub allow_nonverbal_overlap: bool,
     pub continuous_fades: [Option<i64>; 2],
 }
 #[derive(Debug, Clone, Copy)]
@@ -124,8 +114,7 @@ pub struct CueTiming {
 pub struct ExistingPlacement {
     pub cue_id: String,
     pub content_hash: Option<ContentHash>,
-    pub vocabulary: Vec<VocabularyEntry>,
-    pub spans_performed_sound: bool,
+    pub allow_nonverbal_overlap: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Overlap {
@@ -135,18 +124,9 @@ pub struct Overlap {
 }
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OverlapBasis {
-    StreamConflict {
-        resources: Vec<String>,
-    },
+    StreamConflict { resources: Vec<String> },
     SameAsset,
-    SameThing {
-        thing: String,
-        single_actions: Vec<String>,
-        continuous_actions: Vec<String>,
-    },
-    Undetermined {
-        reason: &'static str,
-    },
+    Undetermined { reason: &'static str },
 }
 #[derive(Debug, Clone)]
 pub struct SePlan {
@@ -295,7 +275,6 @@ struct Placed<'a> {
     placement: &'a SePlacement,
     cue_id: &'a str,
     content_hash: Option<ContentHash>,
-    vocabulary: &'a [VocabularyEntry],
-    spans_performed_sound: bool,
+    allow_nonverbal_overlap: bool,
     existing: bool,
 }

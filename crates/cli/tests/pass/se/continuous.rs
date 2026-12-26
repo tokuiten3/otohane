@@ -1,7 +1,7 @@
 use super::fixtures::{analyze_selected_se, se_fixture_with_labels, se_prepared, selected_edit};
 use crate::support::{
-    append_text, binary, build_report, recorded, run_verify, script_line, verified_pcm,
-    verified_speech, write_wav, JsonFields, FRAMES,
+    append_text, binary, build_report, recorded, script_line, verified_pcm, verified_speech,
+    write_wav, JsonFields, FRAMES,
 };
 use otohane_cli::workflow::OutcomeReason;
 use otohane_plan::interval::{DisjointSpans, SourceRange};
@@ -23,7 +23,7 @@ fast: {asset: accent, source_start_s: 0.0005, source_end_s: 0.3205, gain_db: -25
 tap: {asset: accent, source_start_s: 0, source_end_s: 0.01, gain_db: -30}
 accent:
   gain_db: -28
-  spans_performed_sound: true
+  allow_nonverbal_overlap: true
   patterns:
     - layers:
         - {asset: effect, source_start_s: 0, source_end_s: 0.01, at_s: 0}
@@ -188,22 +188,11 @@ accent:
     assert!(peak(SWITCH + FADE / 2, SWITCH + FADE / 2 + 96) > steady * 0.7);
     assert!(peak(END - 96, END) < steady / 10.0);
 
-    let verify = work.join("verify");
-    run_verify(
-        work,
-        &artifact.join("build-report.json"),
-        &verify,
-        &[("--edit", &artifact.join("edit.json"))],
-        2,
-    );
-    let manifest = read(verify.join("manifest.json"));
-    let events = manifest["required_clips"].rows();
-    assert!(events.iter().any(|clip| clip["event"]["phase"] == "switch"
-        && clip["event"]["program_frame"] == SWITCH
-        && clip["event"]["previous_stop_frame"] == STOP_ANCHOR));
-
     let config = work.join("otohane.yaml");
-    append_text(&config, "continuous_se_onset: require_voice_overlap\n");
+    append_text(
+        &config,
+        "editing: {se: {continuous_onset: require_voice_overlap}}\n",
+    );
     let strict = se_prepared(work);
     assert_eq!(
         strict.snapshot.identity(),

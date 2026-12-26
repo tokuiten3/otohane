@@ -28,15 +28,6 @@ pub(in crate::pass) struct SeTimingEvidence<'a> {
     pub spacing_audible: Option<&'a DisjointSpans<Source>>,
 }
 
-impl<'a> SeTimingEvidence<'a> {
-    fn legacy(self) -> io::Result<Option<DisjointSpans<Source>>> {
-        self.acoustics
-            .map(|acoustics| acoustics.measured.difference(&acoustics.quiet))
-            .transpose()
-            .or_invalid()
-    }
-}
-
 pub(in crate::pass) fn needs_spacing_activity(
     track: &PreparedTrack,
     rate: SampleRate,
@@ -46,13 +37,18 @@ pub(in crate::pass) fn needs_spacing_activity(
     };
     for line in &track.script.lines {
         let LineKind::Se {
-            mode: CueMode::Start | CueMode::OneShot,
+            mode: mode @ (CueMode::Start | CueMode::OneShot),
             label,
             ..
         } = &line.kind
         else {
             continue;
         };
+        if *mode == CueMode::Start
+            && track.continuous_se_onset == ContinuousSeOnset::RequireVoiceOverlap
+        {
+            return Ok(true);
+        }
         let event = track.script.events.get(&line.id);
         if event.is_some_and(|e| !e.standalone) {
             continue;
@@ -203,8 +199,7 @@ pub(super) fn cue_spaces<'a>(
             "SE spacing activity was not prepared for audio.edit",
         ));
     }
-    let legacy_audible = evidence.legacy()?;
-    let spacing_audible = evidence.spacing_audible.or(legacy_audible.as_ref());
+    let spacing_audible = evidence.spacing_audible;
     let script = &track.script.lines;
     let switches = switch_plans(script, &labels.bindings, bindings, ir)?;
     let mut linked_stops = bindings.linked_stops.clone();
@@ -269,17 +264,11 @@ pub(super) fn cue_spaces<'a>(
                 require_voice_overlap(
                     line,
                     ir,
-                    legacy_audible.as_ref(),
+                    spacing_audible,
                     start,
                     start.saturating_add(fade_in).min(ir.length()),
                 )?;
-                require_voice_overlap(
-                    stop,
-                    ir,
-                    legacy_audible.as_ref(),
-                    (end - fade_out).max(0),
-                    end,
-                )?;
+                require_voice_overlap(stop, ir, spacing_audible, (end - fade_out).max(0), end)?;
             }
         }
         let prev = script[..index]

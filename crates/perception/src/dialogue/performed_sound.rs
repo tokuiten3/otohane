@@ -1,5 +1,5 @@
 use super::kana::sound_form;
-use crate::python::python_whitespace;
+use crate::whitespace::is_python_whitespace;
 use otohane_foundation::config::ProjectConfig;
 
 use fancy_regex::Regex;
@@ -60,7 +60,9 @@ fn response(s: &str) -> bool {
 }
 fn tokens(text: &str) -> Vec<String> {
     sound_form(text)
-        .split(|c: char| python_whitespace(c) || "、。,.!?！？…・♡♥～〜「」『』（）()".contains(c))
+        .split(|c: char| {
+            is_python_whitespace(c) || "、。,.!?！？…・♡♥～〜「」『』（）()".contains(c)
+        })
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .collect()
@@ -110,7 +112,7 @@ fn performance_tokens<'a>(
         Regex::new(r"\A(?:ひっく|ぐす[っん]?|すん|はむ[っぅー]*)+\z").expect("static sob regex")
     });
     text.split(|c: char| {
-        python_whitespace(c) || "、。,.!?！？…‥・♡♥♪～〜「」『』（）()【】[]".contains(c)
+        is_python_whitespace(c) || "、。,.!?！？…‥・♡♥♪～〜「」『』（）()【】[]".contains(c)
     })
     .filter(|token| !token.is_empty())
     .map(move |token| {
@@ -186,7 +188,7 @@ pub fn looks_nonverbal(
     sample_rate: i64,
     project_config: &ProjectConfig,
 ) -> bool {
-    let normalized: String = text.chars().filter(|c| !python_whitespace(*c)).collect();
+    let normalized: String = text.chars().filter(|c| !is_python_whitespace(*c)).collect();
     let normalized = normalized.trim_matches(|c| "[]【】()（）".contains(c));
     let lower: String = normalized
         .chars()

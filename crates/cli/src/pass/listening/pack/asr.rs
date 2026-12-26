@@ -264,7 +264,7 @@ mod tests {
         fs::write(&audio, bytes).unwrap();
         fs::write(dir.join("script.txt"), "あ。").unwrap();
         let yaml = dir.join("otohane.yaml");
-        fs::write(&yaml,"work_id: synthetic\noutput: build\ntracks: [Tr1]\nscript: script.txt\naudio: {edit: edit.wav}\n").unwrap();
+        fs::write(&yaml,"schema: otohane.work.v1\nwork_id: synthetic\noutput: build\ntracks: [Tr1]\nscript: script.txt\naudio: {edit: edit.wav}\n").unwrap();
         let out = dir.join("pack");
         let mut args = vec![
             dir.display().to_string(),
@@ -285,9 +285,13 @@ mod tests {
         fs::write(out.join(AUDIO), b"changed").unwrap();
         assert!(run(&args).is_err());
         assert_eq!(fs::read(out.join(AUDIO)).unwrap(), b"changed");
-        fs::write(dir.join("script.yaml"), "lines: []").unwrap();
+        fs::write(
+            dir.join("script.yaml"),
+            "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}, b: {}}\ntimeline: []\n",
+        )
+        .unwrap();
         fs::write(dir.join("other.wav"), fs::read(audio).unwrap()).unwrap();
-        fs::write(yaml,"work_id: synthetic\noutput: build\nspeakers: [a,b]\nscript: script.yaml\ntracks:\n  - track: Tr1\n    voices:\n      a: {edit: edit.wav, reference_lufs: -24}\n      b: {edit: other.wav, reference_lufs: -24}\n").unwrap();
+        fs::write(yaml,"schema: otohane.work.v1\nwork_id: synthetic\noutput: build\ncast: {a: {name: A}, b: {name: B}}\nscript: script.yaml\ntracks:\n  - id: Tr1\n    voices:\n      a: {edit: edit.wav, reference_lufs: -24}\n      b: {edit: other.wav, reference_lufs: -24}\n").unwrap();
         args[4] = dir.join("voice").display().to_string();
         assert!(run(&args).is_err());
         args.extend(["--speaker".into(), "a".into()]);

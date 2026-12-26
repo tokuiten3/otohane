@@ -131,7 +131,7 @@ impl Case {
         let work = root.path();
         fs::write(
             work.join("otohane.yaml"),
-            "work_id: synthetic\ntracks: [Tr1]\nscript: script.txt\nediting_profile: profile.json\naudio: {edit: edit.wav}\noutput: output\n",
+            "schema: otohane.work.v1\nwork_id: synthetic\ntracks: [Tr1]\nscript: script.txt\naudio: {edit: edit.wav}\noutput: output\n",
         )
         .unwrap();
         fs::write(work.join("script.txt"), format!("{LINE}\n")).unwrap();

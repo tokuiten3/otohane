@@ -883,7 +883,7 @@ impl Lane {
         let frames = 10 * i64::from(RATE);
         fs::write(
             root.join("otohane.yaml"),
-            "work_id: demo\ntracks: [Tr1]\nscript: script.txt\noutput: output\naudio: {edit: edit.wav}\n",
+            "schema: otohane.work.v1\nwork_id: demo\ntracks: [Tr1]\nscript: script.txt\noutput: output\naudio: {edit: edit.wav}\n",
         )
         .unwrap();
         fs::write(
@@ -905,7 +905,7 @@ impl Lane {
             .iter()
             .map(|&(text, start, end)| (text, at(start), at(end), true))
             .collect();
-        let mut inputs = recorded_tracks(
+        let inputs = recorded_tracks(
             root,
             Path::new("/usr/bin/true"),
             "test",
@@ -914,7 +914,6 @@ impl Lane {
             recorded_segments(&segments),
             frames,
         );
-        inputs["default_profile"] = json!("profile.json");
         write(root.join("recording.json"), &inputs);
         let lane = Self(dir);
         lane.ok(&["analyze", ".", "--out", "analysis"]);
