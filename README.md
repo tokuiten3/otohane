@@ -12,7 +12,7 @@ English | [日本語](README.ja.md)
 [![Platforms: macOS | Linux | Windows](https://img.shields.io/badge/Platforms-macOS%20%7C%20Linux%20%7C%20Windows-blue)](#install)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue)](LICENSE-MIT)
 
-[Pipeline](#pipeline) · [Install](#install) · [Usage](#usage) · [Commands](#commands) · [Privacy](#privacy)
+[Pipeline](#pipeline) · [Install](#install) · [Quickstart](#quickstart) · [Commands](#commands) · [Privacy](#privacy)
 
 `otohane` is a CLI for Japanese voice production. It covers recording analysis, script-aligned cut editing, synchronized sound effects (SE), quality checks, mixing through [SoundCraft](https://github.com/storytold/soundcraft), and local subtitle timing from finished audio.
 
@@ -26,17 +26,17 @@ flowchart LR
   A --> P["map / propose<br/>Boundaries & edit ledger"]
   P --> G["pack drop / attest / check<br/>Drop review proofs & checks"]
   G --> M["build / mix<br/>SE sync & SoundCraft mix"]
-  M --> R["pack mix / reconcile<br/>Mix review & reconciliation"]
+  M --> R["pack mix / reconcile<br/>Mix review & post-mix ASR"]
 
   F["Finished audio + script"] --> L["align<br/>Local phoneme alignment"] --> V["alignment.json / .vtt"]
 ```
 
-- **Recording analysis and gapless edit ledgers.** Splits the entire recording into contiguous 12–24 s windows for verbatim transcription, and verifies each utterance's frame positions with a local Japanese phoneme CTC model (Beatrice v4) and embedded dictionary (`jpreprocess`). Every source frame is partitioned without gaps into `use`, `drop`, or `unreviewed`, keeping ASR misses, whispers, and breaths in the ledger for review. Supports single-speaker tracks as well as multi-speaker dialogue and sustained background beds.
-- **Offline drop packs and publication gates.** Dropping audible audio requires a judgment from listening to that audio. `pack drop` exports candidate drops with surrounding context as WAV (or MP4), and `attest` verifies external agent execution logs (waveform correlation, media hashes, full coverage) or owner confirmation. Publishable `build` runs require valid evidence for every mandatory segment, while `build --draft` renders isolated auditions during editing.
-- **Script-synchronized SE and SoundCraft mixing.** Places sound effects at script anchors with pre-auditioning (`audition-se`), same-source overlap detection, and cross-track level checks. Rendering and finishing run through SoundCraft with built-in processors, AU / CLAP / VST3 plugins, auxiliary buses, sends, sidechain routing, and loudness / true-peak ceilings, producing both `mix.wav` (with SE) and `voice.wav` (voice only through the same master chain).
-- **Mix review reconciliation and local subtitle timing.** `pack mix` splits rendered audio into overlapping sections (or diff neighborhoods against a prior build) paired with script excerpts, and `reconcile` aligns multiple listening reports against build reports, SE placements, and timeline positions. To generate subtitle timestamps from finished audio and a script, `align` runs standalone on the local machine.
+- **Recording analysis and gapless edit ledgers.** Splits the entire recording into contiguous 12–24 s windows for verbatim transcription, and verifies each utterance's frame positions with a local Japanese phoneme CTC model (Beatrice v4) and embedded dictionary (`jpreprocess`). Every source frame is partitioned without gaps into `use`, `drop`, or `unreviewed`, keeping ASR misses, whispers, and breaths in the ledger for review. Supports single-speaker (`u2`) tracks as well as multi-speaker (`u2m`) dialogue, parallel overlaps, unison, and sustained background beds.
+- **Offline drop packs and publication gates.** Dropping audible audio requires a judgment from listening to that audio. `pack drop` exports candidate drops with surrounding context as WAV (or MP4), and `attest` verifies external agent execution logs (waveform correlation, media hashes, full coverage) or owner confirmation. Publishable `build` runs require valid evidence for every mandatory segment (and support N=1 independent per-track publication via `editing.voice.target_lufs` + frozen `.otohane/gain-reference.json`), while `build --draft` renders isolated auditions during editing.
+- **Progressive SE libraries and SoundCraft mixing.** Start with zero SE configuration (Level 0), bind local WAV/FLAC paths directly in `se_labels.yaml` (Level 1), or scale to SHA-256 verified reusable libraries (`otohane.se-library.v1`) with `se {index, check, resolve, audition}`, physical `object`/`target`/`site` overlap detection, and cross-track level checks (Level 2). Rendering and finishing run through SoundCraft with built-in processors, AU / CLAP / VST3 plugins, auxiliary buses, sends, sidechain routing, and loudness / true-peak ceilings, producing both `mix.wav` (with SE) and `voice.wav` (voice only through the same master chain).
+- **Mix review reconciliation and local subtitle timing.** `pack mix` splits rendered audio into overlapping sections (or diff neighborhoods against a prior build) paired with script excerpts, and `reconcile` aligns listening reports against build reports, SE placements, timelines, and optional `--post-mix-asr` full-frame coverage. To generate subtitle timestamps from finished audio and a script, `align` runs standalone on the local machine.
 
-Vocabulary rules, editing defaults, and the SE library path live outside the binary under `$OTOHANE_HOME` and per-work `otohane.profile.toml`. Publication gates, bounded parallel execution, and audio-cache invariants are checked by 4 TLA+ specifications under [`formal/`](formal/listening_attestation/ListeningAttestation.tla).
+Machine settings live in `$OTOHANE_HOME/config.toml` (`otohane.machine.v1`), work settings in `otohane.yaml` (`otohane.work.v1`) with optional single-level `extends:` profiles (`otohane.profile.v1`) and 4 engine-wired presets (`default`, `narration`, `dialogue`, `asmr`), and editorial decisions in `decisions/<track>.json` separated across 4 stage hashes. Critical invariants are checked by TLA+ specifications under [`formal/`](formal/listening_attestation/ListeningAttestation.tla).
 
 ## Install
 
@@ -46,13 +46,13 @@ Supported platforms: macOS 14+ (Apple silicon), Linux (glibc 2.28+, `x86_64` / `
 | --- | --- | --- | --- |
 | Subtitle timing (`align`) | `otohane`, Beatrice v4 + ONNX Runtime, FFmpeg (initial `install` and non-48 kHz WAV/FLAC inputs) | Not needed | Not needed |
 | Analysis, editing & attestation (`analyze`, `map`, `propose`, `pack`, `attest`, `check`, `reconcile`) | `otohane`, Beatrice v4 + ONNX Runtime, FFmpeg | Needed for `analyze` (offline `pack asr`, local compatible server, or cloud API) | Not needed |
-| Rendering, mixing & verification (`build`, `mix`, `verify`) | `otohane`, Beatrice v4 + ONNX Runtime, FFmpeg | Optional (`OTOHANE_FINAL_ASR=on` only) | Required |
+| Rendering & mixing (`build`, `mix`) | `otohane`, Beatrice v4 + ONNX Runtime, FFmpeg | Optional (`build --final-asr` only) | Required |
 
 ### 1. Install the binary and external tools
 
 1. Download the matching archive (`aarch64-apple-darwin.tar.gz`, `x86_64-unknown-linux-gnu.tar.gz`, `aarch64-unknown-linux-gnu.tar.gz`, or `x86_64-pc-windows-msvc.zip`) and `SHA256SUMS.txt` from [Releases](https://github.com/tokuiten3/otohane/releases/latest). Verify the SHA-256 checksum, extract, and place `otohane` on `PATH`.
-2. Install [FFmpeg](https://ffmpeg.org/) on `PATH` or set `OTOHANE_FFMPEG` (video packs with `--mp4` also require `ffprobe`).
-3. For `build` and `mix`, install [SoundCraft](https://github.com/storytold/soundcraft) and put `soundcraft-cli` on `PATH` or set `OTOHANE_SOUNDCRAFT_BINARY`.
+2. Install [FFmpeg](https://ffmpeg.org/) on `PATH` (or configure `[paths].ffmpeg` in `$OTOHANE_HOME/config.toml`; video packs with `--mp4` also require `ffprobe`).
+3. For `build` and `mix`, install [SoundCraft](https://github.com/storytold/soundcraft) and put `soundcraft-cli` on `PATH` (or configure `[paths].soundcraft` in `$OTOHANE_HOME/config.toml`).
 
 <details>
 <summary>Build from source</summary>
@@ -69,54 +69,50 @@ Place `target/release/otohane` (or `target\release\otohane.exe` on Windows) on `
 
 </details>
 
-### 2. Register the phoneme alignment runtime (one-time)
+### 2. Install the alignment runtime and run `otohane doctor`
 
-Convert Beatrice v4 to ONNX using `scripts/export_beatrice_onnx.py` bundled in the release archive (or repository), then register it together with the CPU [ONNX Runtime v1.26.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.26.0) shared library via `otohane install`. The one-time conversion uses Python 3.12 and about 2 GB of free disk space; once registered, runtime storage requires at least 512 MiB and the Python environment can be removed.
-
-macOS and Linux:
+Register the Beatrice v4 FP32 ONNX model and CPU [ONNX Runtime v1.26.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.26.0) shared library once, then verify capability readiness (`align` / `edit` / `render`) with `otohane doctor`:
 
 ```sh
-python3 -m venv ../beatrice-env
-../beatrice-env/bin/pip install torch==2.10.0 transformers==5.27.1 safetensors==0.8.0 onnx==1.24.0 huggingface_hub==2.8.0
-../beatrice-env/bin/hf download prj-beatrice/japanese-hubert-base-phoneme-ctc-v4 config.json model.safetensors preprocessor_config.json vocab.json --revision f5fe07043bcb0b77a86faf72ac6d8fc1ae558f99 --local-dir ../beatrice-snapshot
-../beatrice-env/bin/python scripts/export_beatrice_onnx.py ../beatrice-snapshot ../beatrice-onnx
+# Online install from the pinned `runtime-beatrice-v4` release:
+otohane install --json
 
-# On Linux, point ORT_DYLIB_PATH to libonnxruntime.so.1.26.0
-OTOHANE_CTC_ONNX_DIR=/path/to/beatrice-onnx \
-ORT_DYLIB_PATH=/path/to/libonnxruntime.1.26.0.dylib \
-  otohane install --json
+# Or offline install from local files (macOS: .dylib, Linux: .so.1.26.0, Windows: onnxruntime.dll):
+otohane install --offline \
+  --onnx-dir /path/to/beatrice-onnx \
+  --ort-lib /path/to/libonnxruntime.1.26.0.dylib \
+  --json
 
-otohane install --verify
+# Verify machine readiness per workflow (align / edit / render):
+otohane doctor --json
 ```
 
-<details>
-<summary>Windows PowerShell setup</summary>
+See [Setup, configuration, and SE libraries](docs/setup.md#2-install-and-verify-the-phoneme-alignment-runtime) for Windows PowerShell commands, custom SHA-256 remote URLs, and self-converting Beatrice v4 from Hugging Face with `scripts/export_beatrice_onnx.py`.
 
-Run `scripts/export_beatrice_onnx.py` with Python 3.12 (`py -3.12`) to create `beatrice-onnx`, then register it with `onnxruntime.dll` from the ONNX Runtime v1.26.0 archive:
+## Quickstart
 
-```powershell
-$env:OTOHANE_CTC_ONNX_DIR = 'C:\path\to\beatrice-onnx'
-$env:ORT_DYLIB_PATH = 'C:\path\to\onnxruntime.dll'
-otohane.exe install --json
-Remove-Item Env:OTOHANE_CTC_ONNX_DIR, Env:ORT_DYLIB_PATH
-otohane.exe install --verify
+### 1. Initialize and verify an example work in 30 seconds
+
+`otohane init --example` creates a complete, self-contained work (`otohane.yaml`, `script.txt`, synthetic `recording/Tr1.wav`, `se/click.wav`, and Level 1 `se_labels.yaml`) that you can validate immediately:
+
+```sh
+otohane init demo --example --json
+otohane check demo --json
+otohane config show demo --json
+otohane script inspect demo/script.txt --work demo --json
 ```
 
-</details>
+For your own recordings (`script/*.txt` and `recording/*.wav`), run `otohane init <DIR> --preset narration` to auto-detect tracks and generate `otohane.yaml` (`otohane.work.v1`). `init` never overwrites an existing `otohane.yaml` or touches `decisions/`.
 
-If you host pre-converted artifacts on GitHub Releases or Hugging Face, `otohane install` also supports SHA-256 verified remote downloads (see [Setup and transcription](docs/setup.md)).
+### 2. Drive with an AI agent
 
-## Usage
-
-### 1. Drive with an AI agent
-
-Copy [`skills/otohane/`](skills/otohane/SKILL.md) into your agent's skills directory (such as `.agents/skills/otohane` or `~/.claude/skills/otohane`), or point your agent directly to `skills/otohane/SKILL.md` in the extracted archive.
+Copy [`skills/otohane/`](skills/otohane/SKILL.md) into your agent's skills directory (such as `.agents/skills/otohane` or `~/.claude/skills/otohane`), or point your agent directly to `skills/otohane/SKILL.md`.
 
 **Offline analysis and edit proposal:**
 
 ```text
 Follow skills/otohane/SKILL.md to edit Tr1 in this work directory.
-Transcribe offline with pack asr and analyze --asr-transcript, then run map, propose, and check. Before running a draft build, list any unadopted_lines or drops that need review.
+Run otohane doctor first, transcribe offline with pack asr and analyze --asr-transcript, then run map, propose, and check. Before running a draft build, list any unadopted_lines or drops that need review.
 ```
 
 **Local subtitle generation from finished audio:**
@@ -125,25 +121,28 @@ Transcribe offline with pack asr and analyze --asr-transcript, then run map, pro
 Follow skills/otohane/SKILL.md to align finished.wav against script.txt with otohane align and write JSON and WebVTT to align_out. Do not upload audio or overwrite existing files.
 ```
 
-### 2. Edit, verify, and mix recordings
+### 3. Edit, attest, build, mix, and reconcile
 
-1. **Prepare a work directory and profile.** Create `otohane.yaml` next to your UTF-8 script and recording, then initialize a per-work profile (`default`, `narration`, `podcast`, or `vocal`). Define `voices:` for multi-speaker tracks or sustained beds, and `se_labels` for synchronized sound effects (inspect all keys with `otohane config schema --json` and `otohane --help`).
+1. **Configure a work (`otohane.yaml`).** Pick a preset (`default`, `narration`, `dialogue`, or `asmr`), optionally inherit studio defaults via `extends:` ([profile.example.toml](docs/profile.example.toml)), add `cast:` for multi-speaker (`u2m`) scripts ([script-syntax.md](docs/script-syntax.md)), and optionally configure SE ([work.example.yaml](docs/work.example.yaml)).
 
 ```yaml
+schema: otohane.work.v1
 work_id: demo
 output: build
-tracks: [Tr1]
-script: script.txt
-audio: {edit: recording.wav}
+preset: narration
+script: script/Tr1.txt
+tracks:
+  - id: Tr1
+    audio:
+      edit: recording/Tr1.wav
 ```
 
 ```sh
-otohane config init --preset narration
 otohane config validate . --json
 otohane check . --json
 ```
 
-2. **Transcribe, align phonemes, and propose an edit ledger.** For offline transcription, export windows with `pack asr` and pass the completed response JSON via `analyze --asr-transcript`. Omit `--asr-transcript` to use a configured cloud API or local OpenAI-compatible server (review [Privacy](#privacy) first).
+2. **Transcribe, align phonemes, and propose an edit ledger.** For offline transcription, export windows with `pack asr` and pass the completed response JSON via `analyze --asr-transcript`. Omit `--asr-transcript` to use a provider configured in `$OTOHANE_HOME/config.toml` (review [Privacy](#privacy) first).
 
 ```sh
 # Run pack asr only when using offline transcription to produce transcript.json
@@ -151,10 +150,10 @@ otohane pack asr . --track Tr1 --out asr --json
 
 otohane analyze . --out analysis [--asr-transcript transcript.json] --json
 otohane map . --track Tr1 --analysis analysis --out map_dir --json
-otohane propose . --track Tr1 --analysis analysis --map map_dir/map.json --out edit.proposed.json --json
+otohane propose . --track Tr1 --analysis analysis --map map_dir --out edit.proposed.json --json
 ```
 
-3. **Review the ledger and render a draft audition.** Inspect `edit.proposed.json` (and any `unadopted_lines`), adjust as needed, and save as `edit.json`. With SoundCraft installed, `build --draft` renders an audition copy under `drafts/` before listening proofs are complete.
+3. **Review the ledger and render a draft audition.** Inspect `edit.proposed.json` (and any `unadopted_lines`), save as `edit.json`, check, and audition under `drafts/` before drop proofs are complete.
 
 ```sh
 cp edit.proposed.json edit.json
@@ -162,7 +161,7 @@ otohane check . --analysis analysis --edit edit.json --map map_dir --json
 otohane build . --analysis analysis --edit edit.json --map map_dir --draft --json
 ```
 
-4. **Attest dropped spans, render, mix, and reconcile.** For a publishable build, export audible drops with `pack drop`, attest them via an agent session log (`--log`) or owner confirmation (`--owner-confirm`), render with `build`, finish through SoundCraft with `mix` ([example config](docs/mix.example.json)), and optionally split and reconcile mix reviews with `pack mix` and `reconcile`.
+4. **Attest dropped spans, publish, mix, and reconcile.** Export audible drops with `pack drop`, attest them via an agent session log (`--log`) or owner confirmation (`--owner-confirm`), publish with `build`, finish through SoundCraft with `mix` ([mix.example.json](docs/mix.example.json)), and reconcile mix reviews (plus optional `--post-mix-asr`) with `pack mix` and `reconcile`.
 
 ```sh
 otohane pack drop . --track Tr1 --edit edit.json --out drop_pack --json
@@ -173,14 +172,14 @@ otohane build . --analysis analysis --edit edit.json --map map_dir --drop-heard 
 otohane mix --build-report build/.../build-report.json --config docs/mix.example.json --out mix_out --json
 
 otohane pack mix --mix-report mix_out/mix-report.json --out mix_pack --json
-otohane reconcile --build-report build/.../build-report.json --findings mix-attestation.json --out reconcile.json --json
+otohane reconcile --build-report build/.../build-report.json --findings mix-attestation.json [--post-mix-asr final-asr.json] --out reconcile.json --json
 ```
 
-You can test the full workflow on the bundled synthetic sample ([`recording.flac`](crates/cli/tests/data/retake-cue/recording.flac), [`script.txt`](crates/cli/tests/data/retake-cue/script.txt), [`truth.json`](crates/cli/tests/data/retake-cue/truth.json)).
+You can also test on the bundled synthetic samples ([`retake-cue`](crates/cli/tests/data/retake-cue/truth.json) and [`dialogue-duet`](crates/cli/tests/data/dialogue-duet/truth.json)).
 
-### 3. Generate subtitles from finished audio (`align`)
+### 4. Generate subtitles from finished audio (`align`)
 
-Generates line- and sentence-level timings (`alignment.json` and `alignment.vtt`) directly from finished audio and a UTF-8 script (one utterance per line; blank lines skipped). Run `align` only on clean, edited audio; remaining false starts or retake cues can be absorbed into neighboring lines.
+Generates line- and sentence-level timings (`alignment.json` and `alignment.vtt`) directly from finished audio and a UTF-8 script (one utterance per line; blank lines skipped). Run `align` only on clean, edited audio.
 
 ```sh
 otohane align --audio finished.wav --script script.txt --out align_out --vtt --json
@@ -192,20 +191,22 @@ Command help and diagnostics are in Japanese; JSON keys and status codes are in 
 
 | Group | Command | Purpose |
 | --- | --- | --- |
-| Setup & config | `install` | Install and verify machine settings, default dictionaries, and the alignment runtime (`--verify`) |
-| | `config` | Initialize, validate, and print the JSON schema for per-work `otohane.profile.toml` |
-| Analysis & ledger | `analyze` | Transcribe, align phonemes, and recover marker-adjacent onsets (`--intake` for coverage check) |
+| Setup & config | `install` | Install and verify the phoneme alignment runtime (`--offline --onnx-dir --ort-lib`, `--verify`) |
+| | `doctor` | Diagnose `config.toml`, ONNX runtime, FFmpeg/ffprobe, SoundCraft, ASR, and default SE library per capability |
+| | `init` | Bootstrap `otohane.yaml` (`otohane.work.v1`) by auto-detecting tracks or creating `--example` |
+| | `config` | Print JSON Schemas (`schema --kind ...`), resolved settings (`show`), provenance (`explain`), and `validate` |
+| Script & SE | `script` | Parse and inspect `.txt` (`u2` / `u2m`) or `otohane.script.v1` scripts (`script inspect`) |
+| | `se` | Index audio dirs (`se index`), validate libraries (`se check`), resolve cues (`se resolve`), and audition (`se audition`) |
+| Analysis & ledger | `analyze` | Transcribe, align phonemes, measure coverage, and recover marker-adjacent onsets |
 | | `map` | Generate boundary ID maps, audition WAVs, draft ledgers, and splice-edge/valley hints |
-| | `propose` | Select final complete takes, link retakes, and coalesce adjacent runs into `edit.v3` / `edit.v4` |
+| | `propose` | Select final complete takes, link retakes, and emit unified `edit.v3` / `edit.v4` (auto-discovers multi-speaker map dirs) |
 | | `probe` | Measure 20 ms levels, extract PCM clips, and mint quiet boundary IDs (`--mint`) |
 | Listening & proofs | `pack` | Build offline listening packs (`pack asr`: transcription windows, `pack drop`: drop reels, `pack mix`: mix sections) |
 | | `attest` | Verify agent logs or `--owner-confirm` verdicts against a pack and store receipts |
-| | `reconcile` | Align mix review findings against build reports, SE placements, and timelines with consensus triage |
-| Render & QC | `audition-se` | Extract SE placements with stepped gain audition WAVs and record owner verdicts |
-| | `check` | Validate work inputs, edit ledgers, SE conflicts, drop receipts, and published build artifacts |
-| | `build` | Render gate-checked published builds (or isolated `--draft` auditions) with physical and boundary QC |
+| | `reconcile` | Align mix review findings (and optional `--post-mix-asr` coverage) against build reports, SE placements, and timelines |
+| Render & QC | `check` | Validate work inputs, edit ledgers, SE conflicts, drop receipts, and published build artifacts |
+| | `build` | Render gate-checked published builds (or isolated `--draft` auditions; `--final-asr` for rendered-voice ASR) |
 | | `mix` | Finish builds in SoundCraft with plugins, buses, and sidechain, emitting `mix.wav` and `voice.wav` |
-| | `verify` | Re-evaluate dropped spans under applied gain, check final ASR coverage, and extract required clips |
 | | `status` | Reconcile current inputs, latest build attempts, and cross-track SE level divergence |
 | Finished audio | `align` | Force-align finished audio to a Japanese script locally via CTC and write JSON / WebVTT |
 | | `transcript` | Transcribe finished audio and match segments back to script lines |
@@ -215,12 +216,12 @@ Command help and diagnostics are in Japanese; JSON keys and status codes are in 
 
 | Command / condition | Where audio goes |
 | --- | --- |
-| `align`, `map`, `propose`, `pack`, `attest`, `reconcile`, `check`, `mix`, `probe`, `audition-se`, `verify`, `status` | Local only |
+| `align`, `install`, `doctor`, `init`, `config`, `script`, `se`, `map`, `propose`, `pack`, `attest`, `reconcile`, `check`, `mix`, `probe`, `status` | Local only |
 | `analyze`, `transcript`, `excerpt --from final` with `--asr-transcript` | Local only (obtain permission before sharing a pack externally) |
-| `analyze`, `transcript`, `excerpt --from final` without `--asr-transcript` | The ASR provider registered in `~/.otohane/perception.json`. With `"when_unavailable": "next"`, an outage moves the request to the next registered provider. |
-| `build` | Local by default. Only `OTOHANE_FINAL_ASR=on` sends the rendered voice WAV to the configured ASR provider. |
+| `analyze`, `transcript`, `excerpt --from final` without `--asr-transcript` | The ASR provider registered in `$OTOHANE_HOME/config.toml`. With `when_unavailable = "next"`, transient outages move to the next registered provider. |
+| `build` | Local by default. Only explicit `build --final-asr` sends the rendered voice WAV to the configured ASR provider. |
 
-See [Setup and transcription](docs/setup.md#3-configure-transcription-optional) to register a cloud API or local OpenAI-compatible server. Google may use unpaid Gemini submissions for product improvement and human review; for confidential recordings, use a paid tier, OpenAI, a local compatible server, or offline `pack asr`.
+See [Setup, configuration, and SE libraries](docs/setup.md#3-machine-configuration-otohane_homeconfigtoml) to register a cloud API or local OpenAI-compatible server. Google may use unpaid Gemini submissions for product improvement and human review; for confidential recordings, use a paid tier, OpenAI, a local compatible server, or offline `pack asr`.
 
 ## Maintenance
 
@@ -228,10 +229,12 @@ We update otohane as our own productions require. We don’t offer individual su
 
 ## Documentation and licensing
 
-- [Setup and transcription](docs/setup.md) (`OTOHANE_HOME`, remote model downloads, OpenAI key setup, provider locking, local compatible servers)
+- [Setup, configuration, and SE libraries](docs/setup.md) (`config.toml`, runtime install, `doctor`, presets, full parameter table, 4-stage hashes, N=1 publication, Level 0/1/2 SE)
+- [Japanese `.txt` script syntax reference](docs/script-syntax.md) (`u2` / `u2m`, `【...】` spatial notation, parallel/bed/unison/simultaneous, `[SE: ...]{id=xxx}` vs `#stream`, `script inspect`)
+- Sample configs: [work.example.yaml](docs/work.example.yaml), [profile.example.toml](docs/profile.example.toml), [se-library.example.yaml](docs/se-library.example.yaml), [se-labels.example.yaml](docs/se-labels.example.yaml), [mix.example.json](docs/mix.example.json)
 - [Audio editing architecture (technical specification & defensive publication)](docs/architecture.md)
 - [Agent Skill](skills/otohane/SKILL.md) ([CLI workflows](skills/otohane/references/cli-workflows.md), [Agent ASR](skills/otohane/references/agent-asr.md), [Subtitle alignment](skills/otohane/references/subtitle-alignment.md), [Configuration and privacy](skills/otohane/references/configuration-and-privacy.md))
-- Formal TLA+ specifications: [ListeningAttestation](formal/listening_attestation/ListeningAttestation.tla), [ObservationJobs](formal/observation_jobs/ObservationJobs.tla), [TrackExecution](formal/track_execution/TrackExecution.tla), [VerifiedAudio](formal/verified_audio/VerifiedAudio.tla)
+- Formal TLA+ specifications: [ListeningAttestation](formal/listening_attestation/ListeningAttestation.tla), [ObservationJobs](formal/observation_jobs/ObservationJobs.tla), [TrackExecution](formal/track_execution/TrackExecution.tla), [TrackPublication](formal/track_publication/TrackPublication.tla), [VerifiedAudio](formal/verified_audio/VerifiedAudio.tla)
 - Project guides: [AGENTS.md](AGENTS.md), [CONTRIBUTING.md](.github/CONTRIBUTING.md), [SECURITY.md](.github/SECURITY.md), [CODE_OF_CONDUCT.md](.github/CODE_OF_CONDUCT.md), and [CHANGELOG.md](CHANGELOG.md)
 
 Choose [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE). Review [third-party terms](THIRD_PARTY.md) before redistributing models or external tools.

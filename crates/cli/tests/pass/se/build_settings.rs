@@ -116,7 +116,7 @@ pub(super) fn build_only_settings_reuse_analysis_but_rebuild_and_stale_the_previ
     let moved = otohane_io::work::Work::load(work).unwrap().output;
     let fourth = finish(&relocated, &moved, Some(&active)).unwrap();
     let path_d = fourth.artifact.unwrap();
-    assert_ne!(fourth.build_id, Some(build_c));
+    assert_eq!(fourth.build_id, Some(build_c));
     assert!(path_d.starts_with(&moved), "{path_d:?}");
 
     replace_text(

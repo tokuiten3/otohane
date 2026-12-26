@@ -157,6 +157,7 @@ fn build_replay(root: &Path, scenario: ObservationScenario) -> ReplayFixture {
             root.join("script.yaml"),
             format!(
                 r#"schema: otohane.script.v1
+variant: recording
 cast: {{a: {{}}}}
 timeline:
   - kind: utterance

@@ -1,0 +1,81 @@
+# Example work configuration (schema: otohane.work.v1)
+# Inspect the full JSON Schema with: otohane config schema --kind work --json
+schema: otohane.work.v1
+work_id: demo_duet
+output: build
+preset: dialogue
+extends: profile.example.toml
+
+# 2 or more speakers in `cast` enables multi-speaker U2M script parsing.
+# Omit `cast` (or define 1 speaker) for single-speaker U2 scripts.
+cast:
+  a:
+    name: 葵
+    acting: 落ち着いた声
+  b:
+    name: 凛
+
+# Shared templates ({track}, {n}, {nn}, {speaker} are expanded per track/speaker).
+script: "script/{track}.txt"
+audio:
+  recording_session: default
+  edit: "recording/{track}_{speaker}.wav"
+
+# Optional SE configuration. Omit `se:` entirely if the work uses no sound effects.
+se:
+  libraries:
+    - se-library.example.yaml
+  labels: se-labels.example.yaml
+
+recording:
+  mute: [delivery]
+  # Required only when `audio.marker` is configured:
+  # marker_detection:
+  #   threshold: 0.01
+  #   min_gap_frames: 4800
+
+editing:
+  voice:
+    # Set an absolute output loudness target ([-60.0, -6.0] LUFS) for N=1 independent
+    # track publication. The first published track freezes <output>/.otohane/gain-reference.json.
+    # Leave null to compute a single GainPlan across all tracks together.
+    target_lufs: -23.0
+    overlay_gain_db: -6.0
+  se:
+    continuous_onset: allow_unmasked
+
+qc:
+  local_voice_diff_lu: 6.0
+  cross_track_diff_lu: 6.0
+
+tracks:
+  - id: Tr1
+    script: "script/Tr1.txt"
+    voices:
+      a:
+        recording_session: s1
+        edit: "recording/Tr1_a.wav"
+        # processed: "recording/Tr1_a_rx.wav"
+        # delivery: "recording/Tr1_a_center.wav"
+        # marker: "recording/Tr1_a_marker.wav"
+      b:
+        recording_session: s2
+        edit: "recording/Tr1_b.wav"
+  - id: Tr2
+    script: "script/Tr2.txt"
+    overlay_gain_db: -8.0
+    voices:
+      a:
+        recording_session: s1
+        edit: "recording/Tr2_a.wav"
+      b:
+        recording_session: s2
+        edit: "recording/Tr2_b.wav"
+
+# Optional reference recordings (verified for existence only; excluded from hashes).
+references:
+  - id: ref01
+    audio: "recording/alt_take.wav"
+    note: 別テイク比較用
+    kind: alternate_take
+    track: Tr1

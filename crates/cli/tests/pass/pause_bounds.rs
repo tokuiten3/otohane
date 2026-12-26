@@ -79,8 +79,7 @@ fn render_pauses(fixture: PauseFixture) -> RenderedPauses {
         rows[1]["gap_override_s"] = 0.8.into();
         rows[2]["transition"] = "tight".into();
         rows[3]["transition"] = "overlap".into();
-        let script =
-            serde_json::json!({"schema":"otohane.script.v1","cast":{"a":{}},"timeline":rows});
+        let script = serde_json::json!({"schema":"otohane.script.v1","variant":"recording","cast":{"a":{}},"timeline":rows});
         fs::write(root.join("script.yaml"), script.to_string()).unwrap();
     } else {
         fs::write(

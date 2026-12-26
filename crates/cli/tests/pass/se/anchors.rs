@@ -113,12 +113,13 @@ pub(super) fn selected_se_anchors_reach_both_outputs_and_review_check() {
         report["output_wav_sha256"]["mix"],
         report["output_wav_sha256"]["voice"]
     );
-    let overlap_id = format!("se_one_shot_over_continuous.{}.{}", ids[&3], ids[&2]);
+    let overlap_id = format!("se_stream_conflict.{}.{}", ids[&3], ids[&2]);
     let review = &checks[&overlap_id]["findings"][0];
     assert_eq!(
         checks[&overlap_id]["value"]["basis"],
         json!({
-            "kind":"same_thing", "thing":"bell", "single_actions":["accent"], "continuous_actions":["effect"]
+            "kind": "stream_conflict",
+            "resources": ["object=bell"],
         })
     );
     assert_eq!(review["severity"], "review");

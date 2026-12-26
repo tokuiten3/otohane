@@ -1,0 +1,52 @@
+# Example per-work SE label bindings (schema: otohane.se-labels.v1)
+# Works can bind labels directly to audio files (Level 1: `path:`),
+# or reference assets/sounds from an otohane.se-library.v1 library (Level 2: `asset:` / `sound:`),
+# or generate this file via: otohane se resolve <WORK> --out se_labels.yaml
+# Inspect the full JSON Schema with: otohane config schema --kind se-labels --json
+schema: otohane.se-labels.v1
+labels:
+  # Level 1: direct relative path to a WAV/FLAC file (no SE library required)
+  クリック:
+    path: se/click.wav
+    gain_db: -6.0
+    spatial_role: center
+
+  # Level 2: reference an asset ID from a configured se.libraries entry
+  ドア開け:
+    asset: door_open_01
+    range_s: [0.0, 0.85]
+    gain_db: -6.0
+    gain_reference_lufs: -23.0
+    spatial_role: follow_actor
+    after_voice_gap_s: 0.15
+    after_se_gap_s: 0.10
+    object: door
+
+  # Level 2: reference a sound definition from a configured se.libraries entry
+  雨音:
+    sound: s_rain
+    gain_db: -16.0
+    spatial_role:
+      fixed: 0.0
+    end_post_roll_s: 0.50
+    allow_nonverbal_overlap: true
+    site: outdoor
+    object: rain
+
+  # Multi-layer pattern example (using direct paths or library asset IDs)
+  足音:
+    patterns:
+      - layers:
+          - path: se/step_left.wav
+            range_s: [0.0, 0.25]
+            at_s: 0.0
+            gain_db: -8.0
+          - path: se/step_right.wav
+            range_s: [0.0, 0.25]
+            at_s: 0.45
+            gain_db: -8.0
+    repeat_gap_s: 0.45
+    default_length_s: 2.0
+    target: actor
+    site: floor
+    object: footsteps

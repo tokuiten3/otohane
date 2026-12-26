@@ -57,8 +57,9 @@ Text recognition (from transcription APIs or offline `pack asr` transcripts), lo
 
 Configuration resolution and identity follow these rules:
 
-- Built-in defaults (`crates/foundation/resources/vocabulary.toml`) are loaded directly from the binary; work-level presets, profiles, and overrides resolve through `otohane.yaml` (`otohane.work.v1`) and `$OTOHANE_HOME/config.toml`.
-- Configuration hashes cover resolved work settings, profiles, and vocabulary so custom rules change analysis and build identities and prevent stale reuse.
+- Built-in defaults (`crates/foundation/resources/vocabulary.toml`) and the four engine-wired presets (`default`, `narration`, `dialogue`, `asmr`) are compiled directly into the binary; work-level inputs, optional single-level `extends:` profiles (`otohane.profile.v1`), and overrides resolve through `otohane.yaml` (`otohane.work.v1`) and `$OTOHANE_HOME/config.toml` (`otohane.machine.v1`).
+- Input identity is partitioned into four staged hashes (`analysis_hash`, `edit_hash`, `build_hash`, `qc_hash`) paired with the four isolated sections of `decisions/<track>.json` (`otohane.decisions.v1`): `ledger` belongs to `edit_hash`, `se_overrides` belongs to `build_hash`, `script_bindings` binds the recording-time dialogue fingerprint (`analysis_hash`) and stable ID rebinding (`edit_hash`), and `accepted_findings` / `heard_lines` are excluded from `build_hash` so accepting review findings never triggers a build invalidation loop.
+- When `editing.voice.target_lufs` is set, the first published track freezes `<output>/.otohane/gain-reference.json` (`otohane.gain-reference.v1`) so subsequent tracks publish independently (N=1) against the same absolute output loudness ceiling (`-1.0 dBFS`), stopping with `gain_reference_unreachable` rather than silently attenuating.
 
 ## 1. Gapless ledger and finalization gate
 
@@ -89,7 +90,7 @@ Every frame belongs to a segment even where ASR returned no text.
 
 #### Speaker lanes and program time
 
-Legacy `audio` uses `otohane.edit.v3`. Multi-speaker and single-speaker `voices` use `otohane.edit.v4`. For speaker `s` with `Nₛ` source frames and segments `[aᵢ, bᵢ)`, check each lane independently:
+Single-speaker `audio:` tracks (normalized internally to `voices: { solo: ... }` while preserving single-speaker track-median loudness measurement) use `otohane.edit.v3`. Multi-speaker and explicit `voices:` tracks use `otohane.edit.v4`. For speaker `s` with `Nₛ` source frames and segments `[aᵢ, bᵢ)`, check each lane independently:
 
 ```text
 a₀ = 0,  aᵢ < bᵢ,  bᵢ = aᵢ₊₁,  b_last = Nₛ
@@ -206,7 +207,7 @@ Only `owner_confirmed` can override conflicting evidence of `performance`. `--me
 
 The index file alone cannot authorize a drop. Each `log_verified` or `owner_confirmed` fact requires copies of the pack, verdicts, and applicable logs under `<name>.receipts/<id>/`. Both `check` and `build` re-derive facts from receipts and source audio on every run. Both `pack drop --cache` and `propose --cache` treat failed revalidation as a miss. Because receipts contain audio, keep them out of public repositories.
 
-Each build binds every verified proof type to the build ID through `drop_proofs` in `build-report.json`. `verify` trusts only that recorded proof type and never promotes unrecorded proof. Rebuild older reports lacking `drop_proofs` with receipts, or drops carrying `heard` will fail as `unverified_heard`.
+Each build binds every verified proof type to the build ID through `drop_proofs` in `build-report.json`. Subsequent `check --build-report` and `status` checks trust only that recorded proof type and never promote unrecorded proof. Rebuild reports lacking `drop_proofs` with receipts, or drops carrying `heard` will fail as `unverified_heard`.
 
 ### 2.2 Listening packs
 
@@ -231,7 +232,7 @@ Each build binds every verified proof type to the build ID through `drop_proofs`
 - Only receipt-backed listening votes toward `subjective_consensus`. Self-reports (`attested`), generic JSON, and text findings appear as non-voting `reference_inputs`.
 - Count votes per unique piece of evidence. Shared logs, identical sessions, or answers that match after normalization count once regardless of file copies or line endings.
 - Reject records from another build or pack, simultaneous `pass` and findings, and unparseable lines, reporting reasons and line numbers.
-- Set `complete` to `true` only when verified listening covers every section and `incomplete_sections` (`unknown`), `unmapped_findings`, and `out_of_range_findings` are all empty and the SE evidence was read without `se_reconciliation_error`. List any gaps in `uncovered_ranges`. Exit with code `2` while `complete` is `false`.
+- Set `complete` to `true` only when verified listening covers every section, `incomplete_sections` (`unknown`), `unmapped_findings`, and `out_of_range_findings` are all empty, the SE evidence was read without `se_reconciliation_error`, and (when `--post-mix-asr FILE` is passed) the post-mix ASR transcript covers all frames of `mix.wav` with empty `post_mix_asr.uncovered_ranges`. List any listening gaps in `uncovered_ranges`. Exit with code `2` while `complete` is `false`.
 
 #### Trust limits
 
@@ -389,7 +390,7 @@ NCC(k) = Σᵢ Wᵢ Xₖᵢ / sqrt(Σᵢ Wᵢ² × Σᵢ Xₖᵢ²)
 ### 7.2 Independent checks
 
 - **`voice.cutcheck.source-ctc-boundary`.** Checks source coverage by merging consecutive frames whose winning phoneme has probability `0.5` or higher, excluding blank, `*`, `pau`, and `sil`. A cut inside peak `[a, b)` satisfies `a < cut < b`. Missing observations require reanalysis and never establish silence.
-- **`voice.cutcheck.script-match`.** Defaults to `out_of_scope`, which is not a pass. Only builds run with `OTOHANE_FINAL_ASR=on` send the rendered voice WAV to the configured provider and save both the response and audio identities. When enabled, this check gates completion and flags mismatches for review. Subsequent acceptance checks reuse the saved response without uploading again. Recognition window edges are not word boundaries.
+- **`voice.cutcheck.script-match`.** Defaults to `out_of_scope`, which is not a pass. Only builds run with the explicit CLI flag `build --final-asr` send the rendered voice WAV to the configured provider and save both the response and audio identities. When enabled, this check gates completion and flags mismatches for review. Subsequent acceptance checks reuse the saved response without uploading again. Recognition window edges are not word boundaries.
 
 ### 7.3 Mix readback
 
@@ -420,20 +421,24 @@ The alternatives below preserve the same input and output relationships. They ar
 
 ## Formal specifications
 
-Four PlusCal/TLA+ models under `formal/` check critical state-machine and concurrency invariants with TLC (`scripts/formal-check`), paired with negative `.cfg` variants that confirm each broken behavior violates its invariant:
+Five PlusCal/TLA+ models under `formal/` check critical state-machine and concurrency invariants with TLC (`scripts/formal-check`), paired with negative `.cfg` variants that confirm each broken behavior violates its invariant:
 
 | Model | Verified invariants |
 | --- | --- |
 | [`ListeningAttestation.tla`](../formal/listening_attestation/ListeningAttestation.tla) | Publication requires independent receipt-backed proof (`log_verified` or `owner_confirmed`), full coverage with `compaction == 0` and answer binding, no unreplaced unique performance drop, no non-owner overwrite of `performance`, and `unknown` never clears a drop. |
 | [`ObservationJobs.tla`](../formal/observation_jobs/ObservationJobs.tla) | At most one worker per attempt, input remains held until worker exit, no orphan workers on timeout, and only validated outputs publish. |
 | [`TrackExecution.tla`](../formal/track_execution/TrackExecution.tla) | Bounded parallel track execution computes each track at most once, preserves conflict ordering, stops cleanly on commit panic, and never drops the final commit. |
+| [`TrackPublication.tla`](../formal/track_publication/TrackPublication.tla) | Independent N=1 track publication never overwrites published tracks, keeps every published track bound to the frozen `gain-reference.json`, marks a work complete only after every track publishes, and ensures review finding acceptance never invalidates a build. |
 | [`VerifiedAudio.tla`](../formal/verified_audio/VerifiedAudio.tla) | Content-verified audio cache and single-flight preparers never serve stale, unverified, or recaptured file stamps across concurrent updates. |
 
 ## Source map
 
 | Operation | Implementation |
 | --- | --- |
-| Machine settings | [`setup_machine.rs`](../crates/perception/src/setup_machine.rs), [`resources.rs`](../crates/foundation/src/config/resources.rs) |
+| Machine & work settings, presets, and stage hashes | [`machine.rs`](../crates/foundation/src/config/machine.rs), [`params.rs`](../crates/foundation/src/config/params.rs), [`setup_machine.rs`](../crates/perception/src/setup_machine.rs), [`resources.rs`](../crates/foundation/src/config/resources.rs), [`settings.rs`](../crates/io/src/work/config/settings.rs) |
+| Decisions & frozen gain reference | [`edit/mod.rs`](../crates/plan/src/edit/mod.rs) |
+| SE library & label resolution | [`se/library.rs`](../crates/io/src/se/library.rs) |
+| Japanese `.txt` script parser & inspection | [`script/txt.rs`](../crates/io/src/script/txt.rs) |
 | Speaker ledgers | [`edit_v4.rs`](../crates/plan/src/edit_v4.rs) |
 | Waveforms, boundaries, and mixing | [`ncc.rs`](../crates/dsp/src/ncc.rs), [`ctc_boundary.rs`](../crates/render/src/cutcheck/ctc_boundary.rs), [`meters.rs`](../crates/render/src/soundcraft/native/render/mix/meters.rs) |
 | Ledger coverage | [`edit_v3/ledger.rs`](../crates/plan/src/edit_v3/ledger.rs), [`edit_v3.rs`](../crates/plan/src/edit_v3.rs) |

@@ -57,8 +57,9 @@ flowchart TD
 
 設定の解決と識別子には次の規則を適用します。
 
-- 埋め込み既定値（`crates/foundation/resources/vocabulary.toml`）はバイナリから直接読み込み、作品ごとのプリセット・プロファイル・上書きは `otohane.yaml`（`otohane.work.v1`）と `$OTOHANE_HOME/config.toml` で解決します。
-- 解決済みの作品設定・プロファイル・語彙は設定ハッシュに含まれ、独自設定を使うと解析と build の識別子も変わるため、古い結果を誤って再利用しません。
+- 埋め込み既定値（`crates/foundation/resources/vocabulary.toml`）と実効 4 プリセット（`default` / `narration` / `dialogue` / `asmr`）はバイナリから直接読み込み、作品ごとの入力・任意の 1 段外部プロファイル `extends:`（`otohane.profile.v1`）・上書きは `otohane.yaml`（`otohane.work.v1`）と `$OTOHANE_HOME/config.toml`（`otohane.machine.v1`）で解決します。
+- 入力識別子は 4 段階ハッシュ（`analysis_hash` / `edit_hash` / `build_hash` / `qc_hash`）と `decisions/<track>.json`（`otohane.decisions.v1`）の 4 区分へ分離します。`ledger` は `edit_hash`、`se_overrides` は `build_hash`、`script_bindings` は録音時台詞指紋（`analysis_hash`）と ID 再照合（`edit_hash`）に帰属し、`accepted_findings` と `heard_lines` は `build_hash` から除外して所見受領によるビルド失効循環を防ぎます。
+- `editing.voice.target_lufs` 指定時は最初のトラック公開で `<output>/.otohane/gain-reference.json`（`otohane.gain-reference.v1`）を凍結し、後続トラックを N=1 で同一の絶対出力ラウドネス基準（上限 `-1.0 dBFS`）へ独立公開します。ピーク超過時は自動減衰せず `gain_reference_unreachable` で停止します。
 
 ## 1. 区間台帳と確定の抑止
 
@@ -89,7 +90,7 @@ flowchart TD
 
 #### 話者ごとの被覆と番組時間
 
-従来の単一話者 `audio` は `otohane.edit.v3`、1 名以上の話者を扱う `voices` は `otohane.edit.v4` を使います。話者 `s` の原音長を `Nₛ`、区間列を `[aᵢ, bᵢ)` とし、各レーンで独立に次を検査します。
+単一話者の `audio:`（内部で `voices: { solo: ... }` へ正規化しつつ単一話者のトラック中央値計測を維持）は `otohane.edit.v3`、複数話者および明示 `voices:` は `otohane.edit.v4` を使います。話者 `s` の原音長を `Nₛ`、区間列を `[aᵢ, bᵢ)` とし、各レーンで独立に次を検査します。
 
 ```text
 a₀ = 0,  aᵢ < bᵢ,  bᵢ = aᵢ₊₁,  b_last = Nₛ
@@ -206,7 +207,7 @@ stateDiagram-v2
 
 索引ファイル単体には不採用を確定する権限がありません。`log_verified` と `owner_confirmed` の各事実には、パック、判定、対象ログの写しを収めた `<名前>.receipts/<id>/` が必要です。`check` と `build` は毎回、受領記録と原音から事実を再導出して照合します。`pack drop --cache` と `propose --cache` でも、再検証に通らない事実はキャッシュミスとして扱います。受領記録には音声が含まれるため、公開リポジトリには入れないでください。
 
-`build` は検証済みの証明種別を `build-report.json` の `drop_proofs` に記録し、build ID に結び付けます。`verify` は記録された種別だけを使い、未記録の区間を証明済みへ格上げしません。`drop_proofs` がない旧レポートは受領記録を付けて再ビルドする必要があり、そうしなければ `heard` を持つ不採用区間が `unverified_heard` で失敗します。
+`build` は検証済みの証明種別を `build-report.json` の `drop_proofs` に記録し、build ID に結び付けます。後続の `check --build-report` と `status` は記録された種別だけを使い、未記録の区間を証明済みへ格上げしません。`drop_proofs` がないレポートは受領記録を付けて再ビルドする必要があり、そうしなければ `heard` を持つ不採用区間が `unverified_heard` で失敗します。
 
 ### 2.2 聴取パック
 
@@ -231,7 +232,7 @@ stateDiagram-v2
 - `subjective_consensus` に投票できるのは受領記録で裏付けられた聴取だけです。自己申告（`attested`）、一般の JSON、テキスト指摘は票を持たない `reference_inputs` として扱います。
 - 票は独立した証跡単位で集計します。同じログ、同じセッション、または正規化後に同一となる回答は、写しや改行コードが異なっても 1 ランと数えます。
 - 別のビルドやパックの記録、`pass` と指摘の併記、解釈できない行は、理由と行番号を添えて拒否します。
-- `complete` が `true` になるのは、検証済みの聴取が全セクションを覆い、`incomplete_sections`（`unknown`）、`unmapped_findings`、`out_of_range_findings` がすべて空で、効果音の証拠を `se_reconciliation_error` なしに読み取れたときだけです。未網羅の範囲は `uncovered_ranges` に列挙します。`complete` が `false` の間は終了コード `2` を返します。
+- `complete` が `true` になるのは、検証済みの聴取が全セクションを覆い、`incomplete_sections`（`unknown`）、`unmapped_findings`、`out_of_range_findings` がすべて空で、効果音の証拠を `se_reconciliation_error` なしに読み取れ、さらに `--post-mix-asr FILE` 指定時は完成音 ASR が `mix.wav` の全フレームを網羅して `post_mix_asr.uncovered_ranges` が空のときだけです。未網羅の聴取範囲は `uncovered_ranges` に列挙します。`complete` が `false` の間は終了コード `2` を返します。
 
 #### 信頼境界の限界
 
@@ -389,7 +390,7 @@ NCC(k) = Σᵢ Wᵢ Xₖᵢ / sqrt(Σᵢ Wᵢ² × Σᵢ Xₖᵢ²)
 ### 7.2 原音の切断と完成音の文字列
 
 - **`voice.cutcheck.source-ctc-boundary`。** 原音の CTC 被覆を検査します。最大確率が `0.5` 以上で blank、`*`、`pau`、`sil` 以外の同一音素が連続するフレームを結合し、ピーク `[a, b)` に対して `a < cut < b` なら内部切断と判定します。必要な観測がない場合は再解析が必要であり、無音の証明にはなりません。
-- **`voice.cutcheck.script-match`。** 既定は `out_of_scope` であり、合格を意味しません。`OTOHANE_FINAL_ASR=on` を付けた `build` に限り完成した声 WAV を設定先プロバイダへ送信し、応答と音声の識別情報を保存します。有効時はこの検査が完了条件に含まれ、不一致は確認対象になります。受入時の再検査は保存済み応答を再利用し、再送信しません。認識窓の境界は単語の境界ではありません。
+- **`voice.cutcheck.script-match`。** 既定は `out_of_scope` であり、合格を意味しません。明示 CLI フラグ `build --final-asr` を付けた `build` に限り完成した声 WAV を設定先プロバイダへ送信し、応答と音声の識別情報を保存します。有効時はこの検査が完了条件に含まれ、不一致は確認対象になります。受入時の再検査は保存済み応答を再利用し、再送信しません。認識窓の境界は単語の境界ではありません。
 
 ### 7.3 ストリーミング計測
 
@@ -420,20 +421,24 @@ stereo_correlation = Σ LR / sqrt(Σ L² × Σ R²)
 
 ## 形式仕様
 
-`formal/` 配下の 4 本の PlusCal/TLA+ モデルは、重要な状態機械と並行処理の不変条件を TLC（`scripts/formal-check`）で検査します。過去の不具合を再現した破壊変種 `.cfg` が対応する不変条件を必ず破ることも同時に検証します。
+`formal/` 配下の 5 本の PlusCal/TLA+ モデルは、重要な状態機械と並行処理の不変条件を TLC（`scripts/formal-check`）で検査します。過去の不具合を再現した破壊変種 `.cfg` が対応する不変条件を必ず破ることも同時に検証します。
 
 | モデル | 検証する不変条件 |
 | --- | --- |
 | [`ListeningAttestation.tla`](../../formal/listening_attestation/ListeningAttestation.tla) | 公開には受領記録付きの独立証跡（`log_verified` または `owner_confirmed`）が必須、全編網羅・`compaction == 0`・回答拘束、未置換の固有演技削除の禁止、本人以外による `performance` 上書きの禁止、`unknown` で不採用が通過しないこと。 |
 | [`ObservationJobs.tla`](../../formal/observation_jobs/ObservationJobs.tla) | 1 試行あたりワーカーは最大 1、ワーカー終了まで入力を保持、タイムアウト時に孤児プロセスを残さないこと、検証済み出力のみ公開すること。 |
 | [`TrackExecution.tla`](../../formal/track_execution/TrackExecution.tla) | 有界並列のトラック実行で各トラックの計算は最大 1 回、競合順序の維持、コミット失敗時のクリーン停止、最終コミットの欠落防止。 |
+| [`TrackPublication.tla`](../../formal/track_publication/TrackPublication.tla) | N=1 トラック単位独立公開において、後続ビルドが公開済みトラックを上書きしないこと、全公開トラックが凍結 `gain-reference.json` と一致すること、全トラック公開まで作品完了にしないこと、所見受領がビルドを失効させないこと。 |
 | [`VerifiedAudio.tla`](../../formal/verified_audio/VerifiedAudio.tla) | 内容検証済み音声キャッシュと single-flight 準備処理において、並行更新下でも古い・未検証・再取得スタンプの音声を返さないこと。 |
 
 ## 実装の対応
 
 | 処理 | 実装 |
 | --- | --- |
-| 機器設定 | [`setup_machine.rs`](../../crates/perception/src/setup_machine.rs)、[`resources.rs`](../../crates/foundation/src/config/resources.rs) |
+| 機器・作品設定、プリセット、4 段階ハッシュ | [`machine.rs`](../../crates/foundation/src/config/machine.rs)、[`params.rs`](../../crates/foundation/src/config/params.rs)、[`setup_machine.rs`](../../crates/perception/src/setup_machine.rs)、[`resources.rs`](../../crates/foundation/src/config/resources.rs)、[`settings.rs`](../../crates/io/src/work/config/settings.rs) |
+| 判断台帳と凍結音量基準 | [`edit/mod.rs`](../../crates/plan/src/edit/mod.rs) |
+| SE 庫とラベル解決 | [`se/library.rs`](../../crates/io/src/se/library.rs) |
+| 日本語 `.txt` 台本パーサと検査 | [`script/txt.rs`](../../crates/io/src/script/txt.rs) |
 | 話者別台帳 | [`edit_v4.rs`](../../crates/plan/src/edit_v4.rs) |
 | 波形・境界・ミックス | [`ncc.rs`](../../crates/dsp/src/ncc.rs)、[`ctc_boundary.rs`](../../crates/render/src/cutcheck/ctc_boundary.rs)、[`meters.rs`](../../crates/render/src/soundcraft/native/render/mix/meters.rs) |
 | 台帳の被覆検査 | [`edit_v3/ledger.rs`](../../crates/plan/src/edit_v3/ledger.rs)、[`edit_v3.rs`](../../crates/plan/src/edit_v3.rs) |

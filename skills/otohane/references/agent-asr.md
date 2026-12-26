@@ -72,5 +72,5 @@ otohane excerpt . --track Tr1 --from final --audio finished.wav --asr-transcript
 - Each consumer re-prepares the source and rejects mismatches before replay or inference.
 - Beatrice v4 ONNX CTC and embedded `jpreprocess` compute timing locally from the installed runtime and the supplied transcript.
 - Editing transcript text changes the ASR replay key without invalidating reusable CTC emissions.
-- After `otohane install --verify` passes, run the source workflow above and continue with `map`, `propose`, `check`, and `build`. Use the finished-audio workflow for the rendered WAV.
+- After `otohane doctor` (or `otohane install --verify`) passes, run the source workflow above and continue with `map`, `propose`, `check`, and `build`. Use the finished-audio workflow for the rendered WAV.
 - ASR responses are not listening verdicts. For drop or mix review, confirm verdicts with `--owner-confirm` (human review) or with a supported external agent log format (for example Antigravity/Gemini single-window WAV reads verified via `attest --log transcript_full.jsonl` and `media_sha256_prefix128`), and keep the receipts through [reconciliation](cli-workflows.md).

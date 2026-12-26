@@ -15,10 +15,12 @@ pub fn run(args: &[String]) -> io::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use otohane_foundation::config::MACHINE_CONFIG_FILE;
-    use otohane_perception::setup_machine::{
-        setup_machine_with_sources, RuntimeSourceOverrides, DOCTOR_SCHEMA_VERSION,
-    };
+    use otohane_perception::setup_machine::DOCTOR_SCHEMA_VERSION;
+    #[cfg(unix)]
+    use otohane_perception::setup_machine::{setup_machine_with_sources, RuntimeSourceOverrides};
+    #[cfg(unix)]
     use serde_json::json;
 
     fn words(items: &[&str]) -> Vec<String> {

@@ -67,7 +67,7 @@ fn selected_track_build_uses_all_tracks_and_binds_their_edits() {
     assert_eq!(built.status.exit_code(), 2, "{:?}", built.reasons);
     let build_id = built.build_id.unwrap();
     let path = built.artifact.unwrap();
-    let cache = fixture.output.join(".otohane-retained-gain");
+    let cache = fixture.output.join(".otohane").join("retained-gain");
     assert_eq!(fs::read_dir(&cache).unwrap().count(), 2);
     let report = load_json(path.join("build-report.json"));
     let expected = report["gain"]["tracks"]["Tr1"]["applied_gain_db"]
@@ -152,7 +152,7 @@ fn selected_track_build_uses_all_tracks_and_binds_their_edits() {
     assert_eq!(selected_report["gain"], report["gain"]);
     println!("both tracks rendered, then Tr1 alone in a fresh output: shared +20.3 dB, Tr1 +23.3 dB, identical gain receipt, build ID, voice and mix");
 
-    let cache = selected_output.join(".otohane-retained-gain");
+    let cache = selected_output.join(".otohane").join("retained-gain");
     let cache_file = fs::read_dir(&cache)
         .unwrap()
         .map(|entry| entry.unwrap().path())

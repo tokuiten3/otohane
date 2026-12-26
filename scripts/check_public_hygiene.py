@@ -60,6 +60,38 @@ def local_rules(root=ROOT, rules_file=None):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def split_local_rules(raw):
+    """Split local rules into (history_rules, working_tree_rules).
+
+    Accepts either:
+      - flat mapping {"label": "regex", ...} (applies to working tree and git history),
+      - structured mapping {"history_rules": {...}, "working_tree_rules": {...}}, or
+      - hybrid mapping combining top-level flat entries with structured sections.
+    """
+    if not isinstance(raw, dict):
+        raise ValueError("Local public-hygiene rules must be a JSON object")
+    history = {}
+    working_tree = {}
+    for key, value in raw.items():
+        if key == "history_rules":
+            if not isinstance(value, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) for k, v in value.items()
+            ):
+                raise ValueError("history_rules must map rule names to regex strings")
+            history.update(value)
+        elif key == "working_tree_rules":
+            if not isinstance(value, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) for k, v in value.items()
+            ):
+                raise ValueError("working_tree_rules must map rule names to regex strings")
+            working_tree.update(value)
+        elif isinstance(key, str) and isinstance(value, str):
+            history[key] = value
+        else:
+            raise ValueError(f"Invalid local hygiene rule entry for {key!r}")
+    return history, working_tree
+
+
 def candidates(root=ROOT):
     if (root / ".git").exists():
         files = subprocess.check_output(
@@ -205,11 +237,18 @@ def main(argv=None):
 
     failures = 0
     files = candidates()
-    extra = local_rules(rules_file=args.local_rules_file)
-    if args.require_local_rules and not extra:
+    raw_extra = local_rules(rules_file=args.local_rules_file)
+    try:
+        history_extra, working_tree_extra = split_local_rules(raw_extra)
+    except ValueError as err:
+        print(f"Public hygiene: {err}")
+        return 1
+    local_count = len(history_extra) + len(working_tree_extra)
+    if args.require_local_rules and local_count == 0:
         print("Public hygiene: local rules (.git/info/public-hygiene.json) are required but missing or empty")
         return 1
-    rules = {**extra, **RULES}
+    working_tree_rules = {**history_extra, **working_tree_extra, **RULES}
+    history_rules = {**history_extra, **RULES}
     for path in files:
         rel = path.relative_to(ROOT).as_posix()
         for label, pattern in PATH_RULES.items():
@@ -225,17 +264,17 @@ def main(argv=None):
         raw = expanded(path)
         body = raw.replace(b"\x00", b"").decode("utf-8", "replace")
         data = unicodedata.normalize("NFKC", f"{rel}\n{body}")
-        for label, pattern in rules.items():
+        for label, pattern in working_tree_rules.items():
             for match in re.finditer(pattern, data, re.IGNORECASE):
                 line = data.count("\n", 0, match.start())
                 print(f"{rel}:{line}: {label}")
                 failures += 1
     history_note = ""
     if args.git_history:
-        history_failures, commits = scan_git_history(ROOT, rules, PATH_RULES)
+        history_failures, commits = scan_git_history(ROOT, history_rules, PATH_RULES)
         failures += history_failures
         history_note = f", {commits} commits"
-    print(f"Public hygiene: {len(files)} files, {len(extra)} local rules{history_note}, {failures} findings")
+    print(f"Public hygiene: {len(files)} files, {local_count} local rules{history_note}, {failures} findings")
     return int(bool(failures))
 
 

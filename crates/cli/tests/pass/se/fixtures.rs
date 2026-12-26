@@ -11,9 +11,10 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 
-pub(crate) const SE_LABELS: &str = "loop: {asset: effect, source_start_s: 0, source_end_s: 0.4, gain_db: -25, after_voice_gap_s: 0.05, end_post_roll_s: 0.2}
+pub(crate) const SE_LABELS: &str = "loop: {asset: effect, object: bell, source_start_s: 0, source_end_s: 0.4, gain_db: -25, after_voice_gap_s: 0.05, end_post_roll_s: 0.2}
 fast: {asset: effect, source_start_s: 0, source_end_s: 0.4, gain_db: -25, end_post_roll_s: 0.2}
 accent:
+  object: bell
   end_post_roll_s: 0.2
   patterns:
     - layers:

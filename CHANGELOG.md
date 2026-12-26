@@ -6,22 +6,38 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0] - Unreleased
+
+### Added
+
+- **Unified machine configuration (`$OTOHANE_HOME/config.toml`, `otohane.machine.v1`).** Centralizes tool paths (`ffmpeg`, `soundcraft`, `default_se_library`) and ASR provider routing (`openai`, `gemini`, `openai-compatible`).
+- **Environment diagnostics and work bootstrapping.** Added `otohane doctor` (capability checks for `align`, `edit`, and `render`) and `otohane init [--work-id ID] [--preset ...] [--example]` (auto-detects `script/` and `recording/` or generates a runnable self-contained sample without overwriting existing `otohane.yaml` or `decisions/`).
+- **Explicit runtime installation flags.** `otohane install` now accepts `--onnx-dir DIR` and `--ort-lib FILE` for offline installation, alongside support for the pinned `runtime-beatrice-v4` release contract.
+- **Four-layer configuration with provenance and schema generation.** Added `otohane.work.v1` (`otohane.yaml`), single-level external profiles (`otohane.profile.v1` via `extends:`), four engine-wired presets (`default`, `narration`, `dialogue`, `asmr`), and `otohane config {schema --kind work|profile|machine|se-library|se-labels, show, explain, validate}`.
+- **Four-stage hash separation and structured `decisions/<track>.json` (`otohane.decisions.v1`).** Separates `ledger` (`edit_hash`), `se_overrides` (`build_hash`), `script_bindings` (`analysis_hash` / `edit_hash`), and `accepted_findings` / `heard_lines` (excluded from `build_hash`, preventing approval-triggered build invalidation loops).
+- **N=1 independent track publication.** Setting `editing.voice.target_lufs` freezes `<output>/.otohane/gain-reference.json` (`otohane.gain-reference.v1`) on first track publication and stops with `gain_reference_unreachable` if a subsequent track would exceed `-1.0 dBFS` rather than silently attenuating.
+- **Progressive SE library ecosystem.** Added `otohane.se-library.v1`, `otohane.se-labels.v1` (supporting both Level 1 direct `path:` bindings and Level 2 library `asset:`/`sound:` bindings), and `otohane se {index, check, resolve, audition}` with `gain_reference_lufs` precedence, `review_state` (`unheard`/`heard`/`rejected`) gating, and `object`/`target`/`site` conflict detection.
+- **Unified Japanese `.txt` script parser and inspection.** Added `otohane script inspect <FILE> [--work WORK | --cast JSON] --json` (`otohane.script-inspect.v1`) and `otohane.script.v1`, supporting `cast`-driven U2/U2M mode selection, discrete Japanese spatial notation `【位置・距離(・発声)(・重複可)】`, parallel/overlay/bed/unison/simultaneous structures, ruby, `[SE: ...]{id=xxx}` placement anchors separate from `#stream` continuous streams, post-recording dialogue fingerprint protection, and stable ID rebinding (`script_rebind_required`).
+- **Post-mix ASR coverage in `reconcile`.** `otohane reconcile --post-mix-asr FILE` validates full-frame post-mix ASR coverage against `mix.wav` and reports gaps in `post_mix_asr.uncovered_ranges`.
+- **Unified multi-speaker `map` and `propose`.** `propose` auto-discovers `<DIR>/<speaker>/map.json` when given a directory and emits a unified `otohane.edit.v4` keeping unadopted lines as `unreviewed`.
+
 ### Changed
 
-- **Breaking:** Transcription requires a provider registered in `perception.json`. `when_unavailable` now defaults to `"fail"`, and `"next"` applies only to transient network, 5xx, and 429 failures.
-- **Breaking:** Gemini entries call the REST API and require `api_key_file`. `asr_model` accepts any valid model name, and `thinking_level` applies to Gemini 3 and later.
-- **Breaking:** `attest --out` and `reconcile --out` publish exclusively and reject paths that match an input, including `--merge-cache`. Rerunning with identical output succeeds.
-- **Breaking:** `reconcile` exits with code `2` until `complete` is `true`, and unreadable SE evidence keeps it incomplete.
-- `OTOHANE_CTC_ONNX_DIR` and `ORT_DYLIB_PATH` select files for `otohane install`; other commands use the registered runtime.
-- An explicit `OTOHANE_SOUNDCRAFT_BINARY` is always the binary used by `build` and `mix`.
-- `verify` blocks multi-speaker builds whose dropped clips are unmeasured.
-- `align` and `pack --mp4` stop FFmpeg and `ffprobe` after a time limit.
+- **Breaking:** Machine settings moved from `$OTOHANE_HOME/machine.json` and `perception.json` to `$OTOHANE_HOME/config.toml` (`schema = "otohane.machine.v1"`). `when_unavailable` defaults to `"fail"`, and `"next"` applies only to transient network, 5xx, and 429 failures. Gemini entries call the REST API, require `api_key_file`, and support `thinking_level` (`minimal`, `low`, `medium`, `high`).
+- **Breaking:** `otohane.yaml` now requires `schema: otohane.work.v1` with strict unknown-field rejection. Fields were normalized: `track` → `id`, `discontinuous_pause_s` → `editing.pause`, `continuous_se_onset` → `editing.se.continuous_onset`, `se_labels` → `se.labels`, `gemini_prompt` → `analysis.asr_prompt`, `speakers` → `cast`, `vocabulary_gain_db` / `vocabulary_reference_lufs` → `gain_db` + `gain_reference_lufs`, and per-placement SE gain adjustments moved to `decisions/<track>.json` `se_overrides`.
+- **Breaking:** Final rendered-voice ASR during `build` moved from `OTOHANE_FINAL_ASR=on` to the explicit CLI flag `build --final-asr`.
+- **Breaking:** `audition-se` moved to `otohane se audition` and no longer guesses builds by modification time.
+- **Breaking:** `attest --out` and `reconcile --out` publish exclusively and reject paths that match any input (including `--merge-cache`). Rerunning with identical output succeeds. `reconcile` exits with code `2` until `complete` is `true`.
+- Built-in presets and defaults are embedded directly in the binary; no default files are unpacked into `/tmp/otohane/defaults/` or `$OTOHANE_HOME/config/`.
+- Standard workspace path conventions (`<output>/tracks/<track>/{analysis,map,edit.proposed.json,drops,draft,builds,mix,qc}` and `<output>/.otohane/`) are resolved automatically when optional path flags are omitted.
+- `align` and `pack --mp4` enforce a timeout on FFmpeg and `ffprobe`.
 
 ### Removed
 
-- The Gemini API CLI transcription route and `OTOHANE_GEMINI_PROMPT_FILE` (set `gemini_prompt` in `otohane.profile.toml`).
-- `attest migrate-v1`. Recreate `otohane.drop-heard.v1` records with `pack drop` and `attest`.
-- Recording and timing environment variables for tests from release builds.
+- **Breaking:** Removed `otohane verify` (post-mix ASR coverage moved to `reconcile --post-mix-asr`; drop review runs via `pack drop` / `attest` / `check` / `build`).
+- **Breaking:** Removed `otohane config init` (replaced by `otohane init`), `otohane audition-se` (replaced by `otohane se audition`), and `otohane attest migrate-v1`.
+- **Breaking:** Removed legacy flags (`--profile`, `--intake`, `--lane-draft`), legacy presets (`podcast`, `vocal`), legacy configuration files (`machine.json`, `perception.json`, `editing-profile.v1.json`, `profile.schema.json`, `$OTOHANE_HOME/config/vocabulary.toml`), legacy `otohane.yaml` fields (`se_interpretation`, `editing_profile`, `project_profile`, `vocabulary`, `nonverbal_rules`, `se_category_labels`, `spans_performed_sound`, `nonverbal.categories`), and legacy environment variables (`OTOHANE_FINAL_ASR`, `OTOHANE_PERCEPTION_CONFIG`, `OTOHANE_ALIGNMENT_RUNTIME`, `OTOHANE_GEMINI_PROMPT_FILE`).
+- Removed the Gemini API CLI transcription route and release-build test environment hooks.
 
 ### Fixed
 
@@ -49,7 +65,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Rust CLI and workspace (`crates/`) for Japanese script-to-audio alignment, rough editing, verification, and headless mixing through an externally installed SoundCraft.
 - Transcription through the OpenAI and Gemini APIs by default, or through any OpenAI-compatible endpoint (`base_url`, model, and optional API key). `otohane` does not download a transcription model or start a transcription server.
 - `otohane align` for local forced alignment of finished audio against a Japanese script, with JSON and optional WebVTT output.
-- Sustained voice beds (`bed_start` and `bed_stop`) in `voice.script.v1` timelines.
+- Sustained voice beds (`bed_start` and `bed_stop`) in multi-speaker script timelines.
 - Draft builds (`build --draft`) that never replace or promote to a published build.
 - Support for macOS on Apple silicon, Linux (glibc) on x86_64 and aarch64, and Windows x64.
 - `otohane install` reports all missing prerequisites before the first download, resumes from verified downloads, and lists any remaining transcription setup on completion.
@@ -59,4 +75,4 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Defensive publication in [docs/architecture.md](docs/architecture.md) documenting the edit ledger, judgment binding, gain-aware verification, CTC realignment, and onset recovery.
 - `MIT OR Apache-2.0` licensing, DCO 1.1, [THIRD_PARTY.md](THIRD_PARTY.md), and CI checks for licenses and public hygiene.
 
-FFmpeg is resolved externally from `OTOHANE_FFMPEG`, then `PATH`. No FFmpeg binary is bundled.
+FFmpeg is resolved externally from `$OTOHANE_HOME/config.toml`, `OTOHANE_FFMPEG`, then `PATH`. No FFmpeg binary is bundled.

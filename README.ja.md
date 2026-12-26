@@ -12,7 +12,7 @@
 [![Platforms: macOS | Linux | Windows](https://img.shields.io/badge/Platforms-macOS%20%7C%20Linux%20%7C%20Windows-blue)](#導入)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue)](LICENSE-MIT)
 
-[パイプライン](#パイプライン) · [導入](#導入) · [使い方](#使い方) · [コマンド一覧](#コマンド一覧) · [外部送信](#外部送信)
+[パイプライン](#パイプライン) · [導入](#導入) · [クイックスタート](#クイックスタート) · [コマンド一覧](#コマンド一覧) · [外部送信](#外部送信)
 
 `otohane` は、日本語音声制作のための CLI です。収録音源の解析、台本に沿ったカット編集、効果音（SE）の同期配置、品質検査、[SoundCraft](https://github.com/storytold/soundcraft) によるミックス、完成音からの字幕タイムコード生成までを扱います。
 
@@ -26,17 +26,17 @@ flowchart LR
   A --> P["map / propose<br/>境界確定・編集台帳"]
   P --> G["pack drop / attest / check<br/>削除区間の聴取証跡・検査"]
   G --> M["build / mix<br/>SE 同期・SoundCraft ミックス"]
-  M --> R["pack mix / reconcile<br/>完成音の検聴・突合"]
+  M --> R["pack mix / reconcile<br/>完成音の検聴・完成音ASR突合"]
 
   F["完成音 + 台本"] --> L["align<br/>ローカル音素整列"] --> V["alignment.json / .vtt"]
 ```
 
-- **収録解析と隙間のない区間台帳。** 録音全体を 12〜24 秒の連続した窓へ分割して逐語文字起こしし、ローカルの日本語音素 CTC モデル（Beatrice v4）と内蔵辞書（`jpreprocess`）で各発話のフレーム位置を検証します。原音の全フレームを隙間なく「採用・不採用・未確定」に区分し、認識漏れや小声・吐息も未確定区間として保持します。単一話者のほか、複数話者の掛け合いや他話者の裏で持続する演技（ベッド）も扱えます。
-- **削除区間の聴取パックと公開ゲート。** 音のある区間を削除するには、その区間を実際に聴いた判定が必要です。`pack drop` が対象区間を前後文脈付きの WAV（または MP4）にまとめ、`attest` が AI エージェントの実行ログ（波形相関・メディアハッシュ・全編網羅）または本人の確認結果を照合します。公開用の書き出し（`build`）は必須区間の証跡がすべて揃った時点で通過し、途中の確認には公開版と分離された試聴出力（`build --draft`）を使えます。
-- **台本同期 SE と SoundCraft ミックス。** 台本上の指定位置に沿って効果音を配置し、事前試聴（`audition-se`）、同一音源の重なり検査、トラック間の音量差検査を行います。書き出しと仕上げは SoundCraft を通じて実行し、内蔵エフェクトおよび AU / CLAP / VST3 プラグイン、バス・センド、サイドチェイン、ラウドネス／トゥルーピーク上限検査に対応します。SE を含む `mix.wav` と、同じマスターチェーンを通した声のみの `voice.wav` を同時に出力します。
-- **完成音の検聴突合とローカル字幕生成。** 書き出した完成音は `pack mix` で台本抜粋付きのセクション（または前回ビルドとの差分周辺）に分割でき、複数の検聴結果と機械検査の所見を `reconcile` で突合できます。編集済みの完成音と台本から字幕タイムコードを作る用途には、ローカル単体で動作する `align` を使えます。
+- **収録解析と隙間のない区間台帳。** 録音全体を 12〜24 秒の連続した窓へ分割して逐語文字起こしし、ローカルの日本語音素 CTC モデル（Beatrice v4）と内蔵辞書（`jpreprocess`）で各発話のフレーム位置を検証します。原音の全フレームを隙間なく `use`・`drop`・`unreviewed` に区分し、認識漏れや小声・吐息も未確定区間として保持します。単一話者（`u2`）のほか、複数話者（`u2m`）の掛け合い・並走・ユニゾン・持続する裏ベッドも扱えます。
+- **削除区間の聴取パックと公開ゲート。** 音のある区間を削除するには、その区間を実際に聴いた判定が必要です。`pack drop` が対象区間を前後文脈付きの WAV（または MP4）にまとめ、`attest` が AI エージェントの実行ログ（波形相関・メディアハッシュ・全編網羅）または本人の確認結果を照合します。公開用の書き出し（`build`）は必須区間の証跡がすべて揃った時点で通過し（`editing.voice.target_lufs`＋凍結 `.otohane/gain-reference.json` による N=1 トラック単位独立公開にも対応）、途中の確認には公開版と分離された試聴出力（`build --draft`）を使えます。
+- **段階導入できる SE 庫と SoundCraft ミックス。** SE なし（Level 0・設定ゼロ）、`se_labels.yaml` の `path:` 直指定（Level 1）、SHA-256 検証付きの再利用可能な SE 庫 `otohane.se-library.v1`＋`se {index, check, resolve, audition}`・物理衝突検査（`object`/`target`/`site`）・トラック間音量差検査（Level 2）まで段階的に拡張できます。書き出しと仕上げは SoundCraft を通じて実行し、内蔵エフェクトおよび AU / CLAP / VST3 プラグイン、バス・センド、サイドチェイン、ラウドネス／トゥルーピーク上限検査に対応し、`mix.wav`（SE 有り）と `voice.wav`（声のみ）を同時出力します。
+- **完成音の検聴突合とローカル字幕生成。** 書き出した完成音は `pack mix` で台本抜粋付きのセクション（または前回ビルドとの差分周辺）に分割でき、複数の検聴結果・機械検査・任意の完成音 ASR 被覆（`--post-mix-asr`）を `reconcile` で突合できます。編集済みの完成音と台本から字幕タイムコードを作る用途には、ローカル単体で動作する `align` を使えます。
 
-語彙辞書・編集既定値・SE 素材庫のパスはバイナリ外の機器設定（`$OTOHANE_HOME`）と作品設定（`otohane.profile.toml`）に分離しています。公開ゲート・並行実行・音声キャッシュの不変条件は [`formal/`](formal/listening_attestation/ListeningAttestation.tla) 配下の 4 本の TLA+ 仕様で検証しています。
+機器設定は `$OTOHANE_HOME/config.toml`（`otohane.machine.v1`）、作品設定は `otohane.yaml`（`otohane.work.v1`）と任意の 1 段外部プロファイル `extends:`（`otohane.profile.v1`）・実効 4 プリセット（`default` / `narration` / `dialogue` / `asmr`）、人間・QC の判断は 4 段階ハッシュで分離された `decisions/<track>.json` に整理しています。公開ゲート・並行実行・音声キャッシュの不変条件は [`formal/`](formal/listening_attestation/ListeningAttestation.tla) 配下の TLA+ 仕様で検証しています。
 
 ## 導入
 
@@ -46,13 +46,13 @@ flowchart LR
 | --- | --- | --- | --- |
 | 字幕タイムコード生成（`align`） | `otohane`、Beatrice v4 + ONNX Runtime、FFmpeg（初回 `install` と 48 kHz WAV/FLAC 以外の入力時） | 不要 | 不要 |
 | 解析・編集・証跡照合（`analyze`, `map`, `propose`, `pack`, `attest`, `check`, `reconcile`） | `otohane`、Beatrice v4 + ONNX Runtime、FFmpeg | `analyze` で必要（オフラインの `pack asr`、ローカル互換サーバー、またはクラウド API） | 不要 |
-| 書き出し・ミックス・完成音検査（`build`, `mix`, `verify`） | `otohane`、Beatrice v4 + ONNX Runtime、FFmpeg | 任意（`OTOHANE_FINAL_ASR=on` 指定時のみ） | 必須 |
+| 書き出し・ミックス（`build`, `mix`） | `otohane`、Beatrice v4 + ONNX Runtime、FFmpeg | 任意（`build --final-asr` 指定時のみ） | 必須 |
 
 ### 1. バイナリと外部ツールの配置
 
 1. [Releases](https://github.com/tokuiten3/otohane/releases/latest) から環境に対応するアーカイブ（`aarch64-apple-darwin.tar.gz`、`x86_64-unknown-linux-gnu.tar.gz`、`aarch64-unknown-linux-gnu.tar.gz`、`x86_64-pc-windows-msvc.zip`）と `SHA256SUMS.txt` を取得します。SHA-256 ハッシュを照合してから展開し、`otohane` を `PATH` に通します。
-2. [FFmpeg](https://ffmpeg.org/) を導入して `PATH` に通すか `OTOHANE_FFMPEG` で指定します（動画パック `--mp4` を使う場合は `ffprobe` も必要です）。
-3. `build` と `mix` を使う場合は [SoundCraft](https://github.com/storytold/soundcraft) を導入し、`soundcraft-cli` を `PATH` に通すか `OTOHANE_SOUNDCRAFT_BINARY` で指定します。
+2. [FFmpeg](https://ffmpeg.org/) を導入して `PATH` に通すか `$OTOHANE_HOME/config.toml` の `[paths].ffmpeg` で指定します（動画パック `--mp4` を使う場合は `ffprobe` も必要です）。
+3. `build` と `mix` を使う場合は [SoundCraft](https://github.com/storytold/soundcraft) を導入し、`soundcraft-cli` を `PATH` に通すか `$OTOHANE_HOME/config.toml` の `[paths].soundcraft` で指定します。
 
 <details>
 <summary>ソースからビルドする場合</summary>
@@ -69,81 +69,80 @@ cargo build --release --locked --bin otohane
 
 </details>
 
-### 2. 音素整列ランタイムの登録（初回のみ）
+### 2. 音素整列ランタイムの導入と `otohane doctor`
 
-展開したリリースアーカイブ（またはリポジトリ）に含まれる `scripts/export_beatrice_onnx.py` で Beatrice v4 を ONNX へ変換し、[ONNX Runtime v1.26.0（CPU 版）](https://github.com/microsoft/onnxruntime/releases/tag/v1.26.0) の共有ライブラリとともに `otohane install` で登録します。初回の変換に Python 3.12 と約 2 GB の空き容量を使います。登録後の実行環境には 512 MiB 以上の空き容量があればよく、変換用の Python 環境は削除できます。
-
-macOS・Linux:
+Beatrice v4 FP32 ONNX モデルと CPU 版 [ONNX Runtime v1.26.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.26.0) 共有ライブラリを初回だけ登録し、`otohane doctor` で用途別（`align` / `edit` / `render`）の準備完了状態を確認します。
 
 ```sh
-python3 -m venv ../beatrice-env
-../beatrice-env/bin/pip install torch==2.10.0 transformers==5.27.1 safetensors==0.8.0 onnx==1.24.0 huggingface_hub==2.8.0
-../beatrice-env/bin/hf download prj-beatrice/japanese-hubert-base-phoneme-ctc-v4 config.json model.safetensors preprocessor_config.json vocab.json --revision f5fe07043bcb0b77a86faf72ac6d8fc1ae558f99 --local-dir ../beatrice-snapshot
-../beatrice-env/bin/python scripts/export_beatrice_onnx.py ../beatrice-snapshot ../beatrice-onnx
+# 固定リリース runtime-beatrice-v4 からオンライン導入：
+otohane install --json
 
-# Linux では libonnxruntime.so.1.26.0 を指定
-OTOHANE_CTC_ONNX_DIR=/path/to/beatrice-onnx \
-ORT_DYLIB_PATH=/path/to/libonnxruntime.1.26.0.dylib \
-  otohane install --json
+# またはローカルファイルからオフライン導入（macOS: .dylib / Linux: .so.1.26.0 / Windows: onnxruntime.dll）：
+otohane install --offline \
+  --onnx-dir /path/to/beatrice-onnx \
+  --ort-lib /path/to/libonnxruntime.1.26.0.dylib \
+  --json
 
-otohane install --verify
+# 用途別（align / edit / render）の実行環境を診断：
+otohane doctor --json
 ```
 
-<details>
-<summary>Windows PowerShell での登録手順</summary>
+Windows PowerShell 手順、任意 URL からの SHA-256 検証付き取得、Hugging Face からの自前 ONNX 変換（`scripts/export_beatrice_onnx.py`）は [環境設定・作品設定・SE 庫ガイド](docs/ja/setup.md#2-音素整列ランタイムの導入と診断) を参照してください。
 
-Python 3.12（`py -3.12`）で同様に `scripts/export_beatrice_onnx.py` を実行して `beatrice-onnx` を作成し、展開した ONNX Runtime v1.26.0 の `onnxruntime.dll` を指定して登録します。
+## クイックスタート
 
-```powershell
-$env:OTOHANE_CTC_ONNX_DIR = 'C:\path\to\beatrice-onnx'
-$env:ORT_DYLIB_PATH = 'C:\path\to\onnxruntime.dll'
-otohane.exe install --json
-Remove-Item Env:OTOHANE_CTC_ONNX_DIR, Env:ORT_DYLIB_PATH
-otohane.exe install --verify
+### 1. サンプル作品を 30 秒で初期化・検証する
+
+`otohane init --example` は、合成音声と Level 1 SE を含む自己完結型の作品（`otohane.yaml`, `script.txt`, `recording/Tr1.wav`, `se/click.wav`, `se_labels.yaml`）を生成します。
+
+```sh
+otohane init demo --example --json
+otohane check demo --json
+otohane config show demo --json
+otohane script inspect demo/script.txt --work demo --json
 ```
 
-</details>
+手元の収録フォルダ（`script/*.txt`, `recording/*.wav`）を初期化する場合は `otohane init <DIR> --preset narration` を実行します。既存の `otohane.yaml` を上書きせず、`decisions/` にも一切触れません。
 
-変換済みモデルと ONNX Runtime を GitHub Releases や Hugging Face に置いている場合は、SHA-256 指定による検証付きダウンロードでも導入できます（[環境設定と文字起こし](docs/ja/setup.md)）。
+### 2. AI エージェントから使う
 
-## 使い方
+[`skills/otohane/`](skills/otohane/SKILL.md) をエージェントのスキルディレクトリ（`.agents/skills/otohane` や `~/.claude/skills/otohane` 等）へ配置するか、`skills/otohane/SKILL.md` を直接読ませて操作します。
 
-### 1. AI エージェントから使う
-
-[`skills/otohane/`](skills/otohane/SKILL.md) をエージェントのスキルディレクトリ（`.agents/skills/otohane` や `~/.claude/skills/otohane` 等）へ配置するか、展開先アーカイブ内の `skills/otohane/SKILL.md` を直接読ませて操作します。
-
-**収録音源のオフライン解析・編集案作成:**
+**収録音源のオフライン解析・編集案作成：**
 
 ```text
 skills/otohane/SKILL.md を参照し、この作業ディレクトリの Tr1 を編集してください。
-文字起こしは pack asr と analyze --asr-transcript でオフライン処理し、map、propose、check まで進めて、未採用の台詞や確認が必要な削除区間があれば試聴ビルドの前に一覧で報告してください。
+まず otohane doctor を確認し、文字起こしは pack asr と analyze --asr-transcript でオフライン処理し、map、propose、check まで進めて、未採用の台詞や確認が必要な削除区間があれば試聴ビルドの前に一覧で報告してください。
 ```
 
-**完成音からのローカル字幕生成:**
+**完成音からのローカル字幕生成：**
 
 ```text
 skills/otohane/SKILL.md を参照し、finished.wav と script.txt から otohane align で JSON と WebVTT 字幕を align_out に出力してください。音声の外部送信と既存ファイルの上書きは行わないでください。
 ```
 
-### 2. 収録音源から編集・検証・ミックスする
+### 3. 収録音源から編集・証跡照合・ビルド・ミックスする
 
-1. **作品ディレクトリと設定を用意する。** UTF-8 の台本と収録音源を置いたディレクトリに `otohane.yaml` を作成し、編集プロファイル（`default` / `narration` / `podcast` / `vocal`）を初期化します。複数話者や裏ベッドを扱う作品は `voices:`、効果音を配置する作品は `se_labels` を定義します（設定項目の一覧は `otohane config schema --json`、`otohane --help`）。
+1. **作品設定（`otohane.yaml`）を用意する。** プリセット（`default` / `narration` / `dialogue` / `asmr`）を選び、必要に応じて共通プロファイル `extends:`（[profile.example.toml](docs/profile.example.toml)）、複数話者 `cast:`（[script-syntax.md](docs/ja/script-syntax.md)）、SE 設定（[work.example.yaml](docs/work.example.yaml)）を記述します。
 
 ```yaml
+schema: otohane.work.v1
 work_id: demo
 output: build
-tracks: [Tr1]
-script: script.txt
-audio: {edit: recording.wav}
+preset: narration
+script: script/Tr1.txt
+tracks:
+  - id: Tr1
+    audio:
+      edit: recording/Tr1.wav
 ```
 
 ```sh
-otohane config init --preset narration
 otohane config validate . --json
 otohane check . --json
 ```
 
-2. **文字起こし・音素整列・編集台帳の生成。** オフラインで文字起こしする場合は `pack asr` で音声窓を書き出し、エージェントまたは人が記入した回答 JSON を `analyze --asr-transcript` に渡します。クラウド API やローカルの OpenAI 互換サーバーを使う場合は `--asr-transcript` を省略します（事前に[外部送信](#外部送信)を確認してください）。
+2. **文字起こし・音素整列・編集台帳の生成。** オフラインで文字起こしする場合は `pack asr` で音声窓を書き出し、回答 JSON を `analyze --asr-transcript` へ渡します。`$OTOHANE_HOME/config.toml` に登録したクラウド API やローカル OpenAI 互換サーバーを使う場合は `--asr-transcript` を省略します（事前に[外部送信](#外部送信)を確認してください）。
 
 ```sh
 # オフライン文字起こしを使う場合のみ pack asr を実行して transcript.json を作成
@@ -151,10 +150,10 @@ otohane pack asr . --track Tr1 --out asr --json
 
 otohane analyze . --out analysis [--asr-transcript transcript.json] --json
 otohane map . --track Tr1 --analysis analysis --out map_dir --json
-otohane propose . --track Tr1 --analysis analysis --map map_dir/map.json --out edit.proposed.json --json
+otohane propose . --track Tr1 --analysis analysis --map map_dir --out edit.proposed.json --json
 ```
 
-3. **台帳の確認と試聴ビルド。** `edit.proposed.json`（未採用行がある場合は `unadopted_lines`）を確認・調整して `edit.json` として保存します。SoundCraft があれば、聴取証跡を揃える前に `drafts/` 配下へ試聴版を書き出せます。
+3. **台帳の確認と試聴ビルド。** `edit.proposed.json`（未採用行がある場合は `unadopted_lines`）を確認して `edit.json` として保存し、聴取証跡を揃える前に `drafts/` 配下へ試聴版を書き出せます。
 
 ```sh
 cp edit.proposed.json edit.json
@@ -162,7 +161,7 @@ otohane check . --analysis analysis --edit edit.json --map map_dir --json
 otohane build . --analysis analysis --edit edit.json --map map_dir --draft --json
 ```
 
-4. **削除区間の証跡照合・公開ビルド・ミックス・検聴突合。** 公開版を書き出すには、`pack drop` で抽出した削除区間を聴取し、エージェントの実行ログ（`--log`）または本人確認（`--owner-confirm`）で証跡を作成します。書き出し後、`mix` でプラグインチェーン（[設定例](docs/mix.example.json)）を通して仕上げ、必要に応じて `pack mix` と `reconcile` で完成音の検聴所見を突合します。
+4. **削除区間の証跡照合・公開ビルド・ミックス・検聴突合。** 公開版を書き出すには、`pack drop` で抽出した削除区間を聴取し、エージェント実行ログ（`--log`）または本人確認（`--owner-confirm`）で証跡を作成します。書き出し後、`mix`（[mix.example.json](docs/mix.example.json)）で仕上げ、必要に応じて `pack mix` と `reconcile`（任意の `--post-mix-asr` 含む）で検聴所見を突合します。
 
 ```sh
 otohane pack drop . --track Tr1 --edit edit.json --out drop_pack --json
@@ -173,14 +172,14 @@ otohane build . --analysis analysis --edit edit.json --map map_dir --drop-heard 
 otohane mix --build-report build/.../build-report.json --config docs/mix.example.json --out mix_out --json
 
 otohane pack mix --mix-report mix_out/mix-report.json --out mix_pack --json
-otohane reconcile --build-report build/.../build-report.json --findings mix-attestation.json --out reconcile.json --json
+otohane reconcile --build-report build/.../build-report.json --findings mix-attestation.json [--post-mix-asr final-asr.json] --out reconcile.json --json
 ```
 
-動作確認には、同梱の合成サンプル（[`recording.flac`](crates/cli/tests/data/retake-cue/recording.flac)・[`script.txt`](crates/cli/tests/data/retake-cue/script.txt)・[`truth.json`](crates/cli/tests/data/retake-cue/truth.json)）を使えます。
+動作確認には同梱の合成サンプル（[`retake-cue`](crates/cli/tests/data/retake-cue/truth.json)・[`dialogue-duet`](crates/cli/tests/data/dialogue-duet/truth.json)）も使えます。
 
-### 3. 完成音から字幕を作る（`align`）
+### 4. 完成音から字幕を作る（`align`）
 
-編集済みの完成音と UTF-8 台本（1 行 1 セリフ、空行はスキップ）から、行・文単位の時刻を `alignment.json` と `alignment.vtt` に直接出力します。言い直しやリテイク合図が残った未編集音源では隣接行がその区間を吸収することがあるため、カット済みの音源に対して実行してください。
+編集済みの完成音と UTF-8 台本（1 行 1 セリフ、空行はスキップ）から、行・文単位の時刻を `alignment.json` と `alignment.vtt` に直接出力します。カット済みの音源に対して実行してください。
 
 ```sh
 otohane align --audio finished.wav --script script.txt --out align_out --vtt --json
@@ -192,20 +191,22 @@ otohane align --audio finished.wav --script script.txt --out align_out --vtt --j
 
 | 区分 | コマンド | 役割 |
 | --- | --- | --- |
-| 環境・設定 | `install` | 機器設定・既定辞書・音素整列ランタイムの導入と整合性検証（`--verify`） |
-| | `config` | 作品プロファイル（`otohane.profile.toml`）の初期化・検証・スキーマ出力 |
-| 解析・台帳 | `analyze` | 収録音源の文字起こし・音素整列・マーカー近傍の語頭回復（`--intake` で事前カバレッジ計測） |
+| 環境・設定 | `install` | 音素整列ランタイムの導入と整合性検証（`--offline --onnx-dir --ort-lib`, `--verify`） |
+| | `doctor` | `config.toml`・ONNX ランタイム・FFmpeg/ffprobe・SoundCraft・ASR・既定 SE 庫を用途別に診断 |
+| | `init` | 収録・台本の自動検出または `--example` で `otohane.yaml`（`otohane.work.v1`）を初期化 |
+| | `config` | JSON Schema 出力（`schema --kind ...`）・実効値（`show`）・由来追跡（`explain`）・検証（`validate`） |
+| 台本・SE | `script` | `.txt`（`u2` / `u2m`）および `otohane.script.v1` の構文検証と構造 JSON 出力（`script inspect`） |
+| | `se` | 音声フォルダ索引化（`se index`）・SE 庫検証（`se check`）・台本解決（`se resolve`）・段階ゲイン試聴（`se audition`） |
+| 解析・台帳 | `analyze` | 収録音源の文字起こし・音素整列・カバレッジ計測・マーカー近傍の語頭回復 |
 | | `map` | 境界 ID マップ・試聴 WAV・下書き台帳・語中切断および静音谷ヒントの生成 |
-| | `propose` | 最終完読テイクの採用とリテイク紐付け・隣接区間の統合による編集台帳（`edit.v3` / `edit.v4`）提案 |
+| | `propose` | 最終完読テイクの採用・リテイク紐付け・統合 `edit.v3` / `edit.v4` 提案（複数話者ディレクトリ自動探索対応） |
 | | `probe` | 指定フレーム区間の 20 ms レベル測定・PCM 切り出し・静音窓からの新規境界 ID 発行（`--mint`） |
 | 聴取・証跡 | `pack` | オフライン聴取パックの生成（`pack asr`: 文字起こし窓、`pack drop`: 削除区間リール、`pack mix`: 完成音セクション） |
 | | `attest` | エージェント実行ログまたは本人確認（`--owner-confirm`）と聴取パックの照合・受領記録の発行 |
-| | `reconcile` | 完成音への検聴指摘とビルドレポート・SE 配置・タイムラインの突合および合意集計 |
-| 書き出し・QC | `audition-se` | 作品の SE 配置区間の切り出し・段階ゲイン比較 WAV の出力・本人適合判定の記録 |
-| | `check` | 作品入力・編集台帳・SE 衝突・聴取証跡・公開ビルド成果物の検証 |
-| | `build` | 公開ゲート検査を通過した編集版（または `--draft` 試聴版）のレンダリングと物理/境界 QC |
+| | `reconcile` | 完成音への検聴指摘および任意の `--post-mix-asr` 被覆検査をビルドレポート・SE 配置・タイムラインと突合 |
+| 書き出し・QC | `check` | 作品入力・編集台帳・SE 衝突・聴取証跡・公開ビルド成果物の検証 |
+| | `build` | 公開ゲート検査を通過した編集版（または `--draft` 試聴版、`--final-asr` で完成音 ASR）のレンダリングと QC |
 | | `mix` | SoundCraft によるプラグイン・バス・サイドチェイン仕上げと `mix.wav` / `voice.wav` 同時出力 |
-| | `verify` | 公開ビルドに対する適用ゲイン後の削除区間再評価・完成音 ASR 被覆検査・必須クリップ切り出し |
 | | `status` | 作品全体の入力・直近のビルド試行・トラック間 SE レベル差の照合 |
 | 完成音・抜粋 | `align` | ローカル音素 CTC による完成音と台本の強制整列・WebVTT 字幕出力 |
 | | `transcript` | 完成音の文字起こしと台本行への対応付け |
@@ -215,12 +216,12 @@ otohane align --audio finished.wav --script script.txt --out align_out --vtt --j
 
 | コマンド・条件 | 音声の送信先 |
 | --- | --- |
-| `align`、`map`、`propose`、`pack`、`attest`、`reconcile`、`check`、`mix`、`probe`、`audition-se`、`verify`、`status` | ローカルのみ |
+| `align`、`install`、`doctor`、`init`、`config`、`script`、`se`、`map`、`propose`、`pack`、`attest`、`reconcile`、`check`、`mix`、`probe`、`status` | ローカルのみ |
 | `analyze`、`transcript`、`excerpt --from final`（`--asr-transcript` 指定時） | ローカルのみ（作成したパックを別途外部へ共有する場合は要許可） |
-| `analyze`、`transcript`、`excerpt --from final`（`--asr-transcript` 省略時） | `~/.otohane/perception.json` に登録した ASR プロバイダ。`"when_unavailable": "next"` を指定すると、障害時は次の登録先へ送信 |
-| `build` | 既定はローカルのみ。`OTOHANE_FINAL_ASR=on` 指定時のみ完成した声 WAV を設定済み ASR へ送信 |
+| `analyze`、`transcript`、`excerpt --from final`（`--asr-transcript` 省略時） | `$OTOHANE_HOME/config.toml` に登録した ASR プロバイダ。`when_unavailable = "next"` を指定すると一時障害時のみ次の登録先へ送信 |
+| `build` | 既定はローカルのみ。明示フラグ `build --final-asr` 指定時のみ完成した声 WAV を設定済み ASR へ送信 |
 
-外部 API やローカル互換サーバーを登録する手順は [環境設定と文字起こし](docs/ja/setup.md#3-文字起こしを設定する任意) を参照してください。Gemini API の無償枠では送信データが製品改善や人手確認に利用される場合があるため、守秘義務のある録音では課金済みプラン・OpenAI API・ローカル互換サーバー、またはオフラインの `pack asr` を使用してください。
+外部 API やローカル互換サーバーを登録する手順は [環境設定・作品設定・SE 庫ガイド](docs/ja/setup.md#3-機器設定otohane_homeconfigtoml) を参照してください。Gemini API の無償枠では送信データが製品改善や人手確認に利用される場合があるため、守秘義務のある録音では有償プラン・OpenAI API・ローカル互換サーバー、またはオフラインの `pack asr` を使用してください。
 
 ## 保守方針
 
@@ -228,10 +229,12 @@ otohane align --audio finished.wav --script script.txt --out align_out --vtt --j
 
 ## ドキュメントとライセンス
 
-- [環境設定と文字起こし](docs/ja/setup.md)（`OTOHANE_HOME`、リモートモデル取得、OpenAI キー配置、ASR プロバイダ固定、ローカル互換サーバー）
+- [環境設定・作品設定・SE 庫ガイド](docs/ja/setup.md)（`config.toml`、ランタイム導入、`doctor`、プリセット・全パラメータ表、4 段階ハッシュ、N=1 独立公開、Level 0/1/2 SE 庫）
+- [日本語 `.txt` 台本記法リファレンス](docs/ja/script-syntax.md)（`u2` / `u2m`、離散定位 `【...】`、並走・裏ベッド・ユニゾン・同時、`[SE: ...]{id=xxx}` と `#stream`、`script inspect`）
+- 設定サンプル：[work.example.yaml](docs/work.example.yaml)・[profile.example.toml](docs/profile.example.toml)・[se-library.example.yaml](docs/se-library.example.yaml)・[se-labels.example.yaml](docs/se-labels.example.yaml)・[mix.example.json](docs/mix.example.json)
 - [音声編集アーキテクチャ（技術仕様・防衛公開）](docs/ja/architecture.md)
 - [Agent Skill](skills/otohane/SKILL.md)（英語: [CLI workflows](skills/otohane/references/cli-workflows.md)・[Agent ASR](skills/otohane/references/agent-asr.md)・[Subtitle alignment](skills/otohane/references/subtitle-alignment.md)・[Configuration and privacy](skills/otohane/references/configuration-and-privacy.md)）
-- TLA+ 形式仕様: [ListeningAttestation](formal/listening_attestation/ListeningAttestation.tla)・[ObservationJobs](formal/observation_jobs/ObservationJobs.tla)・[TrackExecution](formal/track_execution/TrackExecution.tla)・[VerifiedAudio](formal/verified_audio/VerifiedAudio.tla)
+- TLA+ 形式仕様: [ListeningAttestation](formal/listening_attestation/ListeningAttestation.tla)・[ObservationJobs](formal/observation_jobs/ObservationJobs.tla)・[TrackExecution](formal/track_execution/TrackExecution.tla)・[TrackPublication](formal/track_publication/TrackPublication.tla)・[VerifiedAudio](formal/verified_audio/VerifiedAudio.tla)
 - プロジェクト文書: [AGENTS.md](AGENTS.md)・[CONTRIBUTING.md](.github/CONTRIBUTING.md)・[SECURITY.md](.github/SECURITY.md)・[CODE_OF_CONDUCT.md](.github/CODE_OF_CONDUCT.md)・[CHANGELOG.md](CHANGELOG.md)
 
 ライセンスは [MIT](LICENSE-MIT) または [Apache 2.0](LICENSE-APACHE) から選択できます。外部モデルや依存ソフトウェアの再配布条件については [THIRD_PARTY.md](THIRD_PARTY.md) を確認してください。

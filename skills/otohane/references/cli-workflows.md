@@ -1,51 +1,70 @@
 # CLI workflows
 
-## 1. Work input and profile contracts
+## 1. Work initialization, configuration, scripts, and SE libraries
 
-Place `otohane.yaml`, the UTF-8 script, and recordings in a work directory:
+Bootstrap a new work or runnable sample with `otohane init` (never overwrites an existing `otohane.yaml` or touches `decisions/`):
+
+```sh
+# Self-contained synthetic example with Level 1 SE
+otohane init demo --example --json
+
+# Auto-detect script/*.txt and recording/*.wav in an existing directory
+otohane init my_work --work-id my_work --preset narration --json
+```
+
+Minimal `otohane.yaml` (`schema: otohane.work.v1`):
 
 ```yaml
+schema: otohane.work.v1
 work_id: demo
 output: build
-tracks: [Tr1]
-script: script.txt
-audio: {edit: edit.wav}
+preset: default # default | narration | dialogue | asmr
+script: script/Tr1.txt
+tracks:
+  - id: Tr1
+    audio:
+      edit: recording/Tr1.wav
 ```
 
-- Single-source `audio:` tracks use `otohane.edit.v3`. Multi-speaker (or single-speaker) `voices:` tracks use `otohane.edit.v4`.
-- Initialize per-work overrides with `otohane config init --preset default|narration|podcast|vocal`, inspect all editable keys with `otohane config schema --json`, and validate with `otohane config validate . --json` and `otohane check . --json`.
-- In `se_labels.yaml`, declare `target`, `site`, and `object` on related continuous and one-shot labels so `check` and `build` raise `se_stream_conflict` when a one-shot cue overlaps an unstopped continuous cue on the same physical source. Use per-label `gain_db` or `vocabulary_gain_db` and `repeat_gap_s` for staged intensity progression.
-
-### Sustained voice beds (`voice.script.v1`)
-
-In a `voice.script.v1` timeline, use `bed_start` and `bed_stop` to keep one speaker audible across other speakers' lines:
-
-```yaml
-timeline:
-  - {id: b0001, kind: bed_start, speaker: b, text: "Humming", duration_hint_sec: 8}
-  - {id: b0002, kind: utterance, speaker: a, text: "Can you hear it?"}
-  - {id: b0003, kind: utterance, speaker: a, text: "It's that song."}
-  - {id: b0004, kind: bed_stop, speaker: b}
-```
-
-- Allocate the bed recording to `b0001`. The bed starts at the current cursor without advancing it and stops at the earlier of the recording end or the matching `bed_stop` (fading out over up to 350 ms).
-- `duration_hint_sec` is an optional positive integer hint for recording length. Keep that speaker's other lines outside the bed.
-- Set optional `overlay_gain_db` at the work or per-track level in `otohane.yaml` (`<= 0` dB, for example `-8`) to attenuate `overlay` clips, including beds, beneath foreground dialogue. Ear checks include the overlap in each affected block.
+- **Four-layer configuration:** `$OTOHANE_HOME/config.toml` (`otohane.machine.v1`) → `WORK/otohane.yaml` (`otohane.work.v1`) + optional single-level `extends:` (`otohane.profile.v1`) → `WORK/se_labels.yaml` (`otohane.se-labels.v1`) → `WORK/decisions/<track>.json` (`otohane.decisions.v1`).
+- **Inspect schemas and provenance:**
+  - `otohane config schema --kind work|profile|machine|se-library|se-labels --json`
+  - `otohane config show . --json`
+  - `otohane config explain . [KEY] --json`
+  - `otohane config validate . --json`
+- **Single-speaker vs multi-speaker:** `audio:` tracks normalize internally to `voices: { solo: ... }` and use `otohane.edit.v3`. Multi-speaker `voices:` tracks use `otohane.edit.v4`. Define 2+ speakers in `cast:` to enable multi-speaker (`u2m`) `.txt` parsing (`otohane` never guesses speaker IDs from colons).
+- **Script inspection:** run `otohane script inspect script/Tr1.txt [--work . | --cast JSON] --json` to validate `.txt` (`u2`/`u2m`, `【位置・距離(・発声)(・重複可)】`, parallel/overlay/bed/unison/simultaneous, ruby, `[SE: ...]{id=xxx}` anchors vs `#stream` continuous streams) or `otohane.script.v1` JSON/YAML.
+- **Sustained voice beds:** in `.txt`, use `＋(裏・以降)話者[尺=N秒]：...` (`bed_start`), `＋(裏・切替)話者：...`, and `＋(裏・停止)話者：` (`bed_stop`, fades out over up to 350 ms). In `otohane.script.v1`, emit `bed_start` and `bed_stop` timeline blocks. Set `editing.voice.overlay_gain_db` (or `tracks[].overlay_gain_db`, `<= 0` dB) to attenuate `overlay` / bed tracks beneath foreground dialogue.
+- **Progressive SE (Level 0 → Level 1 → Level 2):**
+  - Level 0: omit `se:` completely when the script has no SE.
+  - Level 1: map labels to direct WAV/FLAC files via `path:` in `se_labels.yaml` (`schema: otohane.se-labels.v1`).
+  - Level 2: manage reusable SHA-256 verified libraries (`schema: otohane.se-library.v1`):
+    ```sh
+    otohane se index ./se_packs --out ./se_lib/library.yaml --json
+    otohane se check ./se_lib/library.yaml --json
+    otohane se resolve . --out se_labels.yaml --json
+    otohane se audition . --out audition_out --steps -6,0,6 [--build-report FILE] [--cache FILE] [--record-verdict JSON] --json
+    ```
+  - Declare `object` (and optional `target` / `site`) on related continuous and one-shot cues so `check` and `build` catch `se_stream_conflict`. `gain_reference_lufs` resolves in order: `se_labels` → `sounds` → `library.loudness_reference_lufs` → none. Library sounds with `review_state: unheard` warn on `build --draft` and block publishable `build` until marked `heard`.
+- **N=1 independent track publication:** set `editing.voice.target_lufs` (for example `-23.0`) to publish tracks one at a time. The first published track freezes `<output>/.otohane/gain-reference.json`; subsequent tracks stop with `gain_reference_unreachable` if reaching `output_lufs` would exceed `-1.0 dBFS`.
+- **Four-stage hashes and `decisions/<track>.json`:** `ledger` (`edit_hash`), `se_overrides` (`build_hash`), `script_bindings` (`analysis_hash` / `edit_hash`), and `accepted_findings` / `heard_lines` (excluded from `build_hash` so accepting review findings never invalidates a build).
 
 ## 2. Analyze, map boundaries, and propose an edit ledger
 
-For offline transcription, prepare a pack per [agent-asr.md](agent-asr.md) and pass `--asr-transcript PATH` to `analyze`. Omit `--asr-transcript` only when cloud or local-server ASR is authorized.
+Standard per-track workspace paths resolve automatically under `<output>/tracks/<track>/{analysis,map,edit.proposed.json,drops,draft,builds,mix,qc}` when optional flags are omitted; explicit `--out` / `--analysis` / `--map` paths are also supported.
+
+For offline transcription, prepare a pack per [agent-asr.md](agent-asr.md) and pass `--asr-transcript PATH` to `analyze`. Omit `--asr-transcript` only when an ASR provider in `$OTOHANE_HOME/config.toml` is authorized.
 
 ```sh
 otohane analyze . --out analysis [--asr-transcript transcript.json] --json
 otohane map . --track Tr1 --analysis analysis --out map_dir --json
-otohane propose . --track Tr1 --analysis analysis --map map_dir/map.json --out edit.proposed.json --json
+otohane propose . --track Tr1 --analysis analysis --map map_dir --out edit.proposed.json --json
 ```
 
-- `analyze --intake` measures recording coverage without writing analysis state.
-- `map` writes `map.json`, an audition WAV, `edit.draft.json`, and `splice-edge-hints.json` (candidates are never auto-applied).
+- `analyze` reports recording coverage, verbatim transcription alignment, and marker-adjacent onset recovery.
+- `map` writes `map.json`, an audition WAV, `edit.draft.json`, and `splice-edge-hints.json` (candidates are never auto-applied). For `voices:` tracks, run `map` per `--speaker ID` (or target `<map_dir>/<speaker>`).
 - `propose` selects each verified dialogue line's last complete take, marks earlier takes as `retake` drops with `replaced_by` pointing to the adopted `use` segment, merges adjacent identical actions, and retains dialogue and CTC coordinates in `annotations`. Skipped lines appear in `unadopted_lines` with reasons. `propose` never overwrites `--out`.
-- For `voices:` tracks, run `map` once per `--speaker ID`. Once every line is adopted, `propose` writes a single `otohane.edit.v4` using `--map SPEAKER=PATH` per lane. Until then, use `--lane-draft --speaker ID` for a per-speaker draft (`check` and `build` do not accept lane drafts directly).
+- For `voices:` tracks, pass a directory containing `<speaker>/map.json` via `--map DIR` (or `--map SPEAKER=PATH` per lane); `propose` auto-discovers all speakers and emits a single unified `otohane.edit.v4`, leaving any unadopted lines as `unreviewed`.
 
 ## 3. Listening packs, attestation, and reconciliation
 
@@ -69,8 +88,8 @@ otohane attest --pack drop_pack --verdicts verdicts.json --owner-confirm --out d
 # Run read-only log diagnostics
 otohane attest --pack mix_pack --log session.jsonl --diagnose --json
 
-# Reconcile mix findings against build-report.json, se-placements.json, and timeline.json
-otohane reconcile --build-report build/.../build-report.json --findings mix-attestation.json --out reconcile.json --json
+# Reconcile mix findings (and optional post-mix ASR coverage) against build-report.json, se-placements.json, and timeline.json
+otohane reconcile --build-report build/.../build-report.json --findings mix-attestation.json [--post-mix-asr final-asr.json] --out reconcile.json --json
 ```
 
 ### Antigravity (Gemini) listening protocol
@@ -91,9 +110,9 @@ otohane reconcile --build-report build/.../build-report.json --findings mix-atte
 - Setting `--waveform-ncc-min` below `0.99` returns diagnostics only and cannot be combined with `--out`. A waveform match proves content was heard, not stereo imaging or channel balance.
 - Self-reported verdicts without `--log` or `--owner-confirm` receive `authority: attested` and never clear publication gates. Even self-reported `performance` or `unknown` blocks a quiet drop.
 - Heard `performance` can be dropped only as a replaced `retake` (`replaced_by` covering every tagged line; untagged performance still requires `owner_confirmed`) or an owner-confirmed `director_cut` (non-empty `note`, no `replaced_by`). Otherwise `check` blocks with `unique_performance`.
-- In `reconcile`, only receipt-proven reviews vote in `subjective_consensus`; `attested`, generic JSON, and text findings appear as non-voting `reference_inputs`. Text findings for `part2+` require `--pack` or `--part-offset N=SEC`. `complete` is `true` only when proven reviews cover every section with no unknown, unmapped, or out-of-range items and the SE evidence was readable (otherwise `se_reconciliation_error` explains why). An incomplete reconciliation exits with code `2`.
+- In `reconcile`, only receipt-proven reviews vote in `subjective_consensus`; `attested`, generic JSON, and text findings appear as non-voting `reference_inputs`. Text findings for `part2+` require `--pack` or `--part-offset N=SEC`. When `--post-mix-asr FILE` is passed (`otohane.asr-response.v1` or `{mix_sha256, coverage, segments}`), `reconcile` checks full-frame coverage of `mix.wav` and lists gaps in `post_mix_asr.uncovered_ranges`. `complete` is `true` only when proven reviews cover every section with no unknown, unmapped, or out-of-range items, SE evidence was readable (`se_reconciliation_error` absent), and any `--post-mix-asr` has no uncovered ranges. An incomplete reconciliation exits with code `2`.
 
-## 4. Check, build, mix, and verify
+## 4. Check, build, and mix
 
 Inspect `edit.proposed.json`, resolve any `unadopted_lines` or splice adjustments, and save as `edit.json`:
 
@@ -104,14 +123,14 @@ otohane check . --analysis analysis --edit edit.json --map map_dir [--drop-heard
 # Draft audition under drafts/ (disables build cache; cannot promote to published)
 otohane build . --analysis analysis --edit edit.json --map map_dir --draft --json
 
-# Publishable build
-otohane build . --analysis analysis --edit edit.json --map map_dir --drop-heard drop-facts.json --json
+# Publishable build (add --final-asr only when authorized to send rendered voice WAV to ASR)
+otohane build . --analysis analysis --edit edit.json --map map_dir --drop-heard drop-facts.json [--final-asr] --json
 
-# Verify published build under applied gain
-otohane verify . --track Tr1 --build-report build/.../build-report.json [--edit edit.json] [--post-mix-asr FILE] [--answers FILE] --out verify_dir --json
+# Re-verify a published build report
+otohane check . --build-report build/.../build-report.json [--edit edit.json] --json
 ```
 
-- Build QC runs locally by default (`voice.cutcheck.script-match` is `out_of_scope`). Set `OTOHANE_FINAL_ASR=on` only when authorized to upload the rendered voice WAV.
+- Build QC runs locally by default (`voice.cutcheck.script-match` is `out_of_scope`). Pass `build --final-asr` only when authorized to upload the rendered voice WAV to the configured ASR provider.
 - **Mix with SoundCraft:** `otohane mix --build-report FILE --config mix.json --out mix_dir [--range START:END] [--max-true-peak DBTP] [--max-lufs LUFS] --json`
   - Outputs `mix.wav` (voice + SE), `voice.wav` (voice only through the same master chain), `mix.scraft`, and `mix-report.json`.
   - List plugins with `otohane mix --plugins builtin|au|clap|vst3 --json` and inspect parameters with `otohane mix --describe PLUGIN_ID --json`.
@@ -119,8 +138,10 @@ otohane verify . --track Tr1 --build-report build/.../build-report.json [--edit 
 
 ## 5. Inspection helpers
 
+- **Machine readiness per capability:** `otohane doctor --json`
 - **Work status and cross-track SE divergence:** `otohane status . --json`
-- **Audition SE placements and record verdicts:** `otohane audition-se . --out se_out --steps -6,0,6 [--cache FILE] [--record-verdict JSON] --json`
+- **Inspect scripts (`u2` / `u2m`):** `otohane script inspect script/Tr1.txt [--work .] --json`
+- **SE library management and audition:** `otohane se {index, check, resolve, audition}`
 - **Probe audio ranges and mint quiet boundaries:** `otohane probe . --track Tr1 --from source --analysis analysis --range 0:48000 [--mint] --out probe_dir --json`
 - **Excerpt clips by script lines:** `otohane excerpt . --track Tr1 --from build --lines 1-10 --out clips --json`
 - **Inspect finished audio offline:** follow [agent-asr.md](agent-asr.md) to populate `final-response.json` outside the pack between commands (`--mp4` also works on lane packs):
@@ -131,5 +152,5 @@ otohane transcript . --track Tr1 --audio finished.wav --asr-transcript final-res
 otohane excerpt . --track Tr1 --from final --audio finished.wav --asr-transcript final-response.json --lines 1-3 --out clips --json
 ```
 
-- **Transcribe finished audio with cloud ASR:** `otohane transcript . --track Tr1 --audio finished.wav --out transcript_dir --json`
+- **Transcribe finished audio with configured ASR:** `otohane transcript . --track Tr1 --audio finished.wav --out transcript_dir --json`
 - **Align subtitles locally:** `otohane align --audio finished.wav --script script.txt --out align_dir --vtt --json`

@@ -1,0 +1,52 @@
+# Example shared external profile (schema = "otohane.profile.v1")
+# Referenced from otohane.yaml via `extends:` (single-level inheritance only).
+# Allowed sections: [analysis], [editing], [qc].
+# Inspect the full JSON Schema with: otohane config schema --kind profile --json
+schema = "otohane.profile.v1"
+
+[analysis]
+long_wait_s = 4.0
+asr_prompt = "日本語の会話音声です。言い直しやフィラーも省略せず逐語で書き起こしてください。"
+retake_markers = [
+  "リテイク",
+  "テイク2",
+  "テイクツー",
+  "もう一回",
+  "もういっかい",
+  "やり直し",
+  "今のなし",
+  "噛んだ",
+  "てくつ",
+  "あ、もう一回行きます",
+]
+
+[analysis.reading_aliases."明日"]
+"あした" = "あす"
+
+[analysis.nonverbal]
+labels = ["ため息", "笑い"]
+cues = ["ふふ", "はぁ"]
+tokens = ["ふっ", "はぁ"]
+patterns = ["ふ+"]
+
+[editing.pause]
+min_s = 0.25
+max_s = 0.75
+
+[editing.fade]
+cut_in_ms = 40.0
+cut_out_ms = 55.0
+quiet_crossfade_ms = 85.0
+nondialogue_crossfade_ms = 181.0
+sounding_crossfade_ms = 7.0
+
+[editing.voice]
+# Leave target_lufs unset to inherit from preset/work, or specify [-60.0, -6.0] LUFS.
+overlay_gain_db = -6.0
+
+[editing.se]
+continuous_onset = "allow_unmasked"
+
+[qc]
+local_voice_diff_lu = 6.0
+cross_track_diff_lu = 6.0

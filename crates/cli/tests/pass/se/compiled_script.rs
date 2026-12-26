@@ -31,6 +31,7 @@ pub(super) fn compiled_script_places_simultaneous_se_and_bakes_the_session_media
             fs::write(
                 work.join("script.yaml"),
                 r#"schema: otohane.script.v1
+variant: recording
 cast: {a: {}}
 timeline:
   - id: b0001

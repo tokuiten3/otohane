@@ -238,17 +238,14 @@ accent:
     )
     .unwrap();
     let yaml_path = work.join("otohane.yaml");
-    let yaml = fs::read_to_string(&yaml_path).unwrap();
-    fs::write(
-        &yaml_path,
-        yaml.replace(
-            "se: {labels: labels.yaml}",
-            "se: {libraries: [se-library.yaml], labels: labels.yaml}",
-        ),
-    )
-    .unwrap();
+    let original_yaml = fs::read_to_string(&yaml_path).unwrap();
+    let with_library_yaml = original_yaml.replace(
+        "se: {labels: labels.yaml}",
+        "se: {libraries: [se-library.yaml], labels: labels.yaml}",
+    );
     let preview = tempfile::tempdir().unwrap();
     let audition = || {
+        fs::write(&yaml_path, &with_library_yaml).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_otohane"))
             .env_remove("OTOHANE_RECORDING")
             .env_remove("OTOHANE_MACHINE")
@@ -262,6 +259,7 @@ accent:
             .arg("--json")
             .output()
             .unwrap();
+        fs::write(&yaml_path, &original_yaml).unwrap();
         public_report(output, "se audition", 0)
     };
     let entry =
@@ -303,7 +301,7 @@ accent:
     }
 
     let publication = fixture.output.join(".otohane");
-    fs::create_dir(&publication).unwrap();
+    fs::create_dir_all(&publication).unwrap();
     fs::write(
         publication.join("synthetic_Tr1.json"),
         json!({

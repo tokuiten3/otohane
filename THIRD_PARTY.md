@@ -2,9 +2,13 @@
 
 Choose [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE) for `otohane`. The following terms apply separately to external software, ported code, and model weights.
 
-## ONNX phoneme alignment
+## ONNX phoneme alignment and pinned runtime release
 
-[ort](https://github.com/pykeio/ort) (MIT OR Apache-2.0) dynamically loads [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT). Convert the pinned `prj-beatrice` phoneme CTC model (rinna base, Apache-2.0) with `scripts/export_beatrice_onnx.py SNAPSHOT OUTPUT`. Set `OTOHANE_CTC_ONNX_DIR=OUTPUT` and set `ORT_DYLIB_PATH` to the absolute CPU library path. Neither model weights nor the runtime are bundled.
+[ort](https://github.com/pykeio/ort) (MIT OR Apache-2.0) dynamically loads [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT). The alignment runtime pairs an FP32 ONNX export of [prj-beatrice/japanese-hubert-base-phoneme-ctc-v4](https://huggingface.co/prj-beatrice/japanese-hubert-base-phoneme-ctc-v4/tree/f5fe07043bcb0b77a86faf72ac6d8fc1ae558f99) (rinna HuBERT base, Apache-2.0) with CPU ONNX Runtime v1.26.0 (MIT).
+
+- **Source repository and CLI binary.** Neither model weights nor the ONNX Runtime shared library are bundled in this source repository or in the `otohane` executable.
+- **Pinned runtime release (`runtime-beatrice-v4`).** Pre-converted ONNX weights, `model-manifest.json`, and platform CPU ONNX Runtime v1.26.0 libraries may be distributed via the pinned GitHub Release tag `runtime-beatrice-v4` for SHA-256 verified installation with `otohane install`. Redistributors of that release archive must retain the Apache-2.0 license and NOTICE for Beatrice v4 / rinna HuBERT (noting that the ONNX file is an FP32 export of the upstream weights via `scripts/export_beatrice_onnx.py`) and the MIT license text for ONNX Runtime shown below.
+- **Offline / self-converted installation.** You can also convert the pinned revision locally with `scripts/export_beatrice_onnx.py SNAPSHOT OUTPUT` and register local artifacts via `otohane install --offline --onnx-dir OUTPUT --ort-lib /path/to/onnxruntime`.
 
 ## Ported code
 
@@ -22,23 +26,64 @@ Rust handles WAV input and output, and [Claxon](https://github.com/ruuda/claxon)
 
 ## Embedded Japanese dictionary and readings
 
-[jpreprocess 0.17.0](https://github.com/jpreprocess/jpreprocess/tree/v0.17.0) and [jpreprocess-naist-jdic 0.17.0](https://github.com/jpreprocess/jpreprocess/tree/v0.17.0) use `naist-jdic` and `lindera-dictionary 7.0.0` (BSD-3-Clause and MIT). Include the `LICENSE`, `COPYING`, and dictionary `NOTICE` texts below with redistributed binaries. Only the separate ONNX conversion environment requires PyTorch and Transformers.
+[jpreprocess 0.17.0](https://github.com/jpreprocess/jpreprocess/tree/v0.17.0) and [jpreprocess-naist-jdic 0.17.0](https://github.com/jpreprocess/jpreprocess/tree/v0.17.0) use `naist-jdic` and `lindera-dictionary 7.0.0` (BSD-3-Clause and MIT). Include the `LICENSE`, `COPYING`, and dictionary `NOTICE` texts below with redistributed binaries. Only the optional self-conversion environment requires PyTorch and Transformers.
 
 ## External software and APIs
 
 Neither the repository nor the installer bundles the tools below.
 
-- [FFmpeg](https://ffmpeg.org/legal.html) runs as an external process resolved from `OTOHANE_FFMPEG`, then `PATH`. Most builds use LGPL-2.1 or later, though some use GPL or other terms. Run `ffmpeg -L` to inspect your build. With `--mp4`, `pack` measures duration using `ffprobe` next to FFmpeg or on `PATH`.
-- [SoundCraft](https://github.com/storytold/soundcraft) (MIT OR Apache-2.0) renders builds and mixes. The CLI finds `soundcraft-cli` from `OTOHANE_SOUNDCRAFT_BINARY`, then `PATH`.
-- Transcription uses the [OpenAI API](https://openai.com/policies/), the [Gemini API](https://ai.google.dev/gemini-api/terms) (REST), or an OpenAI-compatible server. Check the provider, server, and model terms before sending audio.
+- [FFmpeg](https://ffmpeg.org/legal.html) runs as an external process resolved from `$OTOHANE_HOME/config.toml` (`[paths].ffmpeg`), `OTOHANE_FFMPEG`, then `PATH`. Most builds use LGPL-2.1 or later, though some use GPL or other terms. Run `ffmpeg -L` to inspect your build. With `--mp4`, `pack` measures duration using `ffprobe` next to FFmpeg or on `PATH`.
+- [SoundCraft](https://github.com/storytold/soundcraft) (MIT OR Apache-2.0) renders builds and mixes. The CLI finds `soundcraft-cli` from `$OTOHANE_HOME/config.toml` (`[paths].soundcraft`), `OTOHANE_SOUNDCRAFT_BINARY`, then `PATH`.
+- Transcription uses the [OpenAI API](https://openai.com/policies/), the [Gemini API](https://ai.google.dev/gemini-api/terms) (REST), or an OpenAI-compatible server configured in `$OTOHANE_HOME/config.toml`. Check the provider, server, and model terms before sending audio.
 
 `attest --log` reads supplied logs locally without launching listeners or Node.js.
 
-## External weights
+## External weights and runtime artifacts
 
-| Use | Pinned source | Declared license |
+| Component | Pinned source | Declared license |
 | --- | --- | --- |
-| Phoneme CTC | [prj-beatrice/japanese-hubert-base-phoneme-ctc-v4](https://huggingface.co/prj-beatrice/japanese-hubert-base-phoneme-ctc-v4/tree/f5fe07043bcb0b77a86faf72ac6d8fc1ae558f99) | Apache-2.0 |
+| Phoneme CTC model | [prj-beatrice/japanese-hubert-base-phoneme-ctc-v4](https://huggingface.co/prj-beatrice/japanese-hubert-base-phoneme-ctc-v4/tree/f5fe07043bcb0b77a86faf72ac6d8fc1ae558f99) (rinna HuBERT base) | Apache-2.0 |
+| ONNX Runtime (CPU) | [microsoft/onnxruntime v1.26.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.26.0) | MIT |
+
+### Beatrice v4 Phoneme CTC NOTICE
+
+```text
+Beatrice v4 Japanese HuBERT Phoneme CTC (prj-beatrice/japanese-hubert-base-phoneme-ctc-v4)
+Revision: f5fe07043bcb0b77a86faf72ac6d8fc1ae558f99
+License: Apache License, Version 2.0 (see LICENSE-APACHE)
+
+Derived from rinna Japanese HuBERT base weights and fine-tuned by prj-beatrice.
+When distributed under the `runtime-beatrice-v4` release asset, the upstream
+PyTorch/safetensors checkpoint is exported unmodified in FP32 logits format to
+`model.onnx` using `scripts/export_beatrice_onnx.py` and paired with
+`model-manifest.json`.
+```
+
+### ONNX Runtime LICENSE
+
+```text
+MIT License
+
+Copyright (c) Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## Test audio
 

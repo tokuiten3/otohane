@@ -1,0 +1,55 @@
+# Example reusable SE library manifest (schema: otohane.se-library.v1)
+# Generate an asset catalog automatically with:
+#   otohane se index <AUDIO_DIR> --out se_lib/library.yaml
+# Validate hashes, paths, and sound definitions with:
+#   otohane se check se_lib/library.yaml --json
+# Inspect the full JSON Schema with: otohane config schema --kind se-library --json
+schema: otohane.se-library.v1
+id: demo_se
+
+# Optional default reference loudness (LUFS) when neither se_labels nor sound overrides it.
+loudness_reference_lufs: -23.0
+
+# Sole source of truth for category display names.
+categories:
+  ambient: 環境音
+  foley: 動作音
+
+# `assets` and `sounds` may be external YAML file paths (e.g. `assets: assets.yaml`,
+# `sounds: sounds.yaml`) or inline lists as shown below.
+assets:
+  - id: door_open_01
+    path: packs/door_open.wav
+    sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    category: foley
+  - id: rain_loop_01
+    path: packs/rain_loop.wav
+    sha256: "1111111111111111111111111111111111111111111111111111111111111111"
+    category: ambient
+
+sounds:
+  - id: s_door_open
+    names: [ドア開け, 扉を開ける]
+    mode: one_shot
+    asset: door_open_01
+    range_s: [0.0, 0.85]
+    gain_db: -6.0
+    spatial_role: follow_actor
+    after_voice_gap_s: 0.15
+    after_se_gap_s: 0.10
+    object: door
+    review_state: heard
+
+  - id: s_rain
+    names: [雨音, 雨]
+    mode: continuous
+    asset: rain_loop_01
+    gain_db: -18.0
+    gain_reference_lufs: -23.0
+    spatial_role: center
+    end_post_roll_s: 0.50
+    allow_nonverbal_overlap: true
+    site: outdoor
+    object: rain
+    # `unheard` warns on `build --draft` and blocks publishable `build` until changed to `heard`.
+    review_state: unheard
