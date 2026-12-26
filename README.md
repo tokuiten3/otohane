@@ -1,6 +1,11 @@
 English | [日本語](README.ja.md)
 
-# otohane
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/otohane-wordmark-dark.svg">
+    <img src="assets/otohane-wordmark-light.svg" alt="otohane" width="260">
+  </picture>
+</h1>
 
 [![CI](https://github.com/tokuiten3/otohane/actions/workflows/ci.yml/badge.svg)](https://github.com/tokuiten3/otohane/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/tokuiten3/otohane?label=Latest%20release)](https://github.com/tokuiten3/otohane/releases/latest)
