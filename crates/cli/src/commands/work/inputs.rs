@@ -308,10 +308,24 @@ pub(super) fn track_file(
         let nested = path
             .join(project_component(&track.project_id).as_ref())
             .join(filename);
-        if allow_direct && !nested.exists() {
-            let direct = path.join(filename);
-            if direct.is_file() {
-                return Ok(Some(direct));
+        if !nested.exists() {
+            if let Some(speaker) = &track.speaker {
+                let by_track_speaker = path.join(&track.name).join(speaker).join(filename);
+                if by_track_speaker.is_file() {
+                    return Ok(Some(by_track_speaker));
+                }
+                if allow_direct {
+                    let by_speaker = path.join(speaker).join(filename);
+                    if by_speaker.is_file() {
+                        return Ok(Some(by_speaker));
+                    }
+                }
+            }
+            if allow_direct {
+                let direct = path.join(filename);
+                if direct.is_file() {
+                    return Ok(Some(direct));
+                }
             }
         }
         return Ok(Some(nested));
@@ -451,6 +465,57 @@ mod tests {
         assert_eq!(
             work.resolved_settings.editing.voice.target_lufs,
             Some(-23.0)
+        );
+    }
+
+    #[test]
+    fn track_file_resolves_multi_speaker_subdirectory_without_cross_bleeding_companions() {
+        let dir = tempfile::tempdir().unwrap();
+        let work_dir = dir.path().join("work");
+        std::fs::create_dir(&work_dir).unwrap();
+        std::fs::write(
+            work_dir.join("otohane.yaml"),
+            concat!(
+                "schema: otohane.work.v1\n",
+                "work_id: demo\n",
+                "cast:\n",
+                "  a: { name: '葵' }\n",
+                "  b: { name: '凛' }\n",
+                "script: '{track}.txt'\n",
+                "audio: { edit: '{track}-{speaker}.wav' }\n",
+                "tracks: [Tr1, Tr2]\n",
+            ),
+        )
+        .unwrap();
+        for track in ["Tr1", "Tr2"] {
+            std::fs::write(work_dir.join(format!("{track}.txt")), "葵：あ\n凛：い\n").unwrap();
+            for speaker in ["a", "b"] {
+                std::fs::write(work_dir.join(format!("{track}-{speaker}.wav")), b"").unwrap();
+            }
+        }
+        let work = Work::load(&work_dir).unwrap();
+        let tr1_a = &work.tracks[0].lanes()[0];
+        let tr2_a = &work.tracks[1].lanes()[0];
+
+        let map_tr1 = dir.path().join("map_Tr1");
+        std::fs::create_dir_all(map_tr1.join("a")).unwrap();
+        std::fs::write(map_tr1.join("a/map.json"), "{}").unwrap();
+
+        assert_eq!(
+            track_file(Some(&map_tr1), tr1_a, "map.json", true).unwrap(),
+            Some(map_tr1.join("a/map.json"))
+        );
+        assert_ne!(
+            track_file(Some(&map_tr1), tr2_a, "map.json", false).unwrap(),
+            Some(map_tr1.join("a/map.json"))
+        );
+
+        let multi_track_dir = dir.path().join("maps");
+        std::fs::create_dir_all(multi_track_dir.join("Tr2/a")).unwrap();
+        std::fs::write(multi_track_dir.join("Tr2/a/map.json"), "{}").unwrap();
+        assert_eq!(
+            track_file(Some(&multi_track_dir), tr2_a, "map.json", false).unwrap(),
+            Some(multi_track_dir.join("Tr2/a/map.json"))
         );
     }
 }

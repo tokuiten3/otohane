@@ -134,6 +134,123 @@ impl CompiledScript {
     }
 }
 
+const ROOT_KEYS: &[&str] = &[
+    "schema", "variant", "track", "title", "next_ids", "cast", "timeline",
+];
+const NEXT_IDS_KEYS: &[&str] = &["block", "se"];
+const CAST_ENTRY_KEYS: &[&str] = &["display_name", "name", "acting"];
+const UTTERANCE_TOP_KEYS: &[&str] = &[
+    "id",
+    "kind",
+    "display_no",
+    "speaker",
+    "text",
+    "binaural",
+    "transition",
+    "gap_override_s",
+    "direction",
+    "duration_hint_sec",
+    "ruby_spans",
+    "cues",
+    "role",
+    "anchor",
+    "se_events",
+];
+const UTTERANCE_GROUPED_KEYS: &[&str] = &[
+    "id",
+    "kind",
+    "display_no",
+    "speaker",
+    "text",
+    "binaural",
+    "transition",
+    "gap_override_s",
+    "direction",
+    "duration_hint_sec",
+    "ruby_spans",
+    "cues",
+    "role",
+    "anchor",
+    "se_events",
+];
+const CONCURRENT_UTTERANCE_KEYS: &[&str] = &[
+    "id",
+    "kind",
+    "display_no",
+    "speaker",
+    "text",
+    "binaural",
+    "transition",
+    "gap_override_s",
+    "direction",
+    "duration_hint_sec",
+    "ruby_spans",
+    "cues",
+    "role",
+    "anchor",
+    "offset_ms",
+    "se_events",
+];
+const BED_STOP_KEYS: &[&str] = &["id", "kind", "speaker"];
+const SE_BLOCK_KEYS: &[&str] = &["id", "kind", "mode", "gap_override_s", "se"];
+const PARALLEL_GROUP_KEYS: &[&str] = &[
+    "id",
+    "kind",
+    "allow_solo",
+    "max_overrun_ms",
+    "lead",
+    "concurrent",
+];
+const UNISON_KEYS: &[&str] = &[
+    "id",
+    "kind",
+    "sync",
+    "allow_solo",
+    "duration_hint_sec",
+    "lines",
+];
+const UNISON_LINE_KEYS: &[&str] = &["id", "allow_solo", "voices", "se_events"];
+const BINAURAL_KEYS: &[&str] = &["angle", "distance_m", "voice", "overlap_ok"];
+const CUE_KEYS: &[&str] = &["codepoint_offset"];
+const RUBY_SPAN_KEYS: &[&str] = &["base_start", "base_end", "reading"];
+const SE_EVENT_KEYS: &[&str] = &[
+    "id",
+    "anchor_id",
+    "label",
+    "action",
+    "stream",
+    "stream_id",
+    "at",
+    "owner",
+    "pan",
+    "mode",
+];
+const UNISON_SE_EVENT_KEYS: &[&str] = &[
+    "id",
+    "anchor_id",
+    "label",
+    "action",
+    "stream",
+    "stream_id",
+    "at",
+    "owner",
+    "pan",
+    "mode",
+    "ref_speaker",
+];
+
+fn check_allowed_keys(node: &Value, allowed: &[&str], context: &str) -> io::Result<()> {
+    let map = node
+        .as_object()
+        .ok_or_else(|| invalid(format!("expected object for {context}")))?;
+    for key in map.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return Err(invalid(format!("unknown script field {key} in {context}")));
+        }
+    }
+    Ok(())
+}
+
 fn stream_id(event: &Value) -> io::Result<&str> {
     match (event["stream_id"].as_str(), event["stream"].as_str()) {
         (Some(a), Some(b)) if a != b => Err(invalid("conflicting stream_id and stream")),
@@ -161,10 +278,28 @@ fn indexed_nodes<'a>(node: &'a Value, ids: &mut BTreeMap<&'a str, &'a Value>) {
     }
 }
 
+fn parse_script_id_num(value: &str, prefix: &str) -> io::Result<u64> {
+    let rest = value
+        .strip_prefix(prefix)
+        .ok_or_else(|| invalid(format!("invalid or duplicate script ID {value}")))?;
+    if rest.len() < 4 || !rest.bytes().all(|c| c.is_ascii_digit()) {
+        return Err(invalid(format!("invalid or duplicate script ID {value}")));
+    }
+    let num = rest
+        .parse::<u64>()
+        .map_err(|_| invalid(format!("invalid or duplicate script ID {value}")))?;
+    if num == 0 {
+        return Err(invalid(format!("invalid or duplicate script ID {value}")));
+    }
+    Ok(num)
+}
+
 fn next_id_counters(doc: &Value) -> io::Result<(u64, u64)> {
+    check_allowed_keys(&doc["next_ids"], NEXT_IDS_KEYS, "next_ids")?;
     let counter = |key: &str| {
         doc["next_ids"][key]
             .as_u64()
+            .filter(|&n| n > 0)
             .ok_or_else(|| invalid("invalid next_ids"))
     };
     Ok((counter("block")?, counter("se")?))
@@ -178,24 +313,36 @@ fn validate_next_ids(doc: &Value) -> io::Result<()> {
     let mut nodes = BTreeMap::new();
     indexed_nodes(&doc["timeline"], &mut nodes);
     for id in nodes.into_keys() {
-        let (limit, key, rest) = if let Some(rest) = id.strip_prefix("se") {
-            (se_limit, "se", Some(rest))
+        let (limit, key, prefix) = if id.starts_with("se") {
+            (se_limit, "se", "se")
+        } else if id.starts_with('b') {
+            (block_limit, "block", "b")
         } else {
-            (block_limit, "block", id.strip_prefix('b'))
+            return Err(invalid(format!("invalid script ID {id}")));
         };
-        if rest
-            .and_then(|n| n.parse::<u64>().ok())
-            .is_some_and(|n| n >= limit)
-        {
+        let n = parse_script_id_num(id, prefix)?;
+        if n >= limit {
             return Err(invalid(format!("script ID {id} exceeds next_ids.{key}")));
         }
     }
     Ok(())
 }
 
-fn utterance(node: &Value, speaker: Option<&str>) -> io::Result<Value> {
+fn utterance(
+    node: &Value,
+    speaker: Option<&str>,
+    allowed_keys: &[&str],
+    context: &str,
+) -> io::Result<Value> {
     if node.get("allow_solo").is_some() {
         return Err(invalid("unexpected allow_solo"));
+    }
+    check_allowed_keys(node, allowed_keys, context)?;
+    if node
+        .get("kind")
+        .is_some_and(|value| value.as_str() != Some("utterance"))
+    {
+        return Err(invalid("invalid utterance kind"));
     }
     let mut block = node.clone();
     let map = block
@@ -216,7 +363,7 @@ fn utterance(node: &Value, speaker: Option<&str>) -> io::Result<Value> {
 
 fn timeline<'a>(
     blocks: impl Iterator<Item = (BlockKind, &'a Value)>,
-    seen: &mut BTreeSet<String>,
+    seen: &mut BTreeSet<(&'static str, u64)>,
 ) -> io::Result<Vec<TimelineBlock>> {
     let mut result = Vec::new();
     let mut slot = 0;
@@ -237,6 +384,7 @@ fn timeline<'a>(
         }
         match kind {
             BlockKind::ParallelGroup => {
+                check_allowed_keys(block, PARALLEL_GROUP_KEYS, "parallel_group")?;
                 validate_solo(block)?;
                 id(block, "b", seen)?;
                 if block
@@ -246,8 +394,13 @@ fn timeline<'a>(
                     return Err(invalid("invalid max_overrun_ms"));
                 }
                 let lead = &block["lead"];
+                let lead_utt =
+                    utterance(lead, None, UTTERANCE_GROUPED_KEYS, "parallel_group.lead")?;
+                let mut group_speakers = BTreeSet::new();
+                let lead_speaker = field(lead, "speaker")?;
+                group_speakers.insert(lead_speaker);
                 result.push(TimelineBlock::Utterance {
-                    source: UtteranceSource::Grouped(utterance(lead, None)?),
+                    source: UtteranceSource::Grouped(lead_utt),
                     slot,
                 });
                 for child in block["concurrent"]
@@ -255,6 +408,18 @@ fn timeline<'a>(
                     .filter(|v| !v.is_empty())
                     .ok_or_else(|| invalid("empty parallel group"))?
                 {
+                    let child_utt = utterance(
+                        child,
+                        None,
+                        CONCURRENT_UTTERANCE_KEYS,
+                        "parallel_group.concurrent",
+                    )?;
+                    let child_speaker = field(child, "speaker")?;
+                    if !group_speakers.insert(child_speaker) {
+                        return Err(invalid(format!(
+                            "same-speaker clip collision in parallel_group: {child_speaker}"
+                        )));
+                    }
                     if child
                         .get("offset_ms")
                         .is_some_and(|v| !v.as_f64().is_some_and(f64::is_finite))
@@ -271,22 +436,31 @@ fn timeline<'a>(
                         return Err(invalid("invalid parallel role or anchor"));
                     }
                     result.push(TimelineBlock::Utterance {
-                        source: UtteranceSource::Grouped(utterance(child, None)?),
+                        source: UtteranceSource::Grouped(child_utt),
                         slot,
                     });
                 }
                 slot += 1;
             }
             BlockKind::Unison => {
+                check_allowed_keys(block, UNISON_KEYS, "unison")?;
                 validate_solo(block)?;
                 id(block, "b", seen)?;
                 if field(block, "sync")? != "per_line_speech_onset" {
                     return Err(invalid("invalid unison sync"));
                 }
+                if block
+                    .get("duration_hint_sec")
+                    .is_some_and(|v| v.as_u64().unwrap_or(0) == 0)
+                {
+                    return Err(invalid("invalid duration_hint_sec"));
+                }
                 for line in block["lines"]
                     .as_array()
+                    .filter(|v| !v.is_empty())
                     .ok_or_else(|| invalid("invalid unison lines"))?
                 {
+                    check_allowed_keys(line, UNISON_LINE_KEYS, "unison.line")?;
                     validate_solo(line)?;
                     id(line, "b", seen)?;
                     let voices = line["voices"]
@@ -294,12 +468,18 @@ fn timeline<'a>(
                         .filter(|v| v.len() >= 2)
                         .ok_or_else(|| invalid("invalid unison voices"))?;
                     for (speaker, voice) in voices {
-                        let mut child = utterance(voice, Some(speaker))?;
+                        let mut child = utterance(
+                            voice,
+                            Some(speaker),
+                            UTTERANCE_GROUPED_KEYS,
+                            "unison.voice",
+                        )?;
                         if let Some(events) = line.get("se_events") {
                             for event in events
                                 .as_array()
                                 .ok_or_else(|| invalid("invalid unison events"))?
                             {
+                                check_allowed_keys(event, UNISON_SE_EVENT_KEYS, "unison.se_event")?;
                                 let reference = optional(
                                     event,
                                     "ref_speaker",
@@ -315,10 +495,14 @@ fn timeline<'a>(
                                     if child.get("se_events").is_none() {
                                         child["se_events"] = Value::Array(vec![]);
                                     }
+                                    let mut cloned_event = event.clone();
+                                    if let Some(ev_map) = cloned_event.as_object_mut() {
+                                        ev_map.remove("ref_speaker");
+                                    }
                                     child["se_events"]
                                         .as_array_mut()
                                         .ok_or_else(|| invalid("invalid unison SE"))?
-                                        .push(event.clone());
+                                        .push(cloned_event);
                                 }
                             }
                         }
@@ -338,8 +522,10 @@ fn timeline<'a>(
                 {
                     return Err(invalid("invalid bed_stop"));
                 }
+                check_allowed_keys(block, BED_STOP_KEYS, "bed_stop")?;
             }
             BlockKind::BedStart | BlockKind::Utterance => {
+                check_allowed_keys(block, UTTERANCE_TOP_KEYS, "utterance")?;
                 result.push(TimelineBlock::Utterance {
                     source: UtteranceSource::TopLevel(index),
                     slot,
@@ -349,6 +535,7 @@ fn timeline<'a>(
                 }
             }
             BlockKind::SeEvent => {
+                check_allowed_keys(block, SE_BLOCK_KEYS, "se_event")?;
                 result.push(TimelineBlock::SeEvent { index });
                 if block["mode"] == "standalone_gap" {
                     slot += 1;
@@ -445,13 +632,14 @@ fn optional<'a>(node: &'a Value, key: &str, default: &'a str) -> io::Result<&'a 
     }
 }
 
-fn id(node: &Value, prefix: &str, seen: &mut BTreeSet<String>) -> io::Result<String> {
+fn id(
+    node: &Value,
+    prefix: &'static str,
+    seen: &mut BTreeSet<(&'static str, u64)>,
+) -> io::Result<String> {
     let value = field(node, "id")?;
-    if !value
-        .strip_prefix(prefix)
-        .is_some_and(|n| n.len() >= 4 && n.bytes().all(|c| c.is_ascii_digit()))
-        || !seen.insert(value.into())
-    {
+    let num = parse_script_id_num(value, prefix)?;
+    if !seen.insert((prefix, num)) {
         return Err(invalid(format!("invalid or duplicate script ID {value}")));
     }
     Ok(value.into())
@@ -474,14 +662,34 @@ pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Res
 
 fn load_parsed(raw: Value, sha256: String, interpret: bool) -> io::Result<Script> {
     let doc = Document::deserialize(&raw).map_err(invalid)?;
-    if !raw["cast"].is_object() {
-        return Err(invalid("invalid script cast"));
-    }
     if doc.schema != txt::SCRIPT_SCHEMA_VERSION {
         return Err(invalid("unsupported compiled script schema"));
     }
     if doc.variant != "recording" || raw.get("base_compiled_sha256").is_some() {
         return Err(invalid("invalid compiled script variant"));
+    }
+    check_allowed_keys(&raw, ROOT_KEYS, "root")?;
+    let cast_obj = raw["cast"]
+        .as_object()
+        .ok_or_else(|| invalid("invalid script cast"))?;
+    for (cast_id, member) in cast_obj {
+        check_allowed_keys(member, CAST_ENTRY_KEYS, &format!("cast.{cast_id}"))?;
+        for opt_key in CAST_ENTRY_KEYS {
+            if member
+                .get(*opt_key)
+                .is_some_and(|v| !v.is_null() && !v.is_string())
+            {
+                return Err(invalid(format!("invalid cast.{cast_id}.{opt_key}")));
+            }
+        }
+    }
+    for opt_root in ["track", "title"] {
+        if raw
+            .get(opt_root)
+            .is_some_and(|v| !v.is_null() && !v.is_string())
+        {
+            return Err(invalid(format!("invalid script field {opt_root}")));
+        }
     }
     validate_next_ids(&raw)?;
     let mut seen = BTreeSet::new();
@@ -504,7 +712,7 @@ fn load_parsed(raw: Value, sha256: String, interpret: bool) -> io::Result<Script
     for (index, entry) in compiled.blocks.iter().enumerate() {
         let block = compiled.node(entry);
         let block_id = id(block, "b", &mut seen)?;
-        let (events, utterance, standalone, gap_override_s) = match entry {
+        let (events, utterance, standalone, gap_override_s, lookahead_angles) = match entry {
             TimelineBlock::Utterance { .. } => {
                 let speaker = field(block, "speaker")?;
                 if compiled["cast"].get(speaker).is_none() {
@@ -513,6 +721,18 @@ fn load_parsed(raw: Value, sha256: String, interpret: bool) -> io::Result<Script
                 let text = field(block, "text")?;
                 if text.trim().is_empty() || !text.nfc().eq(text.chars()) {
                     return Err(invalid("utterance requires NFC text"));
+                }
+                if !matches!(
+                    optional(block, "transition", "normal")?,
+                    "normal" | "tight" | "overlap"
+                ) {
+                    return Err(invalid("invalid script transition"));
+                }
+                if block
+                    .get("gap_override_s")
+                    .is_some_and(|v| !v.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0))
+                {
+                    return Err(invalid("invalid gap_override_s"));
                 }
                 if let Some(spans) = block.get("ruby_spans") {
                     let chars: Vec<_> = text.chars().collect();
@@ -523,6 +743,7 @@ fn load_parsed(raw: Value, sha256: String, interpret: bool) -> io::Result<Script
                         .as_array()
                         .ok_or_else(|| invalid("invalid ruby_spans"))?
                     {
+                        check_allowed_keys(span, RUBY_SPAN_KEYS, "ruby_span")?;
                         let start = span["base_start"]
                             .as_u64()
                             .and_then(|value| usize::try_from(value).ok())
@@ -562,6 +783,7 @@ fn load_parsed(raw: Value, sha256: String, interpret: bool) -> io::Result<Script
                         .ok_or_else(|| invalid("invalid cues"))?
                         .values()
                     {
+                        check_allowed_keys(cue, CUE_KEYS, "cue")?;
                         if !cue["codepoint_offset"]
                             .as_u64()
                             .is_some_and(|n| n <= text.chars().count() as u64)
@@ -571,19 +793,32 @@ fn load_parsed(raw: Value, sha256: String, interpret: bool) -> io::Result<Script
                     }
                 }
                 if let Some(binaural) = block.get("binaural").filter(|v| !v.is_null()) {
+                    check_allowed_keys(binaural, BINAURAL_KEYS, "binaural")?;
                     let angle = binaural["angle"]
                         .as_f64()
+                        .filter(|n| n.is_finite())
                         .ok_or_else(|| invalid("invalid binaural angle"))?;
                     let distance = binaural["distance_m"]
                         .as_f64()
+                        .filter(|n| n.is_finite() && *n > 0.0)
                         .ok_or_else(|| invalid("invalid binaural distance"))?;
+                    let voice = field(binaural, "voice")?;
+                    if !matches!(
+                        voice,
+                        "normal" | "whisper" | "voiced_whisper" | "unvoiced_whisper"
+                    ) {
+                        return Err(invalid("invalid binaural voice"));
+                    }
+                    if binaural.get("overlap_ok").is_some_and(|v| !v.is_boolean()) {
+                        return Err(invalid("invalid binaural overlap_ok"));
+                    }
                     script.lines.push(Line {
                         id: format!("{block_id}:binaural"),
                         line_number: script.lines.len() + 1,
                         kind: LineKind::Binaural {
                             angle: angle.to_string(),
                             distance: distance.to_string(),
-                            voice: field(binaural, "voice")?.into(),
+                            voice: voice.into(),
                         },
                     });
 
@@ -601,7 +836,7 @@ fn load_parsed(raw: Value, sha256: String, interpret: bool) -> io::Result<Script
                         .ok_or_else(|| invalid("invalid se_events"))?
                         .as_slice(),
                 };
-                (events, Some(block_id), false, None)
+                (events, Some(block_id), false, None, BTreeMap::new())
             }
             TimelineBlock::SeEvent { .. } => {
                 let standalone = match optional(block, "mode", "concurrent_next")? {
@@ -620,14 +855,33 @@ fn load_parsed(raw: Value, sha256: String, interpret: bool) -> io::Result<Script
                 if gap_override_s.is_some() && !standalone {
                     return Err(invalid("gap_override_s requires standalone_gap mode"));
                 }
-                let next_block = compiled.blocks[index + 1..]
+                let next_entry = compiled.blocks[index + 1..]
                     .iter()
-                    .find(|b| matches!(b, TimelineBlock::Utterance { .. }))
-                    .map(|b| compiled.node(b));
+                    .find(|b| matches!(b, TimelineBlock::Utterance { .. }));
+                let next_block = next_entry.map(|b| compiled.node(b));
+                let mut lookahead = BTreeMap::new();
                 if !standalone {
-                    if let Some(b) = next_block {
-                        if let Some(a) = b["binaural"]["angle"].as_f64() {
-                            angles.insert(field(b, "speaker")?, a);
+                    if let Some(TimelineBlock::Utterance {
+                        slot: next_slot, ..
+                    }) = next_entry
+                    {
+                        let next_slot = *next_slot;
+                        for b in &compiled.blocks[index + 1..] {
+                            match b {
+                                TimelineBlock::Utterance { slot, .. } if *slot == next_slot => {
+                                    let node = compiled.node(b);
+                                    if let (Some(s), Some(a)) = (
+                                        node["speaker"].as_str(),
+                                        node["binaural"]["angle"]
+                                            .as_f64()
+                                            .filter(|n| n.is_finite()),
+                                    ) {
+                                        lookahead.insert(s, a);
+                                    }
+                                }
+                                TimelineBlock::Utterance { .. } => break,
+                                TimelineBlock::SeEvent { .. } => {}
+                            }
                         }
                     }
                 }
@@ -643,17 +897,24 @@ fn load_parsed(raw: Value, sha256: String, interpret: bool) -> io::Result<Script
                     next.filter(|_| !standalone),
                     standalone,
                     gap_override_s,
+                    lookahead,
                 )
             }
         };
         for event in events {
+            check_allowed_keys(event, SE_EVENT_KEYS, "se_event")?;
             let key = id(event, "se", &mut seen)?;
             let at = optional(event, "at", "start")?;
-            if !matches!(at, "start" | "end")
-                && !at
-                    .strip_prefix("cue:")
-                    .is_some_and(|k| block["cues"].get(k).is_some())
-            {
+            let valid_at = match entry {
+                TimelineBlock::SeEvent { .. } => matches!(at, "start" | "end"),
+                TimelineBlock::Utterance { .. } => {
+                    matches!(at, "start" | "end")
+                        || at
+                            .strip_prefix("cue:")
+                            .is_some_and(|k| block["cues"].get(k).is_some())
+                }
+            };
+            if !valid_at {
                 return Err(invalid("unknown SE cue"));
             }
             let (mode, label, linked_start) = match optional(event, "action", "once")? {
@@ -692,6 +953,9 @@ fn load_parsed(raw: Value, sha256: String, interpret: bool) -> io::Result<Script
                 return Err(invalid("invalid SE pan"));
             }
             if interpret {
+                let resolved_angle = owner
+                    .as_deref()
+                    .and_then(|s| lookahead_angles.get(s).or_else(|| angles.get(s)).copied());
                 script.events.insert(
                     key.clone(),
                     EventPlacement {
@@ -699,7 +963,7 @@ fn load_parsed(raw: Value, sha256: String, interpret: bool) -> io::Result<Script
                             .strip_prefix("cue:")
                             .and_then(|id| block["cues"][id]["codepoint_offset"].as_u64())
                             .map(|n| n as usize),
-                        angle: owner.as_deref().and_then(|s| angles.get(s)).copied(),
+                        angle: resolved_angle,
                         owner,
                         pan,
                         at: at.into(),

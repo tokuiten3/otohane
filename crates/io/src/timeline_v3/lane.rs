@@ -3,7 +3,12 @@ use crate::invalid;
 use std::io;
 
 impl Lane {
-    pub(super) fn apply_fades(&mut self, input: &LaneInput<'_>, rate: u32) -> io::Result<()> {
+    pub(super) fn apply_fades(
+        &mut self,
+        input: &LaneInput<'_>,
+        rate: u32,
+        fade: &otohane_plan::timeline::Cal10FadeConfig,
+    ) -> io::Result<()> {
         for request in input.ledger.edit().seam_crossfades() {
             let (index, pair) = self
                 .clips
@@ -65,7 +70,7 @@ impl Lane {
         if let Some(evidence) = &input.edges {
             use otohane_plan::{
                 interval::SourceRange,
-                timeline::{cal10_edge_frames, FadeDirection},
+                timeline::{cal10_edge_frames_with_config, FadeDirection},
             };
             for index in 0..self.clips.len() {
                 let start = self.clips[index].program[0];
@@ -88,20 +93,22 @@ impl Lane {
                     SourceRange::from_values(evidence[0].clock(), c.source[0], c.source[1])
                         .map_err(invalid)?;
                 if exposed_start {
-                    c.fade_in = cal10_edge_frames(
+                    c.fade_in = cal10_edge_frames_with_config(
                         source,
                         FadeDirection::In,
                         source.len() - c.fade_out - next_reserved,
                         evidence,
+                        fade,
                     )
                     .map_err(invalid)?;
                 }
                 if exposed_end {
-                    c.fade_out = cal10_edge_frames(
+                    c.fade_out = cal10_edge_frames_with_config(
                         source,
                         FadeDirection::Out,
                         source.len() - c.fade_in - prev_reserved,
                         evidence,
+                        fade,
                     )
                     .map_err(invalid)?;
                 }

@@ -21,7 +21,7 @@ use super::{
 };
 use crate::{
     commands::util::{sha256_hex, ArgCursor},
-    pass::{invalid, read},
+    pass::{destinations::resolve_path_lexically, invalid, read},
 };
 
 pub(crate) const MIX_ATTESTATION_SCHEMA: &str = "otohane.mix-attestation.v1";
@@ -46,7 +46,7 @@ attest は聴取パックと回答を照合して証跡を保存します。外�
   --waveform-ncc-min   0.99 以上の値だけが証跡に使えます。0.99 未満は診断のみ（--out と併用不可）
 
 --out は新しいパスか、同じ内容のファイルがあるパスを指定します。
-independent な証跡は <out>.receipts/ に受領記録（パック・判定・ログの写し）を残し、check / build が毎回再検証します。
+independent な証跡は <stem>.receipts/ に受領記録（パック・判定・ログの写し）を残し、check / build が毎回再検証します。
 ログには音声そのものが含まれます。受領記録は公開リポジトリへ入れないでください。";
 
 pub(super) trait Answer: DeserializeOwned + Serialize {
@@ -588,31 +588,44 @@ struct Request {
 
 impl Request {
     fn load(args: &[String]) -> io::Result<Self> {
-        let mut words = args.to_vec();
-        let mut switch = |name: &str| {
-            let before = words.len();
-            words.retain(|word| word != name);
-            before - words.len()
-        };
-        switch("--json");
-        let owner = switch("--owner-confirm") > 0;
-        let diagnose = switch("--diagnose") > 0;
-        let mut cursor = ArgCursor::new(&words);
+        let mut cursor = ArgCursor::new(args);
         let mut single: BTreeMap<&str, &str> = BTreeMap::new();
         let mut logs = Vec::new();
+        let mut json = false;
+        let mut owner = false;
+        let mut diagnose = false;
         while let Some(flag) = cursor.next() {
-            let known = matches!(
-                flag,
-                "--pack" | "--verdicts" | "--out" | "--merge-cache" | "--waveform-ncc-min"
-            );
-            if !known && flag != "--log" {
-                return Err(invalid(format!("unsupported argument {flag}\n{HELP}")));
-            }
-            let value = cursor.value().ok_or_else(|| invalid(HELP))?;
-            if flag == "--log" {
-                logs.push(PathBuf::from(value));
-            } else if single.insert(flag, value).is_some() {
-                return Err(invalid(format!("duplicate {flag}")));
+            let bare = !cursor.has_inline_value();
+            match flag {
+                "--json" if bare => {
+                    if json {
+                        return Err(invalid("duplicate --json"));
+                    }
+                    json = true;
+                }
+                "--owner-confirm" if bare => {
+                    if owner {
+                        return Err(invalid("duplicate --owner-confirm"));
+                    }
+                    owner = true;
+                }
+                "--diagnose" if bare => {
+                    if diagnose {
+                        return Err(invalid("duplicate --diagnose"));
+                    }
+                    diagnose = true;
+                }
+                "--pack" | "--verdicts" | "--out" | "--merge-cache" | "--waveform-ncc-min" => {
+                    let value = cursor.value().ok_or_else(|| invalid(HELP))?;
+                    if single.insert(flag, value).is_some() {
+                        return Err(invalid(format!("duplicate {flag}")));
+                    }
+                }
+                "--log" => {
+                    let value = cursor.value().ok_or_else(|| invalid(HELP))?;
+                    logs.push(PathBuf::from(value));
+                }
+                _ => return Err(invalid(format!("unsupported argument {flag}\n{HELP}"))),
             }
         }
         if owner && !logs.is_empty() {
@@ -642,6 +655,14 @@ impl Request {
         let pack_dir = PathBuf::from(single.get("--pack").ok_or_else(|| invalid(HELP))?);
         let merge_cache = single.get("--merge-cache").map(PathBuf::from);
         if let Some(out_path) = out.as_deref() {
+            let receipt_root = receipt::root_for(out_path);
+            let out_resolved = resolve_path_lexically(out_path)?;
+            let receipt_resolved = resolve_path_lexically(&receipt_root)?;
+            if out_path == receipt_root || out_resolved == receipt_resolved {
+                return Err(invalid(
+                    "--out collides with its listening receipts directory (.receipts)",
+                ));
+            }
             let mut inputs: Vec<(&str, &Path)> = vec![("--pack", pack_dir.as_path())];
             if let Some(verdicts_path) = single.get("--verdicts") {
                 inputs.push(("--verdicts", Path::new(verdicts_path)));
@@ -653,6 +674,15 @@ impl Request {
                 inputs.push(("--merge-cache", cache_path));
             }
             reject_input_output_collision(out_path, &inputs)?;
+            reject_input_output_collision(&receipt_root, &inputs)?;
+            for &(flag, input) in &inputs {
+                let input_resolved = resolve_path_lexically(input)?;
+                if input_resolved.starts_with(&receipt_resolved) {
+                    return Err(invalid(format!(
+                        "{flag} must not be inside the listening receipts directory"
+                    )));
+                }
+            }
         }
         let pack_bytes = read(&pack_dir.join("pack.json"))?;
         let pack_sha256 = sha256_hex(&pack_bytes);
@@ -886,4 +916,99 @@ fn attest_mix(request: &Request) -> io::Result<Value> {
         "log_sha256s": attestation.log_sha256s,
         "verification": attestation.verification,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn request_rejects_receipt_root_collisions_duplicate_switches_and_flag_value_stripping() {
+        assert!(HELP.contains("<stem>.receipts/"));
+        assert!(!HELP.contains("<out>.receipts/"));
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let pack = root.path().join("foo.receipts");
+        fs::create_dir(&pack).expect("create pack");
+        let out_json = root.path().join("foo.json");
+        let out_receipts = root.path().join("bar.receipts");
+        let verdicts_inside = root.path().join("baz.receipts").join("verdicts.json");
+        fs::create_dir_all(root.path().join("baz.receipts")).expect("create baz.receipts");
+        fs::write(&verdicts_inside, "{}").expect("write verdicts");
+
+        // --out bar.receipts collides with its own receipt::root_for(out).
+        let err = Request::load(&words(&[
+            "--pack",
+            &pack.display().to_string(),
+            "--out",
+            &out_receipts.display().to_string(),
+        ]))
+        .err()
+        .expect("expected self collision");
+        assert!(err.to_string().contains(".receipts"), "{err}");
+
+        // --out foo.json --pack foo.receipts collides on receipt::root_for(out).
+        assert!(Request::load(&words(&[
+            "--pack",
+            &pack.display().to_string(),
+            "--out",
+            &out_json.display().to_string(),
+        ]))
+        .is_err());
+
+        // Input inside receipt::root_for(out) must also be rejected.
+        let other_pack = root.path().join("other-pack");
+        fs::create_dir(&other_pack).expect("create other-pack");
+        let baz_json = root.path().join("baz.json");
+        assert!(Request::load(&words(&[
+            "--pack",
+            &other_pack.display().to_string(),
+            "--verdicts",
+            &verdicts_inside.display().to_string(),
+            "--out",
+            &baz_json.display().to_string(),
+        ]))
+        .is_err());
+
+        // Duplicate switches are rejected cleanly.
+        for dup in [
+            &["--pack", "p", "--out", "o.json", "--json", "--json"][..],
+            &[
+                "--pack",
+                "p",
+                "--out",
+                "o.json",
+                "--owner-confirm",
+                "--owner-confirm",
+            ],
+            &[
+                "--pack",
+                "p",
+                "--log",
+                "a.jsonl",
+                "--diagnose",
+                "--diagnose",
+            ],
+        ] {
+            let err = Request::load(&words(dup))
+                .err()
+                .expect("expected duplicate switch error");
+            assert!(err.to_string().contains("duplicate"), "{err}");
+        }
+
+        // Passing a switch token in a flag value position must fail instead of being stripped.
+        assert!(Request::load(&words(&[
+            "--pack",
+            "p",
+            "--log",
+            "a.jsonl",
+            "--out",
+            "--diagnose",
+        ]))
+        .is_err());
+    }
 }

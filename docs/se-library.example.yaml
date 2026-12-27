@@ -51,5 +51,7 @@ sounds:
     allow_nonverbal_overlap: true
     site: outdoor
     object: rain
-    # `unheard` warns on `build --draft` and blocks publishable `build` until changed to `heard`.
+    # `unheard` warns in `otohane se check` and appears in `otohane se resolve`'s `unheard` list
+    # until reviewed and changed to `heard`. Build-time SE audition gating is enforced separately
+    # via `otohane se audition` + `otohane check --require-se-audition`.
     review_state: unheard

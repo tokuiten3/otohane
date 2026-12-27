@@ -10,6 +10,7 @@ pub(super) struct CheckedVoiceTrack {
     timeline: Option<Timeline>,
     drops: BTreeMap<String, edit::DropEnergyCheck>,
     evidence: BTreeMap<String, pass::speaker_qa::LaneEvidence>,
+    ledgers: Option<BTreeMap<String, otohane_plan::edit_v4::VoiceLedger>>,
 }
 
 pub(super) struct VoiceWork {
@@ -18,7 +19,17 @@ pub(super) struct VoiceWork {
     projections: BTreeMap<String, VoiceProjection>,
     inputs: BTreeMap<String, pass::speaker_qa::GainTrack>,
     common: f64,
+    gain_reference: Option<otohane_plan::edit::GainReference>,
     pending_gain_reference: Option<otohane_plan::edit::GainReference>,
+}
+
+fn gain_stop(source: io::Error) -> VoicePassError {
+    VoicePassError::Workflow(crate::workflow::WorkflowError::BuildStopped(
+        otohane_render::voice_build::VoiceBuildError::Stopped {
+            stage: otohane_render::voice_build::BuildStage::Gain,
+            source,
+        },
+    ))
 }
 
 struct VoiceProjection {
@@ -85,7 +96,7 @@ impl Runner<'_> {
             .transpose()?;
         let decisions = ledgers
             .as_ref()
-            .map(|all| pass::digest(&otohane_io::edit_v4::encode(all)?))
+            .map(|all| pass::digest(&otohane_io::edit_v4::encode_without_accepts(all)?))
             .transpose()?;
         let mut inputs = BTreeMap::new();
         let mut drops = BTreeMap::new();
@@ -235,7 +246,21 @@ impl Runner<'_> {
             let prepared = self.prepared(&track.lanes()[0])?;
             let rate = program_clock(&prepared)?.rate();
             let spacing = pass::standalone_lengths(&script, &prepared, rate)?;
-            let timeline = Timeline::plan_with_spacing(&script, &inputs, rate.hz(), &spacing)?;
+            let fade = &self.work.resolved_settings.editing.fade;
+            let fade_cfg = otohane_plan::timeline::Cal10FadeConfig {
+                cut_in_ms: fade.cut_in_ms,
+                cut_out_ms: fade.cut_out_ms,
+                quiet_crossfade_ms: fade.quiet_crossfade_ms,
+                nondialogue_crossfade_ms: fade.nondialogue_crossfade_ms,
+                sounding_crossfade_ms: fade.sounding_crossfade_ms,
+            };
+            let timeline = Timeline::plan_with_spacing_and_fade(
+                &script,
+                &inputs,
+                rate.hz(),
+                &spacing,
+                &fade_cfg,
+            )?;
             for (speaker, lane) in &timeline.lanes {
                 for clips in lane.utterances() {
                     let first = &clips[0];
@@ -267,6 +292,7 @@ impl Runner<'_> {
             timeline,
             drops,
             evidence,
+            ledgers,
         })
     }
 
@@ -366,7 +392,30 @@ impl Runner<'_> {
             tracks.push((track, timeline.clone()));
         }
         let cast = (!self.work.cast.is_empty()).then_some(&self.work.cast);
-        let levels = voices_gain::session_levels_with_cast(&tracks, cast)?;
+        let measured_levels = voices_gain::session_levels_with_cast(&tracks, cast)?;
+        let target_lufs = self.work.resolved_settings.editing.voice.target_lufs;
+        let existing_reference = self.work.load_gain_reference()?;
+        if target_lufs.is_none() && existing_reference.is_some() {
+            return Err(gain_stop(invalid(
+                "editing.voice.target_lufs was removed while frozen gain-reference.json exists",
+            )));
+        }
+        if let (Some(target), Some(frozen)) = (target_lufs, existing_reference) {
+            if (frozen.output_lufs - target).abs() > 1e-6 {
+                return Err(gain_stop(invalid(format!(
+                    "editing.voice.target_lufs ({target}) differs from frozen gain-reference.json ({})",
+                    frozen.output_lufs
+                ))));
+            }
+        }
+        let work_median = match (target_lufs, existing_reference) {
+            (Some(_), Some(frozen)) => frozen.voice_median_lufs,
+            _ => measured_levels.median,
+        };
+        let levels = voices_gain::SessionLevels {
+            median: work_median,
+            levels: measured_levels.levels,
+        };
         fs::create_dir_all(&self.work.output)?;
         let staging = tempfile::tempdir_in(&self.work.output)?;
         let mut projections = BTreeMap::new();
@@ -400,49 +449,45 @@ impl Runner<'_> {
                 },
             );
         }
-        let (common, pending_gain_reference) = if let Some(target_lufs) =
-            self.work.resolved_settings.editing.voice.target_lufs
-        {
-            if !peak.is_finite() || peak <= 0.0 || peak >= 1.0 - 1.0 / 8_388_608.0 {
-                return Err(invalid("silent or clipped mix peak measurement").into());
-            }
-            let measured_peak_dbfs = 20.0 * peak.log10() + 24.0;
-            let existing = self.work.load_gain_reference()?;
-            if let Some(frozen) = existing {
-                if (frozen.output_lufs - target_lufs).abs() > 1e-6 {
-                    return Err(invalid(format!(
-                        "editing.voice.target_lufs ({target_lufs}) differs from frozen gain-reference.json ({})",
-                        frozen.output_lufs
-                    ))
-                    .into());
+        let (common, gain_reference, pending_gain_reference) =
+            if let Some(target_lufs) = target_lufs {
+                if !peak.is_finite() || peak <= 0.0 || peak >= 1.0 - 1.0 / 8_388_608.0 {
+                    return Err(gain_stop(invalid("silent or clipped mix peak measurement")));
                 }
-            }
-            let reference = match existing {
-                Some(frozen) => frozen,
-                None => otohane_plan::gain_plan::freeze_gain_reference(
-                    levels.median,
-                    measured_peak_dbfs,
-                    target_lufs,
-                    otohane_plan::edit::DEFAULT_PEAK_CEILING_DBFS,
+                let measured_peak_dbfs = 20.0 * peak.log10() + 24.0;
+                let reference = match existing_reference {
+                    Some(frozen) => frozen,
+                    None => otohane_plan::gain_plan::freeze_gain_reference(
+                        work_median,
+                        measured_peak_dbfs,
+                        target_lufs,
+                        otohane_plan::edit::DEFAULT_PEAK_CEILING_DBFS,
+                    )
+                    .map_err(|error| gain_stop(invalid(error)))?,
+                };
+                let common = reference
+                    .track_gain_db(reference.voice_median_lufs, measured_peak_dbfs)
+                    .map_err(|error| gain_stop(invalid(error)))?;
+                (
+                    common,
+                    Some(reference),
+                    existing_reference.is_none().then_some(reference),
                 )
-                .map_err(invalid)?,
+            } else {
+                (
+                    otohane_plan::gain_plan::common_from_mix_peak(peak, -24.)
+                        .map_err(|error| gain_stop(invalid(error)))?,
+                    None,
+                    None,
+                )
             };
-            let common = reference
-                .track_gain_db(levels.median, measured_peak_dbfs)
-                .map_err(invalid)?;
-            (common, existing.is_none().then_some(reference))
-        } else {
-            (
-                otohane_plan::gain_plan::common_from_mix_peak(peak, -24.).map_err(invalid)?,
-                None,
-            )
-        };
         Ok(VoiceWork {
             staging,
             levels,
             projections,
             inputs,
             common,
+            gain_reference,
             pending_gain_reference,
         })
     }
@@ -639,42 +684,22 @@ impl Runner<'_> {
                     finding.range[0],
                     finding.range[1]
                 );
-                let accepted_reason = evidence[&finding.speaker]
-                    .ledger
-                    .ledger()
-                    .accepted_findings()
-                    .iter()
-                    .find(|a| a.finding_id.as_str() == id && a.fingerprint == fingerprint)
-                    .map(|a| a.reason.as_str())
-                    .or_else(|| {
-                        track_decisions.as_ref().and_then(|decisions| {
-                            decisions
-                                .accepted_findings
-                                .iter()
-                                .find(|a| a.finding_id == id && a.fingerprint == fingerprint)
-                                .map(|a| a.reason.as_str())
-                        })
-                    });
-                let detail = serde_json::json!({"finding":finding,"id":id,"fingerprint":fingerprint,"acceptance":accepted_reason});
-                if accepted_reason.is_none() {
-                    report.status = Status::Incomplete;
-                }
-                report.reasons.push(OutcomeReason::EditFinding {
-                    track: track.name.clone(),
-                    blocking: accepted_reason.is_none(),
-                    finding: detail.clone(),
-                });
+                let detail = serde_json::json!({"finding":finding,"id":id,"fingerprint":fingerprint,"acceptance":serde_json::Value::Null});
+                report.reasons.push(OutcomeReason::Review(id));
                 ears.push(detail);
             }
-            let stage = self
-                .staging
+            let staging_root = self.staging.as_ref().expect("production staging").path();
+            let stage = staging_root.join(&track.project_id);
+            let output_dir = self.work.output.join(&track.project_id);
+            let ledgers = checked
+                .ledgers
                 .as_ref()
-                .expect("production staging")
-                .path()
-                .join(&track.project_id);
-            let build = pass::speaker_qa::publish(pass::speaker_qa::Publication {
-                out: &stage,
+                .ok_or_else(|| invalid("missing decoded speaker ledgers"))?;
+            let published = pass::speaker_qa::publish(pass::speaker_qa::Publication {
+                out: &output_dir,
+                staging: Some(&stage),
                 track,
+                cast,
                 edit: &edit,
                 decisions: evidence
                     .first_key_value()
@@ -696,25 +721,28 @@ impl Runner<'_> {
                 },
                 median_lufs: levels.median,
                 common_gain_db: common,
-                status: report.status,
+                local_voice_diff_lu: self.work.resolved_settings.qc.local_voice_diff_lu,
+                gain_reference: work.gain_reference,
+                track_decisions: track_decisions.as_ref(),
+                ledgers,
                 reasons: &report.reasons,
                 assets: assets.clone(),
                 work_gain: &work.inputs,
             })?;
-            let staged = stage.join(build.to_hex());
-            report.artifacts.push(staged.clone());
-            let existing = self
-                .work
-                .output
-                .join(&track.project_id)
-                .join(build.to_hex());
-            let staged_artifact = if existing.exists() {
-                pass::speaker_qa::verify(&existing, track)?;
-                report.artifacts[0] = existing;
-                None
-            } else {
-                Some(staged)
-            };
+            report.status = published.status;
+            report.reasons = published.reasons;
+            report.artifacts.push(published.artifact.clone());
+            let staged_artifact = (!published.reused).then_some(published.artifact);
+            let build = published.build_id;
+            if let Some(reference) = work.pending_gain_reference {
+                let staged_ref =
+                    staging_root.join(format!("gain-reference-{}.json", track.project_id));
+                match otohane_io::work::save_gain_reference(&staged_ref, &reference) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(VoicePassError::Publication(error)),
+                }
+            }
             let pending_build = PendingBuild {
                 state: self.state_path(track),
                 staged_artifact,
@@ -756,11 +784,6 @@ impl Runner<'_> {
                         .collect::<io::Result<Vec<_>>>()?,
                 },
             };
-            if let Some(reference) = work.pending_gain_reference {
-                if !self.work.gain_reference_path().exists() {
-                    self.work.save_gain_reference(&reference)?;
-                }
-            }
             return Ok(ComputedTrack {
                 result: report,
                 pending_analysis: vec![],
@@ -804,6 +827,9 @@ impl Runner<'_> {
 
         if script.se_cues().next().is_some() {
             let prepared = self.prepared(&track.lanes()[0])?;
+            for (cue_id, pan) in self.work.se_pan_adjustments(track, &script)? {
+                timeline.pans.insert(cue_id, pan.value());
+            }
             let (effects, findings) = pass::speaker_effects(
                 &prepared,
                 track,

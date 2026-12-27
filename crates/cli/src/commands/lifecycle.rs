@@ -54,24 +54,45 @@ fn setup_machine(
     .map(|r| r.to_dict())
 }
 
-fn lock_machine_mutation(home: &Path) -> Result<otohane_persistence::ExclusiveLock, String> {
-    otohane_persistence::durable_mkdirs(home, 0o700).map_err(|e| e.to_string())?;
-    otohane_perception::setup_machine::require_private_directory(home, "OTOHANE_HOME")
-        .map_err(|e| e.message)?;
-    otohane_persistence::exclusive_lock(home.join("machine-mutation.lock"), true)
-        .map_err(|e| e.to_string())
+fn error_envelope(
+    operation: &str,
+    code: &str,
+    message: impl Into<String>,
+    attempt_id: Option<String>,
+) -> Value {
+    let mut payload = json!({
+        "status": "not_run",
+        "operation": operation,
+        "completed": [],
+        "issues": [{
+            "severity": "error",
+            "code": code,
+            "message": message.into(),
+            "impact": "Required module, runtime, and model readiness was not established."
+        }],
+        "next_actions": ["resolve the reported cause and rerun install"],
+    });
+    if let Some(attempt) = attempt_id {
+        payload["attempt_id"] = json!(attempt);
+    }
+    payload
 }
 
 fn install_machine(
     options: &LifecycleOptions,
     mut setup: impl FnMut(bool, bool, &str, &RuntimeSourceOverrides) -> Result<Value, SetupFailure>,
 ) -> Value {
+    let operation = if options.verify {
+        "install-verification"
+    } else {
+        "install"
+    };
     let home = match &options.machine_home {
         Some(home) => home.clone(),
         None => match default_machine_home() {
             Ok(path) => path.to_string_lossy().into_owned(),
             Err(error) => {
-                return json!({"status": "not_run", "error": "unsafe_home", "message": error.to_string()});
+                return error_envelope(operation, "unsafe_home", error.to_string(), None);
             }
         },
     };
@@ -87,34 +108,13 @@ fn install_machine(
         };
         Ok::<_, SetupFailure>((installed, verification))
     })();
-    let failure = |reason: String, attempt: Option<String>| {
-        json!({
-            "status": "not_run",
-            "operation": "install",
-            "completed": [],
-            "issues": [{
-                "severity": "error",
-                "code": "machine_installation_failed",
-                "message": reason,
-                "impact": "Required module, runtime, and model readiness was not established."
-            }],
-            "next_actions": ["resolve the reported cause and rerun install"],
-            "attempt_id": attempt
-        })
-    };
     match result {
         Ok((mut installed, verification)) => {
             if let Some(obj) = installed.as_object_mut() {
-                let (operation, completed) = if verify {
-                    (
-                        "install-verification",
-                        "module, runtime, and model readiness was verified",
-                    )
+                let completed = if verify {
+                    "module, runtime, and model readiness was verified"
                 } else {
-                    (
-                        "install",
-                        "module, runtime, and model installation completed and was reverified",
-                    )
+                    "module, runtime, and model installation completed and was reverified"
                 };
                 obj.extend([
                     ("status".into(), json!("complete")),
@@ -130,11 +130,16 @@ fn install_machine(
             }
             installed
         }
-        Err(SetupFailure::Other(e)) => {
-            json!({"status": "not_run", "error": e.kind, "message": e.message})
+        Err(SetupFailure::Other(e)) => error_envelope(operation, &e.kind, e.message, None),
+        Err(SetupFailure::Usage(e)) => {
+            error_envelope(operation, &e.code, e.reason.clone(), e.attempt_id.clone())
         }
-        Err(SetupFailure::Usage(e)) => failure(e.reason.clone(), e.attempt_id.clone()),
-        Err(SetupFailure::Machine(e)) => failure(e.reason, e.attempt_id),
+        Err(SetupFailure::Machine(e)) => error_envelope(
+            operation,
+            "machine_installation_failed",
+            e.reason,
+            e.attempt_id,
+        ),
     }
 }
 
@@ -150,28 +155,6 @@ fn transcription_setup(home: &Path) -> Vec<String> {
 }
 
 fn install_local(options: &LifecycleOptions) -> Value {
-    let _lock = if options.verify {
-        None
-    } else {
-        let home = match &options.machine_home {
-            Some(home) => PathBuf::from(home),
-            None => match default_machine_home() {
-                Ok(path) => path,
-                Err(error) => {
-                    return json!({"status": "not_run", "error": "unsafe_home", "message": error.to_string()});
-                }
-            },
-        };
-        if !home.is_absolute() {
-            return json!({"status": "not_run", "error": "unsafe_home", "message": "machine home must be absolute"});
-        }
-        match lock_machine_mutation(&home) {
-            Ok(lock) => Some(lock),
-            Err(message) => {
-                return json!({"status": "not_run", "error": "machine_installation_failed", "message": message})
-            }
-        }
-    };
     install_machine(options, setup_machine)
 }
 
@@ -261,10 +244,12 @@ enum ParseOutcome {
 }
 
 fn parse_install_args(args: &[String]) -> Option<ParseOutcome> {
+    let json_output = args.iter().any(|arg| arg == "--json");
     let mut words = super::util::ArgCursor::new(args);
-    let mut json_output = words.peek() == Some("--json");
-    if json_output {
+    let mut seen_json = false;
+    if words.peek() == Some("--json") {
         words.next();
+        seen_json = true;
     }
     if words.next()? != "install" {
         return None;
@@ -274,21 +259,70 @@ fn parse_install_args(args: &[String]) -> Option<ParseOutcome> {
         let bare = !words.has_inline_value();
         match word {
             "-h" | "--help" if bare => return Some(ParseOutcome::Help),
-            "--json" if bare => json_output = true,
-            "--verify" if bare => options.verify = true,
-            "--offline" if bare => options.offline = true,
-            "--machine-home" => {
-                if options.machine_home.is_some() {
+            "--json" if bare => {
+                if seen_json {
                     return Some(ParseOutcome::Error {
-                        payload: json!({"status": "not_run", "error": "ValueError", "message": "duplicate --machine-home option"}),
+                        payload: error_envelope(
+                            "install",
+                            "ValueError",
+                            "duplicate --json option",
+                            None,
+                        ),
                         json_output,
                     });
                 }
-                match words.value() {
+                seen_json = true;
+            }
+            "--verify" if bare => {
+                if options.verify {
+                    return Some(ParseOutcome::Error {
+                        payload: error_envelope(
+                            "install",
+                            "ValueError",
+                            "duplicate --verify option",
+                            None,
+                        ),
+                        json_output,
+                    });
+                }
+                options.verify = true;
+            }
+            "--offline" if bare => {
+                if options.offline {
+                    return Some(ParseOutcome::Error {
+                        payload: error_envelope(
+                            "install",
+                            "ValueError",
+                            "duplicate --offline option",
+                            None,
+                        ),
+                        json_output,
+                    });
+                }
+                options.offline = true;
+            }
+            "--machine-home" => {
+                if options.machine_home.is_some() {
+                    return Some(ParseOutcome::Error {
+                        payload: error_envelope(
+                            "install",
+                            "ValueError",
+                            "duplicate --machine-home option",
+                            None,
+                        ),
+                        json_output,
+                    });
+                }
+                match words.value().filter(|value| !value.is_empty()) {
                     Some(value) => options.machine_home = Some(value.into()),
                     None => {
                         return Some(ParseOutcome::Error {
-                            payload: json!({"status": "not_run", "error": "ValueError", "message": "--machine-home is empty; name one or omit the option"}),
+                            payload: error_envelope(
+                                "install",
+                                "ValueError",
+                                "--machine-home is empty; name one or omit the option",
+                                None,
+                            ),
                             json_output,
                         });
                     }
@@ -297,15 +331,25 @@ fn parse_install_args(args: &[String]) -> Option<ParseOutcome> {
             "--onnx-dir" => {
                 if options.onnx_dir.is_some() {
                     return Some(ParseOutcome::Error {
-                        payload: json!({"status": "not_run", "error": "ValueError", "message": "duplicate --onnx-dir option"}),
+                        payload: error_envelope(
+                            "install",
+                            "ValueError",
+                            "duplicate --onnx-dir option",
+                            None,
+                        ),
                         json_output,
                     });
                 }
-                match words.value() {
+                match words.value().filter(|value| !value.is_empty()) {
                     Some(value) => options.onnx_dir = Some(PathBuf::from(value)),
                     None => {
                         return Some(ParseOutcome::Error {
-                            payload: json!({"status": "not_run", "error": "ValueError", "message": "--onnx-dir is empty; provide a directory or omit the option"}),
+                            payload: error_envelope(
+                                "install",
+                                "ValueError",
+                                "--onnx-dir is empty; provide a directory or omit the option",
+                                None,
+                            ),
                             json_output,
                         });
                     }
@@ -314,15 +358,25 @@ fn parse_install_args(args: &[String]) -> Option<ParseOutcome> {
             "--ort-lib" => {
                 if options.ort_lib.is_some() {
                     return Some(ParseOutcome::Error {
-                        payload: json!({"status": "not_run", "error": "ValueError", "message": "duplicate --ort-lib option"}),
+                        payload: error_envelope(
+                            "install",
+                            "ValueError",
+                            "duplicate --ort-lib option",
+                            None,
+                        ),
                         json_output,
                     });
                 }
-                match words.value() {
+                match words.value().filter(|value| !value.is_empty()) {
                     Some(value) => options.ort_lib = Some(PathBuf::from(value)),
                     None => {
                         return Some(ParseOutcome::Error {
-                            payload: json!({"status": "not_run", "error": "ValueError", "message": "--ort-lib is empty; provide a file or omit the option"}),
+                            payload: error_envelope(
+                                "install",
+                                "ValueError",
+                                "--ort-lib is empty; provide a file or omit the option",
+                                None,
+                            ),
                             json_output,
                         });
                     }
@@ -330,11 +384,22 @@ fn parse_install_args(args: &[String]) -> Option<ParseOutcome> {
             }
             _ => {
                 return Some(ParseOutcome::Error {
-                    payload: json!({"status": "not_run", "error": "usage_error", "message": HELP}),
+                    payload: error_envelope("install", "usage_error", HELP, None),
                     json_output,
                 });
             }
         }
+    }
+    if options.verify && (options.onnx_dir.is_some() || options.ort_lib.is_some()) {
+        return Some(ParseOutcome::Error {
+            payload: error_envelope(
+                "install-verification",
+                "usage_error",
+                "--onnx-dir and --ort-lib cannot be combined with --verify",
+                None,
+            ),
+            json_output,
+        });
     }
     Some(ParseOutcome::Parsed {
         options,
@@ -356,12 +421,15 @@ pub(super) fn dispatch(args: &[String]) -> Option<i32> {
             options,
             json_output,
         } => {
+            let operation = if options.verify {
+                "install-verification"
+            } else {
+                "install"
+            };
             let payload = match crate::pass::prepare_resources()
                 .map_err(|error| ("RuntimeError", error.to_string()))
             {
-                Err((kind, message)) => {
-                    json!({"status": "not_run", "error": kind, "message": message})
-                }
+                Err((kind, message)) => error_envelope(operation, kind, message, None),
                 Ok(()) => install_local(&options),
             };
             (payload, json_output)
@@ -483,11 +551,33 @@ mod tests {
             words(&["install", "--ort-lib="]),
             words(&["install", "--onnx-dir", "a", "--onnx-dir", "b"]),
             words(&["install", "--ort-lib", "a", "--ort-lib", "b"]),
+            words(&["install", "--json", "--json"]),
+            words(&["--json", "install", "--json"]),
+            words(&["install", "--verify", "--verify"]),
+            words(&["install", "--offline", "--offline"]),
+            words(&["install", "--verify", "--onnx-dir", "/abs/onnx"]),
+            words(&["install", "--verify", "--ort-lib", "/abs/libort.dylib"]),
+            words(&["install", "--unknown", "--json"]),
         ] {
-            assert!(matches!(
-                parse_install_args(&bad),
-                Some(ParseOutcome::Error { .. })
-            ));
+            let outcome = parse_install_args(&bad);
+            assert!(
+                matches!(outcome, Some(ParseOutcome::Error { .. })),
+                "expected error for {bad:?}"
+            );
+            if let Some(ParseOutcome::Error {
+                payload,
+                json_output,
+            }) = outcome
+            {
+                assert_eq!(payload["status"], "not_run");
+                assert!(payload["operation"].is_string());
+                assert!(payload["completed"].is_array());
+                assert!(payload["issues"].is_array());
+                assert!(payload["next_actions"].is_array());
+                if bad.iter().any(|arg| arg == "--json") {
+                    assert!(json_output, "expected json_output=true for {bad:?}");
+                }
+            }
         }
         assert!(HELP.contains("--onnx-dir"));
         assert!(HELP.contains("--ort-lib"));

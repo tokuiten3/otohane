@@ -138,9 +138,11 @@ fn parse_args(args: &[String]) -> io::Result<AlignArgs> {
     let mut script: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
     let mut vtt = false;
+    let mut json = false;
     let mut star_logp: Option<f32> = None;
 
     while let Some(arg) = cursor.next() {
+        let bare = !cursor.has_inline_value();
         match arg {
             "--audio" => {
                 if audio.is_some() {
@@ -148,7 +150,8 @@ fn parse_args(args: &[String]) -> io::Result<AlignArgs> {
                 }
                 audio = Some(PathBuf::from(
                     cursor
-                        .next()
+                        .value()
+                        .filter(|value| !value.is_empty())
                         .ok_or_else(|| invalid("--audio に値が必要です"))?,
                 ));
             }
@@ -158,7 +161,8 @@ fn parse_args(args: &[String]) -> io::Result<AlignArgs> {
                 }
                 script = Some(PathBuf::from(
                     cursor
-                        .next()
+                        .value()
+                        .filter(|value| !value.is_empty())
                         .ok_or_else(|| invalid("--script に値が必要です"))?,
                 ));
             }
@@ -168,11 +172,12 @@ fn parse_args(args: &[String]) -> io::Result<AlignArgs> {
                 }
                 out = Some(PathBuf::from(
                     cursor
-                        .next()
+                        .value()
+                        .filter(|value| !value.is_empty())
                         .ok_or_else(|| invalid("--out に値が必要です"))?,
                 ));
             }
-            "--vtt" => {
+            "--vtt" if bare => {
                 if vtt {
                     return Err(invalid("重複した引数 --vtt"));
                 }
@@ -183,7 +188,8 @@ fn parse_args(args: &[String]) -> io::Result<AlignArgs> {
                     return Err(invalid("重複した引数 --star-logp"));
                 }
                 let raw = cursor
-                    .next()
+                    .value()
+                    .filter(|value| !value.is_empty())
                     .ok_or_else(|| invalid("--star-logp に値が必要です"))?;
                 let parsed: f32 = raw
                     .parse()
@@ -195,7 +201,12 @@ fn parse_args(args: &[String]) -> io::Result<AlignArgs> {
                 }
                 star_logp = Some(parsed);
             }
-            "--json" => {}
+            "--json" if bare => {
+                if json {
+                    return Err(invalid("重複した引数 --json"));
+                }
+                json = true;
+            }
             other => return Err(invalid(format!("未対応の引数 {other}"))),
         }
     }
@@ -589,15 +600,55 @@ fn render_vtt(document: &AlignmentDocument) -> String {
     out
 }
 
+fn existing_matches(path: &Path, expected: &[u8]) -> io::Result<bool> {
+    use std::io::Read;
+    let file = otohane_io::filesystem::open_source(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(invalid(format!(
+            "output is not a regular file: {}",
+            path.display()
+        )));
+    }
+    if metadata.len() != expected.len() as u64 {
+        return Ok(false);
+    }
+    let mut actual = Vec::with_capacity(expected.len());
+    file.take(expected.len() as u64 + 1)
+        .read_to_end(&mut actual)?;
+    Ok(actual == expected)
+}
+
+fn ensure_output_ready(path: &Path, expected: &[u8]) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {
+            if existing_matches(path, expected)? {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "published {} differs from the expected bytes",
+                        path.file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("output")
+                    ),
+                ))
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 fn publish_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
     match publish_file(path, |file| file.write_all(bytes)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            let existing = fs::read(path)?;
-            if existing == bytes {
+            if existing_matches(path, bytes)? {
                 Ok(())
             } else {
                 Err(io::Error::new(
@@ -613,6 +664,20 @@ fn publish_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
         }
         Err(error) => Err(error),
     }
+}
+
+fn publish_outputs(out: &Path, json_bytes: &[u8], vtt_bytes: Option<&[u8]>) -> io::Result<()> {
+    let json_path = out.join(FILE);
+    let vtt_path = vtt_bytes.map(|_| out.join(VTT_FILE));
+    ensure_output_ready(&json_path, json_bytes)?;
+    if let (Some(path), Some(bytes)) = (vtt_path.as_deref(), vtt_bytes) {
+        ensure_output_ready(path, bytes)?;
+    }
+    publish_bytes(&json_path, json_bytes)?;
+    if let (Some(path), Some(bytes)) = (vtt_path.as_deref(), vtt_bytes) {
+        publish_bytes(path, bytes)?;
+    }
+    Ok(())
 }
 
 pub(super) fn run(args: &[String]) -> io::Result<Value> {
@@ -656,11 +721,8 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
     )?;
 
     let json_bytes = serde_json::to_vec_pretty(&document).or_invalid()?;
-    publish_bytes(&parsed.out.join(FILE), &json_bytes)?;
-    if parsed.vtt {
-        let vtt = render_vtt(&document);
-        publish_bytes(&parsed.out.join(VTT_FILE), vtt.as_bytes())?;
-    }
+    let vtt = parsed.vtt.then(|| render_vtt(&document));
+    publish_outputs(&parsed.out, &json_bytes, vtt.as_deref().map(str::as_bytes))?;
     serde_json::to_value(&document).or_invalid()
 }
 
@@ -802,6 +864,67 @@ mod tests {
             "0.5".into(),
         ])
         .is_err());
+
+        for bad in [
+            vec![
+                "--audio=".into(),
+                "--script".into(),
+                "s.txt".into(),
+                "--out".into(),
+                "out".into(),
+            ],
+            vec![
+                "--audio".into(),
+                "in.wav".into(),
+                "--script=".into(),
+                "--out".into(),
+                "out".into(),
+            ],
+            vec![
+                "--audio".into(),
+                "in.wav".into(),
+                "--script".into(),
+                "s.txt".into(),
+                "--out=".into(),
+            ],
+            vec![
+                "--audio".into(),
+                "in.wav".into(),
+                "--script".into(),
+                "s.txt".into(),
+                "--out".into(),
+                "out".into(),
+                "--vtt=true".into(),
+            ],
+            vec![
+                "--audio".into(),
+                "--script".into(),
+                "s.txt".into(),
+                "--out".into(),
+                "out".into(),
+            ],
+            vec![
+                "--audio".into(),
+                "in.wav".into(),
+                "--script".into(),
+                "s.txt".into(),
+                "--out".into(),
+                "out".into(),
+                "--json=1".into(),
+            ],
+            vec![
+                "--audio".into(),
+                "in.wav".into(),
+                "--script".into(),
+                "s.txt".into(),
+                "--out".into(),
+                "out".into(),
+                "--json".into(),
+                "--json".into(),
+            ],
+        ] {
+            assert!(parse_args(&bad).is_err(), "expected error for {bad:?}");
+        }
     }
 
     #[test]
@@ -904,6 +1027,34 @@ mod tests {
         publish_bytes(&path, b"{\"ok\":true}").unwrap();
         publish_bytes(&path, b"{\"ok\":true}").unwrap();
         assert!(publish_bytes(&path, b"{\"ok\":false}").is_err());
+    }
+
+    #[test]
+    fn publish_outputs_prechecks_vtt_before_writing_json_and_rejects_symlinks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let out = dir.path().join("out");
+        fs::create_dir_all(&out).expect("mkdir out");
+        fs::write(out.join(VTT_FILE), b"WEBVTT\n\nold\n").expect("write conflicting vtt");
+
+        assert!(publish_outputs(&out, b"{\"ok\":true}", Some(b"WEBVTT\n\nnew\n")).is_err());
+        assert!(
+            !out.join(FILE).exists(),
+            "alignment.json must not be written when alignment.vtt conflicts"
+        );
+
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("target.json");
+            fs::write(&target, b"{\"ok\":true}").expect("write target");
+            let link_out = dir.path().join("link-out");
+            fs::create_dir_all(&link_out).expect("mkdir link_out");
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "test symlink rejection in publish_outputs"
+            )]
+            std::os::unix::fs::symlink(&target, link_out.join(FILE)).expect("symlink json");
+            assert!(publish_outputs(&link_out, b"{\"ok\":true}", None).is_err());
+        }
     }
 
     const TRUTH: &str = include_str!("../../tests/data/retake-cue/truth.json");

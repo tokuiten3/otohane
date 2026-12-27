@@ -8,7 +8,7 @@ use crate::pass::{
 };
 use otohane_io::work::{PreparationContext, PreparedTrack, Work};
 use otohane_plan::{
-    clean_handles::derive_clean_handles_from_ranges,
+    clean_handles::derive_clean_handles_from_ranges_with_fade,
     edit_v3::{plan_voice_v3, ReadyEditLedgerV3, SegmentKindV3, VoicePlanInput},
     interval::DisjointSpans,
     pause_bounds::PausePlan,
@@ -28,8 +28,19 @@ fn fade_config(work: &Work) -> Cal10FadeConfig {
     }
 }
 
-pub(super) fn make_voice_plan(
+pub(super) fn make_voice_plan_with_work(
     snapshot: &InputSnapshot,
+    work: &Work,
+    archive: &LoadedAnalysis,
+    ready: &ReadyEditLedgerV3,
+    input: VoicePlanInput,
+) -> io::Result<TimelineIr> {
+    make_voice_plan_with_fade(snapshot, &fade_config(work), archive, ready, input)
+}
+
+fn make_voice_plan_with_fade(
+    snapshot: &InputSnapshot,
+    fade: &Cal10FadeConfig,
     archive: &LoadedAnalysis,
     ready: &ReadyEditLedgerV3,
     mut input: VoicePlanInput,
@@ -46,8 +57,13 @@ pub(super) fn make_voice_plan(
         return plan(input);
     };
     let base = plan(input.clone())?;
-    let clean = derive_clean_handles_from_ranges(evidence, wait_drops(ready).collect(), &base)
-        .map_err(invalid)?;
+    let clean = derive_clean_handles_from_ranges_with_fade(
+        evidence,
+        wait_drops(ready).collect(),
+        &base,
+        fade,
+    )
+    .map_err(invalid)?;
     if clean.spans().is_empty() {
         return Ok(base);
     }
@@ -153,7 +169,7 @@ pub(super) fn plan_track(
         }
         return Ok((
             PausePlan {
-                ir: make_voice_plan(snapshot, archive, ready, input)?,
+                ir: make_voice_plan_with_work(snapshot, work, archive, ready, input)?,
                 kept: vec![],
             },
             BTreeSet::new(),
@@ -163,7 +179,7 @@ pub(super) fn plan_track(
     let (mut split_points, source_targets, overlap_starts) =
         collect_pause_targets(&targets, ready, &archive.analysis.dialogue_positions)?;
     input.split_points.append(&mut split_points);
-    let ir = make_voice_plan(snapshot, archive, ready, input)?;
+    let ir = make_voice_plan_with_work(snapshot, work, archive, ready, input)?;
     let observed = timing
         .raw_pause_quiet
         .as_ref()
@@ -268,7 +284,7 @@ pub(in crate::pass) fn validate_crossfade_geometry_cached(
     let ir = if add_program_splits(
         track, work, archive, ready, &mut input, &base, cache, context,
     )? {
-        make_voice_plan(&track.snapshot, archive, ready, input)?
+        make_voice_plan_with_work(&track.snapshot, work, archive, ready, input)?
     } else {
         base
     };

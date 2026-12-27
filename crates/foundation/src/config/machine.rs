@@ -2,12 +2,15 @@ use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
-    path::{Path, PathBuf},
+    io::Read,
+    net::{IpAddr, Ipv6Addr},
+    path::{Component, Path, PathBuf},
 };
 
 pub const STATE_DIR: &str = ".otohane";
 pub const MACHINE_CONFIG_FILE: &str = "config.toml";
 pub const MACHINE_SCHEMA_VERSION: &str = "otohane.machine.v1";
+const MAX_MACHINE_CONFIG_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,16 +38,157 @@ impl AsrProviderKind {
     }
 }
 
-pub fn resolve_machine_path(raw: &str, home: &Path) -> PathBuf {
-    let path = Path::new(raw);
-    if let Ok(suffix) = path.strip_prefix("~") {
-        crate::tempspace::home_dir()
-            .unwrap_or_default()
-            .join(suffix)
-    } else if path.is_absolute() {
-        path.to_path_buf()
+pub fn valid_asr_model_name(provider: AsrProviderKind, model: &str) -> bool {
+    let mut bytes = model.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    let allow_slash = provider != AsrProviderKind::Gemini;
+    model.len() <= 200
+        && first.is_ascii_alphanumeric()
+        && bytes.all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(b, b'.' | b'_' | b':' | b'@' | b'+' | b'-')
+                || (allow_slash && b == b'/')
+        })
+}
+
+pub fn gemini_accepts_thinking_level(model: &str) -> bool {
+    !["gemini-1.", "gemini-2."]
+        .iter()
+        .any(|prefix| model.starts_with(prefix))
+}
+
+fn valid_hostname(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+pub fn valid_asr_base_url(value: &str) -> bool {
+    if value.is_empty()
+        || !value.bytes().all(|b| b.is_ascii_graphic())
+        || value.contains(['@', '\\', '?', '#', '%'])
+    {
+        return false;
+    }
+    let (is_http, rest) = if let Some(rest) = value.strip_prefix("https://") {
+        (false, rest)
+    } else if let Some(rest) = value.strip_prefix("http://") {
+        (true, rest)
     } else {
-        home.join(path)
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() {
+        return false;
+    }
+    let (host, port) = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((addr, tail)) = after_open.split_once(']') else {
+            return false;
+        };
+        if addr.parse::<Ipv6Addr>().is_err() {
+            return false;
+        }
+        let port = match tail {
+            "" => None,
+            _ => match tail.strip_prefix(':') {
+                Some(port) => Some(port),
+                None => return false,
+            },
+        };
+        (addr, port)
+    } else if let Some((host, port)) = authority.split_once(':') {
+        if port.contains(':') {
+            return false;
+        }
+        (host, Some(port))
+    } else {
+        (authority, None)
+    };
+    if let Some(port) = port {
+        if port.is_empty()
+            || !port.bytes().all(|b| b.is_ascii_digit())
+            || port.parse::<u16>().is_err()
+        {
+            return false;
+        }
+    }
+    let (host_valid, loopback) = if let Ok(ip) = host.parse::<IpAddr>() {
+        (true, ip.is_loopback())
+    } else {
+        (valid_hostname(host), host.eq_ignore_ascii_case("localhost"))
+    };
+    host_valid && (!is_http || loopback)
+}
+
+fn is_drive_relative(raw: &str) -> bool {
+    matches!(
+        raw.as_bytes(),
+        [b'A'..=b'Z' | b'a'..=b'z', b':', rest @ ..]
+            if !matches!(rest.first(), Some(b'/' | b'\\'))
+    )
+}
+
+fn validate_machine_path_syntax(raw: &str) -> Result<()> {
+    if raw.trim().is_empty() {
+        return Err(Error::new("invalid_machine", "path must be non-empty"));
+    }
+    if raw.starts_with('~') {
+        let current_user =
+            raw == "~" || raw.starts_with("~/") || (cfg!(windows) && raw.starts_with("~\\"));
+        if !current_user {
+            return Err(Error::new(
+                "invalid_machine",
+                format!("other users' home directories are not supported: {raw:?}"),
+            ));
+        }
+        return Ok(());
+    }
+    let path = Path::new(raw);
+    if !path.is_absolute()
+        && (is_drive_relative(raw)
+            || path
+                .components()
+                .any(|c| matches!(c, Component::Prefix(_) | Component::RootDir)))
+    {
+        return Err(Error::new(
+            "invalid_machine",
+            format!("drive-relative or root-relative path is not supported: {raw:?}"),
+        ));
+    }
+    Ok(())
+}
+
+pub fn resolve_machine_path(raw: &str, home: &Path) -> Result<PathBuf> {
+    validate_machine_path_syntax(raw)?;
+    let path = Path::new(raw);
+    if raw.starts_with('~') {
+        let expanded = crate::tempspace::expand_current_user(path).map_err(|error| {
+            Error::new(
+                "invalid_machine",
+                format!("cannot expand home path {raw:?}: {error}"),
+            )
+        })?;
+        if !expanded.is_absolute() {
+            return Err(Error::new(
+                "invalid_machine",
+                format!("expanded path for {raw:?} must be absolute"),
+            ));
+        }
+        Ok(expanded)
+    } else if path.is_absolute() {
+        Ok(path.to_path_buf())
+    } else {
+        Ok(home.join(path))
     }
 }
 
@@ -73,10 +217,15 @@ pub struct AsrProviderEntry {
 }
 
 impl AsrProviderEntry {
-    pub fn resolve_api_key_file(&self, home: &Path) -> Option<PathBuf> {
+    pub fn try_resolve_api_key_file(&self, home: &Path) -> Result<Option<PathBuf>> {
         self.api_key_file
             .as_deref()
             .map(|raw| resolve_machine_path(raw, home))
+            .transpose()
+    }
+
+    pub fn resolve_api_key_file(&self, home: &Path) -> Option<PathBuf> {
+        self.try_resolve_api_key_file(home).ok().flatten()
     }
 }
 
@@ -120,8 +269,19 @@ impl MachineConfig {
 
     pub fn load_from_home(home: &Path) -> Result<Option<Self>> {
         let path = home.join(MACHINE_CONFIG_FILE);
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        let opened = {
+            use std::os::unix::fs::OpenOptionsExt;
+            options
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&path)
+        };
+        #[cfg(windows)]
+        let opened = crate::windows::open(&mut options, &path);
+        let file = match opened {
+            Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => {
                 return Err(Error::new(
@@ -130,6 +290,42 @@ impl MachineConfig {
                 ))
             }
         };
+        let metadata = file.metadata().map_err(|error| {
+            Error::new("invalid_machine", format!("{}: {error}", path.display()))
+        })?;
+        if !metadata.is_file() || crate::platform::link(&metadata) {
+            return Err(Error::new(
+                "invalid_machine",
+                format!(
+                    "{}: config.toml must be a regular non-symlink file",
+                    path.display()
+                ),
+            ));
+        }
+        if metadata.len() > MAX_MACHINE_CONFIG_BYTES as u64 {
+            return Err(Error::new(
+                "invalid_machine",
+                format!(
+                    "{}: config.toml exceeds {MAX_MACHINE_CONFIG_BYTES} bytes",
+                    path.display()
+                ),
+            ));
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_MACHINE_CONFIG_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| {
+                Error::new("invalid_machine", format!("{}: {error}", path.display()))
+            })?;
+        if bytes.len() > MAX_MACHINE_CONFIG_BYTES {
+            return Err(Error::new(
+                "invalid_machine",
+                format!(
+                    "{}: config.toml exceeds {MAX_MACHINE_CONFIG_BYTES} bytes",
+                    path.display()
+                ),
+            ));
+        }
         let text = crate::diagnostics::decode_utf8(bytes).map_err(|error| {
             Error::new("invalid_machine", format!("{}: {error}", path.display()))
         })?;
@@ -141,6 +337,22 @@ impl MachineConfig {
         if self.schema != MACHINE_SCHEMA_VERSION {
             return Err(invalid("config.toml uses an unsupported schema version"));
         }
+        let validate_path = |label: &str, raw: &str| -> Result<()> {
+            validate_machine_path_syntax(raw).map_err(|error| {
+                Error::new("invalid_machine", format!("{label}: {}", error.message))
+            })?;
+            if raw.starts_with('~') {
+                let expanded = crate::tempspace::expand_current_user(Path::new(raw))
+                    .map_err(|error| Error::new("invalid_machine", format!("{label}: {error}")))?;
+                if !expanded.is_absolute() {
+                    return Err(Error::new(
+                        "invalid_machine",
+                        format!("{label}: expanded path must be absolute"),
+                    ));
+                }
+            }
+            Ok(())
+        };
         for (label, value) in [
             ("paths.ffmpeg", self.paths.ffmpeg.as_deref()),
             ("paths.soundcraft", self.paths.soundcraft.as_deref()),
@@ -149,11 +361,8 @@ impl MachineConfig {
                 self.paths.default_se_library.as_deref(),
             ),
         ] {
-            if value.is_some_and(|text| text.trim().is_empty()) {
-                return Err(Error::new(
-                    "invalid_machine",
-                    format!("{label} must be a non-empty path"),
-                ));
+            if let Some(raw) = value {
+                validate_path(label, raw)?;
             }
         }
         let mut seen_order = HashSet::new();
@@ -172,21 +381,14 @@ impl MachineConfig {
             }
         }
         for (name, entry) in &self.asr.providers {
-            if entry.model.trim().is_empty() {
+            if !valid_asr_model_name(entry.provider, &entry.model) {
                 return Err(Error::new(
                     "invalid_machine",
-                    format!("asr.providers.{name}.model must be non-empty"),
+                    format!("asr.providers.{name}.model is invalid: {:?}", entry.model),
                 ));
             }
-            if entry
-                .api_key_file
-                .as_deref()
-                .is_some_and(|path| path.trim().is_empty())
-            {
-                return Err(Error::new(
-                    "invalid_machine",
-                    format!("asr.providers.{name}.api_key_file must be non-empty"),
-                ));
+            if let Some(raw) = entry.api_key_file.as_deref() {
+                validate_path(&format!("asr.providers.{name}.api_key_file"), raw)?;
             }
             if matches!(
                 entry.provider,
@@ -202,14 +404,16 @@ impl MachineConfig {
                 ));
             }
             if entry.provider == AsrProviderKind::OpenaiCompatible {
-                if entry
-                    .base_url
-                    .as_deref()
-                    .is_none_or(|url| url.trim().is_empty())
-                {
+                let Some(url) = entry.base_url.as_deref() else {
                     return Err(Error::new(
                         "invalid_machine",
                         format!("asr.providers.{name}.base_url is required for openai-compatible"),
+                    ));
+                };
+                if !valid_asr_base_url(url) {
+                    return Err(Error::new(
+                        "invalid_machine",
+                        format!("asr.providers.{name}.base_url is invalid: {url:?}"),
                     ));
                 }
             } else if entry.base_url.is_some() {
@@ -233,30 +437,54 @@ impl MachineConfig {
                         ),
                     ));
                 }
+                if !gemini_accepts_thinking_level(&entry.model) {
+                    return Err(Error::new(
+                        "invalid_machine",
+                        format!(
+                            "asr.providers.{name}.thinking_level is not supported for model {:?}",
+                            entry.model
+                        ),
+                    ));
+                }
             }
         }
         Ok(())
     }
 
-    pub fn resolve_ffmpeg(&self, home: &Path) -> Option<PathBuf> {
+    pub fn try_resolve_ffmpeg(&self, home: &Path) -> Result<Option<PathBuf>> {
         self.paths
             .ffmpeg
             .as_deref()
             .map(|raw| resolve_machine_path(raw, home))
+            .transpose()
     }
 
-    pub fn resolve_soundcraft(&self, home: &Path) -> Option<PathBuf> {
+    pub fn try_resolve_soundcraft(&self, home: &Path) -> Result<Option<PathBuf>> {
         self.paths
             .soundcraft
             .as_deref()
             .map(|raw| resolve_machine_path(raw, home))
+            .transpose()
     }
 
-    pub fn resolve_se_library(&self, home: &Path) -> Option<PathBuf> {
+    pub fn try_resolve_se_library(&self, home: &Path) -> Result<Option<PathBuf>> {
         self.paths
             .default_se_library
             .as_deref()
             .map(|raw| resolve_machine_path(raw, home))
+            .transpose()
+    }
+
+    pub fn resolve_ffmpeg(&self, home: &Path) -> Option<PathBuf> {
+        self.try_resolve_ffmpeg(home).ok().flatten()
+    }
+
+    pub fn resolve_soundcraft(&self, home: &Path) -> Option<PathBuf> {
+        self.try_resolve_soundcraft(home).ok().flatten()
+    }
+
+    pub fn resolve_se_library(&self, home: &Path) -> Option<PathBuf> {
+        self.try_resolve_se_library(home).ok().flatten()
     }
 }
 
@@ -370,6 +598,38 @@ provider = "gemini"
 model = "gemini-4-carbon"
 api_key_file = "/k"
 thinking_level = "extreme""#,
+            r#"schema = "otohane.machine.v1"
+[asr.providers.gemini]
+provider = "gemini"
+model = "gemini-2.5-pro"
+api_key_file = "/k"
+thinking_level = "low""#,
+            r#"schema = "otohane.machine.v1"
+[asr.providers.gemini]
+provider = "gemini"
+model = "gemini/bad"
+api_key_file = "/k""#,
+            r#"schema = "otohane.machine.v1"
+[asr.providers.openai]
+provider = "openai"
+model = "-bad-leading"
+api_key_file = "/k""#,
+            r#"schema = "otohane.machine.v1"
+[asr.providers.local]
+provider = "openai-compatible"
+model = "whisper"
+base_url = "http://example.org/v1""#,
+            r#"schema = "otohane.machine.v1"
+[asr.providers.local]
+provider = "openai-compatible"
+model = "whisper"
+base_url = "https://example.org/v1?token=secret""#,
+            r#"schema = "otohane.machine.v1"
+[paths]
+ffmpeg = "~other/bin/ffmpeg""#,
+            r#"schema = "otohane.machine.v1"
+[paths]
+ffmpeg = "C:relative/ffmpeg""#,
         ];
         for case in cases {
             assert!(
@@ -377,5 +637,97 @@ thinking_level = "extreme""#,
                 "expected rejection for:\n{case}"
             );
         }
+        assert!(MachineConfig::parse_toml(
+            r#"schema = "otohane.machine.v1"
+[asr.providers.local]
+provider = "openai-compatible"
+model = "org/whisper-large-v3"
+base_url = "http://[::1]:8000/v1""#
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn resolve_machine_path_expands_tilde_and_rejects_invalid_paths() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path();
+        let user_home = crate::tempspace::home_dir().expect("home_dir");
+        assert_eq!(
+            resolve_machine_path("~", home).expect("expand tilde"),
+            user_home
+        );
+        assert_eq!(
+            resolve_machine_path("~/bin/ffmpeg", home).expect("expand tilde subpath"),
+            user_home.join("bin/ffmpeg")
+        );
+        assert_eq!(
+            resolve_machine_path("~other/bin/ffmpeg", home)
+                .expect_err("reject ~other")
+                .kind,
+            "invalid_machine"
+        );
+        assert_eq!(
+            resolve_machine_path("C:bin/ffmpeg", home)
+                .expect_err("reject drive-relative")
+                .kind,
+            "invalid_machine"
+        );
+    }
+
+    #[test]
+    fn load_from_home_rejects_oversized_and_directory_configs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_path = dir.path().join(MACHINE_CONFIG_FILE);
+
+        std::fs::create_dir(&config_path).expect("mkdir config.toml");
+        assert_eq!(
+            MachineConfig::load_from_home(dir.path())
+                .expect_err("reject dir")
+                .kind,
+            "invalid_machine"
+        );
+        std::fs::remove_dir(&config_path).expect("rmdir config.toml");
+
+        let oversized = vec![b' '; MAX_MACHINE_CONFIG_BYTES + 1];
+        std::fs::write(&config_path, oversized).expect("write oversized");
+        assert_eq!(
+            MachineConfig::load_from_home(dir.path())
+                .expect_err("reject oversized")
+                .kind,
+            "invalid_machine"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_from_home_rejects_symlinks_and_fifos() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("real.toml");
+        std::fs::write(&target, "schema = \"otohane.machine.v1\"\n").expect("write real");
+        let config_path = dir.path().join(MACHINE_CONFIG_FILE);
+
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test symlink rejection in load_from_home"
+        )]
+        std::os::unix::fs::symlink(&target, &config_path).expect("symlink");
+        assert_eq!(
+            MachineConfig::load_from_home(dir.path())
+                .expect_err("reject symlink")
+                .kind,
+            "invalid_machine"
+        );
+        std::fs::remove_file(&config_path).expect("remove symlink");
+
+        let fifo_c =
+            std::ffi::CString::new(config_path.to_string_lossy().as_bytes()).expect("fifo cstring");
+        // SAFETY: fifo_c is a valid NUL-terminated path for mkfifo.
+        assert_eq!(unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) }, 0);
+        assert_eq!(
+            MachineConfig::load_from_home(dir.path())
+                .expect_err("reject fifo")
+                .kind,
+            "invalid_machine"
+        );
     }
 }

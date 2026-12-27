@@ -247,7 +247,9 @@ pub fn observe_marker(
     work: &crate::work::Work,
     path: Option<&Path>,
 ) -> io::Result<Observation> {
-    if work.config_sha256 != snapshot.config().to_hex() {
+    if work.analysis_config_for_track(snapshot.source_binding().track_id().as_str())?
+        != snapshot.config()
+    {
         return Err(invalid("Marker detector settings differ from the snapshot"));
     }
     let bound = snapshot.audio(AudioRole::Marker);

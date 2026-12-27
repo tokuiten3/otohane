@@ -4,7 +4,8 @@ use super::{
     cache::{asset, StableText},
     label,
     library::{
-        probe_wav_or_flac, resolve_relative_no_symlink, LoadedSeLibrary, SE_LABELS_SCHEMA_VERSION,
+        collect_library_catalog_entries, probe_wav, resolve_gain_reference_lufs,
+        resolve_relative_no_symlink, LoadedSeLibrary, SeReviewState, SE_LABELS_SCHEMA_VERSION,
     },
     time::{interval, positive},
     Asset, Binding, Labels, Layer, Material, SePreparationCache, Seconds, SpatialRole,
@@ -16,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use settings::{analysis_parsed_labels_hash, build_parsed_binding_hash};
 pub(crate) use settings::{build_settings_hash, hash_analysis_labels};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     io,
     path::{Component, Path},
 };
@@ -423,7 +424,7 @@ fn load_direct_path_asset(rel_path: &str, work_root: &Path) -> io::Result<Asset>
     let rel = Path::new(rel_path);
     let resolved_path = resolve_relative_no_symlink(work_root, rel)?;
     let mut source = StableSource::open(&resolved_path)?;
-    let (rate, channels, frames) = probe_wav_or_flac(&mut source)?;
+    let (rate, channels, frames) = probe_wav(&mut source)?;
     let digest = crate::snapshot::hash_file(source.file())?;
     source.verify()?;
     let mut normalized = Vec::new();
@@ -467,21 +468,82 @@ impl Labels {
         Ok(labels)
     }
 
+    pub fn apply_library_gain_references(
+        &mut self,
+        libraries: &[LoadedSeLibrary],
+    ) -> io::Result<()> {
+        const INHERITED_GAIN_REF_DOMAIN: &[u8] =
+            b"otohane-build-se-label-inherited-gain-reference-v1\0";
+
+        let non_rejected_sound_ref = |library: &LoadedSeLibrary, label_name: &str| {
+            library
+                .name_index
+                .get(label_name)
+                .and_then(|sound_id| library.sounds.get(sound_id))
+                .filter(|sound| sound.review_state != SeReviewState::Rejected)
+                .map(|sound| sound.gain_reference_lufs)
+        };
+
+        for (label_name, binding) in &mut self.bindings {
+            if binding.gain_reference_lufs.is_some() || binding.gain_db.is_none() {
+                continue;
+            }
+            let bound_asset_id = binding
+                .material
+                .layers()
+                .map(|layer| layer.asset.id.as_str())
+                .find(|id| !id.starts_with("path:"));
+            let Some(asset_id) = bound_asset_id else {
+                continue;
+            };
+
+            let (sound_ref, library_ref) = if let Some(owner) = libraries
+                .iter()
+                .find(|lib| lib.assets.contains_key(asset_id))
+            {
+                (
+                    non_rejected_sound_ref(owner, label_name).flatten(),
+                    owner.manifest.loudness_reference_lufs,
+                )
+            } else {
+                let mut found = (None, None);
+                for library in libraries {
+                    if let Some(s_ref) = non_rejected_sound_ref(library, label_name) {
+                        found = (s_ref, library.manifest.loudness_reference_lufs);
+                        break;
+                    }
+                }
+                found
+            };
+
+            let inherited = resolve_gain_reference_lufs(None, sound_ref, library_ref);
+            let Some(ref_lufs) = finite(inherited)? else {
+                continue;
+            };
+            binding.gain_reference_lufs = Some(ref_lufs);
+            if let Some(base_hash) = self.build_binding_hashes.get(label_name).copied() {
+                let bytes = crate::settings_hash::canonical_bytes(&(
+                    label_name.as_str(),
+                    base_hash.to_hex(),
+                    ref_lufs,
+                ))?;
+                let updated = crate::settings_hash::domain_hash(INHERITED_GAIN_REF_DOMAIN, &bytes);
+                self.build_binding_hashes
+                    .insert(label_name.clone(), updated);
+            }
+        }
+        Ok(())
+    }
+
     pub fn load_with_libraries(
         path: &Path,
         work_root: &Path,
         libraries: &[LoadedSeLibrary],
     ) -> io::Result<Self> {
-        let mut seen = BTreeSet::new();
-        let mut entries = Vec::new();
-        for library in libraries {
-            for entry in library.catalog_entries() {
-                if seen.insert(entry.id.clone()) {
-                    entries.push(entry);
-                }
-            }
-        }
-        Self::load_in_work(path, work_root, &entries)
+        let entries = collect_library_catalog_entries(libraries)?;
+        let mut labels = Self::load_in_work(path, work_root, &entries)?;
+        labels.apply_library_gain_references(libraries)?;
+        Ok(labels)
     }
 
     pub(super) fn from_text(
@@ -691,7 +753,7 @@ impl Labels {
 mod tests {
     use super::*;
     use otohane_audio::media::wave::write_pcm24;
-    use std::fs;
+    use std::{collections::BTreeSet, fs};
 
     #[test]
     fn direct_path_range_s_and_gain_reference_lufs_work_end_to_end() {
@@ -802,5 +864,174 @@ mod tests {
         assert!(labels.bindings.contains_key("波"));
         let hash = hash_analysis_labels(&labels_path).expect("hash");
         assert_eq!(hash.to_hex(), labels.sha256);
+    }
+
+    #[test]
+    fn direct_path_rejects_flac_with_wav_required_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let flac = root.join("clip.flac");
+        fs::write(&flac, b"fLaC\x80\x00\x00\x22").expect("write flac header");
+        let labels_path = root.join("se_labels.yaml");
+        fs::write(&labels_path, "音:\n  path: clip.flac\n").expect("write labels");
+        let err = Labels::load_in_work(&labels_path, root, &[]).expect_err("flac must fail");
+        assert!(
+            err.to_string()
+                .contains("unsupported SE audio format (WAV required)"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn load_with_libraries_rejects_conflicting_asset_ids() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let wav_a = root.join("lib_a/a.wav");
+        let wav_b = root.join("lib_b/b.wav");
+        fs::create_dir_all(root.join("lib_a")).expect("mkdir a");
+        fs::create_dir_all(root.join("lib_b")).expect("mkdir b");
+        write_pcm24(&wav_a, &vec![0i32; 4_800], 48_000, 1).expect("write a");
+        write_pcm24(&wav_b, &vec![0i32; 9_600], 48_000, 1).expect("write b");
+        let sha_a = crate::snapshot::hash_path(&wav_a).expect("hash a").to_hex();
+        let sha_b = crate::snapshot::hash_path(&wav_b).expect("hash b").to_hex();
+
+        let lib_a_path = root.join("lib_a/library.yaml");
+        fs::write(
+            &lib_a_path,
+            format!(
+                "schema: otohane.se-library.v1\nid: a\nassets:\n  - id: dup\n    path: a.wav\n    sha256: {sha_a}\n"
+            ),
+        )
+        .expect("write lib_a");
+        let lib_b_path = root.join("lib_b/library.yaml");
+        fs::write(
+            &lib_b_path,
+            format!(
+                "schema: otohane.se-library.v1\nid: b\nassets:\n  - id: dup\n    path: b.wav\n    sha256: {sha_b}\n"
+            ),
+        )
+        .expect("write lib_b");
+        let labels_path = root.join("se_labels.yaml");
+        fs::write(&labels_path, "音:\n  asset: dup\n").expect("write labels");
+
+        let lib_a = LoadedSeLibrary::load(&lib_a_path).expect("load a");
+        let lib_b = LoadedSeLibrary::load(&lib_b_path).expect("load b");
+        let err = Labels::load_with_libraries(&labels_path, root, &[lib_a, lib_b])
+            .expect_err("conflicting asset id must fail");
+        assert!(err.to_string().contains("conflicting SE asset id"), "{err}");
+    }
+
+    #[test]
+    fn apply_library_gain_references_skips_rejected_prefers_owner_and_updates_build_hash() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        fs::create_dir_all(root.join("lib_a")).expect("mkdir a");
+        fs::create_dir_all(root.join("lib_b")).expect("mkdir b");
+        let wav_a = root.join("lib_a/a.wav");
+        let wav_b = root.join("lib_b/b.wav");
+        write_pcm24(&wav_a, &vec![0i32; 4_800], 48_000, 1).expect("write a");
+        write_pcm24(&wav_b, &vec![0i32; 4_800], 48_000, 1).expect("write b");
+        let sha_a = crate::snapshot::hash_path(&wav_a).expect("hash a").to_hex();
+        let sha_b = crate::snapshot::hash_path(&wav_b).expect("hash b").to_hex();
+
+        let lib_a_path = root.join("lib_a/library.yaml");
+        fs::write(
+            &lib_a_path,
+            format!(
+                concat!(
+                    "schema: otohane.se-library.v1\n",
+                    "id: lib_a\n",
+                    "loudness_reference_lufs: -20.0\n",
+                    "assets:\n",
+                    "  - id: asset_a\n",
+                    "    path: a.wav\n",
+                    "    sha256: {sha_a}\n",
+                    "sounds:\n",
+                    "  - id: s_a\n",
+                    "    names: [ドア]\n",
+                    "    mode: one_shot\n",
+                    "    asset: asset_a\n",
+                    "    gain_db: -5.0\n",
+                    "    gain_reference_lufs: -18.0\n",
+                    "    review_state: heard\n",
+                ),
+                sha_a = sha_a,
+            ),
+        )
+        .expect("write lib_a");
+
+        let lib_b_path = root.join("lib_b/library.yaml");
+        fs::write(
+            &lib_b_path,
+            format!(
+                concat!(
+                    "schema: otohane.se-library.v1\n",
+                    "id: lib_b\n",
+                    "loudness_reference_lufs: -34.0\n",
+                    "assets:\n",
+                    "  - id: asset_b\n",
+                    "    path: b.wav\n",
+                    "    sha256: {sha_b}\n",
+                    "sounds:\n",
+                    "  - id: s_b_rejected\n",
+                    "    names: [ドア]\n",
+                    "    mode: one_shot\n",
+                    "    asset: asset_b\n",
+                    "    gain_db: -5.0\n",
+                    "    gain_reference_lufs: -99.0\n",
+                    "    review_state: rejected\n",
+                ),
+                sha_b = sha_b,
+            ),
+        )
+        .expect("write lib_b");
+
+        let labels_path = root.join("se_labels.yaml");
+        fs::write(&labels_path, "ドア:\n  asset: asset_b\n  gain_db: -6.0\n")
+            .expect("write labels");
+
+        let lib_a = LoadedSeLibrary::load(&lib_a_path).expect("load a");
+        let lib_b = LoadedSeLibrary::load(&lib_b_path).expect("load b");
+        let used = BTreeSet::from(["ドア".to_owned()]);
+
+        let loaded = Labels::load_with_libraries(&labels_path, root, &[lib_a.clone(), lib_b])
+            .expect("load with libs");
+        assert_eq!(loaded.bindings["ドア"].gain_reference_lufs, Some(-34.0));
+        let hash_34 = build_settings_hash(Some(&loaded), &used).expect("hash -34");
+
+        // Idempotent when called a second time.
+        let mut loaded_again = loaded.clone();
+        let lib_b_same = LoadedSeLibrary::load(&lib_b_path).expect("load b again");
+        loaded_again
+            .apply_library_gain_references(&[lib_a.clone(), lib_b_same])
+            .expect("idempotent apply");
+        assert_eq!(
+            build_settings_hash(Some(&loaded_again), &used).expect("hash idempotent"),
+            hash_34
+        );
+
+        // Changing library loudness_reference_lufs changes build_settings_hash.
+        fs::write(
+            &lib_b_path,
+            format!(
+                concat!(
+                    "schema: otohane.se-library.v1\n",
+                    "id: lib_b\n",
+                    "loudness_reference_lufs: -28.0\n",
+                    "assets:\n",
+                    "  - id: asset_b\n",
+                    "    path: b.wav\n",
+                    "    sha256: {sha_b}\n",
+                ),
+                sha_b = sha_b,
+            ),
+        )
+        .expect("update lib_b");
+        let lib_b_updated = LoadedSeLibrary::load(&lib_b_path).expect("load updated b");
+        let loaded_28 = Labels::load_with_libraries(&labels_path, root, &[lib_a, lib_b_updated])
+            .expect("load with updated b");
+        assert_eq!(loaded_28.bindings["ドア"].gain_reference_lufs, Some(-28.0));
+        let hash_28 = build_settings_hash(Some(&loaded_28), &used).expect("hash -28");
+        assert_ne!(hash_34, hash_28);
     }
 }

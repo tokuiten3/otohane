@@ -392,7 +392,14 @@ pub(super) fn run(
         report.inputs = Some(super::report::Inputs {
             edit: selected
                 .iter()
-                .map(|track| super::report::InputAudio::read(&track.name, &track.audio.edit, None))
+                .flat_map(|track| track.lanes())
+                .map(|lane| {
+                    let id = match &lane.speaker {
+                        Some(speaker) => format!("{}:{speaker}", lane.name),
+                        None => lane.name.clone(),
+                    };
+                    super::report::InputAudio::read(&id, &lane.audio.edit, None)
+                })
                 .collect::<io::Result<_>>()?,
             references: work
                 .references

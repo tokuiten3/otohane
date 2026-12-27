@@ -20,7 +20,7 @@
 
 1. **`$OTOHANE_HOME/config.toml`（`otohane.machine.v1`）** — 機器ツールパス、既定 SE 庫、ASR プロバイダ。
 2. **`WORK/otohane.yaml`（`otohane.work.v1`）** — 作品入力、話者 `cast`、トラック、SE 指定、`preset`、任意の 1 段継承 `extends:`（`otohane.profile.v1`）、作品上書き値。
-3. **`WORK/se_labels.yaml`（`otohane.se-labels.v1`）** — 作品の SE ラベル割当（`path:` 直指定、またはライブラリの `asset:` / `sound:` 参照）。
+3. **`WORK/se_labels.yaml`（`otohane.se-labels.v1`）** — 作品の SE ラベル割当（`path:` 直指定 WAV、またはライブラリの `asset:` / `patterns:` 参照。`otohane se resolve` がライブラリの `sounds` 定義を `se_labels.yaml` の `asset:` / `patterns:` 割当へ解決します）。
 4. **`WORK/decisions/<track>.json`（`otohane.decisions.v1`）** — 人間・QC の個別判断（`ledger`, `se_overrides`, `script_bindings`, `accepted_findings`, `heard_lines`）。`otohane init` や再取込で上書きされません。
 
 ## 2. 音素整列ランタイムの導入と診断
@@ -29,7 +29,7 @@
 
 ### 固定リリースからの導入（オンライン）
 
-固定リリース `runtime-beatrice-v4` の変換済みアセットが配布されている環境では、次のコマンドで SHA-256 検証付き導入と環境診断を行えます。
+`otohane install` は、固定リリース `tokuiten3/otohane` の `runtime-beatrice-v4` から `model.onnx` と `model-manifest.json`（Apache-2.0）を、公式の `microsoft/onnxruntime` `v1.26.0` GitHub Release から CPU 版 [ONNX Runtime v1.26.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.26.0)（MIT）を直接取得し、すべての成果物を SHA-256 検証してから登録します。
 
 ```sh
 otohane install --json
@@ -179,7 +179,7 @@ Remove-Variable key
 
 任意のコマンド実行時上書き：
 
-- 外部ツールは `$OTOHANE_HOME/config.toml` の `[paths]` → `OTOHANE_FFMPEG` / `OTOHANE_SOUNDCRAFT_BINARY` → `PATH` の順で解決します。
+- 外部ツールは `OTOHANE_FFMPEG` / `OTOHANE_SOUNDCRAFT_BINARY` → `$OTOHANE_HOME/config.toml` の `[paths].*` → `PATH` の順で解決します。
 - `OTOHANE_PERCEPTION_SERVER`：`config.toml` の `[asr.providers]` 登録先から 1 つへ送信先を固定します。
 - `build` 時の完成音 ASR は環境変数ではなく、CLI 明示フラグ `otohane build ... --final-asr` のみで有効化します。
 
@@ -298,7 +298,7 @@ otohane config validate . --json                # スキーマと設定値の検
 
 ### Level 1：`se_labels.yaml` の `path:` 直指定
 
-数本の WAV / FLAC を手軽に紐付けたい場合は、`se_labels.yaml`（`schema: otohane.se-labels.v1`、全例は [se-labels.example.yaml](../se-labels.example.yaml)）へ相対パスを直接書きます。
+数本の WAV 効果音を手軽に紐付けたい場合は、`se_labels.yaml`（`schema: otohane.se-labels.v1`、全例は [se-labels.example.yaml](../se-labels.example.yaml)）へローカル WAV の相対パスを直接書きます（SE 庫・ラベル素材である `se index` / `se check` / Level 1 `path:` は WAV 形式が必要です）。
 
 ```yaml
 # otohane.yaml
@@ -342,7 +342,7 @@ otohane se check ./se_lib/library.yaml --json
 
 4. **作品（または機器既定）から参照し、台本の SE ラベルを一括解決：**
 
-`otohane.yaml` の `se.libraries: [../se_lib/library.yaml]`（または `$OTOHANE_HOME/config.toml` の `paths.default_se_library`）を設定し、台本内の `[SE: ...]` から `se_labels.yaml` を生成します。
+`otohane.yaml` の `se.libraries: [../se_lib/library.yaml]`（または `$OTOHANE_HOME/config.toml` の `paths.default_se_library`）を設定し、台本内の `[SE: ...]` からライブラリの `sounds` 定義を解決して `se_labels.yaml` の `asset:` / `patterns:` 割当を生成します。
 
 ```sh
 otohane se resolve . --out se_labels.yaml --json
@@ -367,8 +367,8 @@ otohane se audition . --out audition_out --steps -6,0,6 \
   3. `library.yaml` 側の `loudness_reference_lufs`
   4. 未指定（基準 LUFS 補正なしで `gain_db` を直接適用）
 - **`review_state`（`unheard` / `heard` / `rejected`）：**
-  - `unheard`（新規音の既定）：`build --draft` では警告に留まり、**公開 `build` ではブロック**されます。解除は実聴のうえ `review_state: heard` へ更新する経路のみです。
-  - `heard`：公開ビルドでそのまま使用できます。
+  - `unheard`（新規音の既定）：`otohane se check` で警告を出し、`otohane se resolve` の結果 JSON の `unheard` 一覧に報告されます（実聴のうえ `review_state: heard` へ更新します）。ビルド時の SE 試聴ゲート自体は `otohane se audition` と `otohane check --require-se-audition` で強制します。
+  - `heard`：試聴済みライブラリ音（`se check` / `se resolve` の未試聴警告なし）。
   - `rejected`：`otohane se resolve` の候補から除外されます。
 - **物理衝突検査（`target` / `site` / `object`）：**
   関連する継続 SE と単発 SE に `object`（および必要に応じて `target` / `site`）を設定しておくと、同一の物理音源・対象・部位、または同一素材 SHA-256 が重複した際に `check` / `build` が `se_stream_conflict` で検出します。

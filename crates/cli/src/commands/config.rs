@@ -1,5 +1,5 @@
 use super::{
-    cli_args::{validate_identifier, yaml::parse_yaml_to_json, ConfigCommand, SchemaKind},
+    cli_args::{validate_identifier, ConfigCommand, SchemaKind},
     invalid,
     util::{sha256_hex, InvalidResultExt},
 };
@@ -8,11 +8,15 @@ use otohane_foundation::config::{
     schema::{machine_schema, profile_schema, se_labels_schema, se_library_schema, work_schema},
     CastMember, ConfigProvenance, Preset, ProfileDocument, ProjectConfig, WORK_SCHEMA_VERSION,
 };
-use otohane_io::work::profile::load_project;
+use otohane_io::{
+    filesystem::resolve_input,
+    work::{expand_track_path, profile::load_project, ReferenceKind, Role},
+    yaml::parse_yaml_to_json,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -79,6 +83,138 @@ struct SeSection {
     labels: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+enum TextOverride {
+    #[default]
+    Inherit,
+    Clear,
+    Set(String),
+}
+
+impl TextOverride {
+    fn apply(self, fallback: Option<String>) -> Option<String> {
+        match self {
+            Self::Inherit => fallback,
+            Self::Clear => None,
+            Self::Set(value) => Some(value),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for TextOverride {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(Option::<String>::deserialize(d)?.map_or(Self::Clear, Self::Set))
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct AudioSpec {
+    recording_session: Option<String>,
+    reference_lufs: Option<f64>,
+    edit: Option<String>,
+    delivery: Option<String>,
+    processed: Option<String>,
+    marker: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct AudioOverrides {
+    recording_session: Option<String>,
+    reference_lufs: Option<f64>,
+    edit: TextOverride,
+    delivery: TextOverride,
+    processed: TextOverride,
+    marker: TextOverride,
+}
+
+impl AudioSpec {
+    fn overlay(mut self, overrides: Option<&AudioOverrides>) -> Self {
+        if let Some(o) = overrides {
+            self.recording_session = o.recording_session.clone().or(self.recording_session);
+            self.reference_lufs = o.reference_lufs.or(self.reference_lufs);
+            self.edit = o.edit.clone().apply(self.edit);
+            self.delivery = o.delivery.clone().apply(self.delivery);
+            self.processed = o.processed.clone().apply(self.processed);
+            self.marker = o.marker.clone().apply(self.marker);
+        }
+        self
+    }
+
+    fn validate_paths(&self, scope: &str, track_id: &str, speaker: Option<&str>) -> io::Result<()> {
+        for (role, value) in [
+            ("edit", self.edit.as_deref()),
+            ("delivery", self.delivery.as_deref()),
+            ("processed", self.processed.as_deref()),
+            ("marker", self.marker.as_deref()),
+        ] {
+            if let Some(raw) = value {
+                if raw.trim().is_empty() {
+                    return Err(invalid(format!("{scope}.{role} must not be empty")));
+                }
+                let expanded = match speaker {
+                    Some(name) => raw.replace("{speaker}", name),
+                    None => raw.to_owned(),
+                };
+                expand_track_path(&expanded, track_id)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MarkerDetectionSpec {
+    threshold: f64,
+    #[expect(
+        dead_code,
+        reason = "Validated structurally via serde deny_unknown_fields to match Work::load"
+    )]
+    min_gap_frames: usize,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RecordingSpec {
+    mute: Option<Vec<Role>>,
+    marker_detection: Option<MarkerDetectionSpec>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReferenceSpec {
+    id: String,
+    audio: String,
+    #[expect(
+        dead_code,
+        reason = "Validated structurally via serde deny_unknown_fields to match Work::load"
+    )]
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    kind: Option<ReferenceKind>,
+    #[serde(default)]
+    track: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrackOverrides {
+    id: String,
+    #[serde(default)]
+    script: TextOverride,
+    #[serde(default)]
+    audio: Option<AudioOverrides>,
+    #[serde(default)]
+    voices: Option<BTreeMap<String, AudioOverrides>>,
+    #[serde(default)]
+    voices_template: Option<AudioOverrides>,
+    #[serde(default)]
+    overlay_gain_db: Option<f64>,
+}
+
 const WORK_V1_ALLOWED_KEYS: &[&str] = &[
     "schema",
     "work_id",
@@ -97,18 +233,35 @@ const WORK_V1_ALLOWED_KEYS: &[&str] = &[
     "references",
 ];
 
+fn validate_finite_ref(scope: &str, reference_lufs: Option<f64>) -> io::Result<()> {
+    if reference_lufs.is_some_and(|v| !v.is_finite()) {
+        return Err(invalid(format!("{scope}: reference_lufs must be finite")));
+    }
+    Ok(())
+}
+
+fn validate_no_placeholders(field: &str, text: &str) -> io::Result<()> {
+    if text.contains(['{', '}']) {
+        return Err(invalid(format!(
+            "otohane.yaml {field} must not contain placeholders"
+        )));
+    }
+    Ok(())
+}
+
 pub(super) fn read_work_yaml(work_dir: &Path) -> io::Result<(PathBuf, PathBuf, Value)> {
-    let meta = fs::symlink_metadata(work_dir)?;
+    let resolved_dir = resolve_input(work_dir)?;
+    let meta = fs::symlink_metadata(&resolved_dir)?;
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err(invalid(format!(
             "work directory must be a non-symlink directory: {}",
             work_dir.display()
         )));
     }
-    let root = fs::canonicalize(work_dir)?;
-    let yaml_path = root.join("otohane.yaml");
-    let yaml_meta = fs::symlink_metadata(&yaml_path)
+    let root = fs::canonicalize(&resolved_dir)?;
+    let yaml_path = resolve_input(&root.join("otohane.yaml"))
         .map_err(|_| invalid(format!("missing otohane.yaml in {}", root.display())))?;
+    let yaml_meta = fs::symlink_metadata(&yaml_path)?;
     if yaml_meta.file_type().is_symlink() || !yaml_meta.is_file() {
         return Err(invalid(format!(
             "otohane.yaml must be a regular non-symlink file: {}",
@@ -116,7 +269,8 @@ pub(super) fn read_work_yaml(work_dir: &Path) -> io::Result<(PathBuf, PathBuf, V
         )));
     }
     let source = fs::read_to_string(&yaml_path)?;
-    let doc = parse_yaml_to_json(&source)?;
+    let source = source.strip_prefix('\u{feff}').unwrap_or(&source);
+    let doc = parse_yaml_to_json(source)?;
     Ok((root, yaml_path, doc))
 }
 
@@ -155,7 +309,10 @@ fn parse_work_v1(root: PathBuf, yaml_path: PathBuf, doc: &Value) -> io::Result<W
 
     let output = match map.get("output") {
         None | Some(Value::Null) => "build".to_owned(),
-        Some(Value::String(text)) if !text.trim().is_empty() => text.clone(),
+        Some(Value::String(text)) if !text.trim().is_empty() => {
+            validate_no_placeholders("output", text)?;
+            text.clone()
+        }
         _ => return Err(invalid("otohane.yaml output must be a non-empty string")),
     };
 
@@ -167,7 +324,10 @@ fn parse_work_v1(root: PathBuf, yaml_path: PathBuf, doc: &Value) -> io::Result<W
 
     let extends = match map.get("extends") {
         None | Some(Value::Null) => None,
-        Some(Value::String(path)) if !path.trim().is_empty() => Some(path.clone()),
+        Some(Value::String(path)) if !path.trim().is_empty() => {
+            validate_no_placeholders("extends", path)?;
+            Some(path.clone())
+        }
         _ => return Err(invalid("otohane.yaml extends must be a non-empty string")),
     };
 
@@ -182,6 +342,27 @@ fn parse_work_v1(root: PathBuf, yaml_path: PathBuf, doc: &Value) -> io::Result<W
         _ => return Err(invalid("otohane.yaml script must be a non-empty string")),
     };
 
+    let audio: AudioSpec = match map.get("audio") {
+        None | Some(Value::Null) => AudioSpec::default(),
+        Some(value) => serde_json::from_value(value.clone()).or_invalid()?,
+    };
+    validate_finite_ref("audio", audio.reference_lufs)?;
+
+    let recording: RecordingSpec = match map.get("recording") {
+        None | Some(Value::Null) => RecordingSpec::default(),
+        Some(value) => serde_json::from_value(value.clone()).or_invalid()?,
+    };
+    if let Some(marker) = recording.marker_detection {
+        if !marker.threshold.is_finite() || marker.threshold <= 0.0 {
+            return Err(invalid("invalid Marker pulse threshold"));
+        }
+    }
+    if let Some(roles) = &recording.mute {
+        if roles.iter().copied().collect::<HashSet<_>>().len() != roles.len() {
+            return Err(invalid("duplicate mute role"));
+        }
+    }
+
     let se: SeSection = match map.get("se") {
         None | Some(Value::Null) => SeSection::default(),
         Some(value) => serde_json::from_value(value.clone()).or_invalid()?,
@@ -192,9 +373,13 @@ fn parse_work_v1(root: PathBuf, yaml_path: PathBuf, doc: &Value) -> io::Result<W
                 "otohane.yaml se.libraries entries must be non-empty",
             ));
         }
+        validate_no_placeholders("se.libraries", lib)?;
     }
-    if se.labels.as_deref().is_some_and(|s| s.trim().is_empty()) {
-        return Err(invalid("otohane.yaml se.labels must be non-empty"));
+    if let Some(labels) = se.labels.as_deref() {
+        if labels.trim().is_empty() {
+            return Err(invalid("otohane.yaml se.labels must be non-empty"));
+        }
+        validate_no_placeholders("se.labels", labels)?;
     }
 
     let analysis: PartialAnalysisParams = match map.get("analysis") {
@@ -210,7 +395,19 @@ fn parse_work_v1(root: PathBuf, yaml_path: PathBuf, doc: &Value) -> io::Result<W
         Some(value) => serde_json::from_value(value.clone()).or_invalid()?,
     };
 
-    let tracks = parse_tracks_array(map.get("tracks"))?;
+    let (tracks, track_ids) = parse_tracks_array(
+        map.get("tracks"),
+        &cast,
+        script.as_deref(),
+        &audio,
+        &recording,
+    )?;
+
+    let references: Vec<ReferenceSpec> = match map.get("references") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(value) => serde_json::from_value(value.clone()).or_invalid()?,
+    };
+    validate_references(&references, &track_ids)?;
 
     Ok(WorkV1 {
         root,
@@ -230,43 +427,192 @@ fn parse_work_v1(root: PathBuf, yaml_path: PathBuf, doc: &Value) -> io::Result<W
     })
 }
 
-fn parse_tracks_array(value: Option<&Value>) -> io::Result<Vec<WorkTrackEntry>> {
+fn validate_references(specs: &[ReferenceSpec], track_ids: &HashSet<String>) -> io::Result<()> {
+    let mut ids = track_ids.clone();
+    for spec in specs {
+        validate_identifier(&spec.id)?;
+        if !ids.insert(spec.id.clone()) {
+            return Err(invalid(format!(
+                "reference {} repeats a track or reference id",
+                spec.id
+            )));
+        }
+        if spec.audio.trim().is_empty() {
+            return Err(invalid(format!(
+                "reference {}: audio must not be empty",
+                spec.id
+            )));
+        }
+        validate_no_placeholders("references.audio", &spec.audio)?;
+        match (spec.kind, spec.track.as_deref()) {
+            (Some(ReferenceKind::AlternateTake), Some(track)) if track_ids.contains(track) => {}
+            (Some(ReferenceKind::AlternateTake), _) => {
+                return Err(invalid(format!(
+                    "reference {}: alternate_take requires a declared track",
+                    spec.id
+                )))
+            }
+            (_, Some(_)) => {
+                return Err(invalid(format!(
+                    "reference {}: track is only allowed for alternate_take",
+                    spec.id
+                )))
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn voice_specs(
+    common: &AudioSpec,
+    cast: &BTreeMap<String, CastMember>,
+    track: &TrackOverrides,
+) -> BTreeMap<String, AudioSpec> {
+    let base = common
+        .clone()
+        .overlay(track.audio.as_ref())
+        .overlay(track.voices_template.as_ref());
+    match &track.voices {
+        Some(voices) => voices
+            .iter()
+            .map(|(name, overrides)| (name.clone(), base.clone().overlay(Some(overrides))))
+            .collect(),
+        None if track.voices_template.is_some()
+            || (!cast.is_empty()
+                && base
+                    .edit
+                    .as_deref()
+                    .is_some_and(|edit| edit.contains("{speaker}"))) =>
+        {
+            cast.keys()
+                .map(|name| (name.clone(), base.clone()))
+                .collect()
+        }
+        None => BTreeMap::new(),
+    }
+}
+
+fn parse_tracks_array(
+    value: Option<&Value>,
+    cast: &BTreeMap<String, CastMember>,
+    work_script: Option<&str>,
+    common_audio: &AudioSpec,
+    recording: &RecordingSpec,
+) -> io::Result<(Vec<WorkTrackEntry>, HashSet<String>)> {
     let items = value
         .and_then(Value::as_array)
         .ok_or_else(|| invalid("otohane.yaml tracks must be a non-empty list"))?;
     if items.is_empty() {
         return Err(invalid("otohane.yaml tracks must not be empty"));
     }
+    let mute_delivery = recording
+        .mute
+        .as_ref()
+        .is_some_and(|roles| roles.contains(&Role::Delivery));
     let mut tracks = Vec::with_capacity(items.len());
+    let mut seen_ids = HashSet::with_capacity(items.len());
     for item in items {
-        match item {
-            Value::String(id) => {
-                validate_identifier(id)?;
-                tracks.push(WorkTrackEntry {
-                    id: id.clone(),
-                    script: None,
-                });
-            }
-            Value::Object(obj) => {
-                let id = obj
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| invalid("track entry requires string id"))?;
-                validate_identifier(id)?;
-                let script = match obj.get("script") {
-                    None | Some(Value::Null) => None,
-                    Some(Value::String(path)) if !path.trim().is_empty() => Some(path.clone()),
-                    _ => return Err(invalid("track script must be a non-empty string")),
-                };
-                tracks.push(WorkTrackEntry {
-                    id: id.to_owned(),
-                    script,
-                });
-            }
+        let track: TrackOverrides = match item {
+            Value::String(id) => TrackOverrides {
+                id: id.clone(),
+                ..TrackOverrides::default()
+            },
+            Value::Object(_) => serde_json::from_value(item.clone()).or_invalid()?,
             _ => return Err(invalid("track entry must be a string or mapping")),
+        };
+        validate_identifier(&track.id)?;
+        if !seen_ids.insert(track.id.clone()) {
+            return Err(invalid(format!("duplicate track: {}", track.id)));
         }
+        if let TextOverride::Set(path) = &track.script {
+            if path.trim().is_empty() {
+                return Err(invalid("track script must be a non-empty string"));
+            }
+        }
+        if let Some(effective_script) = track.script.clone().apply(work_script.map(str::to_owned)) {
+            expand_track_path(&effective_script, &track.id)?;
+        }
+        if let Some(audio) = &track.audio {
+            validate_finite_ref(&format!("track {}.audio", track.id), audio.reference_lufs)?;
+        }
+        if let Some(template) = &track.voices_template {
+            validate_finite_ref(
+                &format!("track {}.voices_template", track.id),
+                template.reference_lufs,
+            )?;
+        }
+        if let Some(voices) = &track.voices {
+            if voices.is_empty() {
+                return Err(invalid("empty voices"));
+            }
+            for (speaker, audio) in voices {
+                validate_identifier(speaker)?;
+                if !cast.is_empty() && !cast.contains_key(speaker) {
+                    return Err(invalid(format!(
+                        "track {}: unknown voice speaker {speaker:?} not in cast",
+                        track.id
+                    )));
+                }
+                validate_finite_ref(
+                    &format!("track {}.voices.{speaker}", track.id),
+                    audio.reference_lufs,
+                )?;
+            }
+        } else if track.voices_template.is_some() && cast.is_empty() {
+            return Err(invalid("voices_template requires cast or voices"));
+        }
+        if let Some(db) = track.overlay_gain_db {
+            if !db.is_finite() || !(-144.0..=0.0).contains(&db) {
+                return Err(invalid(format!(
+                    "track {}: overlay_gain_db must be finite and between -144.0 and 0.0",
+                    track.id
+                )));
+            }
+        }
+
+        let voices_map = voice_specs(common_audio, cast, &track);
+        if voices_map.is_empty() {
+            let effective = common_audio.clone().overlay(track.audio.as_ref());
+            effective.validate_paths(&format!("track {}.audio", track.id), &track.id, None)?;
+            if mute_delivery && effective.delivery.is_none() {
+                return Err(invalid("mute delivery requires audio.delivery"));
+            }
+            if effective.marker.is_some() && recording.marker_detection.is_none() {
+                return Err(invalid(format!(
+                    "track {}: audio.marker requires explicit recording.marker_detection settings in otohane.yaml",
+                    track.id
+                )));
+            }
+        } else {
+            for (speaker, effective) in &voices_map {
+                effective.validate_paths(
+                    &format!("track {}.voices.{speaker}", track.id),
+                    &track.id,
+                    Some(speaker),
+                )?;
+                if mute_delivery && effective.delivery.is_none() {
+                    return Err(invalid("mute delivery requires audio.delivery"));
+                }
+                if effective.marker.is_some() && recording.marker_detection.is_none() {
+                    return Err(invalid(format!(
+                        "track {}: audio.marker requires explicit recording.marker_detection settings in otohane.yaml",
+                        track.id
+                    )));
+                }
+            }
+        }
+
+        let script = match track.script {
+            TextOverride::Set(path) => Some(path),
+            TextOverride::Inherit | TextOverride::Clear => None,
+        };
+        tracks.push(WorkTrackEntry {
+            id: track.id,
+            script,
+        });
     }
-    Ok(tracks)
+    Ok((tracks, seen_ids))
 }
 
 pub(super) fn parse_cast_value(value: &Value) -> io::Result<BTreeMap<String, CastMember>> {
@@ -279,6 +625,13 @@ pub(super) fn parse_cast_value(value: &Value) -> io::Result<BTreeMap<String, Cas
         let member: CastMember = serde_json::from_value(entry.clone()).or_invalid()?;
         if member.name.trim().is_empty() {
             return Err(invalid(format!("cast.{id}.name must not be empty")));
+        }
+        if member
+            .acting
+            .as_deref()
+            .is_some_and(|text| text.trim().is_empty())
+        {
+            return Err(invalid(format!("cast.{id}.acting must not be empty")));
         }
         cast.insert(id.clone(), member);
     }
@@ -334,20 +687,22 @@ fn resolve_work_path(root: &Path, raw: &str) -> io::Result<PathBuf> {
     if raw.trim().is_empty() {
         return Err(invalid("path must not be empty"));
     }
+    validate_no_placeholders("path", raw)?;
     let path = Path::new(raw);
     let joined = if path.is_absolute() {
         path.to_path_buf()
     } else {
         root.join(path)
     };
-    let meta = fs::symlink_metadata(&joined)?;
+    let resolved = resolve_input(&joined)?;
+    let meta = fs::symlink_metadata(&resolved)?;
     if meta.file_type().is_symlink() {
         return Err(invalid(format!(
             "symlink is not allowed: {}",
-            joined.display()
+            resolved.display()
         )));
     }
-    fs::canonicalize(&joined)
+    fs::canonicalize(&resolved)
 }
 
 fn embedded_default_retake_markers() -> io::Result<Vec<String>> {
@@ -382,8 +737,7 @@ pub(super) fn resolve_work_v1(work: &WorkV1) -> io::Result<ResolvedWorkConfig> {
 
     let hash_payload = serde_json::to_vec(&json!({
         "schema": WORK_SCHEMA_VERSION,
-        "settings": &settings,
-        "provenance": &provenance,
+        "effective": &settings,
     }))
     .or_invalid()?;
     let config_sha256 = sha256_hex(hash_payload);
@@ -494,12 +848,6 @@ pub(super) fn run(args: &[String]) -> io::Result<i32> {
             json,
             expect_hash,
         } => {
-            if !work.is_dir() {
-                return Err(invalid("missing work directory"));
-            }
-            if !work.join("otohane.yaml").is_file() {
-                return Err(invalid("missing otohane.yaml"));
-            }
             let parsed = load_work_v1(&work)?;
             let resolved = resolve_work_v1(&parsed)?;
             if expect_hash
@@ -679,5 +1027,126 @@ tracks:
             "0".repeat(64),
         ])
         .is_err());
+    }
+
+    #[test]
+    fn config_supports_yaml_block_scalars_anchors_and_location_independent_hash() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonicalize");
+        let work_a = root.join("dir_a/work");
+        let work_b = root.join("dir_b/moved_work");
+        fs::create_dir_all(&work_a).expect("mkdir work_a");
+        fs::create_dir_all(&work_b).expect("mkdir work_b");
+
+        let profile_toml = "schema = \"otohane.profile.v1\"\n[analysis]\nasr_prompt = \"base\"\n";
+        fs::write(root.join("dir_a/profile.toml"), profile_toml).expect("write profile a");
+        fs::write(root.join("dir_b/profile.toml"), profile_toml).expect("write profile b");
+
+        let yaml = r#"
+schema: otohane.work.v1
+work_id: anchor_demo
+preset: narration
+extends: ../profile.toml
+analysis:
+  asr_prompt: |
+    first line
+    second line
+audio: &base_audio
+  edit: recording/{track}.wav
+tracks:
+  - id: Tr1
+    audio: *base_audio
+"#;
+        fs::write(work_a.join("otohane.yaml"), yaml).expect("write yaml a");
+        fs::write(work_b.join("otohane.yaml"), yaml).expect("write yaml b");
+
+        let shown_a = show_payload(&work_a).expect("show a");
+        let shown_b = show_payload(&work_b).expect("show b");
+        assert_eq!(
+            shown_a["settings"]["analysis"]["asr_prompt"],
+            "first line\nsecond line\n"
+        );
+        assert_eq!(shown_a["config_sha256"], shown_b["config_sha256"]);
+    }
+
+    #[test]
+    fn config_validation_matches_work_load_rules() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonicalize");
+        let check_err = |name: &str, yaml: &str| {
+            let work = root.join(name);
+            fs::create_dir_all(&work).expect("mkdir");
+            fs::write(work.join("otohane.yaml"), yaml).expect("write yaml");
+            assert!(
+                load_work_v1(&work).is_err(),
+                "expected config validation to reject {name}"
+            );
+        };
+
+        check_err(
+            "mute_delivery_without_delivery_path",
+            "schema: otohane.work.v1\nwork_id: d\nrecording:\n  mute: [delivery]\naudio:\n  edit: a.wav\ntracks: [Tr1]\n",
+        );
+        check_err(
+            "marker_without_detection",
+            "schema: otohane.work.v1\nwork_id: d\naudio:\n  edit: a.wav\n  marker: m.wav\ntracks: [Tr1]\n",
+        );
+        check_err(
+            "track_unknown_field",
+            "schema: otohane.work.v1\nwork_id: d\ntracks:\n  - id: Tr1\n    bogus: true\n",
+        );
+        check_err(
+            "duplicate_track_id",
+            "schema: otohane.work.v1\nwork_id: d\ntracks: [Tr1, Tr1]\n",
+        );
+        check_err(
+            "voice_not_in_cast",
+            "schema: otohane.work.v1\nwork_id: d\ncast:\n  a: { name: \"A\" }\ntracks:\n  - id: Tr1\n    voices:\n      b: { edit: b.wav }\n",
+        );
+        check_err(
+            "bad_overlay_gain",
+            "schema: otohane.work.v1\nwork_id: d\ntracks:\n  - id: Tr1\n    overlay_gain_db: 2.0\n",
+        );
+        check_err(
+            "blank_cast_acting",
+            "schema: otohane.work.v1\nwork_id: d\ncast:\n  a: { name: \"A\", acting: \"   \" }\ntracks: [Tr1]\n",
+        );
+        check_err(
+            "placeholder_in_output",
+            "schema: otohane.work.v1\nwork_id: d\noutput: \"build/{track}\"\ntracks: [Tr1]\n",
+        );
+        check_err(
+            "placeholder_in_extends",
+            "schema: otohane.work.v1\nwork_id: d\nextends: \"{track}.toml\"\ntracks: [Tr1]\n",
+        );
+        check_err(
+            "bad_reference_alternate_take",
+            "schema: otohane.work.v1\nwork_id: d\ntracks: [Tr1]\nreferences:\n  - id: ref1\n    audio: r.wav\n    kind: alternate_take\n    track: Missing\n",
+        );
+        check_err(
+            "bad_audio_unknown_field",
+            "schema: otohane.work.v1\nwork_id: d\naudio:\n  unknown: a.wav\ntracks: [Tr1]\n",
+        );
+    }
+
+    #[test]
+    fn resolve_work_path_normalizes_nfc_nfd_and_rejects_symlinks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonicalize");
+        let nfc_name = "プロファイル.toml";
+        let nfd_name = "フ\u{309a}ロファイル.toml";
+        let target = root.join(nfc_name);
+        fs::write(&target, "schema = \"otohane.profile.v1\"\n").expect("write profile");
+
+        let resolved = resolve_work_path(&root, nfd_name).expect("resolve nfd against nfc");
+        assert_eq!(resolved, fs::canonicalize(&target).expect("canonicalize"));
+
+        #[cfg(unix)]
+        {
+            let link = root.join("link.toml");
+            #[expect(clippy::disallowed_methods, reason = "exercise symlink rejection")]
+            std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+            assert!(resolve_work_path(&root, "link.toml").is_err());
+        }
     }
 }

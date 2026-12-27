@@ -266,12 +266,11 @@ pub fn machine_home_candidate(value: Option<&Path>) -> Result<PathBuf> {
     Ok(raw)
 }
 pub fn temp_root_candidate(value: Option<&Path>) -> Result<PathBuf> {
-    let raw = if let Some(value) = value {
-        value.to_path_buf()
-    } else if let Some(value) = std::env::var_os("OTOHANE_TEMP_ROOT") {
-        PathBuf::from(value)
-    } else {
-        otohane_foundation::tempspace::resolve_temp_root(None)?
+    let raw = match value {
+        Some(value) => otohane_foundation::tempspace::expand_current_user(value)
+            .map_err(|e| Error::new("unsafe_temp_root", e.to_string()))?,
+        None => otohane_foundation::tempspace::resolve_temp_root(None)
+            .map_err(|e| Error::new("unsafe_temp_root", e.to_string()))?,
     };
     if !raw.is_absolute() {
         return Err(Error::new(
@@ -303,6 +302,14 @@ pub fn setup_machine_with_sources(
     temp_root: Option<&Path>,
     sources: &RuntimeSourceOverrides,
 ) -> std::result::Result<SetupMachineResult, SetupFailure> {
+    if verify && sources.has_overrides() {
+        return Err(SetupFailure::Usage(Box::new(SetupUsageError::new(
+            "usage_error",
+            "--onnx-dir and --ort-lib cannot be combined with --verify",
+            None,
+            None,
+        ))));
+    }
     let home = machine_home_candidate(home)?;
     let temp = temp_root_candidate(temp_root)?;
     let (home, _) = require_safe_layout(&home, &temp)?;
@@ -333,6 +340,9 @@ pub fn setup_machine_with_sources(
             )
         };
         if verify {
+            if std::fs::symlink_metadata(&home).is_ok() {
+                require_private_directory(&home, "OTOHANE_HOME")?;
+            }
             ensure_configuration(&home, verify)?;
         }
         let directory_exists = |path: &Path| -> Result<bool> {
@@ -352,24 +362,30 @@ pub fn setup_machine_with_sources(
         };
         let base_exists = directory_exists(&runtime)? && directory_exists(&base)?;
 
-        let root = crate::local::active_runtime_root(&base)?;
-        let has_receipt = base_exists
-            && directory_exists(&root)?
-            && root.join(crate::setup::RECEIPT).try_exists()?;
         if verify {
+            let root = crate::local::active_runtime_root(&base)?;
+            if base_exists {
+                let _ = directory_exists(&root)?;
+            }
             return Ok((root.clone(), crate::setup::verify_runtime_receipt(&root)?));
         }
         let configured = crate::setup::model_source_configured_with(offline, sources);
         let mut installed = None;
-        if has_receipt && !sources.has_overrides() {
-            match crate::setup::verify_runtime_receipt(&root) {
-                Ok(receipt) => installed = Some(receipt),
-                Err(error) if !configured && !offline => return Err(error),
-                Err(_) => {}
+        if base_exists && !sources.has_overrides() {
+            if let Ok(root) = crate::local::active_runtime_root(&base) {
+                let has_receipt =
+                    directory_exists(&root)? && root.join(crate::setup::RECEIPT).try_exists()?;
+                if has_receipt {
+                    match crate::setup::verify_runtime_receipt(&root) {
+                        Ok(receipt) => installed = Some((root, receipt)),
+                        Err(error) if !configured && !offline => return Err(error),
+                        Err(_) => {}
+                    }
+                }
             }
         }
         ensure_configuration(&home, verify)?;
-        if let Some(receipt) = installed {
+        if let Some((root, receipt)) = installed {
             return Ok((root, receipt));
         }
         crate::setup::preflight(&home)?;
@@ -600,27 +616,52 @@ fn check_onnx_runtime(home: &Path) -> DiagnosticCheck {
     }
 }
 
-fn check_tool_binary(
+fn check_tool_binary_with_env(
     name: &str,
-    configured: Option<PathBuf>,
     env_var: Option<&str>,
+    env_value: Option<std::ffi::OsString>,
+    configured: Option<PathBuf>,
     program: &str,
     hint: &str,
 ) -> (DiagnosticCheck, Option<PathBuf>) {
+    if let (Some(var), Some(raw)) = (env_var, env_value.filter(|value| !value.is_empty())) {
+        let path = PathBuf::from(&raw);
+        return match crate::setup::find_executable(&path.to_string_lossy()) {
+            Ok(found) => (
+                DiagnosticCheck {
+                    name: name.into(),
+                    status: CheckStatus::Ok,
+                    message: format!("{name} found via {var}"),
+                    path: Some(found.clone()),
+                    hint: None,
+                },
+                Some(found),
+            ),
+            Err(_) => (
+                DiagnosticCheck {
+                    name: name.into(),
+                    status: CheckStatus::Error,
+                    message: format!("{var} is missing or not executable"),
+                    path: Some(path),
+                    hint: Some(hint.into()),
+                },
+                None,
+            ),
+        };
+    }
     if let Some(path) = configured {
-        return if path.is_file() && crate::setup::require_executable(&path).is_ok() {
-            (
+        return match crate::setup::find_executable(&path.to_string_lossy()) {
+            Ok(found) => (
                 DiagnosticCheck {
                     name: name.into(),
                     status: CheckStatus::Ok,
                     message: format!("{name} found"),
-                    path: Some(path.clone()),
+                    path: Some(found.clone()),
                     hint: None,
                 },
-                Some(path),
-            )
-        } else {
-            (
+                Some(found),
+            ),
+            Err(_) => (
                 DiagnosticCheck {
                     name: name.into(),
                     status: CheckStatus::Error,
@@ -629,35 +670,8 @@ fn check_tool_binary(
                     hint: Some(hint.into()),
                 },
                 None,
-            )
+            ),
         };
-    }
-    if let Some(var) = env_var {
-        if let Some(raw) = std::env::var_os(var).filter(|value| !value.is_empty()) {
-            let path = PathBuf::from(&raw);
-            return match crate::setup::find_executable(&path.to_string_lossy()) {
-                Ok(found) => (
-                    DiagnosticCheck {
-                        name: name.into(),
-                        status: CheckStatus::Ok,
-                        message: format!("{name} found via {var}"),
-                        path: Some(found.clone()),
-                        hint: None,
-                    },
-                    Some(found),
-                ),
-                Err(_) => (
-                    DiagnosticCheck {
-                        name: name.into(),
-                        status: CheckStatus::Error,
-                        message: format!("{var} is missing or not executable"),
-                        path: Some(path),
-                        hint: Some(hint.into()),
-                    },
-                    None,
-                ),
-            };
-        }
     }
     match crate::setup::find_executable(program) {
         Ok(found) => (
@@ -681,6 +695,17 @@ fn check_tool_binary(
             None,
         ),
     }
+}
+
+fn check_tool_binary(
+    name: &str,
+    configured: Option<PathBuf>,
+    env_var: Option<&str>,
+    program: &str,
+    hint: &str,
+) -> (DiagnosticCheck, Option<PathBuf>) {
+    let env_value = env_var.and_then(std::env::var_os);
+    check_tool_binary_with_env(name, env_var, env_value, configured, program, hint)
 }
 
 fn check_ffprobe(ffmpeg_path: Option<&Path>) -> DiagnosticCheck {
@@ -715,13 +740,31 @@ fn check_ffprobe(ffmpeg_path: Option<&Path>) -> DiagnosticCheck {
     }
 }
 
-fn check_asr_provider(name: &str, entry: &AsrProviderEntry, home: &Path) -> DiagnosticCheck {
+fn check_asr_provider(
+    name: &str,
+    entry: &AsrProviderEntry,
+    home: &Path,
+) -> (DiagnosticCheck, bool) {
+    let resolved_key = match entry.try_resolve_api_key_file(home) {
+        Ok(key) => key,
+        Err(error) => {
+            return (
+                DiagnosticCheck {
+                    name: format!("asr.{name}"),
+                    status: CheckStatus::Error,
+                    message: format!("invalid API key path: {}", error.message),
+                    path: None,
+                    hint: Some(format!("check [asr.providers.{name}] in config.toml")),
+                },
+                false,
+            );
+        }
+    };
     let mut launch = serde_json::Map::from_iter([
         ("kind".into(), json!("cloud-asr")),
         ("asr_provider".into(), json!(entry.provider.as_str())),
         ("asr_model".into(), json!(entry.model)),
     ]);
-    let resolved_key = entry.resolve_api_key_file(home);
     if let Some(key_path) = &resolved_key {
         launch.insert(
             "api_key_file".into(),
@@ -735,48 +778,60 @@ fn check_asr_provider(name: &str, entry: &AsrProviderEntry, home: &Path) -> Diag
         launch.insert("thinking_level".into(), json!(thinking_level));
     }
     if let Err(error) = crate::cloud_asr::Client::new(&Value::Object(launch), None) {
-        return DiagnosticCheck {
-            name: format!("asr.{name}"),
-            status: CheckStatus::Error,
-            message: format!("invalid ASR provider configuration: {}", error.message),
-            path: resolved_key,
-            hint: Some(format!("check [asr.providers.{name}] in config.toml")),
-        };
+        return (
+            DiagnosticCheck {
+                name: format!("asr.{name}"),
+                status: CheckStatus::Error,
+                message: format!("invalid ASR provider configuration: {}", error.message),
+                path: resolved_key,
+                hint: Some(format!("check [asr.providers.{name}] in config.toml")),
+            },
+            false,
+        );
     }
     if let Some(key_path) = &resolved_key {
         if let Err(error) = validate_secret_key_file(key_path) {
-            return DiagnosticCheck {
-                name: format!("asr.{name}"),
-                status: CheckStatus::Error,
-                message: error.message,
-                path: Some(key_path.clone()),
-                hint: Some(format!(
-                    "ensure '{}' exists with mode 0600 or 0400",
-                    key_path.display()
-                )),
-            };
+            return (
+                DiagnosticCheck {
+                    name: format!("asr.{name}"),
+                    status: CheckStatus::Error,
+                    message: error.message,
+                    path: Some(key_path.clone()),
+                    hint: Some(format!(
+                        "ensure '{}' exists with mode 0600 or 0400",
+                        key_path.display()
+                    )),
+                },
+                true,
+            );
         }
     } else if matches!(
         entry.provider,
         AsrProviderKind::Openai | AsrProviderKind::Gemini
     ) {
-        return DiagnosticCheck {
+        return (
+            DiagnosticCheck {
+                name: format!("asr.{name}"),
+                status: CheckStatus::Error,
+                message: format!("api_key_file is required for {}", entry.provider.as_str()),
+                path: None,
+                hint: Some(format!(
+                    "set api_key_file under [asr.providers.{name}] in config.toml"
+                )),
+            },
+            false,
+        );
+    }
+    (
+        DiagnosticCheck {
             name: format!("asr.{name}"),
-            status: CheckStatus::Error,
-            message: format!("api_key_file is required for {}", entry.provider.as_str()),
-            path: None,
-            hint: Some(format!(
-                "set api_key_file under [asr.providers.{name}] in config.toml"
-            )),
-        };
-    }
-    DiagnosticCheck {
-        name: format!("asr.{name}"),
-        status: CheckStatus::Ok,
-        message: format!("{} ({}) ready", entry.provider.as_str(), entry.model),
-        path: resolved_key,
-        hint: None,
-    }
+            status: CheckStatus::Ok,
+            message: format!("{} ({}) ready", entry.provider.as_str(), entry.model),
+            path: resolved_key,
+            hint: None,
+        },
+        true,
+    )
 }
 
 fn check_asr_routing(
@@ -822,17 +877,24 @@ fn check_asr_routing(
         );
     }
     let mut provider_checks = Vec::with_capacity(config.asr.order.len());
+    let mut any_client_error = false;
     for name in &config.asr.order {
-        let check = match config.asr.providers.get(name) {
+        let (check, client_ok) = match config.asr.providers.get(name) {
             Some(entry) => check_asr_provider(name, entry, home),
-            None => DiagnosticCheck {
-                name: format!("asr.{name}"),
-                status: CheckStatus::Error,
-                message: format!("asr.order references unknown provider {name:?}"),
-                path: Some(home.join(MACHINE_CONFIG_FILE)),
-                hint: Some(format!("define [asr.providers.{name}] in config.toml")),
-            },
+            None => (
+                DiagnosticCheck {
+                    name: format!("asr.{name}"),
+                    status: CheckStatus::Error,
+                    message: format!("asr.order references unknown provider {name:?}"),
+                    path: Some(home.join(MACHINE_CONFIG_FILE)),
+                    hint: Some(format!("define [asr.providers.{name}] in config.toml")),
+                },
+                false,
+            ),
         };
+        if !client_ok {
+            any_client_error = true;
+        }
         provider_checks.push(check);
     }
     let ok_count = provider_checks
@@ -840,53 +902,53 @@ fn check_asr_routing(
         .filter(|check| check.status == CheckStatus::Ok)
         .count();
     let total = provider_checks.len();
-    let summary = match config.asr.when_unavailable {
-        FallbackPolicy::Fail => {
-            if provider_checks
-                .first()
-                .is_some_and(|check| check.status == CheckStatus::Ok)
-            {
-                DiagnosticCheck {
-                    name: "asr".into(),
-                    status: CheckStatus::Ok,
-                    message: format!("primary ASR provider ready ({ok_count}/{total} healthy)"),
-                    path: Some(home.join(MACHINE_CONFIG_FILE)),
-                    hint: None,
-                }
-            } else {
-                DiagnosticCheck {
-                    name: "asr".into(),
-                    status: CheckStatus::Error,
-                    message: "primary ASR provider failed verification".into(),
-                    path: Some(home.join(MACHINE_CONFIG_FILE)),
-                    hint: Some("check ASR provider configuration and API key permissions".into()),
-                }
-            }
+    let primary_ok = provider_checks
+        .first()
+        .is_some_and(|check| check.status == CheckStatus::Ok);
+    let summary = if !primary_ok {
+        DiagnosticCheck {
+            name: "asr".into(),
+            status: CheckStatus::Error,
+            message: "primary ASR provider failed verification".into(),
+            path: Some(home.join(MACHINE_CONFIG_FILE)),
+            hint: Some("check ASR provider configuration and API key permissions".into()),
         }
-        FallbackPolicy::Next => {
-            if ok_count == total {
-                DiagnosticCheck {
-                    name: "asr".into(),
-                    status: CheckStatus::Ok,
-                    message: format!("all {total} ASR providers ready"),
-                    path: Some(home.join(MACHINE_CONFIG_FILE)),
-                    hint: None,
-                }
-            } else if ok_count > 0 {
-                DiagnosticCheck {
-                    name: "asr".into(),
-                    status: CheckStatus::Warn,
-                    message: format!("{ok_count}/{total} ASR providers ready (fallback active)"),
-                    path: Some(home.join(MACHINE_CONFIG_FILE)),
-                    hint: Some("repair failing ASR providers in config.toml".into()),
-                }
-            } else {
-                DiagnosticCheck {
-                    name: "asr".into(),
-                    status: CheckStatus::Error,
-                    message: "no configured ASR providers are ready".into(),
-                    path: Some(home.join(MACHINE_CONFIG_FILE)),
-                    hint: Some("check ASR provider configuration and API key permissions".into()),
+    } else if any_client_error {
+        DiagnosticCheck {
+            name: "asr".into(),
+            status: CheckStatus::Error,
+            message: "ASR provider in asr.order failed static client validation".into(),
+            path: Some(home.join(MACHINE_CONFIG_FILE)),
+            hint: Some("fix invalid [asr.providers.<name>] entries in config.toml".into()),
+        }
+    } else {
+        match config.asr.when_unavailable {
+            FallbackPolicy::Fail => DiagnosticCheck {
+                name: "asr".into(),
+                status: CheckStatus::Ok,
+                message: format!("primary ASR provider ready ({ok_count}/{total} healthy)"),
+                path: Some(home.join(MACHINE_CONFIG_FILE)),
+                hint: None,
+            },
+            FallbackPolicy::Next => {
+                if ok_count == total {
+                    DiagnosticCheck {
+                        name: "asr".into(),
+                        status: CheckStatus::Ok,
+                        message: format!("all {total} ASR providers ready"),
+                        path: Some(home.join(MACHINE_CONFIG_FILE)),
+                        hint: None,
+                    }
+                } else {
+                    DiagnosticCheck {
+                        name: "asr".into(),
+                        status: CheckStatus::Warn,
+                        message: format!(
+                            "{ok_count}/{total} ASR providers ready (fallback active)"
+                        ),
+                        path: Some(home.join(MACHINE_CONFIG_FILE)),
+                        hint: Some("repair failing fallback ASR providers in config.toml".into()),
+                    }
                 }
             }
         }
@@ -894,8 +956,55 @@ fn check_asr_routing(
     (summary, provider_checks)
 }
 
+fn check_private_directory_status(
+    path: &Path,
+    name: &str,
+    label: &str,
+    missing_message: &str,
+    missing_hint: Option<&str>,
+) -> DiagnosticCheck {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => DiagnosticCheck {
+            name: name.into(),
+            status: CheckStatus::Missing,
+            message: missing_message.into(),
+            path: Some(path.to_path_buf()),
+            hint: missing_hint.map(str::to_owned),
+        },
+        Err(error) => DiagnosticCheck {
+            name: name.into(),
+            status: CheckStatus::Error,
+            message: format!("{label} cannot be inspected: {error}"),
+            path: Some(path.to_path_buf()),
+            hint: Some(format!(
+                "ensure '{}' is a private directory",
+                path.display()
+            )),
+        },
+        Ok(_) => match require_private_directory(path, label) {
+            Ok(()) => DiagnosticCheck {
+                name: name.into(),
+                status: CheckStatus::Ok,
+                message: format!("{label} is a private directory"),
+                path: Some(path.to_path_buf()),
+                hint: None,
+            },
+            Err(error) => DiagnosticCheck {
+                name: name.into(),
+                status: CheckStatus::Error,
+                message: error.message,
+                path: Some(path.to_path_buf()),
+                hint: Some(format!(
+                    "ensure '{}' is a non-symlink directory with mode 0700",
+                    path.display()
+                )),
+            },
+        },
+    }
+}
+
 fn check_default_se_library(config: Option<&MachineTomlConfig>, home: &Path) -> DiagnosticCheck {
-    let Some(path) = config.and_then(|cfg| cfg.resolve_se_library(home)) else {
+    let Some(path) = config.and_then(|cfg| cfg.try_resolve_se_library(home).ok().flatten()) else {
         return DiagnosticCheck {
             name: "default_se_library".into(),
             status: CheckStatus::Missing,
@@ -904,22 +1013,42 @@ fn check_default_se_library(config: Option<&MachineTomlConfig>, home: &Path) -> 
             hint: None,
         };
     };
-    if std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
-        DiagnosticCheck {
-            name: "default_se_library".into(),
-            status: CheckStatus::Ok,
-            message: "default SE library found".into(),
-            path: Some(path),
-            hint: None,
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) => {
+            return DiagnosticCheck {
+                name: "default_se_library".into(),
+                status: CheckStatus::Error,
+                message: format!("configured default_se_library does not exist: {error}"),
+                path: Some(path),
+                hint: Some("verify paths.default_se_library in config.toml".into()),
+            };
         }
-    } else {
-        DiagnosticCheck {
+    };
+    if !meta.is_file() || otohane_foundation::platform::link(&meta) {
+        return DiagnosticCheck {
             name: "default_se_library".into(),
             status: CheckStatus::Error,
-            message: "configured default_se_library does not exist".into(),
+            message: "configured default_se_library must be a regular non-symlink file".into(),
             path: Some(path),
             hint: Some("verify paths.default_se_library in config.toml".into()),
-        }
+        };
+    }
+    match otohane_io::se::library::LoadedSeLibrary::load_for_work(&path) {
+        Ok(_) => DiagnosticCheck {
+            name: "default_se_library".into(),
+            status: CheckStatus::Ok,
+            message: "default SE library verified".into(),
+            path: Some(path),
+            hint: None,
+        },
+        Err(error) => DiagnosticCheck {
+            name: "default_se_library".into(),
+            status: CheckStatus::Error,
+            message: format!("invalid default_se_library: {error}"),
+            path: Some(path),
+            hint: Some("verify paths.default_se_library with `otohane se check`".into()),
+        },
     }
 }
 
@@ -954,6 +1083,20 @@ fn build_capability(
 }
 
 pub fn diagnose_machine(home: &Path) -> MachineDiagnostics {
+    let home_check = check_private_directory_status(
+        home,
+        "machine_home",
+        "OTOHANE_HOME",
+        "OTOHANE_HOME directory does not exist yet",
+        Some("run otohane install to initialize OTOHANE_HOME"),
+    );
+    let secrets_check = check_private_directory_status(
+        &home.join("secrets"),
+        "secrets",
+        "secrets",
+        "secrets directory does not exist (optional until cloud ASR keys are stored)",
+        None,
+    );
     let config_path = home.join(MACHINE_CONFIG_FILE);
     let (config_check, config, config_error) = match MachineTomlConfig::load_from_home(home) {
         Ok(Some(cfg)) => (
@@ -994,7 +1137,9 @@ pub fn diagnose_machine(home: &Path) -> MachineDiagnostics {
     let onnx_check = check_onnx_runtime(home);
     let (ffmpeg_check, ffmpeg_path) = check_tool_binary(
         "ffmpeg",
-        config.as_ref().and_then(|cfg| cfg.resolve_ffmpeg(home)),
+        config
+            .as_ref()
+            .and_then(|cfg| cfg.try_resolve_ffmpeg(home).ok().flatten()),
         Some("OTOHANE_FFMPEG"),
         "ffmpeg",
         "install ffmpeg on PATH or set paths.ffmpeg in config.toml",
@@ -1002,7 +1147,9 @@ pub fn diagnose_machine(home: &Path) -> MachineDiagnostics {
     let ffprobe_check = check_ffprobe(ffmpeg_path.as_deref());
     let (soundcraft_check, _) = check_tool_binary(
         "soundcraft",
-        config.as_ref().and_then(|cfg| cfg.resolve_soundcraft(home)),
+        config
+            .as_ref()
+            .and_then(|cfg| cfg.try_resolve_soundcraft(home).ok().flatten()),
         Some("OTOHANE_SOUNDCRAFT_BINARY"),
         "soundcraft-cli",
         "install soundcraft-cli on PATH or set paths.soundcraft in config.toml",
@@ -1011,6 +1158,8 @@ pub fn diagnose_machine(home: &Path) -> MachineDiagnostics {
     let se_library_check = check_default_se_library(config.as_ref(), home);
 
     let mut checks = vec![
+        home_check,
+        secrets_check,
         config_check,
         onnx_check,
         ffmpeg_check,
@@ -1023,13 +1172,15 @@ pub fn diagnose_machine(home: &Path) -> MachineDiagnostics {
 
     let align = build_capability(
         &checks,
-        &["config_toml", "onnx_runtime", "ffmpeg", "ffprobe"],
-        &["onnx_runtime", "ffmpeg", "ffprobe"],
-        &["config_toml"],
+        &["machine_home", "config_toml", "onnx_runtime", "ffmpeg"],
+        &["onnx_runtime", "ffmpeg"],
+        &["machine_home", "config_toml"],
     );
     let edit = build_capability(
         &checks,
         &[
+            "machine_home",
+            "secrets",
             "config_toml",
             "onnx_runtime",
             "ffmpeg",
@@ -1038,11 +1189,18 @@ pub fn diagnose_machine(home: &Path) -> MachineDiagnostics {
             "default_se_library",
         ],
         &["onnx_runtime", "ffmpeg", "ffprobe"],
-        &["config_toml", "asr", "default_se_library"],
+        &[
+            "machine_home",
+            "secrets",
+            "config_toml",
+            "asr",
+            "default_se_library",
+        ],
     );
     let render = build_capability(
         &checks,
         &[
+            "machine_home",
             "config_toml",
             "ffmpeg",
             "ffprobe",
@@ -1050,7 +1208,7 @@ pub fn diagnose_machine(home: &Path) -> MachineDiagnostics {
             "default_se_library",
         ],
         &["ffmpeg", "ffprobe", "soundcraft"],
-        &["config_toml", "default_se_library"],
+        &["machine_home", "config_toml", "default_se_library"],
     );
     let ok = align.ready
         && edit.ready
@@ -1241,5 +1399,267 @@ api_key_file = "{}"
         assert!(!broken_cfg.capabilities.align.ready);
         assert!(!broken_cfg.capabilities.edit.ready);
         assert!(!broken_cfg.capabilities.render.ready);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_rejects_unsafe_layout_before_creating_dirs_and_recovers_corrupt_generation() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let base = root.path().canonicalize().expect("canonicalize");
+        let real_parent = base.join("real");
+        std::fs::create_dir_all(&real_parent).expect("mkdir real");
+        let link_parent = base.join("link");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test symlink prefix rejection in setup_machine"
+        )]
+        std::os::unix::fs::symlink(&real_parent, &link_parent).expect("symlink parent");
+        let bad_home = link_parent.join("home");
+        let temp = base.join("temp");
+
+        let err = setup_machine(false, true, Some(&bad_home), Some(&temp))
+            .expect_err("symlink prefix home must fail");
+        assert!(matches!(err, SetupFailure::Usage(ref u) if u.code == "unsafe_root_alias"));
+        assert!(!real_parent.join("home").exists());
+
+        let overlap_home = base.join("overlap-home");
+        let overlap_temp = overlap_home.join("tmp");
+        let err = setup_machine(false, true, Some(&overlap_home), Some(&overlap_temp))
+            .expect_err("overlapping home/temp must fail");
+        assert!(matches!(err, SetupFailure::Usage(ref u) if u.code == "unsafe_root_overlap"));
+        assert!(!overlap_home.exists());
+
+        let home = base.join("home");
+        let bin = base.join("bin");
+        let onnx_dir = base.join("onnx");
+        std::fs::create_dir_all(&bin).expect("mkdir bin");
+        std::fs::create_dir_all(&onnx_dir).expect("mkdir onnx");
+        let ffmpeg = bin.join("ffmpeg");
+        std::fs::write(&ffmpeg, "#!/bin/sh\nexit 0\n").expect("write ffmpeg");
+        std::fs::set_permissions(&ffmpeg, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod ffmpeg");
+        let model_path = onnx_dir.join("model.onnx");
+        std::fs::write(&model_path, b"synthetic-model").expect("write model");
+        let sha = crate::setup::digest(&model_path).expect("digest");
+        std::fs::write(
+            onnx_dir.join("model-manifest.json"),
+            json!({
+                "revision": crate::setup::CTC_MODEL_REVISION,
+                "sha256": sha,
+                "precision": "fp32",
+                "output": "logits",
+                "stride": 320
+            })
+            .to_string(),
+        )
+        .expect("write manifest");
+        let ort_lib = base.join("libonnxruntime.dylib");
+        std::fs::write(&ort_lib, b"synthetic-ort").expect("write ort");
+
+        std::fs::create_dir_all(&home).expect("mkdir home");
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod home");
+        std::fs::write(
+            home.join(MACHINE_CONFIG_FILE),
+            format!(
+                "schema = \"otohane.machine.v1\"\n[paths]\nffmpeg = \"{}\"\n",
+                ffmpeg.display()
+            ),
+        )
+        .expect("write config");
+
+        let sources = RuntimeSourceOverrides {
+            onnx_dir: Some(onnx_dir),
+            ort_lib: Some(ort_lib),
+        };
+        let err = setup_machine_with_sources(true, true, Some(&home), Some(&temp), &sources)
+            .expect_err("verify with overrides must fail");
+        assert!(matches!(err, SetupFailure::Usage(ref u) if u.code == "usage_error"));
+
+        setup_machine_with_sources(false, true, Some(&home), Some(&temp), &sources)
+            .expect("initial install");
+
+        let lock = otohane_persistence::try_exclusive_lock(home.join("setup.lock"))
+            .expect("lock setup.lock")
+            .expect("acquired setup.lock");
+        let busy = setup_machine_with_sources(false, true, Some(&home), Some(&temp), &sources)
+            .expect_err("concurrent setup must return setup_busy");
+        assert!(matches!(busy, SetupFailure::Other(ref e) if e.kind == "setup_busy"));
+        drop(lock);
+
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod home 0755");
+        let bad_perm = setup_machine(true, true, Some(&home), Some(&temp))
+            .expect_err("verify must reject non-private OTOHANE_HOME");
+        assert!(matches!(bad_perm, SetupFailure::Usage(ref u) if u.code == "unsafe_permissions"));
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700))
+            .expect("restore home 0700");
+
+        let active_ptr = home
+            .join("runtime")
+            .join(crate::local::RUNTIME_DIRECTORY_NAME)
+            .join(crate::local::ACTIVE_RUNTIME);
+        std::fs::write(&active_ptr, "corrupt-generation-pointer").expect("corrupt pointer");
+        assert!(setup_machine(true, true, Some(&home), Some(&temp)).is_err());
+
+        let recovered = setup_machine_with_sources(false, true, Some(&home), Some(&temp), &sources)
+            .expect("install recovers corrupt current-generation");
+        assert_eq!(recovered.status, "complete");
+        assert!(setup_machine(true, true, Some(&home), Some(&temp)).is_ok());
+
+        let expanded =
+            temp_root_candidate(Some(Path::new("~/otohane-temp-test"))).expect("tilde temp root");
+        assert!(expanded.is_absolute());
+        assert!(expanded.ends_with("otohane-temp-test"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_checks_precedence_asr_routing_se_library_permissions_and_align_without_ffprobe() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let base = root.path().canonicalize().expect("canonicalize");
+        let home = base.join("home");
+        let env_bin = base.join("env-ffmpeg");
+        let cfg_bin = base.join("cfg-ffmpeg");
+        for bin in [&env_bin, &cfg_bin] {
+            std::fs::write(bin, "#!/bin/sh\nexit 0\n").expect("write bin");
+            std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod bin");
+        }
+        let (check, resolved) = check_tool_binary_with_env(
+            "ffmpeg",
+            Some("OTOHANE_FFMPEG"),
+            Some(env_bin.as_os_str().to_os_string()),
+            Some(cfg_bin.clone()),
+            "ffmpeg",
+            "hint",
+        );
+        assert_eq!(check.status, CheckStatus::Ok);
+        assert_eq!(resolved, Some(env_bin));
+
+        std::fs::create_dir_all(home.join("secrets")).expect("mkdir secrets");
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod home");
+        std::fs::set_permissions(home.join("secrets"), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod secrets");
+
+        let good_key = home.join("secrets/good.key");
+        let bad_key = home.join("secrets/bad.key");
+        std::fs::write(&good_key, "sk-good\n").expect("write good key");
+        std::fs::write(&bad_key, "sk-bad\n").expect("write bad key");
+        std::fs::set_permissions(&good_key, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod good");
+        std::fs::set_permissions(&bad_key, std::fs::Permissions::from_mode(0o644))
+            .expect("chmod bad");
+
+        let primary_bad = MachineTomlConfig::parse_toml(&format!(
+            r#"
+schema = "otohane.machine.v1"
+[asr]
+order = ["primary", "backup"]
+when_unavailable = "next"
+[asr.providers.primary]
+provider = "openai"
+model = "gpt-transcribe"
+api_key_file = "{}"
+[asr.providers.backup]
+provider = "openai"
+model = "gpt-transcribe"
+api_key_file = "{}"
+"#,
+            bad_key.display(),
+            good_key.display()
+        ))
+        .expect("parse primary_bad");
+        let (summary, _) = check_asr_routing(Some(&primary_bad), false, &home);
+        assert_eq!(summary.status, CheckStatus::Error);
+
+        let backup_bad_key = MachineTomlConfig::parse_toml(&format!(
+            r#"
+schema = "otohane.machine.v1"
+[asr]
+order = ["primary", "backup"]
+when_unavailable = "next"
+[asr.providers.primary]
+provider = "openai"
+model = "gpt-transcribe"
+api_key_file = "{}"
+[asr.providers.backup]
+provider = "openai"
+model = "gpt-transcribe"
+api_key_file = "{}"
+"#,
+            good_key.display(),
+            bad_key.display()
+        ))
+        .expect("parse backup_bad_key");
+        let (summary, _) = check_asr_routing(Some(&backup_bad_key), false, &home);
+        assert_eq!(summary.status, CheckStatus::Warn);
+
+        let mut backup_bad_client = backup_bad_key.clone();
+        if let Some(entry) = backup_bad_client.asr.providers.get_mut("backup") {
+            entry.model = "invalid model with spaces".into();
+        }
+        let (summary, _) = check_asr_routing(Some(&backup_bad_client), false, &home);
+        assert_eq!(summary.status, CheckStatus::Error);
+
+        let real_se = base.join("real-se.yaml");
+        std::fs::write(
+            &real_se,
+            "schema: otohane.se-library.v1\nid: ok\nassets: []\n",
+        )
+        .expect("write real se");
+        let link_se = base.join("link-se.yaml");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test symlink rejection for default_se_library"
+        )]
+        std::os::unix::fs::symlink(&real_se, &link_se).expect("symlink se");
+        let cfg_link_se = MachineTomlConfig::parse_toml(&format!(
+            "schema = \"otohane.machine.v1\"\n[paths]\ndefault_se_library = \"{}\"\n",
+            link_se.display()
+        ))
+        .expect("parse link se");
+        assert_eq!(
+            check_default_se_library(Some(&cfg_link_se), &home).status,
+            CheckStatus::Error
+        );
+
+        let invalid_se = base.join("invalid-se.yaml");
+        std::fs::write(&invalid_se, "schema: wrong\nid: bad\nassets: []\n")
+            .expect("write invalid se");
+        let cfg_invalid_se = MachineTomlConfig::parse_toml(&format!(
+            "schema = \"otohane.machine.v1\"\n[paths]\ndefault_se_library = \"{}\"\n",
+            invalid_se.display()
+        ))
+        .expect("parse invalid se");
+        assert_eq!(
+            check_default_se_library(Some(&cfg_invalid_se), &home).status,
+            CheckStatus::Error
+        );
+
+        std::fs::set_permissions(home.join("secrets"), std::fs::Permissions::from_mode(0o755))
+            .expect("chmod secrets 0755");
+        let bad_secrets_diag = diagnose_machine(&home);
+        assert_eq!(
+            bad_secrets_diag
+                .checks
+                .iter()
+                .find(|c| c.name == "secrets")
+                .expect("secrets check")
+                .status,
+            CheckStatus::Error
+        );
+        assert!(!bad_secrets_diag.capabilities.edit.ready);
+        assert!(!bad_secrets_diag
+            .capabilities
+            .align
+            .checks
+            .iter()
+            .any(|c| c == "ffprobe"));
     }
 }

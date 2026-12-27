@@ -165,6 +165,28 @@ fn parse_voice_ja(voice: &str) -> Option<&'static str> {
     }
 }
 
+pub(crate) enum BracketedNote<'a> {
+    TrackHeader,
+    Performance,
+    InvalidBinaural(&'a str),
+}
+
+pub(crate) fn classify_non_binaural_bracketed(line: &str) -> Option<BracketedNote<'_>> {
+    let after_open = line.strip_prefix('【')?;
+    let (inner, rest) = after_open.split_once('】')?;
+    let rest_empty = trim_line(rest).is_empty();
+    if rest_empty && inner.starts_with("トラック") {
+        return Some(BracketedNote::TrackHeader);
+    }
+    if inner.contains('・') {
+        return Some(BracketedNote::InvalidBinaural(inner));
+    }
+    if rest_empty {
+        return Some(BracketedNote::Performance);
+    }
+    None
+}
+
 fn line_err(line_no: usize, detail: impl std::fmt::Display) -> io::Error {
     invalid(format!("{line_no}行: {detail}"))
 }
@@ -173,11 +195,11 @@ fn is_script_whitespace(c: char) -> bool {
     c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
 }
 
-fn trim_line(text: &str) -> &str {
+pub(crate) fn trim_line(text: &str) -> &str {
     text.trim_matches(is_script_whitespace)
 }
 
-fn normalize_inline(text: &str) -> String {
+pub(crate) fn normalize_inline(text: &str) -> String {
     let mut collapsed = String::with_capacity(text.len());
     let mut in_space = false;
     for ch in text.chars() {
@@ -194,7 +216,7 @@ fn normalize_inline(text: &str) -> String {
     collapsed.nfc().collect()
 }
 
-fn split_lines(text: &str) -> Vec<&str> {
+pub(crate) fn split_lines(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
     let mut start = 0usize;
     let mut iter = text.char_indices().peekable();
@@ -225,7 +247,7 @@ fn split_lines(text: &str) -> Vec<&str> {
     lines
 }
 
-fn is_rule_line(text: &str) -> bool {
+pub(crate) fn is_rule_line(text: &str) -> bool {
     let mut chars = text.chars();
     let is_rule = |c| matches!(c, '━' | '─' | '═' | '=' | '-' | '＝' | '―' | '～');
     chars.next().is_some_and(is_rule) && chars.next().is_some_and(is_rule) && chars.all(is_rule)
@@ -265,7 +287,7 @@ fn format_cue_digits(input: Option<&str>) -> Option<String> {
     })
 }
 
-fn parse_track_heading(line: &str) -> Option<(String, String)> {
+pub(crate) fn parse_track_heading(line: &str) -> Option<(String, String)> {
     let rest = line.strip_prefix("トラック")?;
     let (num_raw, title_raw) = rest.split_once(['：', ':'])?;
     let digits = normalize_digits(num_raw);
@@ -304,7 +326,7 @@ fn parse_simultaneous_start(line: &str, line_no: usize) -> io::Result<Option<Opt
     Ok(Some(Some(sec)))
 }
 
-fn parse_acting_line(line: &str) -> Option<(Option<&str>, &str)> {
+pub(crate) fn parse_acting_line(line: &str) -> Option<(Option<&str>, &str)> {
     let inner = line.strip_prefix('[').and_then(|s| s.strip_suffix(']'))?;
     let (head, body) = inner.split_once([':', '：'])?;
     let head = head.trim();
@@ -318,32 +340,79 @@ fn parse_acting_line(line: &str) -> Option<(Option<&str>, &str)> {
     Some((Some(speaker), body))
 }
 
-fn parse_stage_direction_tag(line: &str) -> Option<&str> {
+pub(crate) fn parse_stage_direction_tag(line: &str) -> Option<&str> {
     let inner = line.strip_prefix('[').and_then(|s| s.strip_suffix(']'))?;
     let (head, body) = inner.split_once([':', '：'])?;
     (head.trim() == "ト書き").then_some(body)
 }
 
-fn is_section_tag(line: &str) -> bool {
+pub(crate) fn is_section_tag(line: &str) -> bool {
     line.strip_prefix("[トラック")
         .and_then(|inner| inner.strip_suffix(']'))
         .is_some_and(|body| body.contains('/'))
 }
 
-#[derive(Clone, Debug)]
-struct ParsedSe {
-    is_gap: bool,
-    anchor_id: Option<String>,
-    label: String,
-    action: String,
-    stream: Option<String>,
-    owner: Option<String>,
+pub(crate) fn strip_standalone_parenthesized(line: &str) -> Option<&str> {
+    let (open, close) = if line.starts_with('（') && line.ends_with('）') {
+        ('（', '）')
+    } else if line.starts_with('(') && line.ends_with(')') {
+        ('(', ')')
+    } else {
+        return None;
+    };
+    let mut depth = 0usize;
+    let last_byte = line.len().saturating_sub(close.len_utf8());
+    for (idx, ch) in line.char_indices() {
+        if ch == open {
+            depth += 1;
+        } else if ch == close {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 && idx != last_byte {
+                return None;
+            }
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    line.strip_prefix(open)?.strip_suffix(close)
 }
 
-fn strip_continuous_suffix(label: &str, suffix: &str) -> Option<String> {
+#[derive(Clone, Debug)]
+pub(crate) struct ParsedSe {
+    pub(crate) is_gap: bool,
+    pub(crate) anchor_id: Option<String>,
+    pub(crate) label: String,
+    pub(crate) action: String,
+    pub(crate) stream: Option<String>,
+    pub(crate) owner: Option<String>,
+}
+
+fn split_continuous_suffix<'a>(label: &'a str, suffix: &str) -> Option<&'a str> {
     let rest = label.strip_suffix(suffix)?;
-    let trimmed = trim_line(rest.trim_end_matches(['、', ',', '，', ' ', '\t']));
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    Some(trim_line(
+        rest.trim_end_matches(['、', ',', '，', ' ', '\t']),
+    ))
+}
+
+fn is_invalid_se_meta_char(c: char) -> bool {
+    is_script_whitespace(c)
+        || c.is_control()
+        || matches!(
+            c,
+            '@' | '＠' | '#' | '＃' | '(' | ')' | '（' | '）' | '[' | ']' | '{' | '}' | ':' | '：'
+        )
+}
+
+fn strip_se_keyword(head: &str) -> Option<&str> {
+    for fullwidth in ["ＳＥ", "ｓｅ", "Ｓｅ", "ｓＥ"] {
+        if let Some(rest) = head.strip_prefix(fullwidth) {
+            return Some(rest);
+        }
+    }
+    head.get(..2)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("SE"))
+        .and_then(|_| head.get(2..))
 }
 
 fn validate_anchor_id(anchor: &str, line_no: usize) -> io::Result<String> {
@@ -371,11 +440,12 @@ fn resolve_actor_id(
     cast.contains_key(raw).then(|| raw.to_owned())
 }
 
-fn parse_se_tag_prefix<'a>(
+pub(crate) fn parse_se_tag_prefix<'a>(
     input: &'a str,
     name_to_id: &BTreeMap<String, String>,
     cast: &BTreeMap<String, InspectCastMember>,
     line_no: usize,
+    validate_owner: bool,
 ) -> io::Result<Option<(ParsedSe, &'a str)>> {
     let Some(after_open) = input.strip_prefix('[') else {
         return Ok(None);
@@ -383,43 +453,48 @@ fn parse_se_tag_prefix<'a>(
     let Some((inner, after_bracket)) = after_open.split_once(']') else {
         return Ok(None);
     };
-    let Some((head, label_part)) = inner.split_once([':', '：']) else {
+    let Some((head_raw, label_part)) = inner.split_once([':', '：']) else {
         return Ok(None);
     };
-    let Some(meta) = head
-        .strip_prefix("SE")
-        .or_else(|| head.strip_prefix("ＳＥ"))
-    else {
+    let head = trim_line(head_raw);
+    let Some(meta) = strip_se_keyword(head) else {
         return Ok(None);
     };
-    let (is_gap, meta) = match meta.strip_prefix("(間)") {
-        Some(rest) => (true, rest),
-        None => (false, meta),
+    let (is_gap, meta) = if let Some(rest) = meta
+        .strip_prefix("(間)")
+        .or_else(|| meta.strip_prefix("（間）"))
+    {
+        (true, rest)
+    } else {
+        (false, meta)
     };
     let (raw_owner, raw_stream) = if meta.is_empty() {
         (None, None)
-    } else if let Some(after_at) = meta.strip_prefix('@') {
-        if let Some((owner_part, stream_part)) = after_at.split_once('#') {
+    } else if let Some(after_at) = meta.strip_prefix('@').or_else(|| meta.strip_prefix('＠')) {
+        if let Some((owner_part, stream_part)) = after_at.split_once(['#', '＃']) {
             (Some(owner_part), Some(stream_part))
         } else {
             (Some(after_at), None)
         }
-    } else if let Some(stream_part) = meta.strip_prefix('#') {
+    } else if let Some(stream_part) = meta.strip_prefix('#').or_else(|| meta.strip_prefix('＃')) {
         (None, Some(stream_part))
     } else {
         return Err(line_err(line_no, format!("不正な SE タグ見出し: {head}")));
     };
-    if raw_owner.is_some_and(|o| o.is_empty() || o.chars().any(is_script_whitespace)) {
+    if raw_owner.is_some_and(|o| o.is_empty() || o.chars().any(is_invalid_se_meta_char)) {
         return Err(line_err(line_no, "SE の @話者 指定が空または不正です"));
     }
-    if raw_stream.is_some_and(|s| s.is_empty() || s.chars().any(is_script_whitespace)) {
+    if raw_stream.is_some_and(|s| s.is_empty() || s.chars().any(is_invalid_se_meta_char)) {
         return Err(line_err(line_no, "SE の #stream 指定が空または不正です"));
     }
     let owner = match raw_owner {
-        Some(raw) => Some(
+        Some(raw) if validate_owner => Some(
             resolve_actor_id(raw, name_to_id, cast)
                 .ok_or_else(|| line_err(line_no, format!("未登録 SE owner: {raw}")))?,
         ),
+        Some(raw) => {
+            Some(resolve_actor_id(raw, name_to_id, cast).unwrap_or_else(|| raw.to_owned()))
+        }
         None => None,
     };
     let normalized_label = normalize_inline(trim_line(label_part));
@@ -447,25 +522,49 @@ fn parse_se_tag_prefix<'a>(
                 "停止".to_owned(),
                 Some(explicit_stream.to_owned()),
             )
-        } else if let Some(base) = strip_continuous_suffix(&normalized_label, "停止") {
+        } else if let Some(base) = split_continuous_suffix(&normalized_label, "停止") {
+            if base.is_empty() {
+                return Err(line_err(line_no, "継続 SE のラベルが空です"));
+            }
             (
                 "stream_stop".to_owned(),
-                base,
+                base.to_owned(),
+                Some(explicit_stream.to_owned()),
+            )
+        } else if let Some(base) = split_continuous_suffix(&normalized_label, "以降") {
+            if base.is_empty() {
+                return Err(line_err(line_no, "継続 SE のラベルが空です"));
+            }
+            (
+                "stream_start".to_owned(),
+                base.to_owned(),
                 Some(explicit_stream.to_owned()),
             )
         } else {
-            let base =
-                strip_continuous_suffix(&normalized_label, "以降").unwrap_or(normalized_label);
             (
                 "stream_start".to_owned(),
-                base,
+                normalized_label,
                 Some(explicit_stream.to_owned()),
             )
         }
-    } else if let Some(base) = strip_continuous_suffix(&normalized_label, "以降") {
-        ("stream_start".to_owned(), base.clone(), Some(base))
-    } else if let Some(base) = strip_continuous_suffix(&normalized_label, "停止") {
-        ("stream_stop".to_owned(), base.clone(), Some(base))
+    } else if let Some(base) = split_continuous_suffix(&normalized_label, "以降") {
+        if base.is_empty() {
+            return Err(line_err(line_no, "継続 SE のラベルが空です"));
+        }
+        (
+            "stream_start".to_owned(),
+            base.to_owned(),
+            Some(base.to_owned()),
+        )
+    } else if let Some(base) = split_continuous_suffix(&normalized_label, "停止") {
+        if base.is_empty() {
+            return Err(line_err(line_no, "継続 SE のラベルが空です"));
+        }
+        (
+            "stream_stop".to_owned(),
+            base.to_owned(),
+            Some(base.to_owned()),
+        )
     } else {
         ("once".to_owned(), normalized_label, None)
     };
@@ -531,7 +630,7 @@ fn parse_speaker_header(
     let mut cue_number = None;
     if let Some(after_cue) = rest.strip_prefix("[＊") {
         if let Some((digits_raw, tail)) = after_cue.split_once(']') {
-            let formatted = format_cue_digits(Some(digits_raw))
+            let formatted = format_cue_digits((!digits_raw.is_empty()).then_some(digits_raw))
                 .ok_or_else(|| line_err(line_no, "開始アンカー番号が不正です"))?;
             cue_number = Some(formatted);
             rest = tail;
@@ -539,10 +638,8 @@ fn parse_speaker_header(
     }
     let mut transition: Option<&'static str> = None;
     let mut duration_hint_sec: Option<u64> = None;
-    for _ in 0..2 {
-        let Some(before_close) = rest.strip_suffix(']') else {
-            break;
-        };
+    let mut has_modifiers = false;
+    while let Some(before_close) = rest.strip_suffix(']') {
         let Some((before_open, tag_inner)) = before_close.rsplit_once('[') else {
             break;
         };
@@ -555,6 +652,7 @@ fn parse_speaker_header(
                 "即" => "tight",
                 _ => return Err(line_err(line_no, format!("未対応の接続指定: {conn}"))),
             });
+            has_modifiers = true;
             rest = before_open;
         } else if let Some(dur_raw) = tag_inner
             .strip_prefix("尺=")
@@ -566,16 +664,18 @@ fn parse_speaker_header(
             let sec = parse_positive_u64(dur_raw)
                 .ok_or_else(|| line_err(line_no, "尺は1以上の整数秒で指定してください"))?;
             duration_hint_sec = Some(sec);
+            has_modifiers = true;
             rest = before_open;
         } else {
             break;
         }
     }
-    let name_expr = rest;
+    let name_expr = rest.trim_end();
+    let has_header_syntax = prefix != HeaderPrefix::Normal || cue_number.is_some() || has_modifiers;
     let is_known =
         name_to_id.contains_key(name_expr) || name_expr == "二人" || name_expr.contains('＆');
     if !is_known {
-        if is_speaker_like_header(header) {
+        if has_header_syntax || is_speaker_like_header(name_expr) {
             return Err(line_err(line_no, format!("未登録話者 {header}")));
         }
         return Ok(None);
@@ -600,6 +700,9 @@ fn parse_speaker_header(
     if unique.len() != speakers.len() {
         return Err(line_err(line_no, "自己重ね"));
     }
+    if matches!(prefix, HeaderPrefix::Peer | HeaderPrefix::Overlay) && speakers.len() != 1 {
+        return Err(line_err(line_no, "並走の対象は1話者です"));
+    }
     if cue_number.is_some() && !matches!(prefix, HeaderPrefix::Peer | HeaderPrefix::Overlay) {
         return Err(line_err(line_no, "並走の話者指定が必要です"));
     }
@@ -612,35 +715,81 @@ fn parse_speaker_header(
     }))
 }
 
-fn has_explicit_ruby_ahead(rest: &str) -> bool {
-    let mut base_len = 0usize;
-    let mut iter = rest.chars();
-    for ch in iter.by_ref() {
-        if ch == '《' {
-            break;
-        }
-        if matches!(ch, '｜' | '[' | ']' | '》') {
-            return false;
-        }
-        base_len += 1;
-    }
-    if base_len == 0 {
-        return false;
-    }
-    for (reading_len, ch) in iter.enumerate() {
-        if ch == '》' {
-            return reading_len > 0;
-        }
-    }
-    false
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExplicitRubyAhead {
+    None,
+    Valid,
+    EmptyBase,
+    UnclosedTagInBase,
 }
 
-fn find_kanji_run_start(text: &str) -> Option<usize> {
+fn classify_explicit_ruby_ahead(rest: &str) -> ExplicitRubyAhead {
+    let mut base_len = 0usize;
+    let mut cursor = rest;
+    while let Some(ch) = cursor.chars().next() {
+        if ch == '\\' {
+            if let Some(after) = cursor
+                .strip_prefix("\\:")
+                .or_else(|| cursor.strip_prefix("\\："))
+                .or_else(|| cursor.strip_prefix("\\["))
+            {
+                base_len += 1;
+                cursor = after;
+                continue;
+            }
+        }
+        if ch == '《' {
+            let after_open = cursor.strip_prefix('《').unwrap_or("");
+            let Some((reading, _)) = after_open.split_once('》') else {
+                return ExplicitRubyAhead::None;
+            };
+            if reading.is_empty() || reading.contains('《') {
+                return ExplicitRubyAhead::None;
+            }
+            return if base_len == 0 {
+                ExplicitRubyAhead::EmptyBase
+            } else {
+                ExplicitRubyAhead::Valid
+            };
+        }
+        if matches!(ch, '｜' | '》') {
+            return ExplicitRubyAhead::None;
+        }
+        if ch == '[' {
+            let after_open = cursor.strip_prefix('[').unwrap_or("");
+            let Some((_, after_close)) = after_open.split_once(']') else {
+                return if after_open.contains('《') && after_open.contains('》') {
+                    ExplicitRubyAhead::UnclosedTagInBase
+                } else {
+                    ExplicitRubyAhead::None
+                };
+            };
+            if let Some(after_brace) = after_close.strip_prefix('{') {
+                if let Some((_, after_attr)) = after_brace.split_once('}') {
+                    cursor = after_attr;
+                    continue;
+                }
+            }
+            cursor = after_close;
+            continue;
+        }
+        if ch == ']' {
+            return ExplicitRubyAhead::None;
+        }
+        base_len += 1;
+        cursor = cursor.get(ch.len_utf8()..).unwrap_or("");
+    }
+    ExplicitRubyAhead::None
+}
+
+fn find_kanji_run_start(text: &str, min_start: usize) -> Option<usize> {
     let total = text.chars().count();
-    let run = text
-        .chars()
+    let clamped_min = min_start.min(total);
+    let tail: Vec<char> = text.chars().skip(clamped_min).collect();
+    let run = tail
+        .iter()
         .rev()
-        .take_while(|&c| matches!(c, '\u{3400}'..='\u{9fff}' | '々'))
+        .take_while(|&&c| matches!(c, '\u{3400}'..='\u{9fff}' | '々'))
         .count();
     (run > 0).then(|| total - run)
 }
@@ -654,31 +803,77 @@ fn has_embedded_speaker_header(plain: &str, speaker_names: &[String]) -> bool {
             continue;
         };
         let trimmed = before.trim_end_matches(is_script_whitespace);
-        if speaker_names.iter().any(|name| trimmed.ends_with(name)) {
-            return true;
+        for name in speaker_names {
+            if let Some(prefix) = trimmed.strip_suffix(name.as_str()) {
+                if prefix.is_empty()
+                    || prefix
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| !c.is_alphanumeric() && c != '_')
+                {
+                    return true;
+                }
+            }
         }
     }
     false
 }
 
-struct ParsedSpeech {
-    text: String,
-    ruby_spans: Vec<InspectRubySpan>,
-    cues: BTreeMap<String, InspectCue>,
-    se_events: Vec<InspectSeEvent>,
+pub(crate) struct ParsedSpeech {
+    pub(crate) text: String,
+    pub(crate) ruby_spans: Vec<InspectRubySpan>,
+    pub(crate) cues: BTreeMap<String, InspectCue>,
+    pub(crate) se_events: Vec<InspectSeEvent>,
 }
 
-fn parse_speech(
+pub(crate) fn build_reading_map(
+    text: &str,
+    ruby_spans: &[InspectRubySpan],
+) -> Option<(String, Vec<(usize, usize)>)> {
+    if ruby_spans.is_empty() {
+        return None;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut mapped = String::new();
+    let mut coordinates = Vec::new();
+    let mut cursor = 0usize;
+    for span in ruby_spans {
+        if span.base_start < cursor
+            || span.base_end <= span.base_start
+            || span.base_end > chars.len()
+        {
+            return None;
+        }
+        for (i, &c) in chars.iter().enumerate().take(span.base_start).skip(cursor) {
+            mapped.push(c);
+            coordinates.push((i, i + 1));
+        }
+        for c in span.reading.chars() {
+            mapped.push(c);
+            coordinates.push((span.base_start, span.base_end));
+        }
+        cursor = span.base_end;
+    }
+    for (i, &c) in chars.iter().enumerate().skip(cursor) {
+        mapped.push(c);
+        coordinates.push((i, i + 1));
+    }
+    Some((mapped, coordinates))
+}
+
+pub(crate) fn parse_speech(
     body: &str,
     mode: ScriptMode,
     name_to_id: &BTreeMap<String, String>,
     cast: &BTreeMap<String, InspectCastMember>,
     speaker_names: &[String],
     line_no: usize,
+    validate_se_owner: bool,
 ) -> io::Result<ParsedSpeech> {
     let mut text = String::new();
     let mut plain = String::new();
     let mut ruby_start: Option<usize> = None;
+    let mut min_implicit_start = 0usize;
     let mut ruby_spans: Vec<InspectRubySpan> = Vec::new();
     let mut cues: BTreeMap<String, InspectCue> = BTreeMap::new();
     let mut raw_events: Vec<(usize, ParsedSe)> = Vec::new();
@@ -687,7 +882,7 @@ fn parse_speech(
     while let Some(ch) = cursor.chars().next() {
         if ch == '\\' {
             if let Some(rest) = cursor.strip_prefix("\\:") {
-                text.push('：');
+                text.push(':');
                 plain.push('\0');
                 cursor = rest;
                 continue;
@@ -707,11 +902,20 @@ fn parse_speech(
         }
         if ch == '｜' {
             if let Some(rest) = cursor.strip_prefix('｜') {
-                if has_explicit_ruby_ahead(rest) {
-                    ruby_start = Some(normalize_inline(&text).chars().count());
-                    plain.push('\0');
-                    cursor = rest;
-                    continue;
+                match classify_explicit_ruby_ahead(rest) {
+                    ExplicitRubyAhead::Valid => {
+                        ruby_start = Some(normalize_inline(&text).chars().count());
+                        plain.push('\0');
+                        cursor = rest;
+                        continue;
+                    }
+                    ExplicitRubyAhead::EmptyBase => {
+                        return Err(line_err(line_no, "ルビ親文字がありません"));
+                    }
+                    ExplicitRubyAhead::UnclosedTagInBase => {
+                        return Err(line_err(line_no, "ルビ親文字内の '[' が閉じていません"));
+                    }
+                    ExplicitRubyAhead::None => {}
                 }
             }
         }
@@ -723,13 +927,17 @@ fn parse_speech(
                         let offset = normalized.chars().count();
                         let start = ruby_start
                             .take()
-                            .or_else(|| find_kanji_run_start(&normalized))
+                            .or_else(|| find_kanji_run_start(&normalized, min_implicit_start))
                             .ok_or_else(|| line_err(line_no, "ルビ親文字がありません"))?;
+                        if offset <= start {
+                            return Err(line_err(line_no, "ルビ親文字がありません"));
+                        }
                         ruby_spans.push(InspectRubySpan {
                             base_start: start,
                             base_end: offset,
                             reading: reading.nfc().collect(),
                         });
+                        min_implicit_start = offset;
                         plain.push('\0');
                         cursor = rest;
                         continue;
@@ -759,17 +967,19 @@ fn parse_speech(
                         {
                             return Err(line_err(line_no, "開始アンカー重複"));
                         }
+                        min_implicit_start = offset;
                         plain.push('\0');
                         cursor = after_bracket;
                         continue;
                     }
                     if let Some((parsed_se, rest)) =
-                        parse_se_tag_prefix(cursor, name_to_id, cast, line_no)?
+                        parse_se_tag_prefix(cursor, name_to_id, cast, line_no, validate_se_owner)?
                     {
                         if parsed_se.is_gap {
                             return Err(line_err(line_no, "間は独立行で指定してください"));
                         }
                         raw_events.push((offset, parsed_se));
+                        min_implicit_start = offset;
                         plain.push('\0');
                         cursor = rest;
                         continue;
@@ -803,6 +1013,9 @@ fn parse_speech(
     for span in &mut ruby_spans {
         span.base_start = clamp(span.base_start);
         span.base_end = clamp(span.base_end);
+        if span.base_end <= span.base_start {
+            return Err(line_err(line_no, "ルビ親文字がありません"));
+        }
     }
     let mut se_events = Vec::with_capacity(raw_events.len());
     for (idx, (offset, parsed)) in raw_events.into_iter().enumerate() {
@@ -841,9 +1054,8 @@ fn parse_speech(
     })
 }
 
-fn track_se_streams_and_anchors(
+fn track_se_anchors(
     events: &[InspectSeEvent],
-    active_streams: &mut BTreeMap<String, String>,
     seen_anchors: &mut BTreeSet<String>,
     line_no: usize,
 ) -> io::Result<()> {
@@ -856,6 +1068,16 @@ fn track_se_streams_and_anchors(
                 ));
             }
         }
+    }
+    Ok(())
+}
+
+fn track_se_streams(
+    events: &[InspectSeEvent],
+    active_streams: &mut BTreeMap<String, String>,
+    line_no: usize,
+) -> io::Result<()> {
+    for ev in events {
         match ev.action.as_str() {
             "stream_start" => {
                 let stream = ev
@@ -888,6 +1110,16 @@ fn track_se_streams_and_anchors(
         }
     }
     Ok(())
+}
+
+fn track_se_streams_and_anchors(
+    events: &[InspectSeEvent],
+    active_streams: &mut BTreeMap<String, String>,
+    seen_anchors: &mut BTreeSet<String>,
+    line_no: usize,
+) -> io::Result<()> {
+    track_se_anchors(events, seen_anchors, line_no)?;
+    track_se_streams(events, active_streams, line_no)
 }
 
 fn utterance_to_block(utt: &InspectUtterance, kind: Option<&str>) -> io::Result<Value> {
@@ -1069,21 +1301,21 @@ impl IdAllocator {
 
 struct SimultaneousGroup {
     duration_hint_sec: Option<u64>,
-    series: Vec<(String, Vec<InspectUtterance>)>,
+    series: Vec<(String, Vec<(usize, InspectUtterance)>)>,
 }
 
-pub fn parse_script_txt(
-    text: &str,
-    cast_input: Option<&BTreeMap<String, CastMember>>,
-) -> io::Result<ScriptInspectDocument> {
-    let mode = match cast_input {
-        Some(map) if map.len() >= 2 => ScriptMode::U2m,
-        _ => ScriptMode::U2,
-    };
+pub(crate) struct CastMaps {
+    pub(crate) cast: BTreeMap<String, InspectCastMember>,
+    pub(crate) name_to_id: BTreeMap<String, String>,
+    pub(crate) order: Vec<String>,
+}
 
+pub(crate) fn build_cast_maps(
+    cast_input: Option<&BTreeMap<String, CastMember>>,
+) -> io::Result<CastMaps> {
     let mut cast: BTreeMap<String, InspectCastMember> = BTreeMap::new();
     let mut name_to_id: BTreeMap<String, String> = BTreeMap::new();
-    let mut cast_order: Vec<String> = Vec::new();
+    let mut order: Vec<String> = Vec::new();
 
     match cast_input {
         Some(map) if !map.is_empty() => {
@@ -1104,7 +1336,7 @@ pub fn parse_script_txt(
                         acting: member.acting.clone(),
                     },
                 );
-                cast_order.push(id.clone());
+                order.push(id.clone());
             }
         }
         _ => {
@@ -1116,9 +1348,30 @@ pub fn parse_script_txt(
                 },
             );
             name_to_id.insert("solo".to_owned(), "solo".to_owned());
-            cast_order.push("solo".to_owned());
+            order.push("solo".to_owned());
         }
     }
+    Ok(CastMaps {
+        cast,
+        name_to_id,
+        order,
+    })
+}
+
+pub fn parse_script_txt(
+    text: &str,
+    cast_input: Option<&BTreeMap<String, CastMember>>,
+) -> io::Result<ScriptInspectDocument> {
+    let mode = match cast_input {
+        Some(map) if map.len() >= 2 => ScriptMode::U2m,
+        _ => ScriptMode::U2,
+    };
+
+    let CastMaps {
+        mut cast,
+        name_to_id,
+        order: cast_order,
+    } = build_cast_maps(cast_input)?;
 
     let speaker_names: Vec<String> = cast.values().map(|m| m.display_name.clone()).collect();
     let sole_speaker = cast_order
@@ -1223,15 +1476,29 @@ pub fn parse_script_txt(
                 {
                     return Err(line_err(line_no, "同時発話の行数不一致"));
                 }
-                let mut zipped: Vec<(BTreeMap<String, InspectUtterance>, Vec<InspectSeEvent>)> = (0
-                    ..first_len)
-                    .map(|_| (BTreeMap::new(), Vec::new()))
-                    .collect();
+                let mut zipped_with_lines: Vec<BTreeMap<String, (usize, InspectUtterance)>> =
+                    (0..first_len).map(|_| BTreeMap::new()).collect();
                 for (speaker_id, utterances) in group.series {
-                    for (utt, (row_map, _)) in utterances.into_iter().zip(&mut zipped) {
-                        row_map.insert(speaker_id.clone(), utt);
+                    for (entry, row_map) in utterances.into_iter().zip(&mut zipped_with_lines) {
+                        row_map.insert(speaker_id.clone(), entry);
                     }
                 }
+                for row_map in &zipped_with_lines {
+                    for (utt_line_no, utt) in row_map.values() {
+                        track_se_streams(&utt.se_events, &mut active_streams, *utt_line_no)?;
+                    }
+                }
+                let zipped: Vec<(BTreeMap<String, InspectUtterance>, Vec<InspectSeEvent>)> =
+                    zipped_with_lines
+                        .into_iter()
+                        .map(|row_map| {
+                            let voices = row_map
+                                .into_iter()
+                                .map(|(speaker, (_, utt))| (speaker, utt))
+                                .collect();
+                            (voices, Vec::new())
+                        })
+                        .collect();
                 timeline.push(build_unison_block(zipped, group.duration_hint_sec)?);
                 active.clear();
                 raw_lines.push(InspectRawLine {
@@ -1271,7 +1538,9 @@ pub fn parse_script_txt(
             });
             continue;
         }
-        if let Some((parsed_se, rest)) = parse_se_tag_prefix(line, &name_to_id, &cast, line_no)? {
+        if let Some((parsed_se, rest)) =
+            parse_se_tag_prefix(line, &name_to_id, &cast, line_no, true)?
+        {
             if trim_line(rest).is_empty() {
                 if sim_group.is_some() {
                     return Err(line_err(line_no, "同時内の独立 SE"));
@@ -1348,11 +1617,7 @@ pub fn parse_script_txt(
                 });
                 continue;
             }
-            if let Some(inner) = line
-                .strip_prefix('（')
-                .and_then(|s| s.strip_suffix('）'))
-                .or_else(|| line.strip_prefix('(').and_then(|s| s.strip_suffix(')')))
-            {
+            if let Some(inner) = strip_standalone_parenthesized(line) {
                 let trimmed_dir = normalize_inline(trim_line(inner));
                 if !trimmed_dir.is_empty() {
                     direction = Some(trimmed_dir);
@@ -1485,15 +1750,53 @@ pub fn parse_script_txt(
                 });
                 continue;
             }
+        } else if let Some(note) = classify_non_binaural_bracketed(line) {
+            match note {
+                BracketedNote::InvalidBinaural(inner) => {
+                    return Err(line_err(
+                        line_no,
+                        format!("不正なバイノーラル定位タグ: 【{inner}】"),
+                    ));
+                }
+                BracketedNote::TrackHeader if mode == ScriptMode::U2 => {
+                    raw_lines.push(InspectRawLine {
+                        line_no,
+                        kind: "section".to_owned(),
+                        raw: clean_raw.to_owned(),
+                    });
+                    continue;
+                }
+                BracketedNote::Performance if mode == ScriptMode::U2 => {
+                    raw_lines.push(InspectRawLine {
+                        line_no,
+                        kind: "performance".to_owned(),
+                        raw: clean_raw.to_owned(),
+                    });
+                    continue;
+                }
+                BracketedNote::TrackHeader | BracketedNote::Performance => {}
+            }
         }
 
-        let parsed = parse_speech(line, mode, &name_to_id, &cast, &speaker_names, line_no)?;
-        track_se_streams_and_anchors(
-            &parsed.se_events,
-            &mut active_streams,
-            &mut seen_anchors,
+        let parsed = parse_speech(
+            line,
+            mode,
+            &name_to_id,
+            &cast,
+            &speaker_names,
             line_no,
+            true,
         )?;
+        if sim_group.is_some() {
+            track_se_anchors(&parsed.se_events, &mut seen_anchors, line_no)?;
+        } else {
+            track_se_streams_and_anchors(
+                &parsed.se_events,
+                &mut active_streams,
+                &mut seen_anchors,
+                line_no,
+            )?;
+        }
 
         let continuing = !pending;
         pending = false;
@@ -1553,7 +1856,7 @@ pub fn parse_script_txt(
                 .last_mut()
                 .ok_or_else(|| line_err(line_no, "同時話者が不正です"))?;
             let utt = make_utt(&actor, "unison", None, parsed.se_events);
-            target_series.push(utt);
+            target_series.push((line_no, utt));
             raw_lines.push(InspectRawLine {
                 line_no,
                 kind: "dialogue".to_owned(),
@@ -1898,6 +2201,7 @@ fn collect_utterance_and_se_refs(doc: &ScriptInspectDocument) -> (Vec<UtteranceR
     let mut se_refs = Vec::new();
     let mut pending_standalone: Vec<(usize, &Value)> = Vec::new();
     let mut last_display_no = 0usize;
+    let mut fallback_display_no = 1usize;
 
     let flush_standalone =
         |pending: &mut Vec<(usize, &Value)>, next_display: Option<usize>, out: &mut Vec<SeRef>| {
@@ -1915,9 +2219,19 @@ fn collect_utterance_and_se_refs(doc: &ScriptInspectDocument) -> (Vec<UtteranceR
     let visit_utt = |node: &Value,
                      pending: &mut Vec<(usize, &Value)>,
                      last_no: &mut usize,
+                     next_fallback: &mut usize,
                      utts: &mut Vec<UtteranceRef>,
-                     ses: &mut Vec<SeRef>| {
-        let display_no = node["display_no"].as_u64().unwrap_or(0) as usize;
+                     ses: &mut Vec<SeRef>|
+     -> usize {
+        let raw_display_no = node["display_no"].as_u64().unwrap_or(0) as usize;
+        let display_no = if raw_display_no > 0 {
+            *next_fallback = (*next_fallback).max(raw_display_no + 1);
+            raw_display_no
+        } else {
+            let assigned = *next_fallback;
+            *next_fallback += 1;
+            assigned
+        };
         if !pending.is_empty() {
             flush_standalone(pending, Some(display_no), ses);
         }
@@ -1940,6 +2254,7 @@ fn collect_utterance_and_se_refs(doc: &ScriptInspectDocument) -> (Vec<UtteranceR
             }
         }
         *last_no = display_no;
+        display_no
     };
 
     for block in &doc.timeline {
@@ -1952,6 +2267,7 @@ fn collect_utterance_and_se_refs(doc: &ScriptInspectDocument) -> (Vec<UtteranceR
                     block,
                     &mut pending_standalone,
                     &mut last_display_no,
+                    &mut fallback_display_no,
                     &mut utterances,
                     &mut se_refs,
                 );
@@ -1961,6 +2277,7 @@ fn collect_utterance_and_se_refs(doc: &ScriptInspectDocument) -> (Vec<UtteranceR
                     &block["lead"],
                     &mut pending_standalone,
                     &mut last_display_no,
+                    &mut fallback_display_no,
                     &mut utterances,
                     &mut se_refs,
                 );
@@ -1970,6 +2287,7 @@ fn collect_utterance_and_se_refs(doc: &ScriptInspectDocument) -> (Vec<UtteranceR
                             child,
                             &mut pending_standalone,
                             &mut last_display_no,
+                            &mut fallback_display_no,
                             &mut utterances,
                             &mut se_refs,
                         );
@@ -1981,29 +2299,35 @@ fn collect_utterance_and_se_refs(doc: &ScriptInspectDocument) -> (Vec<UtteranceR
                     for line in lines {
                         let mut first_display = None;
                         let mut first_cues = None;
-                        if let Some(voices) = line["voices"].as_object() {
+                        let voices = line["voices"].as_object();
+                        if let Some(voices) = voices {
                             for voice in voices.values() {
-                                if first_display.is_none() {
-                                    first_display =
-                                        voice["display_no"].as_u64().map(|n| n as usize);
-                                    first_cues = voice["cues"].as_object();
-                                }
-                                visit_utt(
+                                let d = visit_utt(
                                     voice,
                                     &mut pending_standalone,
                                     &mut last_display_no,
+                                    &mut fallback_display_no,
                                     &mut utterances,
                                     &mut se_refs,
                                 );
+                                if first_display.is_none() {
+                                    first_display = Some(d);
+                                    first_cues = voice["cues"].as_object();
+                                }
                             }
                         }
                         if let Some(arr) = line["se_events"].as_array() {
                             let slot = format!("unison:{}", first_display.unwrap_or(0));
                             for ev in arr {
+                                let cues = ev["ref_speaker"]
+                                    .as_str()
+                                    .and_then(|s| voices.and_then(|m| m.get(s)))
+                                    .and_then(|v| v["cues"].as_object())
+                                    .or(first_cues);
                                 se_refs.push(SeRef {
                                     id: ev["id"].as_str().unwrap_or("").to_owned(),
                                     anchor_id: ev["anchor_id"].as_str().map(str::to_owned),
-                                    base_sig: se_base_signature(&slot, ev, first_cues),
+                                    base_sig: se_base_signature(&slot, ev, cues),
                                 });
                             }
                         }
@@ -2069,15 +2393,16 @@ pub fn verify_and_rebind(
 
     let is_initial = bindings.recording_dialogue_sha256.is_none()
         && bindings.line_ids.is_empty()
-        && bindings.se_ids.is_empty();
+        && bindings.se_ids.is_empty()
+        && bindings.next_se_id == 0;
 
-    let mut next_se_counter = bindings
+    let max_existing = bindings
         .se_ids
         .values()
         .filter_map(|id| parse_se_num(id))
         .max()
-        .unwrap_or(0)
-        + 1;
+        .unwrap_or(0);
+    let mut next_se_counter = bindings.next_se_id.max(max_existing.saturating_add(1));
     let alloc_new_se = |counter: &mut u64| -> String {
         let id = format!("se{:04}", *counter);
         *counter += 1;
@@ -2168,6 +2493,7 @@ pub fn verify_and_rebind(
         recording_dialogue_sha256: Some(current_fingerprint),
         line_ids: next_line_ids,
         se_ids: next_se_ids,
+        next_se_id: next_se_counter.max(bindings.next_se_id),
     })
 }
 
@@ -2497,6 +2823,249 @@ mod tests {
         assert!(
             err.to_string().contains("script_rebind_required"),
             "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn ruby_parsing_handles_adjacent_implicit_clamping_and_inline_tags() {
+        let cast = two_speaker_cast();
+        let text = "\
+トラック1：ルビ確認
+葵：【正面・中】夜《よる》空《そら》と｜星空《ほしぞら》夜《よる》
+葵：｜夜[＊]空《よぞら》と｜夜[SE: 鐘]空《よぞら》
+";
+        let doc = parse_script_txt(text, Some(&cast)).expect("parse valid ruby");
+        let first = &doc.timeline[0];
+        assert_eq!(first["text"], "夜空と星空夜");
+        assert_eq!(
+            first["ruby_spans"],
+            json!([
+                {"base_start": 0, "base_end": 1, "reading": "よる"},
+                {"base_start": 1, "base_end": 2, "reading": "そら"},
+                {"base_start": 3, "base_end": 5, "reading": "ほしぞら"},
+                {"base_start": 5, "base_end": 6, "reading": "よる"},
+            ])
+        );
+        let second = &doc.timeline[1];
+        assert_eq!(second["text"], "夜空と夜空");
+        assert_eq!(
+            second["ruby_spans"],
+            json!([
+                {"base_start": 0, "base_end": 2, "reading": "よぞら"},
+                {"base_start": 3, "base_end": 5, "reading": "よぞら"},
+            ])
+        );
+        assert_eq!(second["cues"]["cue_01"]["codepoint_offset"], 1);
+        assert_eq!(second["cues"]["se_cue_1"]["codepoint_offset"], 4);
+
+        for invalid_case in [
+            "トラック1：不正\n葵：【正面・中】夜《よる》《ほし》\n",
+            "トラック1：不正\n葵：【正面・中】夜[＊]《よる》\n",
+            "トラック1：不正\n葵：【正面・中】夜[SE: 鐘]《よる》\n",
+            "トラック1：不正\n葵：【正面・中】｜ 《スペース》あ\n",
+            "トラック1：不正\n葵：【正面・中】あ｜ 《スペース》\n",
+            "トラック1：不正\n葵：【正面・中】夜｜《よる》\n",
+            "トラック1：不正\n葵：【正面・中】｜夜[空《よぞら》\n",
+        ] {
+            let err = parse_script_txt(invalid_case, Some(&cast))
+                .expect_err(&format!("expected error for: {invalid_case}"));
+            assert!(
+                err.to_string().contains("ルビ親文字"),
+                "unexpected error for {invalid_case:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn speaker_header_se_tag_paren_and_escape_edge_cases() {
+        let cast = two_speaker_cast();
+        let valid = "\
+トラック1：境界確認
+[ SE : 扉 ]
+[se: ベル]
+[ＳＥ（間）＠葵＃rain: 雨音、以降]
+葵：【正面・中】向日葵：きれい[＊]だね（笑）本当だよ（照）A\\:B\\：C
+＋[＊]凛：【右・近】そうだね！
+[ｓｅ＃rain: 停止]
+";
+        let doc = parse_script_txt(valid, Some(&cast)).expect("parse valid edge cases");
+        assert_eq!(doc.timeline[0]["se"]["label"], "扉");
+        assert_eq!(doc.timeline[1]["se"]["label"], "ベル");
+        assert_eq!(doc.timeline[2]["mode"], "standalone_gap");
+        assert_eq!(doc.timeline[2]["se"]["owner"], "a");
+        assert_eq!(doc.timeline[2]["se"]["stream"], "rain");
+        assert_eq!(doc.timeline[2]["se"]["action"], "stream_start");
+        let lead = &doc.timeline[3]["lead"];
+        assert_eq!(lead["text"], "向日葵：きれいだね（笑）本当だよ（照）A:B：C");
+        assert_eq!(doc.timeline[3]["concurrent"][0]["anchor"], "cue:cue_01");
+        assert_eq!(doc.timeline[4]["se"]["action"], "stream_stop");
+
+        let u2_paren = "トラック1：括弧\n（静かに（少し）笑う）\n（笑）本当だよ（照）\n(laugh) really (blush)\n";
+        let u2_doc = parse_script_txt(u2_paren, None).expect("parse U2 parens");
+        assert_eq!(u2_doc.timeline.len(), 2);
+        assert_eq!(u2_doc.timeline[0]["direction"], "静かに（少し）笑う");
+        assert_eq!(u2_doc.timeline[0]["text"], "（笑）本当だよ（照）");
+        assert_eq!(u2_doc.timeline[1]["text"], "(laugh) really (blush)");
+
+        for invalid_case in [
+            "トラック1：誤\n葵：おはよう\n＋二人：うん\n",
+            "トラック1：誤\n葵：おはよう\n＋(裏)葵＆凛：うん\n",
+            "トラック1：誤\n葵[接続=即][尺=5秒][接続=被せ]：おはよう\n",
+            "トラック1：誤\n未知[接続=即]：おはよう\n",
+            "トラック1：誤\n＋未知：おはよう\n",
+            "トラック1：誤\n葵：おはよう\n＋[＊]未知：うん\n",
+            "トラック1：誤\n葵：待って、凛：こんにちは\n",
+            "トラック1：誤\n[SE: 停止]\n葵：おはよう\n",
+            "トラック1：誤\n[SE: 以降]\n葵：おはよう\n",
+            "トラック1：誤\n[SE#rain: 以降]\n葵：おはよう\n",
+            "トラック1：誤\n[SE#rain@葵: 雨]\n葵：おはよう\n",
+            "トラック1：誤\n[SE#rain#2: 雨]\n葵：おはよう\n",
+            "トラック1：誤\n[SE#rain(1): 雨]\n葵：おはよう\n",
+        ] {
+            assert!(
+                parse_script_txt(invalid_case, Some(&cast)).is_err(),
+                "expected error for: {invalid_case}"
+            );
+        }
+    }
+
+    #[test]
+    fn simultaneous_block_validates_se_streams_in_zipped_timeline_order() {
+        let cast = two_speaker_cast();
+        let zipped_invalid = "\
+トラック1：同時ストリーム衝突
+[同時]
+葵：
+一歩[SE#rain: 雨音、以降]
+二歩[SE#rain: 停止]
+凛：
+右[SE#rain: 雨音、以降]
+左[SE#rain: 停止]
+[同時終わり]
+";
+        assert!(
+            parse_script_txt(zipped_invalid, Some(&cast)).is_err(),
+            "zipped order starts #rain twice before stopping"
+        );
+
+        let zipped_valid = "\
+トラック1：同時ストリーム正常
+[同時]
+葵：
+一歩
+二歩[SE#rain: 停止]
+凛：
+右[SE#rain: 雨音、以降]
+左
+[同時終わり]
+";
+        let doc = parse_script_txt(zipped_valid, Some(&cast))
+            .expect("zipped order starts on row 0 (b) and stops on row 1 (a)");
+        let compiled_val = compile_txt_to_script_value(&doc).expect("compile");
+        crate::script::compiled::load_value(compiled_val, "00".to_owned(), true)
+            .expect("compiled loader agrees with zipped stream order");
+    }
+
+    #[test]
+    fn verify_and_rebind_persists_monotonic_next_se_id_and_uses_unison_ref_speaker() {
+        let cast = two_speaker_cast();
+        let s1 = "\
+トラック1：単調ID
+[SE: 扉]{id=door-1}
+[SE: 鐘]{id=bell-1}
+葵：【正面・中】おはよう。
+";
+        let d1 = parse_script_txt(s1, Some(&cast)).expect("parse s1");
+        let b1 = verify_and_rebind(&d1, &ScriptBindings::default()).expect("bind s1");
+        assert_eq!(
+            b1.se_ids.get("anchor:door-1").map(String::as_str),
+            Some("se0001")
+        );
+        assert_eq!(
+            b1.se_ids.get("anchor:bell-1").map(String::as_str),
+            Some("se0002")
+        );
+        assert_eq!(b1.next_se_id, 3);
+
+        let s2 = "\
+トラック1：単調ID
+[SE: 扉]{id=door-1}
+葵：【正面・中】おはよう。
+";
+        let d2 = parse_script_txt(s2, Some(&cast)).expect("parse s2");
+        let b2 = verify_and_rebind(&d2, &b1).expect("bind s2 after delete");
+        assert_eq!(b2.se_ids.len(), 1);
+        assert_eq!(b2.next_se_id, 3);
+
+        let s3 = "\
+トラック1：単調ID
+[SE: 扉]{id=door-1}
+[SE: チャイム]{id=chime-1}
+葵：【正面・中】おはよう。
+";
+        let d3 = parse_script_txt(s3, Some(&cast)).expect("parse s3");
+        let b3 = verify_and_rebind(&d3, &b2).expect("bind s3 after re-add");
+        assert_eq!(
+            b3.se_ids.get("anchor:chime-1").map(String::as_str),
+            Some("se0003")
+        );
+        assert_eq!(b3.next_se_id, 4);
+
+        let legacy = ScriptBindings {
+            recording_dialogue_sha256: b2.recording_dialogue_sha256.clone(),
+            line_ids: b2.line_ids.clone(),
+            se_ids: BTreeMap::from([("anchor:door-1".to_owned(), "se0005".to_owned())]),
+            next_se_id: 0,
+        };
+        let b_legacy = verify_and_rebind(&d3, &legacy).expect("legacy fallback");
+        assert_eq!(
+            b_legacy.se_ids.get("anchor:chime-1").map(String::as_str),
+            Some("se0006")
+        );
+        assert_eq!(b_legacy.next_se_id, 7);
+
+        let unison_doc = ScriptInspectDocument {
+            schema: SCRIPT_INSPECT_SCHEMA_VERSION.to_owned(),
+            mode: ScriptMode::U2m,
+            track: Some("Tr1".to_owned()),
+            title: None,
+            cast: BTreeMap::from([
+                (
+                    "a".to_owned(),
+                    InspectCastMember {
+                        display_name: "葵".to_owned(),
+                        acting: None,
+                    },
+                ),
+                (
+                    "b".to_owned(),
+                    InspectCastMember {
+                        display_name: "凛".to_owned(),
+                        acting: None,
+                    },
+                ),
+            ]),
+            raw_lines: Vec::new(),
+            timeline: vec![json!({
+                "kind": "unison",
+                "id": "b0001",
+                "sync": "per_line_speech_onset",
+                "lines": [{
+                    "id": "b0002",
+                    "voices": {
+                        "a": {"id": "b0003", "speaker": "a", "text": "あいうえお", "cues": {"c1": {"codepoint_offset": 1}}},
+                        "b": {"id": "b0004", "speaker": "b", "text": "かきくけこ", "cues": {"c2": {"codepoint_offset": 3}}}
+                    },
+                    "se_events": [{"id": "se0001", "label": "bell", "action": "once", "at": "cue:c2", "ref_speaker": "b"}]
+                }]
+            })],
+        };
+        let (_, se_refs) = collect_utterance_and_se_refs(&unison_doc);
+        assert_eq!(se_refs.len(), 1);
+        assert!(
+            se_refs[0].base_sig.contains("|offset:3|"),
+            "expected offset:3 from ref_speaker b, got {}",
+            se_refs[0].base_sig
         );
     }
 }

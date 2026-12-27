@@ -122,8 +122,8 @@ pub(crate) fn observe_loaded_pcm(
 ) -> io::Result<PcmObservations> {
     let snapshot = &track.snapshot;
     let binding = snapshot.source_binding();
-    if work.config_sha256 != snapshot.config().to_hex()
-        || work.work_id != binding.work_id().as_str()
+    if work.work_id != binding.work_id().as_str()
+        || work.analysis_config_for_track(binding.track_id().as_str())? != snapshot.config()
     {
         return Err(invalid("work settings do not match the analysis snapshot"));
     }

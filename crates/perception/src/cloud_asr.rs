@@ -23,6 +23,10 @@ pub(crate) fn valid_model_name(model: &str) -> bool {
         })
 }
 
+pub(crate) fn valid_gemini_model_name(model: &str) -> bool {
+    valid_model_name(model) && !model.contains('/')
+}
+
 /// Gemini 1.x and 2.x reject requests that carry `thinkingLevel`.
 fn accepts_thinking_level(model: &str) -> bool {
     !["gemini-1.", "gemini-2."]
@@ -84,7 +88,7 @@ pub(crate) fn validate_descriptor(value: &Value) -> Result<()> {
                     && unprompted(value)
             }
             (Some("gemini"), Some(model)) => {
-                valid_model_name(model)
+                valid_gemini_model_name(model)
                     && value["base_url"].is_null()
                     && value["prompt_sha256"].as_str().is_some_and(is_sha256_hex)
                     && if accepts_thinking_level(model) {

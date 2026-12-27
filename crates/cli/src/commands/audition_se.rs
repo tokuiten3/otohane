@@ -10,8 +10,8 @@ use otohane_io::{
     build_artifacts::BuildId,
     se::{library::LoadedSeLibrary, Binding, Labels, Layer, Material},
 };
-use otohane_plan::gain_plan::se_mix_gain;
-use serde::{Deserialize, Serialize};
+use otohane_plan::gain_plan::{quantize, se_mix_gain};
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::{config::extract_work_se_info, invalid, state};
@@ -56,12 +56,6 @@ struct MixReference {
     common_gain_db: f64,
 }
 
-#[derive(Deserialize)]
-struct GainReferenceFile {
-    voice_median_lufs: f64,
-    output_lufs: f64,
-}
-
 impl MixReference {
     fn load_explicit(
         output: &Path,
@@ -85,34 +79,75 @@ impl MixReference {
         }
 
         let frozen = output.join(STATE_DIR).join("gain-reference.json");
-        match fs::symlink_metadata(&frozen) {
-            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
-                let data: GainReferenceFile = state::read_json(&frozen)?;
-                if !data.voice_median_lufs.is_finite() || !data.output_lufs.is_finite() {
-                    return Err(invalid("gain-reference.json に非有限の音量値があります"));
-                }
-                return Ok(Self {
-                    origin: MixOrigin::FrozenGainReference { path: frozen },
-                    voice_median_lufs: data.voice_median_lufs,
-                    common_gain_db: data.output_lufs - data.voice_median_lufs,
-                });
+        if let Some(data) = otohane_io::work::load_gain_reference(&frozen)? {
+            let common_requested = data.output_lufs - data.voice_median_lufs;
+            if !common_requested.is_finite() || !(-30.0..=30.0).contains(&common_requested) {
+                return Err(invalid(
+                    "gain-reference.json の common_gain_db が許容範囲 [-30, 30] 外です",
+                ));
             }
-            Ok(_) => return Err(invalid("gain-reference.json の形式が不正です")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            let common_gain_db = quantize(common_requested).map_err(invalid)?;
+            if !(-30.0..=30.0).contains(&common_gain_db) {
+                return Err(invalid(
+                    "gain-reference.json の common_gain_db が許容範囲 [-30, 30] 外です",
+                ));
+            }
+            return Ok(Self {
+                origin: MixOrigin::FrozenGainReference { path: frozen },
+                voice_median_lufs: data.voice_median_lufs,
+                common_gain_db,
+            });
         }
 
         Ok(Self::standard_voice())
     }
 
     fn from_build_report(report_path: &Path) -> io::Result<Self> {
+        let report_meta = fs::symlink_metadata(report_path)?;
+        if report_meta.file_type().is_symlink() || !report_meta.is_file() {
+            return Err(invalid(
+                "--build-report には通常の build-report.json ファイルを指定してください",
+            ));
+        }
+        if report_path.file_name().and_then(|name| name.to_str()) != Some("build-report.json") {
+            return Err(invalid(
+                "--build-report は build-report.json である必要があります",
+            ));
+        }
         let canonical = fs::canonicalize(report_path)?;
+        if canonical.file_name().and_then(|name| name.to_str()) != Some("build-report.json") {
+            return Err(invalid(
+                "--build-report は build-report.json である必要があります",
+            ));
+        }
         let dir = canonical
             .parent()
             .ok_or_else(|| invalid("--build-report の親ディレクトリがありません"))?;
-        if !dir.join("mix.wav").is_file() {
+        let mix_path = dir.join("mix.wav");
+        match fs::symlink_metadata(&mix_path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(invalid(
+                    "指定された --build-report の mix.wav にシンボリックリンクは使えません",
+                ));
+            }
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => {
+                return Err(invalid(
+                    "指定された --build-report の隣に有効な mix.wav がありません",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(invalid(
+                    "指定された --build-report の隣に mix.wav がありません",
+                ));
+            }
+            Err(error) => return Err(error),
+        }
+        let probe = crate::pass::probe_build(&canonical)?;
+        let actual_mix_sha = otohane_io::snapshot::hash_path(&mix_path)?;
+        if actual_mix_sha != probe.mix_sha256 {
             return Err(invalid(
-                "指定された --build-report の隣に mix.wav がありません",
+                "指定された --build-report の mix.wav が記録された SHA-256 と一致しません",
             ));
         }
         let (build, voice_median_lufs, common_gain_db) = crate::pass::published_gain(&canonical)?;
@@ -137,11 +172,29 @@ impl MixReference {
         let publication: state::Published = state::read_json(pointer)?;
         let build = BuildId::parse_hex(&publication.build_id)?;
         let dir = output.join(project).join(build.to_hex());
-        if !dir.join("mix.wav").is_file() {
-            return Err(invalid("公開済みの mix.wav がありません"));
+        let mix_path = dir.join("mix.wav");
+        match fs::symlink_metadata(&mix_path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(invalid(
+                    "公開済みの mix.wav にシンボリックリンクは使えません",
+                ));
+            }
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => return Err(invalid("公開済みの mix.wav の形式が不正です")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(invalid("公開済みの mix.wav がありません"));
+            }
+            Err(error) => return Err(error),
         }
-        let (build, voice_median_lufs, common_gain_db) =
-            crate::pass::published_gain(&dir.join("build-report.json"))?;
+        let report_path = dir.join("build-report.json");
+        let probe = crate::pass::probe_build(&report_path)?;
+        let actual_mix_sha = otohane_io::snapshot::hash_path(&mix_path)?;
+        if actual_mix_sha != probe.mix_sha256 {
+            return Err(invalid(
+                "公開済みの mix.wav が記録された SHA-256 と一致しません",
+            ));
+        }
+        let (build, voice_median_lufs, common_gain_db) = crate::pass::published_gain(&report_path)?;
         Ok(Self {
             origin: MixOrigin::PublishedBuild {
                 project_id: project.to_owned(),
@@ -210,12 +263,9 @@ impl<'a> Use<'a> {
         label_gain_db: f64,
         layer_gain_db: f64,
     ) -> io::Result<f64> {
-        if self.binding.gain_reference_lufs.is_some() {
-            return se_mix_gain(common_gain_db, label_gain_db, layer_gain_db)
-                .map(|gain| gain.db())
-                .map_err(invalid);
-        }
-        Ok(label_gain_db + common_gain_db + layer_gain_db)
+        se_mix_gain(common_gain_db, label_gain_db, layer_gain_db)
+            .map(|gain| gain.db())
+            .map_err(invalid)
     }
 
     #[expect(
@@ -237,9 +287,7 @@ impl<'a> Use<'a> {
         let mut warnings = Vec::new();
         let mut steps = Vec::new();
         let label_mix_db = self.mix_gain_db(common_gain_db, label_gain_db, 0.0)?;
-        let mut pattern_mix = (self.binding.gain_reference_lufs.is_some()
-            && self.pattern_number.is_some())
-        .then(Vec::new);
+        let mut pattern_mix = self.pattern_number.is_some().then(Vec::new);
         for (i, layer) in self.layers.iter().enumerate() {
             let at_s = layer.at_s.as_str().trim().parse::<f64>().map_err(invalid)?;
             let gain_db = layer.gain_db.unwrap_or(0.0);
@@ -431,7 +479,7 @@ pub(super) fn run_explicit(request: AuditionRequest) -> io::Result<Value> {
         let lib_paths = super::se::resolve_library_paths(&info.se_libraries, None)?;
         let libraries = lib_paths
             .iter()
-            .map(|path| LoadedSeLibrary::load(path))
+            .map(|path| LoadedSeLibrary::load_for_work(path))
             .collect::<io::Result<Vec<_>>>()?;
         for library in &libraries {
             protected.push(library.root_dir.clone());
@@ -698,7 +746,7 @@ mod tests {
         fs::create_dir_all(&state_dir).expect("mkdir state");
         fs::write(
             state_dir.join("gain-reference.json"),
-            r#"{"voice_median_lufs":-30.0,"output_lufs":-23.0,"peak_ceiling_dbfs":-1.0}"#,
+            r#"{"schema":"otohane.gain-reference.v1","voice_median_lufs":-30.0,"output_lufs":-23.0,"peak_ceiling_dbfs":-1.0}"#,
         )
         .expect("write gain-reference");
 
@@ -721,5 +769,217 @@ mod tests {
             .err()
             .expect("missing mix.wav must fail");
         assert!(err.to_string().contains("mix.wav"), "{err}");
+    }
+
+    #[test]
+    fn frozen_gain_reference_quantizes_checks_range_and_schema() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let output = dir.path().join("build");
+        let state_dir = output.join(STATE_DIR);
+        fs::create_dir_all(&state_dir).expect("mkdir state");
+
+        // Quantizes common gain to 0.1 dB matching gain_plan::quantize.
+        fs::write(
+            state_dir.join("gain-reference.json"),
+            r#"{"schema":"otohane.gain-reference.v1","voice_median_lufs":-25.0,"output_lufs":-23.04,"peak_ceiling_dbfs":-1.0}"#,
+        )
+        .expect("write quantizable ref");
+        let reference = MixReference::load_explicit(&output, &[], None).expect("load quantized");
+        assert_eq!(reference.common_gain_db, 2.0);
+
+        // Rejects common_gain_db outside [-30, 30].
+        fs::write(
+            state_dir.join("gain-reference.json"),
+            r#"{"schema":"otohane.gain-reference.v1","voice_median_lufs":-60.0,"output_lufs":-20.0,"peak_ceiling_dbfs":-1.0}"#,
+        )
+        .expect("write out-of-range ref");
+        assert!(MixReference::load_explicit(&output, &[], None).is_err());
+
+        // Rejects invalid schema / peak_ceiling_dbfs > 0.
+        fs::write(
+            state_dir.join("gain-reference.json"),
+            r#"{"voice_median_lufs":-30.0,"output_lufs":-23.0,"peak_ceiling_dbfs":-1.0}"#,
+        )
+        .expect("write missing schema");
+        assert!(MixReference::load_explicit(&output, &[], None).is_err());
+    }
+
+    #[test]
+    fn from_build_report_rejects_wrong_filename_symlinks_and_mix_sha_mismatch() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let build_id = "a".repeat(64);
+        let build_dir = dir.path().join("proj").join(&build_id);
+        fs::create_dir_all(&build_dir).expect("mkdir build");
+
+        let wrong_name = build_dir.join("other.json");
+        fs::write(&wrong_name, "{}").expect("write wrong name");
+        let err = MixReference::from_build_report(&wrong_name)
+            .err()
+            .expect("wrong filename must fail");
+        assert!(err.to_string().contains("build-report.json"), "{err}");
+
+        let report_path = build_dir.join("build-report.json");
+        let mix_path = build_dir.join("mix.wav");
+        otohane_audio::media::wave::write_pcm24(&mix_path, &vec![0i32; 480], 48_000, 1)
+            .expect("write mix");
+        let wrong_sha = "0".repeat(64);
+        let report_json = json!({
+            "build_id": build_id,
+            "snapshot_sha256": "1".repeat(64),
+            "analysis_id": "2".repeat(64),
+            "timeline_sha256": "3".repeat(64),
+            "decisions_sha256": "4".repeat(64),
+            "gain": {
+                "median_lufs": -25.0,
+                "common_gain_db": 2.0,
+                "tracks": {}
+            },
+            "status": "complete",
+            "reasons": [],
+            "checks": {},
+            "output_wav_sha256": {
+                "mix": wrong_sha
+            }
+        });
+        let report_bytes = serde_json::to_vec_pretty(&report_json).expect("serialize report");
+        let seal = sha256_hex(&report_bytes);
+        fs::write(&report_path, &report_bytes).expect("write report");
+        fs::write(build_dir.join("build-report.sha256"), seal).expect("write seal");
+
+        let err = MixReference::from_build_report(&report_path)
+            .err()
+            .expect("mismatched mix.wav SHA must fail");
+        assert!(err.to_string().contains("SHA-256"), "{err}");
+
+        #[cfg(unix)]
+        {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "Create symlinks to verify rejection in from_build_report"
+            )]
+            fn make_symlink(src: &Path, dst: &Path) -> io::Result<()> {
+                std::os::unix::fs::symlink(src, dst)
+            }
+            let sym_report_dir = dir.path().join("sym_report");
+            fs::create_dir_all(&sym_report_dir).expect("mkdir sym_report");
+            let sym_report = sym_report_dir.join("build-report.json");
+            make_symlink(&report_path, &sym_report).expect("symlink report");
+            assert!(MixReference::from_build_report(&sym_report).is_err());
+
+            let sym_mix_dir = dir.path().join("proj_sym").join(&build_id);
+            fs::create_dir_all(&sym_mix_dir).expect("mkdir sym_mix");
+            fs::write(sym_mix_dir.join("build-report.json"), &report_bytes).expect("write rep");
+            fs::write(
+                sym_mix_dir.join("build-report.sha256"),
+                sha256_hex(&report_bytes),
+            )
+            .expect("write seal");
+            make_symlink(&mix_path, &sym_mix_dir.join("mix.wav")).expect("symlink mix");
+            let err = MixReference::from_build_report(&sym_mix_dir.join("build-report.json"))
+                .err()
+                .expect("symlinked mix.wav must fail");
+            assert!(err.to_string().contains("シンボリックリンク"), "{err}");
+        }
+    }
+
+    #[test]
+    fn audition_inherits_library_gain_reference_and_quantizes_mix_gain() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonicalize");
+        let lib_dir = root.join("se_lib");
+        fs::create_dir_all(&lib_dir).expect("mkdir lib");
+        let wav_path = lib_dir.join("click.wav");
+        let samples: Vec<i32> = (0..4_800)
+            .map(|i| {
+                ((2.0 * std::f64::consts::PI * 440.0 * i as f64 / 48_000.0).sin()
+                    * 0.1
+                    * f64::from(i32::MAX)) as i32
+            })
+            .collect();
+        otohane_audio::media::wave::write_pcm24(&wav_path, &samples, 48_000, 1).expect("write wav");
+        let sha = otohane_io::snapshot::hash_path(&wav_path)
+            .expect("hash wav")
+            .to_hex();
+        fs::write(
+            lib_dir.join("library.yaml"),
+            format!(
+                concat!(
+                    "schema: otohane.se-library.v1\n",
+                    "id: studio\n",
+                    "loudness_reference_lufs: -33.0\n",
+                    "assets:\n",
+                    "  - id: click\n",
+                    "    path: click.wav\n",
+                    "    sha256: {sha}\n",
+                ),
+                sha = sha,
+            ),
+        )
+        .expect("write lib");
+
+        let work = root.join("work");
+        fs::create_dir_all(work.join("script")).expect("mkdir script");
+        fs::write(work.join("script/Tr1.txt"), "[SE: クリック]\n").expect("write script");
+        fs::write(
+            work.join("se_labels.yaml"),
+            concat!(
+                "schema: otohane.se-labels.v1\n",
+                "labels:\n",
+                "  クリック:\n",
+                "    asset: click\n",
+                "    gain_db: -10.0\n",
+                "  未参照:\n",
+                "    path: ../se_lib/click.wav\n",
+                "    gain_db: -6.04\n",
+            ),
+        )
+        .expect("write labels");
+        fs::write(
+            work.join("otohane.yaml"),
+            concat!(
+                "schema: otohane.work.v1\n",
+                "work_id: demo\n",
+                "script: script/{track}.txt\n",
+                "se:\n",
+                "  libraries: [../se_lib/library.yaml]\n",
+                "  labels: se_labels.yaml\n",
+                "tracks:\n",
+                "  - id: Tr1\n",
+                "    audio:\n",
+                "      edit: recording/Tr1.wav\n",
+            ),
+        )
+        .expect("write work");
+
+        let out = root.join("audition_out");
+        let manifest = run_explicit(AuditionRequest {
+            work,
+            out,
+            build_report: None,
+            steps: vec![0.0],
+            cache: None,
+            record_verdict: None,
+        })
+        .expect("run audition");
+        let entries = manifest["entries"].as_array().expect("entries");
+        let click = entries
+            .iter()
+            .find(|e| e["label"] == "クリック")
+            .expect("click entry");
+        // Standard voice median = -23.0, inherited library ref = -33.0 => -10.0 + (-23.0 - -33.0) = 0.0 dB.
+        assert_eq!(click["label_gain_db"].as_f64(), Some(0.0));
+        assert_eq!(
+            click["sources"][0]["audio"]["provisional_mix"]["requested_gain_db"].as_f64(),
+            Some(0.0)
+        );
+        // Unreferenced direct path gain -6.04 is quantized via se_mix_gain to -6.0 dB.
+        let unref = entries
+            .iter()
+            .find(|e| e["label"] == "未参照")
+            .expect("unref entry");
+        assert_eq!(
+            unref["sources"][0]["audio"]["provisional_mix"]["requested_gain_db"].as_f64(),
+            Some(-6.0)
+        );
     }
 }

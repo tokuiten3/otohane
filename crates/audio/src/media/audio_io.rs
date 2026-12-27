@@ -76,6 +76,28 @@ impl DecodedAudioF32 {
     }
 }
 
+fn resolve_ffmpeg_program_for(
+    home: Option<&Path>,
+    env_override: Option<std::ffi::OsString>,
+) -> Result<std::ffi::OsString, AudioAdapterError> {
+    if let Some(program) = env_override.filter(|value| !value.is_empty()) {
+        return Ok(program);
+    }
+    if let Some(home) = home {
+        if let Some(config) = otohane_foundation::config::MachineConfig::load_from_home(home)
+            .map_err(|e| err(e.to_string()))?
+        {
+            if let Some(path) = config
+                .try_resolve_ffmpeg(home)
+                .map_err(|e| err(e.to_string()))?
+            {
+                return Ok(path.into_os_string());
+            }
+        }
+    }
+    Ok(otohane_foundation::platform::resolve("ffmpeg"))
+}
+
 fn convert(
     path: &Path,
     demuxer: &str,
@@ -83,8 +105,13 @@ fn convert(
 ) -> Result<(Decoder, u32, u32, u64, i32), AudioAdapterError> {
     let temp = tempfile::tempdir().map_err(|e| err(e.to_string()))?;
     let target = temp.path().join("decoded.wav");
-    let program = std::env::var_os("OTOHANE_FFMPEG")
-        .unwrap_or_else(|| otohane_foundation::platform::resolve("ffmpeg"));
+    let env_override = std::env::var_os("OTOHANE_FFMPEG");
+    let home = if env_override.as_ref().is_some_and(|v| !v.is_empty()) {
+        None
+    } else {
+        otohane_foundation::config::machine_home().ok()
+    };
+    let program = resolve_ffmpeg_program_for(home.as_deref(), env_override)?;
     let mut source = std::ffi::OsString::from("file:");
     source.push(path);
     let status = std::process::Command::new(program)
@@ -254,4 +281,40 @@ pub fn read_audio_f32_head_with(
         }
     }
     Ok(DecodedAudioF32 { info, samples })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn audio_io_ffmpeg_resolution_prefers_env_over_config_over_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path();
+        let cfg_bin = home.join("bin/ffmpeg");
+        std::fs::write(
+            home.join(otohane_foundation::config::MACHINE_CONFIG_FILE),
+            format!(
+                "schema = \"otohane.machine.v1\"\n[paths]\nffmpeg = \"{}\"\n",
+                cfg_bin.display()
+            ),
+        )
+        .expect("write config.toml");
+
+        assert_eq!(
+            resolve_ffmpeg_program_for(Some(home), Some(OsString::from("/env/ffmpeg")))
+                .expect("env override"),
+            OsString::from("/env/ffmpeg")
+        );
+        assert_eq!(
+            resolve_ffmpeg_program_for(Some(home), Some(OsString::new()))
+                .expect("empty env uses config"),
+            cfg_bin.as_os_str()
+        );
+        assert_eq!(
+            resolve_ffmpeg_program_for(Some(home), None).expect("config override"),
+            cfg_bin.as_os_str()
+        );
+    }
 }

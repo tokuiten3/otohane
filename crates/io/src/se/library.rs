@@ -11,6 +11,7 @@ use std::{
     io::{self, Read, Seek, Write},
     path::{Component, Path, PathBuf},
 };
+use unicode_normalization::UnicodeNormalization;
 
 pub const SE_LIBRARY_SCHEMA_VERSION: &str = "otohane.se-library.v1";
 pub const SE_LABELS_SCHEMA_VERSION: &str = "otohane.se-labels.v1";
@@ -239,7 +240,38 @@ pub fn resolve_gain_reference_lufs(
 
 impl LoadedSeLibrary {
     pub fn load(manifest_path: &Path) -> io::Result<Self> {
-        let outcome = inspect_library(manifest_path)?;
+        Self::load_inner(manifest_path, true)
+    }
+
+    pub fn load_for_work(manifest_path: &Path) -> io::Result<Self> {
+        Self::load_inner(manifest_path, false)
+    }
+
+    pub fn contains_any_asset_id(
+        manifest_path: &Path,
+        wanted: &BTreeSet<String>,
+    ) -> io::Result<bool> {
+        if wanted.is_empty() {
+            return Ok(false);
+        }
+        reject_symlink(manifest_path)?;
+        let manifest_text = StableText::read(manifest_path)?;
+        let resolved_manifest_path = manifest_text.stamp.path().to_path_buf();
+        let root_dir = parent_dir(&resolved_manifest_path).to_path_buf();
+        let manifest: SeLibraryManifest =
+            serde_yaml::from_str(strip_bom(&manifest_text.text)).map_err(invalid)?;
+        let raw_assets = match &manifest.assets {
+            AssetsSource::Inline(list) => list.clone(),
+            AssetsSource::File(rel) => {
+                let assets_file = resolve_relative_no_symlink(&root_dir, rel)?;
+                read_yaml_list::<SeLibraryAsset>(&assets_file, "assets")?
+            }
+        };
+        Ok(raw_assets.iter().any(|asset| wanted.contains(&asset.id)))
+    }
+
+    fn load_inner(manifest_path: &Path, verify_asset_digests: bool) -> io::Result<Self> {
+        let outcome = inspect_library(manifest_path, verify_asset_digests)?;
         if !outcome.report.errors.is_empty() {
             return Err(invalid(outcome.report.errors.join("; ")));
         }
@@ -268,8 +300,50 @@ impl LoadedSeLibrary {
     }
 }
 
+pub fn collect_library_catalog_entries(
+    libraries: &[LoadedSeLibrary],
+) -> io::Result<Vec<CatalogEntry>> {
+    let mut seen: BTreeMap<String, (String, String, PathBuf)> = BTreeMap::new();
+    let mut entries = Vec::new();
+    for library in libraries {
+        for (id, resolved) in &library.assets {
+            let canonical_path = fs::canonicalize(&resolved.resolved_path)
+                .unwrap_or_else(|_| resolved.resolved_path.clone());
+            if let Some((prev_lib, prev_sha, prev_path)) = seen.get(id) {
+                if !prev_sha.eq_ignore_ascii_case(&resolved.asset.sha256)
+                    || prev_path != &canonical_path
+                {
+                    return Err(invalid(format!(
+                        "conflicting SE asset id {id:?} across libraries {prev_lib:?} and {:?}",
+                        library.manifest.id
+                    )));
+                }
+                continue;
+            }
+            seen.insert(
+                id.clone(),
+                (
+                    library.manifest.id.clone(),
+                    resolved.asset.sha256.clone(),
+                    canonical_path,
+                ),
+            );
+            entries.push(CatalogEntry {
+                id: resolved.asset.id.clone(),
+                category_id: resolved.asset.category.clone(),
+                path: resolved.resolved_path.clone(),
+                sha256: resolved.asset.sha256.clone(),
+                rate: resolved.sample_rate,
+                channels: resolved.channels,
+                frames: resolved.frames,
+            });
+        }
+    }
+    Ok(entries)
+}
+
 pub fn check_library(manifest_path: &Path) -> io::Result<SeLibraryCheckReport> {
-    Ok(inspect_library(manifest_path)?.report)
+    Ok(inspect_library(manifest_path, true)?.report)
 }
 
 pub fn index_directory(dir: &Path, out_library: &Path) -> io::Result<IndexReport> {
@@ -317,10 +391,13 @@ pub fn index_directory(dir: &Path, out_library: &Path) -> io::Result<IndexReport
     let assets_base_dir = parent_dir(&assets_path);
     fs::create_dir_all(assets_base_dir)?;
 
-    let existing_assets = load_existing_assets(&assets_path)?;
+    let existing_assets = match existing_manifest.as_ref().map(|m| &m.assets) {
+        Some(AssetsSource::Inline(list)) => list.clone(),
+        _ => load_existing_assets(&assets_path)?,
+    };
     let mut existing_by_path: BTreeMap<String, SeLibraryAsset> = BTreeMap::new();
     for asset in existing_assets {
-        let key = portable_path(&asset.path)?;
+        let key = nfc_path_key(&asset.path)?;
         existing_by_path.insert(key, asset);
     }
 
@@ -329,13 +406,22 @@ pub fn index_directory(dir: &Path, out_library: &Path) -> io::Result<IndexReport
     let mut entries_with_rel = Vec::with_capacity(discovered.len());
     for file_path in discovered {
         let rel_for_assets = relative_path(assets_base_dir, &file_path)?;
-        let rel_key = portable_path(&rel_for_assets)?;
+        let rel_key = nfc_path_key(&rel_for_assets)?;
         let rel_from_source = relative_path(dir, &file_path)?;
         entries_with_rel.push((rel_key, rel_for_assets, rel_from_source, file_path));
     }
     entries_with_rel.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut used_ids = BTreeSet::new();
+    let mut reserved_ids: BTreeMap<String, String> = BTreeMap::new();
+    for (rel_key, _, _, _) in &entries_with_rel {
+        if let Some(prev) = existing_by_path.get(rel_key) {
+            if !prev.id.trim().is_empty() && used_ids.insert(prev.id.clone()) {
+                reserved_ids.insert(rel_key.clone(), prev.id.clone());
+            }
+        }
+    }
+
     let mut matched_paths = BTreeSet::new();
     let mut assets = Vec::with_capacity(entries_with_rel.len());
     let mut added = 0usize;
@@ -344,7 +430,7 @@ pub fn index_directory(dir: &Path, out_library: &Path) -> io::Result<IndexReport
 
     for (rel_key, rel_for_assets, rel_from_source, file_path) in entries_with_rel {
         let mut source = StableSource::open(&file_path)?;
-        let _ = probe_wav_or_flac(&mut source)?;
+        let _ = probe_wav(&mut source)?;
         let sha256 = crate::snapshot::hash_file(source.file())?.to_hex();
         source.verify()?;
 
@@ -356,10 +442,9 @@ pub fn index_directory(dir: &Path, out_library: &Path) -> io::Result<IndexReport
             if prev.category.is_some() {
                 preserved_categories += 1;
             }
-            let id = if !prev.id.trim().is_empty() && used_ids.insert(prev.id.clone()) {
-                prev.id.clone()
-            } else {
-                allocate_asset_id(&rel_from_source, &mut used_ids)?
+            let id = match reserved_ids.remove(&rel_key) {
+                Some(existing_id) => existing_id,
+                None => allocate_asset_id(&rel_from_source, &mut used_ids)?,
             };
             (id, prev.category.clone())
         } else {
@@ -415,7 +500,11 @@ pub fn index_directory(dir: &Path, out_library: &Path) -> io::Result<IndexReport
     })
 }
 
-pub fn resolve_labels(script_labels: &[String], libraries: &[LoadedSeLibrary]) -> SeResolveReport {
+pub fn resolve_labels(
+    script_labels: &[String],
+    libraries: &[LoadedSeLibrary],
+) -> io::Result<SeResolveReport> {
+    let _ = collect_library_catalog_entries(libraries)?;
     let mut normalized_labels = BTreeSet::new();
     for raw in script_labels {
         let norm = label(raw);
@@ -503,11 +592,11 @@ pub fn resolve_labels(script_labels: &[String], libraries: &[LoadedSeLibrary]) -
         );
     }
 
-    SeResolveReport {
+    Ok(SeResolveReport {
         labels,
         unresolved,
         unheard,
-    }
+    })
 }
 
 struct InspectOutcome {
@@ -515,7 +604,7 @@ struct InspectOutcome {
     loaded: Option<LoadedSeLibrary>,
 }
 
-fn inspect_library(manifest_path: &Path) -> io::Result<InspectOutcome> {
+fn inspect_library(manifest_path: &Path, verify_asset_digests: bool) -> io::Result<InspectOutcome> {
     reject_symlink(manifest_path)?;
     let manifest_text = StableText::read(manifest_path)?;
     let resolved_manifest_path = manifest_text.stamp.path().to_path_buf();
@@ -557,9 +646,14 @@ fn inspect_library(manifest_path: &Path) -> io::Result<InspectOutcome> {
         errors.push("loudness_reference_lufs must be a finite number".to_owned());
     }
     for (key, value) in &manifest.categories {
-        if key.trim().is_empty() || value.trim().is_empty() {
+        if !is_valid_category_id(key) {
             errors.push(format!(
-                "SE library category mapping must have non-empty key and value: {key:?} => {value:?}"
+                "SE library category id {key:?} must match ASCII [A-Za-z0-9._-]+"
+            ));
+        }
+        if value.trim().is_empty() {
+            errors.push(format!(
+                "SE library category mapping must have non-empty value: {key:?} => {value:?}"
             ));
         }
     }
@@ -614,8 +708,11 @@ fn inspect_library(manifest_path: &Path) -> io::Result<InspectOutcome> {
             continue;
         }
         if let Some(category) = &raw.category {
-            if category.trim().is_empty() {
-                errors.push(format!("SE asset {:?}: category must not be empty", raw.id));
+            if !is_valid_category_id(category) {
+                errors.push(format!(
+                    "SE asset {:?}: category {:?} must match ASCII [A-Za-z0-9._-]+",
+                    raw.id, category
+                ));
             } else if !manifest.categories.is_empty() && !manifest.categories.contains_key(category)
             {
                 warnings.push(format!(
@@ -656,42 +753,47 @@ fn inspect_library(manifest_path: &Path) -> io::Result<InspectOutcome> {
                 continue;
             }
         };
-        let (sample_rate, channels, frames) = match probe_wav_or_flac(&mut source) {
+        let (sample_rate, channels, frames) = match probe_wav(&mut source) {
             Ok(geometry) => geometry,
             Err(err) => {
                 errors.push(format!("SE asset {:?}: {err}", raw.id));
                 continue;
             }
         };
-        let actual_sha = match crate::snapshot::hash_file(source.file())
-            .and_then(|hash| source.verify().map(|()| hash))
-        {
-            Ok(hash) => hash,
-            Err(err) => {
+        let resolved_sha = if verify_asset_digests {
+            let actual_sha = match crate::snapshot::hash_file(source.file())
+                .and_then(|hash| source.verify().map(|()| hash))
+            {
+                Ok(hash) => hash,
+                Err(err) => {
+                    errors.push(format!(
+                        "SE asset {:?}: failed to hash {}: {err}",
+                        raw.id,
+                        raw.path.display()
+                    ));
+                    continue;
+                }
+            };
+            if actual_sha != expected_sha {
                 errors.push(format!(
-                    "SE asset {:?}: failed to hash {}: {err}",
+                    "SE asset {:?}: sha256 mismatch for {} (expected {}, actual {})",
                     raw.id,
-                    raw.path.display()
+                    raw.path.display(),
+                    expected_sha.to_hex(),
+                    actual_sha.to_hex()
                 ));
                 continue;
             }
+            actual_sha.to_hex()
+        } else {
+            expected_sha.to_hex()
         };
-        if actual_sha != expected_sha {
-            errors.push(format!(
-                "SE asset {:?}: sha256 mismatch for {} (expected {}, actual {})",
-                raw.id,
-                raw.path.display(),
-                expected_sha.to_hex(),
-                actual_sha.to_hex()
-            ));
-            continue;
-        }
         let duration_s = frames as f64 / f64::from(sample_rate);
         assets.insert(
             raw.id.clone(),
             ResolvedSeLibraryAsset {
                 asset: SeLibraryAsset {
-                    sha256: actual_sha.to_hex(),
+                    sha256: resolved_sha,
                     ..raw
                 },
                 resolved_path,
@@ -786,6 +888,12 @@ fn validate_sound_fields(
     if sound.gain_reference_lufs.is_some_and(|v| !v.is_finite()) {
         errors.push(format!("{ctx}: gain_reference_lufs must be finite"));
     }
+    if sound.gain_reference_lufs.is_some() && sound.gain_db.is_none() {
+        errors.push(format!("{ctx}: gain_reference_lufs requires gain_db"));
+    }
+    if sound.mode == SeSoundMode::Continuous && sound.patterns.is_some() {
+        errors.push(format!("{ctx}: continuous SE cannot use patterns"));
+    }
     if let Some(SpatialRole::Fixed { fixed }) = &sound.spatial_role {
         if !fixed.is_finite() || !(-1.0..=1.0).contains(fixed) {
             errors.push(format!("{ctx}: fixed spatial_role must be within [-1, 1]"));
@@ -797,7 +905,7 @@ fn validate_sound_fields(
         ("end_post_roll_s", sound.end_post_roll_s),
     ] {
         if let Some(v) = value {
-            if !v.is_finite() || v < 0.0 {
+            if !v.is_finite() || v.is_sign_negative() {
                 errors.push(format!("{ctx}: {field} must be finite and >= 0"));
             }
         }
@@ -857,7 +965,7 @@ fn validate_sound_fields(
                 }
                 for (l_idx, layer) in pattern.layers.iter().enumerate() {
                     let layer_ctx = format!("{ctx}, pattern {}, layer {}", p_idx + 1, l_idx + 1);
-                    if !layer.at_s.is_finite() || layer.at_s < 0.0 {
+                    if !layer.at_s.is_finite() || layer.at_s.is_sign_negative() {
                         errors.push(format!("{layer_ctx}: at_s must be finite and >= 0"));
                     } else if l_idx == 0 && layer.at_s != 0.0 {
                         errors.push(format!("{layer_ctx}: first layer requires at_s=0"));
@@ -893,7 +1001,7 @@ fn validate_range_s(
     if !start.is_finite() || !end.is_finite() {
         return Err(format!("{context}: range_s must contain finite numbers"));
     }
-    if start < 0.0 || end <= start {
+    if start.is_sign_negative() || end <= start {
         return Err(format!(
             "{context}: range_s [{start}, {end}] must satisfy 0 <= start < end"
         ));
@@ -1001,7 +1109,14 @@ fn resolve_output_relative(base: &Path, rel: &Path) -> io::Result<PathBuf> {
     Ok(current)
 }
 
-pub(super) fn probe_wav_or_flac(source: &mut StableSource) -> io::Result<(u32, u32, u64)> {
+fn is_valid_category_id(category: &str) -> bool {
+    !category.is_empty()
+        && category
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+}
+
+pub(super) fn probe_wav(source: &mut StableSource) -> io::Result<(u32, u32, u64)> {
     let source_path = source.path().to_path_buf();
     let file = source.file();
     file.rewind()?;
@@ -1013,50 +1128,21 @@ pub(super) fn probe_wav_or_flac(source: &mut StableSource) -> io::Result<(u32, u
         ))
     })?;
     file.rewind()?;
-    let (rate, channels, frames) = if &magic == b"fLaC" {
-        let info = otohane_audio::media::audio_io::sound_info(&source_path).map_err(|e| {
-            invalid(format!(
-                "invalid FLAC SE audio {}: {e}",
-                source_path.display()
-            ))
-        })?;
-        if info.format_major() != Some("FLAC") {
-            return Err(invalid(format!(
-                "unsupported SE audio format: {}",
-                source_path.display()
-            )));
-        }
-        let rate =
-            u32::try_from(info.samplerate).map_err(|_| invalid("invalid FLAC sample rate"))?;
-        let channels =
-            u32::try_from(info.channels).map_err(|_| invalid("invalid FLAC channel count"))?;
-        let frames = u64::try_from(info.frames).map_err(|_| invalid("invalid FLAC frame count"))?;
-        (rate, channels, frames)
-    } else if &magic == b"RIFF" || &magic == b"RF64" {
-        let mut reader = AudioReader::open_file(file.try_clone()?)?;
-        let info = reader.info();
-        if !(1..=2).contains(&info.channels) || info.frames == 0 || info.sample_rate == 0 {
-            return Err(invalid(format!(
-                "invalid WAV SE asset geometry: {}",
-                source_path.display()
-            )));
-        }
-        let mut samples = vec![0.0; 4096 * info.channels as usize];
-        while reader.read_frames(&mut samples)? != 0 {}
-        (info.sample_rate, info.channels, info.frames)
-    } else {
+    if &magic != b"RIFF" && &magic != b"RF64" {
         return Err(invalid(format!(
-            "SE audio must be WAV or FLAC: {}",
-            source_path.display()
-        )));
-    };
-    if rate == 0 || !(1..=2).contains(&channels) || frames == 0 {
-        return Err(invalid(format!(
-            "invalid SE audio geometry: {}",
+            "unsupported SE audio format (WAV required): {}",
             source_path.display()
         )));
     }
-    Ok((rate, channels, frames))
+    let reader = AudioReader::open_file(file.try_clone()?)?;
+    let info = reader.info();
+    if !(1..=2).contains(&info.channels) || info.frames == 0 || info.sample_rate == 0 {
+        return Err(invalid(format!(
+            "invalid WAV SE asset geometry: {}",
+            source_path.display()
+        )));
+    }
+    Ok((info.sample_rate, info.channels, info.frames))
 }
 
 fn read_yaml_list<T: for<'de> Deserialize<'de>>(path: &Path, kind: &str) -> io::Result<Vec<T>> {
@@ -1118,7 +1204,11 @@ fn collect_audio_files(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
 fn is_supported_audio_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("flac"))
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+}
+
+fn nfc_path_key(path: &Path) -> io::Result<String> {
+    Ok(portable_path(path)?.nfc().collect())
 }
 
 fn relative_path(from_dir: &Path, to_file: &Path) -> io::Result<PathBuf> {
@@ -1293,7 +1383,7 @@ mod tests {
     }
 
     #[test]
-    fn index_directory_scans_wav_and_flac_and_preserves_categories() {
+    fn index_directory_scans_wav_only_and_preserves_categories() {
         let dir = tempfile::tempdir().expect("tempdir");
         let audio_dir = dir.path().join("audio");
         write_wav(&audio_dir.join("b/knock.wav"), 4_800).expect("write wav b");
@@ -1303,17 +1393,17 @@ mod tests {
 
         let lib_path = dir.path().join("se/library.yaml");
         let first = index_directory(&audio_dir, &lib_path).expect("first index");
-        assert_eq!(first.total_assets, 3);
-        assert_eq!(first.added, 3);
+        assert_eq!(first.total_assets, 2);
+        assert_eq!(first.added, 2);
         assert_eq!(first.updated, 0);
         assert_eq!(first.preserved_categories, 0);
         assert_eq!(first.removed, 0);
 
         let loaded = LoadedSeLibrary::load(&lib_path).expect("load library");
-        assert_eq!(loaded.assets.len(), 3);
+        assert_eq!(loaded.assets.len(), 2);
         assert_eq!(
             loaded.assets.keys().cloned().collect::<Vec<_>>(),
-            vec!["a/rain", "b/knock", "c/click"]
+            vec!["a/rain", "b/knock"]
         );
 
         let mut assets: Vec<SeLibraryAsset> =
@@ -1327,7 +1417,7 @@ mod tests {
         .expect("write assets");
 
         let second = index_directory(&audio_dir, &lib_path).expect("second index");
-        assert_eq!(second.total_assets, 3);
+        assert_eq!(second.total_assets, 2);
         assert_eq!(second.added, 0);
         assert_eq!(second.updated, 0);
         assert_eq!(second.preserved_categories, 1);
@@ -1338,6 +1428,51 @@ mod tests {
             reloaded.assets["a/rain"].asset.category.as_deref(),
             Some("ambient")
         );
+    }
+
+    #[test]
+    fn load_for_work_and_contains_any_asset_id_avoid_eager_unused_asset_hashing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let wav_path = dir.path().join("ok.wav");
+        write_wav(&wav_path, 4_800).expect("write wav");
+        let ok_sha = crate::snapshot::hash_path(&wav_path)
+            .expect("hash")
+            .to_hex();
+        let wrong_sha = "0".repeat(64);
+        let lib_path = dir.path().join("library.yaml");
+        fs::write(
+            dir.path().join("assets.yaml"),
+            format!(
+                "- id: ok_asset\n  path: ok.wav\n  sha256: {wrong_sha}\n- id: unreferenced\n  path: missing_file.wav\n  sha256: {ok_sha}\n"
+            ),
+        )
+        .expect("write assets");
+        fs::write(
+            &lib_path,
+            "schema: otohane.se-library.v1\nid: fast\nassets: assets.yaml\n",
+        )
+        .expect("write manifest");
+
+        let unrelated = BTreeSet::from(["other_catalog_asset".to_owned()]);
+        assert!(
+            !LoadedSeLibrary::contains_any_asset_id(&lib_path, &unrelated)
+                .expect("yaml-only check does not open missing wav")
+        );
+        let wanted = BTreeSet::from(["ok_asset".to_owned()]);
+        assert!(LoadedSeLibrary::contains_any_asset_id(&lib_path, &wanted)
+            .expect("yaml-only check finds matching id"));
+
+        // With only existing WAV present, load_for_work skips eager SHA-256 while check_library catches it.
+        fs::write(
+            dir.path().join("assets.yaml"),
+            format!("- id: ok_asset\n  path: ok.wav\n  sha256: {wrong_sha}\n"),
+        )
+        .expect("rewrite assets");
+        let fast = LoadedSeLibrary::load_for_work(&lib_path).expect("load_for_work skips full sha");
+        assert!(fast.assets.contains_key("ok_asset"));
+        let strict = check_library(&lib_path).expect("check_library");
+        assert!(!strict.valid);
+        assert!(strict.errors.iter().any(|e| e.contains("sha256 mismatch")));
     }
 
     #[test]
@@ -1510,7 +1645,8 @@ mod tests {
                 "未登録".into(),
             ],
             std::slice::from_ref(&lib),
-        );
+        )
+        .expect("resolve labels");
         assert_eq!(resolved.unresolved, vec!["却下音", "未登録"]);
         assert_eq!(resolved.unheard.len(), 1);
         assert_eq!(resolved.unheard[0].label, "波");
@@ -1547,5 +1683,234 @@ mod tests {
             return;
         };
         assert_eq!((layer.start, layer.end), (0, 4_800));
+    }
+
+    #[test]
+    fn check_rejects_flac_invalid_categories_continuous_patterns_and_bad_sound_fields() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let wav_path = root.join("door.wav");
+        write_wav(&wav_path, 4_800).expect("write wav");
+        let wav_sha = crate::snapshot::hash_path(&wav_path)
+            .expect("hash wav")
+            .to_hex();
+        let flac_path = root.join("click.flac");
+        write_minimal_flac(&flac_path).expect("write flac");
+        let flac_sha = crate::snapshot::hash_path(&flac_path)
+            .expect("hash flac")
+            .to_hex();
+
+        let lib_path = root.join("library.yaml");
+        fs::write(
+            &lib_path,
+            "schema: otohane.se-library.v1\nid: studio\nassets: assets.yaml\n",
+        )
+        .expect("write lib");
+        fs::write(
+            root.join("assets.yaml"),
+            format!("- id: c\n  path: click.flac\n  sha256: {flac_sha}\n"),
+        )
+        .expect("write flac asset");
+        let flac_report = check_library(&lib_path).expect("check flac");
+        assert!(!flac_report.valid);
+        assert!(
+            flac_report
+                .errors
+                .iter()
+                .any(|e| e.contains("unsupported SE audio format (WAV required)")),
+            "{:?}",
+            flac_report.errors
+        );
+
+        fs::write(
+            &lib_path,
+            "schema: otohane.se-library.v1\nid: studio\ncategories:\n  \"bad cat\": 不正\nassets: assets.yaml\nsounds: sounds.yaml\n",
+        )
+        .expect("write bad categories");
+        fs::write(
+            root.join("assets.yaml"),
+            format!("- id: door\n  path: door.wav\n  sha256: {wav_sha}\n  category: 環境音\n"),
+        )
+        .expect("write bad asset cat");
+        fs::write(
+            root.join("sounds.yaml"),
+            concat!(
+                "- id: s_ref_no_gain\n",
+                "  names: [参照のみ]\n",
+                "  mode: one_shot\n",
+                "  asset: door\n",
+                "  gain_reference_lufs: -23.0\n",
+                "- id: s_cont_pat\n",
+                "  names: [継続パターン]\n",
+                "  mode: continuous\n",
+                "  patterns:\n",
+                "    - layers:\n",
+                "        - asset: door\n",
+                "          range_s: [0.0, 0.1]\n",
+                "          at_s: 0.0\n",
+                "- id: s_neg_zero\n",
+                "  names: [負ゼロ]\n",
+                "  mode: one_shot\n",
+                "  patterns:\n",
+                "    - layers:\n",
+                "        - asset: door\n",
+                "          range_s: [-0.0, 0.1]\n",
+                "          at_s: -0.0\n",
+                "  after_voice_gap_s: -0.0\n",
+                "  after_se_gap_s: -0.0\n",
+                "  end_post_roll_s: -0.0\n",
+            ),
+        )
+        .expect("write bad sounds");
+        let report = check_library(&lib_path).expect("check bad fields");
+        assert!(!report.valid);
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|e| e.contains("category id \"bad cat\"")),
+            "{:?}",
+            report.errors
+        );
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|e| e.contains("category \"環境音\"")),
+            "{:?}",
+            report.errors
+        );
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|e| e.contains("gain_reference_lufs requires gain_db")),
+            "{:?}",
+            report.errors
+        );
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|e| e.contains("continuous SE cannot use patterns")),
+            "{:?}",
+            report.errors
+        );
+        for field in [
+            "after_voice_gap_s",
+            "after_se_gap_s",
+            "end_post_roll_s",
+            "at_s",
+            "range_s",
+        ] {
+            assert!(
+                report.errors.iter().any(|e| e.contains(field)),
+                "missing error for {field}: {:?}",
+                report.errors
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_labels_rejects_conflicting_asset_ids_across_libraries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let wav_a = root.join("lib_a/a.wav");
+        let wav_b = root.join("lib_b/b.wav");
+        write_wav(&wav_a, 4_800).expect("write a");
+        write_wav(&wav_b, 9_600).expect("write b");
+        let sha_a = crate::snapshot::hash_path(&wav_a).expect("hash a").to_hex();
+        let sha_b = crate::snapshot::hash_path(&wav_b).expect("hash b").to_hex();
+
+        let lib_a_path = root.join("lib_a/library.yaml");
+        fs::write(
+            &lib_a_path,
+            format!(
+                "schema: otohane.se-library.v1\nid: lib_a\nassets:\n  - id: shared_id\n    path: a.wav\n    sha256: {sha_a}\n"
+            ),
+        )
+        .expect("write lib_a");
+        let lib_b_path = root.join("lib_b/library.yaml");
+        fs::write(
+            &lib_b_path,
+            format!(
+                "schema: otohane.se-library.v1\nid: lib_b\nassets:\n  - id: shared_id\n    path: b.wav\n    sha256: {sha_b}\n"
+            ),
+        )
+        .expect("write lib_b");
+
+        let lib_a = LoadedSeLibrary::load(&lib_a_path).expect("load a");
+        let lib_b = LoadedSeLibrary::load(&lib_b_path).expect("load b");
+        let err = resolve_labels(&["ドア".into()], &[lib_a, lib_b])
+            .expect_err("conflicting asset id must error");
+        assert!(err.to_string().contains("conflicting SE asset id"), "{err}");
+    }
+
+    #[test]
+    fn index_directory_preserves_custom_ids_inline_assets_and_nfc_paths() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let audio_dir = dir.path().join("audio");
+        let z_wav = audio_dir.join("z_sound.wav");
+        let nfd_wav = audio_dir.join("か\u{3099}.wav");
+        write_wav(&z_wav, 4_800).expect("write z");
+        write_wav(&nfd_wav, 4_800).expect("write nfd");
+        let z_sha = crate::snapshot::hash_path(&z_wav).expect("hash z").to_hex();
+        let nfd_sha = crate::snapshot::hash_path(&nfd_wav)
+            .expect("hash nfd")
+            .to_hex();
+
+        let lib_path = dir.path().join("se/library.yaml");
+        fs::create_dir_all(dir.path().join("se")).expect("mkdir se");
+        fs::write(
+            &lib_path,
+            format!(
+                concat!(
+                    "schema: otohane.se-library.v1\n",
+                    "id: custom_lib\n",
+                    "assets:\n",
+                    "  - id: a_new\n",
+                    "    path: ../audio/z_sound.wav\n",
+                    "    sha256: {z_sha}\n",
+                    "    category: custom_cat\n",
+                    "  - id: ga_custom\n",
+                    "    path: ../audio/が.wav\n",
+                    "    sha256: {nfd_sha}\n",
+                    "    category: jp_cat\n",
+                ),
+                z_sha = z_sha,
+                nfd_sha = nfd_sha,
+            ),
+        )
+        .expect("write inline manifest");
+
+        write_wav(&audio_dir.join("a_new.wav"), 4_800).expect("write colliding new file");
+        let report = index_directory(&audio_dir, &lib_path).expect("reindex");
+        assert_eq!(report.total_assets, 3);
+        assert_eq!(report.added, 1);
+        assert_eq!(report.preserved_categories, 2);
+        assert_eq!(report.removed, 0);
+
+        let loaded = LoadedSeLibrary::load(&lib_path).expect("load reindexed");
+        assert!(loaded.assets.contains_key("a_new"));
+        assert!(loaded.assets["a_new"]
+            .asset
+            .path
+            .to_string_lossy()
+            .ends_with("z_sound.wav"));
+        assert_eq!(
+            loaded.assets["a_new"].asset.category.as_deref(),
+            Some("custom_cat")
+        );
+        assert!(loaded.assets.contains_key("ga_custom"));
+        assert_eq!(
+            loaded.assets["ga_custom"].asset.category.as_deref(),
+            Some("jp_cat")
+        );
+        let new_file_asset = loaded
+            .assets
+            .values()
+            .find(|a| a.asset.path.to_string_lossy().ends_with("a_new.wav"))
+            .expect("new file indexed");
+        assert_ne!(new_file_asset.asset.id, "a_new");
     }
 }

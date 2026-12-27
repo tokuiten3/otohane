@@ -12,7 +12,7 @@ Align finished audio only. If false starts or retake cues remain, a neighboring 
 ## Prerequisites
 
 - `otohane doctor` reports `capabilities.align.ready: true` (Beatrice v4 ONNX and CPU ONNX Runtime installed and verified via `otohane install --verify`).
-- FFmpeg is required during initial `otohane install` preflight; once installed, `otohane align` reads 48 kHz mono or stereo WAV and FLAC directly and invokes FFmpeg (`$OTOHANE_HOME/config.toml` `[paths].ffmpeg`, `OTOHANE_FFMPEG`, or `PATH`) only for other formats or sample rates.
+- FFmpeg is required during initial `otohane install` preflight; once installed, `otohane align` reads 48 kHz mono or stereo WAV and FLAC directly and invokes FFmpeg (`OTOHANE_FFMPEG`, `$OTOHANE_HOME/config.toml` `[paths].ffmpeg`, or `PATH`) only for other formats or sample rates.
 
 ## Command
 

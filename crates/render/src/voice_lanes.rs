@@ -92,8 +92,8 @@ pub fn voice_lanes_for_work<'a>(
     work: &Work,
 ) -> std::io::Result<Vec<VoiceLane<'a>>> {
     let binding = snapshot.source_binding();
-    if work.config_sha256 != snapshot.config().to_hex()
-        || work.work_id != binding.work_id().as_str()
+    if work.work_id != binding.work_id().as_str()
+        || work.analysis_config_for_track(binding.track_id().as_str())? != snapshot.config()
     {
         return Err(invalid("work settings do not match the input snapshot"));
     }

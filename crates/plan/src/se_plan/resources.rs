@@ -1,10 +1,14 @@
 use super::{Cue, Placed};
 use std::collections::BTreeMap;
+use unicode_normalization::UnicodeNormalization;
 
-fn non_empty<'a>(map: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
-    map.get(key)
-        .map(String::as_str)
-        .filter(|v| !v.trim().is_empty())
+fn non_empty(map: &BTreeMap<String, String>, key: &str) -> Option<String> {
+    let trimmed = map.get(key)?.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.nfc().collect())
+    }
 }
 
 pub(super) fn conflicting_physical_resources(
@@ -17,13 +21,16 @@ pub(super) fn conflicting_physical_resources(
             resources.push(format!("object={a}"));
         }
     }
-    fn owner(physical: &BTreeMap<String, String>) -> Option<&str> {
+    fn owner(physical: &BTreeMap<String, String>) -> Option<String> {
         non_empty(physical, "target").or_else(|| non_empty(physical, "actor"))
     }
-    let same_owner = owner(left) == owner(right);
+    let compatible_owner = match (owner(left), owner(right)) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    };
     let sites = (non_empty(left, "site"), non_empty(right, "site"));
-    if let (Some(a), Some(b)) = sites {
-        if same_owner && a == b {
+    if let (Some(a), Some(b)) = (&sites.0, &sites.1) {
+        if compatible_owner && a == b {
             resources.push(format!("site={a}"));
         }
     }
@@ -98,5 +105,35 @@ mod tests {
             ),
             vec!["target=door"]
         );
+    }
+
+    #[test]
+    fn conflicting_physical_resources_trims_normalizes_nfc_and_handles_missing_owner() {
+        assert_eq!(
+            conflicting_physical_resources(
+                &physical(&[("object", "  か\u{3099}  ")]),
+                &physical(&[("object", "が")]),
+            ),
+            vec!["object=が"]
+        );
+        assert_eq!(
+            conflicting_physical_resources(
+                &physical(&[("site", " rim ")]),
+                &physical(&[("target", "cup"), ("site", "rim")]),
+            ),
+            vec!["site=rim"]
+        );
+        assert_eq!(
+            conflicting_physical_resources(
+                &physical(&[("actor", "alice"), ("site", "ear")]),
+                &physical(&[("site", "ear")]),
+            ),
+            vec!["site=ear"]
+        );
+        assert!(conflicting_physical_resources(
+            &physical(&[("actor", "alice"), ("site", "ear")]),
+            &physical(&[("actor", "bob"), ("site", "ear")]),
+        )
+        .is_empty());
     }
 }

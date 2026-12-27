@@ -45,9 +45,9 @@ impl Cal10FadeConfig {
             self.nondialogue_crossfade_ms,
             self.sounding_crossfade_ms,
         ] {
-            if !value.is_finite() || !(0.0..=5_000.0).contains(&value) {
+            if !value.is_finite() || !(1.0..=5_000.0).contains(&value) {
                 return Err(Error::Invalid(
-                    "CAL-10 fade lengths must be finite and within [0, 5000] ms",
+                    "CAL-10 fade lengths must be finite and within [1, 5000] ms",
                 ));
             }
         }
@@ -1076,9 +1076,27 @@ mod tests {
                 quiet_crossfade_ms: 0.01,
                 ..Cal10FadeConfig::default()
             },
+            Cal10FadeConfig {
+                cut_in_ms: 0.0,
+                ..Cal10FadeConfig::default()
+            },
+            Cal10FadeConfig {
+                cut_out_ms: 0.99,
+                ..Cal10FadeConfig::default()
+            },
         ];
         for cfg in bad_configs {
+            assert!(cfg.validate().is_err());
             assert!(Lengths::for_rate_with_config(48_000, &cfg).is_err());
         }
+        let min_valid = Cal10FadeConfig {
+            cut_in_ms: 1.0,
+            cut_out_ms: 1.0,
+            quiet_crossfade_ms: 1.0,
+            nondialogue_crossfade_ms: 1.0,
+            sounding_crossfade_ms: 1.0,
+        };
+        assert!(min_valid.validate().is_ok());
+        assert!(Lengths::for_rate_with_config(48_000, &min_valid).is_ok());
     }
 }

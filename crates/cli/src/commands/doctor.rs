@@ -47,6 +47,8 @@ mod tests {
 
         let checks = report["checks"].as_array().expect("checks array");
         for required_name in [
+            "machine_home",
+            "secrets",
             "config_toml",
             "onnx_runtime",
             "ffmpeg",

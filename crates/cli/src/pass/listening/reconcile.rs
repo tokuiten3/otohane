@@ -26,7 +26,7 @@ use crate::{
 pub(crate) const RECONCILE_SCHEMA: &str = "otohane.reconcile.v1";
 
 pub(crate) const HELP: &str = "\
-otohane reconcile --build-report FILE --findings FILE [--findings FILE ...] [--pack DIR] [--part-offset N=SEC ...] [--post-mix-asr FILE] [--out FILE] [--json]
+otohane reconcile (--build-report FILE | --mix-report FILE) --findings FILE [--findings FILE ...] [--pack DIR] [--part-offset N=SEC ...] [--post-mix-asr FILE] [--out FILE] [--json]
 
 reconcile は聴取指摘 JSON（mix-attestation / findings JSON / テキスト形式）を build-report.json・
 se-placements.json・timeline.json と自動突合し、機械検査重複・SE 実測照合・タイムライン位置・
@@ -972,10 +972,17 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
     let mut post_mix_asr_path: Option<PathBuf> = None;
     let mut out_path: Option<PathBuf> = None;
     let mut part_offsets: BTreeMap<usize, f64> = BTreeMap::new();
+    let mut json = false;
 
     while let Some(flag) = cursor.next() {
         match flag {
-            "--json" => continue,
+            "--json" if !cursor.has_inline_value() => {
+                if json {
+                    return Err(invalid("duplicate --json"));
+                }
+                json = true;
+                continue;
+            }
             "--build-report" | "--mix-report" => {
                 if build_report_path.is_some() {
                     return Err(invalid("duplicate --build-report"));
@@ -1031,8 +1038,18 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
     if let Some(out) = out_path.as_deref() {
         let mut inputs: Vec<(&str, &Path)> = vec![
             ("--build-report", build_report_path.as_path()),
+            ("sealed build directory", mix.dir.as_path()),
             ("mix audio", mix.path.as_path()),
         ];
+        if let Some(report_dir) = mix.path.parent() {
+            inputs.push(("sealed report directory", report_dir));
+        }
+        if let Some(parent) = build_report_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            inputs.push(("--build-report directory", parent));
+        }
         for path in &findings_paths {
             inputs.push(("--findings", path.as_path()));
         }
@@ -1675,5 +1692,22 @@ mod tests {
             complete["post_mix_asr"]["uncovered_ranges"],
             serde_json::json!([])
         );
+
+        // Writing --out inside the sealed build directory must be rejected.
+        let inside_build = build_dir.join("reconcile.json");
+        let err = run(&[
+            "--build-report".into(),
+            report_path.display().to_string(),
+            "--pack".into(),
+            pack_dir.display().to_string(),
+            "--findings".into(),
+            attestation_path.display().to_string(),
+            "--out".into(),
+            inside_build.display().to_string(),
+        ])
+        .expect_err("expected sealed build collision rejection");
+        assert!(err.to_string().contains("must not be inside"), "{err}");
+        assert!(!inside_build.exists());
+        assert!(HELP.contains("--mix-report FILE"));
     }
 }

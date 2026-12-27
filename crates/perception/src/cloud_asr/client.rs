@@ -159,7 +159,11 @@ impl Client {
             "gemini" => &["api_key_file", "thinking_level"],
             _ => return Err(invalid()),
         };
-        if !super::valid_model_name(model) {
+        if if gemini {
+            !super::valid_gemini_model_name(model)
+        } else {
+            !super::valid_model_name(model)
+        } {
             return Err(invalid());
         }
         let known = |key: &str| {
@@ -226,11 +230,9 @@ impl Client {
         };
         super::validate_descriptor(&descriptor)?;
         let path = |v: &Value| -> Result<PathBuf> {
-            let path = Path::new(v.as_str().filter(|s| !s.is_empty()).ok_or_else(invalid)?);
-            let path = match path.strip_prefix("~") {
-                Ok(relative) => std::env::home_dir().ok_or_else(invalid)?.join(relative),
-                Err(_) => path.to_owned(),
-            };
+            let raw = v.as_str().filter(|s| !s.is_empty()).ok_or_else(invalid)?;
+            let path = otohane_foundation::tempspace::expand_current_user(Path::new(raw))
+                .map_err(|_| invalid())?;
             path.is_absolute().then_some(path).ok_or_else(invalid)
         };
         let key = launch.get("api_key_file").map(path).transpose()?;
@@ -500,7 +502,13 @@ impl Client {
             }
             let candidate = &body["candidates"][0];
             match candidate["finishReason"].as_str() {
-                Some("STOP") => texts(&candidate["content"]["parts"])?,
+                Some("STOP") => {
+                    let content = &candidate["content"];
+                    if !content.is_null() && !content.is_object() {
+                        return Err(request_error("cloud ASR returned malformed content"));
+                    }
+                    texts(&content["parts"])?
+                }
                 Some(
                     "SAFETY" | "RECITATION" | "PROHIBITED_CONTENT" | "BLOCKLIST" | "SPII"
                     | "IMAGE_SAFETY",
@@ -545,7 +553,7 @@ fn failure(status: u16, body: &Value, delay: Duration) -> Result<Reply> {
         401 | 403 => Err(auth_error(format!(
             "cloud ASR authentication failed (HTTP {status})"
         ))),
-        429 | 500 | 502 | 503 | 504 => Ok(Reply::Retry(delay)),
+        408 | 429 | 500 | 502 | 503 | 504 | 520..=524 => Ok(Reply::Retry(delay)),
         400..=499 => Err(request_error(format!(
             "cloud ASR request rejected (HTTP {status})"
         ))),
@@ -556,7 +564,10 @@ fn failure(status: u16, body: &Value, delay: Duration) -> Result<Reply> {
 }
 
 fn texts(parts: &Value) -> Result<String> {
-    let mut result = None;
+    if parts.is_null() {
+        return Ok(String::new());
+    }
+    let mut result = String::new();
     for part in parts
         .as_array()
         .ok_or_else(|| request_error("cloud ASR returned malformed content parts"))?
@@ -564,13 +575,13 @@ fn texts(parts: &Value) -> Result<String> {
         if part["thought"] == true {
             continue;
         }
-        result.get_or_insert_with(String::new).push_str(
+        result.push_str(
             part["text"]
                 .as_str()
                 .ok_or_else(|| request_error("cloud ASR returned non-text content part"))?,
         );
     }
-    result.ok_or_else(|| request_error("cloud ASR returned empty content parts"))
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -754,6 +765,88 @@ mod prompt_tests {
             assert!(
                 request.contains("name=\"prompt\"") && request.contains("固有語彙プロンプト"),
                 "{provider}: {request}"
+            );
+        }
+    }
+
+    #[test]
+    fn gemini_silent_windows_and_malformed_parts_handling() {
+        let mut key_file = tempfile::NamedTempFile::new().expect("key file");
+        writeln!(key_file, "mock-gemini-key").expect("write key");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(key_file.path(), fs::Permissions::from_mode(0o600))
+                .expect("chmod key");
+        }
+        let launch = json!({
+            "asr_provider": "gemini",
+            "asr_model": "gemini-4-carbon",
+            "api_key_file": key_file.path()
+        });
+        for silent_body in [
+            r#"{"candidates":[{"finishReason":"STOP"}]}"#,
+            r#"{"candidates":[{"finishReason":"STOP","content":{}}]}"#,
+            r#"{"candidates":[{"finishReason":"STOP","content":{"parts":null}}]}"#,
+            r#"{"candidates":[{"finishReason":"STOP","content":{"parts":[]}}]}"#,
+            r#"{"candidates":[{"finishReason":"STOP","content":{"parts":[{"thought":true,"text":"silence"}]}}]}"#,
+        ] {
+            let (base, handle) = start_mock(silent_body).expect("start mock");
+            let mut client = Client::new(&launch, None).expect("gemini client");
+            client.endpoint = format!("{base}/models/gemini-4-carbon:generateContent");
+            let store_dir = tempfile::tempdir().expect("store dir");
+            let store = ReplayStore::new(store_dir.path());
+            let mut wav = [0; 46];
+            wav[..4].copy_from_slice(b"RIFF");
+            let response = client
+                .transcribe(&store, &sample_input(), &wav[..], Duration::from_secs(5))
+                .expect("silent window succeeds");
+            assert_eq!(
+                response["document"]["windows"][0]["text"], "",
+                "{silent_body}"
+            );
+            handle.join().expect("mock thread");
+        }
+
+        for malformed_body in [
+            r#"{"candidates":[{"finishReason":"STOP","content":"bad"}]}"#,
+            r#"{"candidates":[{"finishReason":"STOP","content":{"parts":"bad"}}]}"#,
+            r#"{"candidates":[{"finishReason":"STOP","content":{"parts":[{"inlineData":{}}]}}]}"#,
+            r#"{"candidates":[{"finishReason":"STOP","content":{"parts":[{"thought":false}]}}]}"#,
+        ] {
+            let (base, handle) = start_mock(malformed_body).expect("start mock");
+            let mut client = Client::new(&launch, None).expect("gemini client");
+            client.endpoint = format!("{base}/models/gemini-4-carbon:generateContent");
+            let store_dir = tempfile::tempdir().expect("store dir");
+            let store = ReplayStore::new(store_dir.path());
+            let mut wav = [0; 46];
+            wav[..4].copy_from_slice(b"RIFF");
+            let err = client
+                .transcribe(&store, &sample_input(), &wav[..], Duration::from_secs(5))
+                .expect_err("malformed body must error");
+            assert_eq!(err.kind, REQUEST_ERROR, "{malformed_body}");
+            handle.join().expect("mock thread");
+        }
+    }
+
+    #[test]
+    fn gemini_rejects_slash_in_model_name_and_retries_408_and_52x() {
+        let mut key_file = tempfile::NamedTempFile::new().expect("key file");
+        writeln!(key_file, "mock-gemini-key").expect("write key");
+        let bad_gemini = json!({
+            "asr_provider": "gemini",
+            "asr_model": "models/gemini-4-carbon",
+            "api_key_file": key_file.path()
+        });
+        assert!(Client::new(&bad_gemini, None).is_err());
+
+        for status in [408, 520, 521, 522, 523, 524] {
+            assert!(
+                matches!(
+                    failure(status, &Value::Null, Duration::ZERO),
+                    Ok(Reply::Retry(_))
+                ),
+                "expected retry for HTTP {status}"
             );
         }
     }

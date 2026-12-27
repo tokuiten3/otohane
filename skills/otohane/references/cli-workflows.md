@@ -37,7 +37,7 @@ tracks:
 - **Sustained voice beds:** in `.txt`, use `＋(裏・以降)話者[尺=N秒]：...` (`bed_start`), `＋(裏・切替)話者：...`, and `＋(裏・停止)話者：` (`bed_stop`, fades out over up to 350 ms). In `otohane.script.v1`, emit `bed_start` and `bed_stop` timeline blocks. Set `editing.voice.overlay_gain_db` (or `tracks[].overlay_gain_db`, `<= 0` dB) to attenuate `overlay` / bed tracks beneath foreground dialogue.
 - **Progressive SE (Level 0 → Level 1 → Level 2):**
   - Level 0: omit `se:` completely when the script has no SE.
-  - Level 1: map labels to direct WAV/FLAC files via `path:` in `se_labels.yaml` (`schema: otohane.se-labels.v1`).
+  - Level 1: map labels to direct WAV files via `path:` in `se_labels.yaml` (`schema: otohane.se-labels.v1`; WAV is required for SE library and label assets including `se index`, `se check`, and Level 1 `path:`).
   - Level 2: manage reusable SHA-256 verified libraries (`schema: otohane.se-library.v1`):
     ```sh
     otohane se index ./se_packs --out ./se_lib/library.yaml --json
@@ -45,7 +45,7 @@ tracks:
     otohane se resolve . --out se_labels.yaml --json
     otohane se audition . --out audition_out --steps -6,0,6 [--build-report FILE] [--cache FILE] [--record-verdict JSON] --json
     ```
-  - Declare `object` (and optional `target` / `site`) on related continuous and one-shot cues so `check` and `build` catch `se_stream_conflict`. `gain_reference_lufs` resolves in order: `se_labels` → `sounds` → `library.loudness_reference_lufs` → none. Library sounds with `review_state: unheard` warn on `build --draft` and block publishable `build` until marked `heard`.
+  - Declare `object` (and optional `target` / `site`) on related continuous and one-shot cues so `check` and `build` catch `se_stream_conflict`. `gain_reference_lufs` resolves in order: `se_labels` → `sounds` → `library.loudness_reference_lufs` → none. Library sounds with `review_state: unheard` produce warnings in `otohane se check` and appear in `otohane se resolve`'s `unheard` report list until marked `heard`; build-time SE audition gating is enforced via `otohane se audition` + `otohane check --require-se-audition`.
 - **N=1 independent track publication:** set `editing.voice.target_lufs` (for example `-23.0`) to publish tracks one at a time. The first published track freezes `<output>/.otohane/gain-reference.json`; subsequent tracks stop with `gain_reference_unreachable` if reaching `output_lufs` would exceed `-1.0 dBFS`.
 - **Four-stage hashes and `decisions/<track>.json`:** `ledger` (`edit_hash`), `se_overrides` (`build_hash`), `script_bindings` (`analysis_hash` / `edit_hash`), and `accepted_findings` / `heard_lines` (excluded from `build_hash` so accepting review findings never invalidates a build).
 

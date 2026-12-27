@@ -33,7 +33,7 @@ flowchart LR
 
 - **収録解析と隙間のない区間台帳。** 録音全体を 12〜24 秒の連続した窓へ分割して逐語文字起こしし、ローカルの日本語音素 CTC モデル（Beatrice v4）と内蔵辞書（`jpreprocess`）で各発話のフレーム位置を検証します。原音の全フレームを隙間なく `use`・`drop`・`unreviewed` に区分し、認識漏れや小声・吐息も未確定区間として保持します。単一話者（`u2`）のほか、複数話者（`u2m`）の掛け合い・並走・ユニゾン・持続する裏ベッドも扱えます。
 - **削除区間の聴取パックと公開ゲート。** 音のある区間を削除するには、その区間を実際に聴いた判定が必要です。`pack drop` が対象区間を前後文脈付きの WAV（または MP4）にまとめ、`attest` が AI エージェントの実行ログ（波形相関・メディアハッシュ・全編網羅）または本人の確認結果を照合します。公開用の書き出し（`build`）は必須区間の証跡がすべて揃った時点で通過し（`editing.voice.target_lufs`＋凍結 `.otohane/gain-reference.json` による N=1 トラック単位独立公開にも対応）、途中の確認には公開版と分離された試聴出力（`build --draft`）を使えます。
-- **段階導入できる SE 庫と SoundCraft ミックス。** SE なし（Level 0・設定ゼロ）、`se_labels.yaml` の `path:` 直指定（Level 1）、SHA-256 検証付きの再利用可能な SE 庫 `otohane.se-library.v1`＋`se {index, check, resolve, audition}`・物理衝突検査（`object`/`target`/`site`）・トラック間音量差検査（Level 2）まで段階的に拡張できます。書き出しと仕上げは SoundCraft を通じて実行し、内蔵エフェクトおよび AU / CLAP / VST3 プラグイン、バス・センド、サイドチェイン、ラウドネス／トゥルーピーク上限検査に対応し、`mix.wav`（SE 有り）と `voice.wav`（声のみ）を同時出力します。
+- **段階導入できる SE 庫と SoundCraft ミックス。** SE なし（Level 0・設定ゼロ）、`se_labels.yaml` のローカル WAV `path:` 直指定（Level 1、SE 庫・ラベル素材は WAV 必須）、SHA-256 検証付きの再利用可能な SE 庫 `otohane.se-library.v1`＋`se {index, check, resolve, audition}`・物理衝突検査（`object`/`target`/`site`）・トラック間音量差検査（Level 2）まで段階的に拡張できます。書き出しと仕上げは SoundCraft を通じて実行し、内蔵エフェクトおよび AU / CLAP / VST3 プラグイン、バス・センド、サイドチェイン、ラウドネス／トゥルーピーク上限検査に対応し、`mix.wav`（SE 有り）と `voice.wav`（声のみ）を同時出力します。
 - **完成音の検聴突合とローカル字幕生成。** 書き出した完成音は `pack mix` で台本抜粋付きのセクション（または前回ビルドとの差分周辺）に分割でき、複数の検聴結果・機械検査・任意の完成音 ASR 被覆（`--post-mix-asr`）を `reconcile` で突合できます。編集済みの完成音と台本から字幕タイムコードを作る用途には、ローカル単体で動作する `align` を使えます。
 
 機器設定は `$OTOHANE_HOME/config.toml`（`otohane.machine.v1`）、作品設定は `otohane.yaml`（`otohane.work.v1`）と任意の 1 段外部プロファイル `extends:`（`otohane.profile.v1`）・実効 4 プリセット（`default` / `narration` / `dialogue` / `asmr`）、人間・QC の判断は 4 段階ハッシュで分離された `decisions/<track>.json` に整理しています。公開ゲート・並行実行・音声キャッシュの不変条件は [`formal/`](formal/listening_attestation/ListeningAttestation.tla) 配下の TLA+ 仕様で検証しています。
@@ -51,8 +51,8 @@ flowchart LR
 ### 1. バイナリと外部ツールの配置
 
 1. [Releases](https://github.com/tokuiten3/otohane/releases/latest) から環境に対応するアーカイブ（`aarch64-apple-darwin.tar.gz`、`x86_64-unknown-linux-gnu.tar.gz`、`aarch64-unknown-linux-gnu.tar.gz`、`x86_64-pc-windows-msvc.zip`）と `SHA256SUMS.txt` を取得します。SHA-256 ハッシュを照合してから展開し、`otohane` を `PATH` に通します。
-2. [FFmpeg](https://ffmpeg.org/) を導入して `PATH` に通すか `$OTOHANE_HOME/config.toml` の `[paths].ffmpeg` で指定します（動画パック `--mp4` を使う場合は `ffprobe` も必要です）。
-3. `build` と `mix` を使う場合は [SoundCraft](https://github.com/storytold/soundcraft) を導入し、`soundcraft-cli` を `PATH` に通すか `$OTOHANE_HOME/config.toml` の `[paths].soundcraft` で指定します。
+2. [FFmpeg](https://ffmpeg.org/) を導入します（解決優先順位：`OTOHANE_FFMPEG` > `$OTOHANE_HOME/config.toml` の `[paths].ffmpeg` > `PATH`。動画パック `--mp4` を使う場合は `ffprobe` も必要です）。
+3. `build` と `mix` を使う場合は [SoundCraft](https://github.com/storytold/soundcraft) を導入します（解決優先順位：`OTOHANE_SOUNDCRAFT_BINARY` > `$OTOHANE_HOME/config.toml` の `[paths].soundcraft` > `PATH`）。
 
 <details>
 <summary>ソースからビルドする場合</summary>
@@ -71,10 +71,10 @@ cargo build --release --locked --bin otohane
 
 ### 2. 音素整列ランタイムの導入と `otohane doctor`
 
-Beatrice v4 FP32 ONNX モデルと CPU 版 [ONNX Runtime v1.26.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.26.0) 共有ライブラリを初回だけ登録し、`otohane doctor` で用途別（`align` / `edit` / `render`）の準備完了状態を確認します。
+`otohane install` は、固定リリース `tokuiten3/otohane` の `runtime-beatrice-v4` から `model.onnx` と `model-manifest.json`（Apache-2.0）を、公式の `microsoft/onnxruntime` `v1.26.0` GitHub Release から CPU 版 [ONNX Runtime v1.26.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.26.0)（MIT）を直接取得し、すべての成果物を SHA-256 検証して初回登録します。登録後、`otohane doctor` で用途別（`align` / `edit` / `render`）の準備完了状態を確認します。
 
 ```sh
-# 固定リリース runtime-beatrice-v4 からオンライン導入：
+# オンライン導入（Beatrice v4 は runtime-beatrice-v4、ONNX Runtime v1.26.0 は microsoft/onnxruntime から取得）：
 otohane install --json
 
 # またはローカルファイルからオフライン導入（macOS: .dylib / Linux: .so.1.26.0 / Windows: onnxruntime.dll）：

@@ -18,10 +18,10 @@ pub mod snapshot;
 pub mod timeline;
 pub mod timeline_v3;
 pub mod work;
+pub mod yaml;
 
 use otohane_audio::media::riff;
 mod settings_hash;
-mod yaml;
 
 fn invalid(reason: impl std::fmt::Display) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, reason.to_string())

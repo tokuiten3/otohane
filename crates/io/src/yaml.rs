@@ -5,3 +5,12 @@ pub(crate) fn finite_number(value: &serde_yaml::Value, field: &str) -> std::io::
         Err(crate::invalid(format!("{field} must be a finite number")))
     }
 }
+
+pub fn parse_yaml_to_json(text: &str) -> std::io::Result<serde_json::Value> {
+    let raw: serde_yaml::Value = serde_yaml::from_str(text).map_err(crate::invalid)?;
+    serde_json::to_value(raw).map_err(crate::invalid)
+}
+
+pub fn format_yaml<T: serde::Serialize>(value: &T) -> std::io::Result<String> {
+    serde_yaml::to_string(value).map_err(crate::invalid)
+}

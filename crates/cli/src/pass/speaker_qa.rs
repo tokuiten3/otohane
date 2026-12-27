@@ -288,19 +288,18 @@ pub(crate) fn measure(
     let mut checks = checks::check_receipts(&qc, &reviews, &[boundary])?;
     let mut issues = Vec::new();
     let mut reviews = Vec::new();
-    let binding = evidence.ledger.ledger().binding();
     let mut review =
         |id: &str, reason: &str, scope: Value, observation: &str| -> io::Result<(String, String)> {
-            let (id, fingerprint, detail, accepted) = review_finding(
+            let (id, fingerprint, detail, _) = review_finding(
                 speaker,
                 id,
                 reason,
                 scope,
                 &stem.pcm_sha256,
                 observation,
-                evidence.ledger.ledger().accepted_findings(),
+                &[],
             )?;
-            reviews.push((detail, accepted));
+            reviews.push(detail);
             Ok((id, fingerprint))
         };
     let seams: BTreeMap<_, _> = ir
@@ -350,7 +349,10 @@ pub(crate) fn measure(
                     .filter(|c| point.is_none_or(|p| c.program[0] <= p && p <= c.program[1]))
                     .map(|c| json!({"block_id":c.block_id,"program_range":c.program}))
                     .collect::<Vec<_>>();
-                (f.id, f.fingerprint) = review(&f.id, &f.reason, json!(blocks), &f.fingerprint)?;
+                let qualified = qualify_finding_id(speaker, &f.id);
+                (f.id, f.fingerprint) =
+                    review(&qualified, &f.reason, json!(blocks), &f.fingerprint)?;
+                issues.push(OutcomeReason::Review(f.id.clone()));
             } else if matches!(f.severity.as_str(), "stop" | "unmeasured") {
                 issues.push(OutcomeReason::Stop(format!(
                     "{speaker}/{}: {}",
@@ -360,6 +362,7 @@ pub(crate) fn measure(
         }
     }
     let mut repeats = None;
+    let mut short_findings = Vec::new();
     if let otohane_plan::measurement::MeasurementState::Measured(m) = qc.cutcheck_script.state() {
         let chars: Vec<_> = m
             .output
@@ -397,23 +400,41 @@ pub(crate) fn measure(
                 .filter(|c| c.program[0] <= f.seam_program[1] && f.seam_program[0] <= c.program[1])
                 .map(|c| json!({"block_id":c.block_id,"program_range":c.program}))
                 .collect::<Vec<_>>();
-            review(
+            let reason = f.note();
+            let (finding_id, fingerprint) = review(
                 &f.id,
-                &f.note(),
+                &reason,
                 json!({"blocks":blocks,"range":f.seam_program}),
                 &serde_json::to_string(f)?,
             )?;
+            short_findings.push(checks::CheckFinding {
+                id: finding_id.clone(),
+                fingerprint,
+                severity: "review".into(),
+                reason,
+            });
+            issues.push(OutcomeReason::Review(finding_id));
         }
         repeats = Some(found);
     }
-    for (finding, accepted) in &reviews {
-        if !accepted {
-            issues.push(OutcomeReason::EditFinding {
-                track: binding.voice().track.as_str().into(),
-                blocking: false,
-                finding: finding.clone(),
-            });
-        }
+    if !short_findings.is_empty() {
+        checks.insert(
+            "script.short_duplicate".into(),
+            checks::CheckReceipt {
+                check_id: "script.short_duplicate".into(),
+                target: format!("voice:{speaker}"),
+                snapshot_sha256: track.snapshot.identity().to_hex(),
+                timeline_sha256: render.ir_sha256.clone(),
+                pcm_sha256: stem.pcm_sha256.clone(),
+                method: json!({"check": "script.short_duplicate"}),
+                required: false,
+                conditions: BTreeMap::new(),
+                state: "measured".into(),
+                reason: None,
+                value: None,
+                findings: short_findings,
+            },
+        );
     }
     let pcm = otohane_io::audio::Pcm24File::open(
         &root.join(&stem.filename),
@@ -504,11 +525,48 @@ pub(crate) fn measure(
             stem_sha256: stem.wav_sha256.clone(),
             stem_pcm_sha256: stem.pcm_sha256.clone(),
             timeline_sha256: render.ir_sha256.clone(),
-            reviews: reviews.into_iter().map(|(detail, _)| detail).collect(),
+            reviews,
             checks,
         },
         issues,
     ))
+}
+
+fn qualify_finding_id(speaker: &str, id: &str) -> String {
+    if id.starts_with(&format!("{speaker}.")) || id.starts_with(&format!("short-{speaker}-")) {
+        id.to_owned()
+    } else {
+        format!("{speaker}.{id}")
+    }
+}
+
+pub(crate) fn persist_gain_reference(
+    path: &Path,
+    reference: &otohane_plan::edit::GainReference,
+) -> Result<(), super::VoicePassError> {
+    match otohane_io::work::save_gain_reference(path, reference) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let existing = otohane_io::work::load_gain_reference(path)?
+                .ok_or_else(|| invalid("gain-reference.json disappeared after conflict"))?;
+            if existing == *reference {
+                Ok(())
+            } else {
+                Err(super::VoicePassError::Workflow(
+                    crate::workflow::WorkflowError::BuildStopped(
+                        otohane_render::voice_build::VoiceBuildError::Stopped {
+                            stage: otohane_render::voice_build::BuildStage::Gain,
+                            source: invalid(format!(
+                                "gain-reference.json drifted concurrently (existing: {:?}, rendered: {:?})",
+                                existing, reference
+                            )),
+                        },
+                    ),
+                ))
+            }
+        }
+        Err(error) => Err(super::VoicePassError::Publication(error)),
+    }
 }
 
 pub(crate) fn projection(
@@ -559,7 +617,7 @@ pub(crate) fn projection(
 fn normalized_edit(bytes: &[u8], script: &Script) -> io::Result<ContentHash> {
     otohane_persistence::strict_json_loads(bytes)?;
     let ledgers = otohane_io::edit_v4::decode(bytes, &script.voice_slots()?)?;
-    digest(&otohane_io::edit_v4::encode(&ledgers)?)
+    digest(&otohane_io::edit_v4::encode_without_accepts(&ledgers)?)
 }
 pub(crate) fn decision_hash(path: &Path, script: &Script) -> io::Result<ContentHash> {
     normalized_edit(&super::read(path)?, script)
@@ -576,8 +634,9 @@ pub(crate) struct SpeakerBuild {
     pub gains: BTreeMap<String, Value>,
 }
 
-use super::build_report::{BuildReceipt, REPORT_DIGEST, REPORT_FILE};
+use super::build_report::{BuildReceipt, EXECUTABLE_FILE, REPORT_DIGEST, REPORT_FILE};
 use crate::workflow::{OutcomeReason, Status};
+use otohane_foundation::config::CastMember;
 use otohane_io::{
     build_artifacts::{
         inspect_build, publish_build, BuildArtifacts, BuildCheckout, BuildId, BuildInputs,
@@ -609,9 +668,54 @@ pub(crate) struct GainLane {
     pub reference_lufs: Option<f64>,
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
+pub(crate) struct GainTrackIdentity {
+    pub decisions: ContentHash,
+    pub lanes: BTreeMap<String, GainLaneIdentity>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub(crate) struct GainLaneIdentity {
+    pub analysis_id: ContentHash,
+    pub settings: ContentHash,
+    pub snapshot: ContentHash,
+    pub map_sha256: ContentHash,
+    pub heard_sha256: Option<String>,
+    pub session: String,
+    pub reference_lufs: Option<f64>,
+}
+
+impl From<&GainTrack> for GainTrackIdentity {
+    fn from(track: &GainTrack) -> Self {
+        Self {
+            decisions: track.decisions,
+            lanes: track
+                .lanes
+                .iter()
+                .map(|(speaker, lane)| {
+                    (
+                        speaker.clone(),
+                        GainLaneIdentity {
+                            analysis_id: lane.analysis_id,
+                            settings: lane.settings,
+                            snapshot: lane.snapshot,
+                            map_sha256: lane.map_sha256,
+                            heard_sha256: lane.heard_sha256.clone(),
+                            session: lane.session.clone(),
+                            reference_lufs: lane.reference_lufs,
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
 pub(crate) struct Publication<'a> {
     pub out: &'a Path,
+    pub staging: Option<&'a Path>,
     pub track: &'a Track,
+    pub cast: Option<&'a BTreeMap<String, CastMember>>,
     pub edit: &'a Path,
     pub decisions: ContentHash,
     pub script: &'a Script,
@@ -622,16 +726,155 @@ pub(crate) struct Publication<'a> {
     pub speakers: SpeakerBuild,
     pub median_lufs: f64,
     pub common_gain_db: f64,
-    pub status: Status,
+    pub local_voice_diff_lu: f64,
+    pub gain_reference: Option<otohane_plan::edit::GainReference>,
+    pub track_decisions: Option<&'a otohane_plan::edit::TrackDecisions>,
+    pub ledgers: &'a BTreeMap<String, otohane_plan::edit_v4::VoiceLedger>,
     pub reasons: &'a [OutcomeReason],
     pub assets: PathBuf,
     pub work_gain: &'a BTreeMap<String, GainTrack>,
 }
 
-pub(crate) fn publish(input: Publication<'_>) -> io::Result<BuildId> {
+pub(crate) struct PublishedSpeaker {
+    pub build_id: BuildId,
+    pub artifact: PathBuf,
+    pub reused: bool,
+    pub status: Status,
+    pub reasons: Vec<OutcomeReason>,
+}
+
+fn clone_check_for_speaker(speaker: &str, check: &checks::CheckReceipt) -> checks::CheckReceipt {
+    checks::CheckReceipt {
+        check_id: check.check_id.clone(),
+        target: check.target.clone(),
+        snapshot_sha256: check.snapshot_sha256.clone(),
+        timeline_sha256: check.timeline_sha256.clone(),
+        pcm_sha256: check.pcm_sha256.clone(),
+        method: check.method.clone(),
+        required: check.required,
+        conditions: check.conditions.clone(),
+        state: check.state.clone(),
+        reason: check.reason.clone(),
+        value: check.value.clone(),
+        findings: check
+            .findings
+            .iter()
+            .map(|f| checks::CheckFinding {
+                id: qualify_finding_id(speaker, &f.id),
+                fingerprint: f.fingerprint.clone(),
+                severity: f.severity.clone(),
+                reason: f.reason.clone(),
+            })
+            .collect(),
+    }
+}
+
+fn build_receipt_checks(
+    speakers: &SpeakerBuild,
+    snapshot_sha256: &str,
+    timeline_sha256: &str,
+    mix_pcm_sha256: &str,
+) -> io::Result<BTreeMap<String, checks::CheckReceipt>> {
+    let mut all = BTreeMap::new();
+    for (speaker, qa) in &speakers.measurements {
+        for (key, check) in &qa.checks {
+            all.insert(
+                format!("{speaker}.{key}"),
+                clone_check_for_speaker(speaker, check),
+            );
+        }
+    }
+    if !speakers.ears.is_empty() {
+        let mut ear_findings = Vec::with_capacity(speakers.ears.len());
+        let mut seen = std::collections::BTreeSet::new();
+        for ear in &speakers.ears {
+            let id = ear["id"]
+                .as_str()
+                .ok_or_else(|| invalid("missing ear finding id"))?
+                .to_owned();
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let fingerprint = ear["fingerprint"]
+                .as_str()
+                .ok_or_else(|| invalid("missing ear finding fingerprint"))?
+                .to_owned();
+            let reason = ear["finding"]["check"]
+                .as_str()
+                .unwrap_or("ear_finding")
+                .to_owned();
+            ear_findings.push(checks::CheckFinding {
+                id,
+                fingerprint,
+                severity: "review".into(),
+                reason,
+            });
+        }
+        all.insert(
+            "speakers.ears".into(),
+            checks::CheckReceipt {
+                check_id: "speakers.ears".into(),
+                target: "mix".into(),
+                snapshot_sha256: snapshot_sha256.to_owned(),
+                timeline_sha256: timeline_sha256.to_owned(),
+                pcm_sha256: mix_pcm_sha256.to_owned(),
+                method: json!({"check": "speakers.ears"}),
+                required: false,
+                conditions: BTreeMap::new(),
+                state: "measured".into(),
+                reason: None,
+                value: None,
+                findings: ear_findings,
+            },
+        );
+    }
+    Ok(all)
+}
+
+fn combined_speaker_ledger(
+    ledgers: &BTreeMap<String, otohane_plan::edit_v4::VoiceLedger>,
+    speakers: &SpeakerBuild,
+) -> io::Result<otohane_plan::edit_v3::EditLedgerV3> {
+    let base = ledgers
+        .first_key_value()
+        .ok_or_else(|| invalid("empty speaker ledger set"))?
+        .1
+        .edit()
+        .clone();
+    let mut owners: BTreeMap<String, String> = BTreeMap::new();
+    for (speaker, qa) in &speakers.measurements {
+        for review in &qa.reviews {
+            if let Some(id) = review["id"].as_str() {
+                owners.insert(id.to_owned(), speaker.clone());
+            }
+        }
+    }
+    for ear in &speakers.ears {
+        if let (Some(id), Some(speaker)) = (ear["id"].as_str(), ear["finding"]["speaker"].as_str())
+        {
+            owners.insert(id.to_owned(), speaker.to_owned());
+        }
+    }
+    let mut accepted = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (speaker, voice) in ledgers {
+        for finding in voice.edit().accepted_findings() {
+            if owners.get(finding.finding_id.as_str()) == Some(speaker)
+                && seen.insert(finding.finding_id.clone())
+            {
+                accepted.push(finding.clone());
+            }
+        }
+    }
+    base.with_accepted_findings(accepted).map_err(invalid)
+}
+
+pub(crate) fn publish(input: Publication<'_>) -> Result<PublishedSpeaker, super::VoicePassError> {
     let Publication {
         out,
+        staging,
         track,
+        cast,
         edit,
         decisions,
         script,
@@ -642,7 +885,10 @@ pub(crate) fn publish(input: Publication<'_>) -> io::Result<BuildId> {
         speakers,
         median_lufs,
         common_gain_db,
-        status,
+        local_voice_diff_lu,
+        gain_reference,
+        track_decisions,
+        ledgers,
         reasons,
         assets,
         work_gain,
@@ -657,6 +903,10 @@ pub(crate) fn publish(input: Publication<'_>) -> io::Result<BuildId> {
         "map":qa.map_sha256, "heard":qa.heard_sha256, "script_match":qa.script_match_input_sha256
     }))).collect::<BTreeMap<_,_>>();
     let recording = &script.sha256;
+    let work_gain_identity: BTreeMap<&str, GainTrackIdentity> = work_gain
+        .iter()
+        .map(|(project_id, track)| (project_id.as_str(), GainTrackIdentity::from(track)))
+        .collect();
     let analysis_config = json!({
         "contract":"otohane.multi-speaker.v1",
         "speakers":timeline.lanes,
@@ -664,20 +914,62 @@ pub(crate) fn publish(input: Publication<'_>) -> io::Result<BuildId> {
         "recording_sha256":recording,
         "decisions_sha256":decisions.to_hex(),
         "pcm":pcm, "settings":speakers.settings, "gains":speakers.gains,
-        "inputs":inputs, "timeline_sha256":render.ir_sha256, "work_gain":work_gain
+        "inputs":inputs, "timeline_sha256":render.ir_sha256,
+        "work_gain":work_gain_identity,
+        "gain_reference":gain_reference
     });
-    let analysis = digest(&serde_json::to_vec(&analysis_config)?)?;
+    let analysis = digest(&serde_json::to_vec(&analysis_config).map_err(invalid)?)?;
+    let measured_status = if reasons.iter().all(|reason| {
+        matches!(
+            reason,
+            OutcomeReason::EditFinding {
+                blocking: false,
+                ..
+            }
+        )
+    }) {
+        Status::Complete
+    } else {
+        Status::Incomplete
+    };
+    let local_limit = if local_voice_diff_lu == 0.0 {
+        0.0
+    } else {
+        local_voice_diff_lu
+    };
+    let check_contract = digest(
+        &serde_json::to_vec(&(
+            "otohane.multi-speaker.check-contract.v2",
+            local_limit.to_bits(),
+            &speakers,
+            reasons,
+            measured_status,
+        ))
+        .map_err(invalid)?,
+    )?;
     let build = BuildId::from_inputs_bound_to_decisions(
         BuildInputs {
             snapshot: hash(&render.snapshot_sha256)?,
             timeline: hash(&render.ir_sha256)?,
             renderer: hash(&render.soundcraft.binary_sha256)?,
             product_code_sha: super::ExecutableIdentity::product_code_sha(),
-            check_contract: digest(&serde_json::to_vec(&(&speakers, reasons, status))?)?,
+            check_contract,
         },
         analysis,
         decisions,
     );
+    let mix_pcm = render
+        .wavs
+        .get("mix")
+        .map(|wav| wav.pcm_sha256.as_str())
+        .unwrap_or("");
+    let receipt_checks = build_receipt_checks(
+        &speakers,
+        &render.snapshot_sha256,
+        &render.ir_sha256,
+        mix_pcm,
+    )?;
+    let combined_ledger = combined_speaker_ledger(ledgers, &speakers)?;
     let receipt = BuildReceipt {
         build_id: build.to_hex(),
         snapshot_sha256: render.snapshot_sha256.clone(),
@@ -691,9 +983,9 @@ pub(crate) fn publish(input: Publication<'_>) -> io::Result<BuildId> {
             common_gain_db,
             tracks: BTreeMap::new(),
         },
-        status,
+        status: measured_status,
         reasons: reasons.to_vec(),
-        checks: BTreeMap::new(),
+        checks: receipt_checks,
         output_wav_sha256: render
             .wavs
             .iter()
@@ -709,52 +1001,188 @@ pub(crate) fn publish(input: Publication<'_>) -> io::Result<BuildId> {
         report_sha256: None,
         speakers: Some(speakers),
     };
-    publish_build(out, build, BuildCheckout::UncommittedOrUnknown, |stage| {
-        let write = |file: &str, bytes: Vec<u8>| fs::write(stage.join(file), bytes);
-        let bytes = serde_json::to_vec_pretty(&receipt)?;
-        write(REPORT_DIGEST, digest(&bytes)?.to_hex().into_bytes())?;
-        write(REPORT_FILE, bytes)?;
-        write("timeline.json", serde_json::to_vec(timeline)?)?;
-        write(
-            "analysis-config.json",
-            serde_json::to_vec(&analysis_config)?,
-        )?;
-        let bytes = super::read(edit)?;
-        if normalized_edit(&bytes, script)? != decisions {
-            return Err(invalid("edit changed during render"));
-        }
-        write("edit.json", bytes)?;
-        let bytes = super::read(&track.script)?;
-        if digest(&bytes)?.to_hex() != script.sha256 {
-            return Err(invalid("script changed during render"));
-        }
-        Script::archive(&track.script, &bytes, stage)?;
-        write("script.txt", projection.as_bytes().to_vec())?;
-        if assets.join("se-render.json").is_file() {
-            otohane_io::filesystem::clone_or_copy(
-                &assets.join("se-render.json"),
-                &stage.join("se-render.json"),
-                otohane_io::filesystem::CopyStrategy::Auto,
+    let verdict =
+        super::acceptance::evaluate_with_decisions(&combined_ledger, track_decisions, &receipt)
+            .map_err(|error| {
+                super::VoicePassError::Workflow(crate::workflow::WorkflowError::Decision(error))
+            })?;
+    let final_status = verdict
+        .as_ref()
+        .map_or(measured_status, |verdict| verdict.status);
+    let final_reasons = verdict
+        .as_ref()
+        .map_or_else(|| reasons.to_vec(), |verdict| verdict.reasons.clone());
+    let report_bytes = serde_json::to_vec_pretty(&receipt).map_err(invalid)?;
+    let seal = digest(&report_bytes)?.to_hex();
+    let existing = out.join(build.to_hex());
+    if existing.exists() {
+        verify(&existing, track, cast)?;
+        let existing_seal = super::build_report::restore_report(&existing, &report_bytes)?;
+        super::acceptance::publish(&existing, verdict.as_ref(), &existing_seal)?;
+        return Ok(PublishedSpeaker {
+            build_id: build,
+            artifact: existing,
+            reused: true,
+            status: final_status,
+            reasons: final_reasons,
+        });
+    }
+    let destination = staging.unwrap_or(out);
+    let publication = publish_build(
+        destination,
+        build,
+        BuildCheckout::UncommittedOrUnknown,
+        |stage| {
+            let write = |file: &str, bytes: Vec<u8>| fs::write(stage.join(file), bytes);
+            write(REPORT_DIGEST, seal.as_bytes().to_vec())?;
+            write(REPORT_FILE, report_bytes.clone())?;
+            write(
+                EXECUTABLE_FILE,
+                serde_json::to_vec_pretty(&receipt.executable)?,
             )?;
+            write("timeline.json", serde_json::to_vec(timeline)?)?;
+            write(
+                "analysis-config.json",
+                serde_json::to_vec(&analysis_config)?,
+            )?;
+            write(
+                "work-gain-locators.json",
+                serde_json::to_vec_pretty(work_gain)?,
+            )?;
+            let bytes = super::read(edit)?;
+            if normalized_edit(&bytes, script)? != decisions {
+                return Err(invalid("edit changed during render"));
+            }
+            let decoded = otohane_io::edit_v4::decode(&bytes, &script.voice_slots()?)?;
+            write(
+                "edit.json",
+                otohane_io::edit_v4::encode_without_accepts(&decoded)?,
+            )?;
+            let bytes = super::read(&track.script)?;
+            if digest(&bytes)?.to_hex() != script.sha256 {
+                return Err(invalid("script changed during render"));
+            }
+            Script::archive(&track.script, &bytes, stage)?;
+            write("projection.txt", projection.as_bytes().to_vec())?;
+            if assets.join("se-render.json").is_file() {
+                otohane_io::filesystem::clone_or_copy(
+                    &assets.join("se-render.json"),
+                    &stage.join("se-render.json"),
+                    otohane_io::filesystem::CopyStrategy::Auto,
+                )?;
+            }
+            fs::rename(rendered, stage.join("soundcraft"))?;
+            fs::rename(stage.join("soundcraft/mix.wav"), stage.join("mix.wav"))?;
+            let manifest = stage.join("soundcraft/render-manifest.json");
+            let mut doc: Value = serde_json::from_slice(&super::read(&manifest)?)?;
+            doc["wavs"]["mix"]["filename"] = json!("../mix.wav");
+            fs::write(manifest, serde_json::to_vec_pretty(&doc)?)
+        },
+    )?;
+    let (artifact, active_seal, reused) = match publication {
+        otohane_io::build_artifacts::BuildPublication::Published { path } => {
+            (path, seal.into_bytes(), false)
         }
-        fs::rename(rendered, stage.join("soundcraft"))?;
-        fs::rename(stage.join("soundcraft/mix.wav"), stage.join("mix.wav"))?;
-        let manifest = stage.join("soundcraft/render-manifest.json");
-        let mut doc: Value = serde_json::from_slice(&super::read(&manifest)?)?;
-        doc["wavs"]["mix"]["filename"] = json!("../mix.wav");
-        fs::write(manifest, serde_json::to_vec_pretty(&doc)?)
-    })?;
-    Ok(build)
+        otohane_io::build_artifacts::BuildPublication::Reused(existing) => {
+            let existing_seal = super::build_report::restore_report(&existing.path, &report_bytes)?;
+            (existing.path, existing_seal, true)
+        }
+    };
+    super::acceptance::publish(&artifact, verdict.as_ref(), &active_seal)?;
+    Ok(PublishedSpeaker {
+        build_id: build,
+        artifact,
+        reused,
+        status: final_status,
+        reasons: final_reasons,
+    })
 }
 
 pub(crate) struct VerifiedPublication {
     pub outcome: super::VoicePassOutcome,
     pub timeline: Timeline,
     pub config: Value,
+    pub work_gain_locators: BTreeMap<String, GainTrack>,
+    report: BuildReceipt,
+    seal: Vec<u8>,
 }
 
-pub(crate) fn verify(root: &Path, track: &Track) -> io::Result<VerifiedPublication> {
-    let (build, _, report) = super::build_report::verified_mix_report(&root.join(REPORT_FILE))?;
+impl VerifiedPublication {
+    pub(crate) fn sealed_final_asr_provider(&self, speaker: &str) -> Option<&str> {
+        let speakers = self.report.speakers.as_ref()?;
+        let qa = speakers.measurements.get(speaker)?;
+        qa.checks
+            .get(checks::SCRIPT_MATCH_CHECK)
+            .filter(|check| {
+                check.conditions.get("contract").map(String::as_str) == Some("final-asr.v1")
+            })
+            .and_then(|check| check.conditions.get("provider").map(String::as_str))
+    }
+
+    pub(crate) fn verify_and_update_acceptance(
+        &self,
+        root: &Path,
+        ledgers: &BTreeMap<String, otohane_plan::edit_v4::VoiceLedger>,
+        track_decisions: Option<&otohane_plan::edit::TrackDecisions>,
+        update: bool,
+    ) -> Result<super::VoicePassOutcome, super::VoicePassError> {
+        let speakers = self
+            .report
+            .speakers
+            .as_ref()
+            .ok_or_else(|| invalid("missing speaker QA"))?;
+        let combined = combined_speaker_ledger(ledgers, speakers)?;
+        super::acceptance::verify_saved(&self.report, &combined)
+            .map_err(super::VoicePassError::InvalidReport)?;
+        let verdict =
+            super::acceptance::evaluate_with_decisions(&combined, track_decisions, &self.report)
+                .map_err(|error| {
+                    super::VoicePassError::Workflow(crate::workflow::WorkflowError::Decision(error))
+                })?;
+        let has_decision_accepts =
+            track_decisions.is_some_and(|decisions| !decisions.accepted_findings.is_empty());
+        let update_acceptance = update
+            && (!combined.accepted_findings().is_empty()
+                || has_decision_accepts
+                || self.report.acceptance.is_some());
+        if update_acceptance {
+            super::acceptance::publish(root, verdict.as_ref(), &self.seal).map_err(|error| {
+                match error.kind() {
+                    io::ErrorKind::InvalidData => super::VoicePassError::InvalidReport(error),
+                    _ => super::VoicePassError::Publication(error),
+                }
+            })?;
+        }
+        let mut outcome = super::VoicePassOutcome {
+            status: self.report.status,
+            reasons: self.report.reasons.clone(),
+            artifact: self.outcome.artifact.clone(),
+            build_id: self.outcome.build_id,
+            draft_mix_sha256: None,
+        };
+        if let Some(verdict) = verdict {
+            if update
+                || self
+                    .report
+                    .acceptance
+                    .as_ref()
+                    .is_some_and(|saved| saved.verdict == verdict)
+            {
+                outcome.status = verdict.status;
+                outcome.reasons = verdict.reasons;
+            }
+        }
+        Ok(outcome)
+    }
+}
+
+pub(crate) fn verify(
+    root: &Path,
+    track: &Track,
+    cast: Option<&BTreeMap<String, CastMember>>,
+) -> io::Result<VerifiedPublication> {
+    let (build, _, report, measured_seal) =
+        super::build_report::verified_mix_report_sealed(&root.join(REPORT_FILE))?;
     let speakers = report
         .speakers
         .as_ref()
@@ -796,13 +1224,21 @@ pub(crate) fn verify(root: &Path, track: &Track) -> io::Result<VerifiedPublicati
         }
         Ok(bytes)
     };
-    verified_bytes("script.txt", &speakers.projection_sha256)?;
+    verified_bytes("projection.txt", &speakers.projection_sha256)?;
     let timeline = Timeline::decode(&verified_bytes("timeline.json", &report.timeline_sha256)?)?;
-    let config = serde_json::from_slice(&verified_bytes(
+    let config: Value = serde_json::from_slice(&verified_bytes(
         "analysis-config.json",
         &report.analysis_id,
     )?)?;
-    let script = Script::load(&root.join("script/active/script.yaml"))?;
+    let archived_script = if Script::is_compiled(&track.script) {
+        root.join("script/active/script.yaml")
+    } else {
+        root.join("script.txt")
+    };
+    let script = Script::load_with_cast(&archived_script, cast)?;
+    if config["script_sha256"].as_str() != Some(script.sha256.as_str()) {
+        return Err(invalid("archived speaker script digest mismatch"));
+    }
     if decision_hash(&root.join("edit.json"), &script)?.to_hex() != report.decisions_sha256 {
         return Err(invalid("speaker ledger seal mismatch"));
     }
@@ -811,16 +1247,24 @@ pub(crate) fn verify(root: &Path, track: &Track) -> io::Result<VerifiedPublicati
             return Err(invalid(format!("speaker WAV digest mismatch: {key}")));
         }
     }
+    let work_gain_locators = match super::read(&root.join("work-gain-locators.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(invalid)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
+        Err(error) => return Err(error),
+    };
     Ok(VerifiedPublication {
         outcome: super::VoicePassOutcome {
             status: report.status,
-            reasons: report.reasons,
+            reasons: report.reasons.clone(),
             artifact: Some(root.to_owned()),
             build_id: Some(build),
             draft_mix_sha256: None,
         },
         timeline,
         config,
+        work_gain_locators,
+        report,
+        seal: measured_seal.to_hex().into_bytes(),
     })
 }
 
@@ -835,29 +1279,41 @@ pub(crate) fn short_repeats(
     use otohane_perception::dialogue::kana::kana_axes;
     use otohane_render::cutcheck::script_review::{self, short_duplicate};
 
-    let lines: Vec<script_review::Line<'_>> = script
+    let raw_lines: Vec<(&str, &str)> = script
         .lines
         .iter()
         .filter_map(|line| match &line.kind {
-            LineKind::Dialogue(text) => Some(script_review::Line {
-                id: &line.id,
-                text,
-                kana: kana_axes(text).pronunciation.chars().collect(),
-            }),
+            LineKind::Dialogue(text) => Some((line.id.as_str(), text.as_str())),
             _ => None,
         })
         .collect();
-    if lines.is_empty() {
+    if raw_lines.is_empty() {
         return Vec::new();
     }
+    let line_texts: Vec<&str> = raw_lines.iter().map(|(_, text)| *text).collect();
+    let line_hira = otohane_render::readings::hiragana(&line_texts)
+        .unwrap_or_else(|_| line_texts.iter().map(|text| (*text).to_owned()).collect());
+    let lines: Vec<script_review::Line<'_>> = raw_lines
+        .iter()
+        .zip(&line_hira)
+        .map(|((id, text), hira)| script_review::Line {
+            id,
+            text,
+            kana: kana_axes(hira).pronunciation.chars().collect(),
+        })
+        .collect();
     let clips: Vec<short_duplicate::ClipFrames> = retained
         .map(|(source, program)| short_duplicate::ClipFrames { source, program })
         .collect();
+    let seg_texts: Vec<&str> = segments.iter().map(|(_, _, text)| *text).collect();
+    let seg_hira = otohane_render::readings::hiragana(&seg_texts)
+        .unwrap_or_else(|_| seg_texts.iter().map(|text| (*text).to_owned()).collect());
     let readings: Vec<(Vec<char>, [i64; 2])> = segments
         .iter()
-        .map(|(start, end, text)| {
+        .zip(&seg_hira)
+        .map(|((start, end, _), hira)| {
             (
-                kana_axes(text).pronunciation.chars().collect(),
+                kana_axes(hira).pronunciation.chars().collect(),
                 [*start, *end],
             )
         })
@@ -951,5 +1407,90 @@ mod tests {
         ] {
             assert!(!finding(s, b, r, pcm, &answers).3);
         }
+    }
+
+    #[test]
+    fn short_repeats_converts_kanji_dialogue_and_asr_to_hiragana() {
+        let script = Script {
+            compiled: None,
+            readings: Default::default(),
+            events: Default::default(),
+            sha256: "a".repeat(64),
+            lines: vec![Line {
+                id: "L1".into(),
+                line_number: 1,
+                kind: LineKind::Dialogue("明日はいい天気ですね".into()),
+            }],
+        };
+        let clips = [
+            ([0, 48_000], [0, 48_000]),
+            ([96_000, 192_000], [48_000, 144_000]),
+        ];
+        let segments = [
+            (10_000, 46_000, "明日"),
+            (50_000, 130_000, "あしたはいい天気ですね"),
+        ];
+        let found = short_repeats(clips.into_iter(), &script, 48_000, &segments, &[]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].line.as_deref(), Some("L1"));
+    }
+
+    #[test]
+    fn gain_track_identity_excludes_locator_paths() {
+        let lane = |archive: &str, map: &str, heard: Option<&str>| GainLane {
+            archive_root: PathBuf::from(archive),
+            analysis_id: ContentHash::from([1; 32]),
+            settings: ContentHash::from([2; 32]),
+            snapshot: ContentHash::from([3; 32]),
+            map: PathBuf::from(map),
+            map_sha256: ContentHash::from([4; 32]),
+            heard: heard.map(PathBuf::from),
+            heard_sha256: Some("aa".repeat(32)),
+            session: "booth".into(),
+            reference_lufs: Some(-24.0),
+        };
+        let first = GainTrack {
+            ledger: PathBuf::from("/dir-a/edit.json"),
+            decisions: ContentHash::from([5; 32]),
+            lanes: BTreeMap::from([(
+                "a".into(),
+                lane(
+                    "/dir-a/analysis",
+                    "/dir-a/map.json",
+                    Some("/dir-a/facts.json"),
+                ),
+            )]),
+        };
+        let second = GainTrack {
+            ledger: PathBuf::from("/dir-b/nested/edit.json"),
+            decisions: ContentHash::from([5; 32]),
+            lanes: BTreeMap::from([(
+                "a".into(),
+                lane(
+                    "/dir-b/analysis",
+                    "/dir-b/map.json",
+                    Some("/dir-b/facts.json"),
+                ),
+            )]),
+        };
+        assert_eq!(
+            serde_json::to_vec(&GainTrackIdentity::from(&first)).unwrap(),
+            serde_json::to_vec(&GainTrackIdentity::from(&second)).unwrap()
+        );
+    }
+
+    #[test]
+    fn persist_gain_reference_allows_identical_race_and_stops_on_drift() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".otohane/gain-reference.json");
+        let first = otohane_plan::edit::GainReference::new(-26.0, -23.0, -1.0).unwrap();
+        let drifted = otohane_plan::edit::GainReference::new(-25.0, -23.0, -1.0).unwrap();
+
+        persist_gain_reference(&path, &first).unwrap();
+        persist_gain_reference(&path, &first).unwrap();
+
+        let err = persist_gain_reference(&path, &drifted).unwrap_err();
+        assert_eq!(err.status(), Status::Incomplete);
+        assert_eq!(err.outcome_reason(), OutcomeReason::Stop("gain".into()));
     }
 }

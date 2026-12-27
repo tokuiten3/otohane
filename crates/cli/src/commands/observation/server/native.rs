@@ -74,7 +74,7 @@ fn routes_from(
             ("asr_provider".into(), json!(entry.provider.as_str())),
             ("asr_model".into(), json!(entry.model)),
         ]);
-        if let Some(key_path) = entry.resolve_api_key_file(home) {
+        if let Some(key_path) = entry.try_resolve_api_key_file(home).or_invalid()? {
             launch.insert(
                 "api_key_file".into(),
                 json!(key_path.to_string_lossy().into_owned()),
@@ -96,12 +96,22 @@ fn routes_from(
         return Err(invalid("no native ASR providers"));
     }
     let cache = cache.unwrap_or_else(|| home.join("perception-state").join("replay"));
-    let ffmpeg = machine.resolve_ffmpeg(home);
+    let ffmpeg = machine.try_resolve_ffmpeg(home).or_invalid()?;
     Ok(Routes {
         entries,
         cache,
         ffmpeg,
     })
+}
+
+fn resolve_route_ffmpeg(configured: Option<&Path>) -> io::Result<PathBuf> {
+    if path_var("OTOHANE_FFMPEG").is_some() {
+        return setup::local_ffmpeg().or_invalid();
+    }
+    match configured {
+        Some(path) => Ok(path.to_path_buf()),
+        None => setup::local_ffmpeg().or_invalid(),
+    }
 }
 
 fn send(
@@ -183,10 +193,7 @@ fn final_runtime(routes: Routes) -> CloudScriptMatch {
             let responses = routes.responses();
             let _permit = otohane_foundation::execution::cloud_inference_permit();
             routes.attempt(|route| {
-                let ffmpeg = match &routes.ffmpeg {
-                    Some(path) => path.clone(),
-                    None => setup::local_ffmpeg().or_invalid()?,
-                };
+                let ffmpeg = resolve_route_ffmpeg(routes.ffmpeg.as_deref())?;
                 let prepared = prepare_observation_input(
                     &source,
                     &hash.to_hex(),
@@ -254,7 +261,10 @@ pub(in crate::commands::observation) fn acquire(
         let home = expand_current_user(&crate::commands::lifecycle::default_machine_home()?)?;
         let ffmpeg = MachineConfig::load_from_home(&home)
             .or_invalid()?
-            .and_then(|machine| machine.resolve_ffmpeg(&home));
+            .map(|machine| machine.try_resolve_ffmpeg(&home))
+            .transpose()
+            .or_invalid()?
+            .flatten();
         let local = Routes {
             entries: vec![],
             ffmpeg,
@@ -296,23 +306,16 @@ fn acquire_route(
     let frames = u64::try_from(source.media().frames()).or_invalid()?;
     let rate = u64::from(source.clock().rate().hz());
     let window = InferenceWindow::acquire(Duration::from_secs(900 + frames / rate))?;
-    let fallback;
-    let ffmpeg = match &routes.ffmpeg {
-        Some(f) => f,
-        None => {
-            fallback = setup::local_ffmpeg().or_invalid()?;
-            &fallback
-        }
-    };
+    let ffmpeg = resolve_route_ffmpeg(routes.ffmpeg.as_deref())?;
     let prepared = prepare_observation_input(
         isolated,
         &source.sha256().to_hex(),
         rate,
         frames,
-        ffmpeg,
+        &ffmpeg,
         path,
     )
-    .map_err(|e| preparation_failed(ffmpeg, e))?;
+    .map_err(|e| preparation_failed(&ffmpeg, e))?;
     let prep = &prepared.input.preparation;
     let (asr_backend, raw) = match backend {
         Backend::Cloud(route) => (route.client.descriptor().clone(), None),

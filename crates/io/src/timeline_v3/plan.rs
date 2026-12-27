@@ -124,6 +124,21 @@ impl Timeline {
         rate: u32,
         spacing: &BTreeMap<String, [i64; 2]>,
     ) -> io::Result<Self> {
+        Self::plan_with_spacing_and_fade(
+            script,
+            inputs,
+            rate,
+            spacing,
+            &otohane_plan::timeline::Cal10FadeConfig::default(),
+        )
+    }
+    pub fn plan_with_spacing_and_fade(
+        script: &Script,
+        inputs: &BTreeMap<String, LaneInput<'_>>,
+        rate: u32,
+        spacing: &BTreeMap<String, [i64; 2]>,
+        fade: &otohane_plan::timeline::Cal10FadeConfig,
+    ) -> io::Result<Self> {
         let slots = script.voice_slots()?;
         if rate == 0 || inputs.is_empty() || slots.keys().ne(inputs.keys()) {
             return Err(invalid("timeline voice set mismatch"));
@@ -453,7 +468,7 @@ impl Timeline {
                             switch.filter(|_| join.overlap)
                         {
                             let incoming = parts.get(row).map_or(0, |p| p.active[1] - p.active[0]);
-                            -otohane_plan::timeline::cal10_overlap_frames(rate)
+                            -otohane_plan::timeline::cal10_overlap_frames_with_config(rate, fade)
                                 .map_err(invalid)?
                                 .min(*previous_speech)
                                 .min(incoming)
@@ -581,7 +596,7 @@ impl Timeline {
                 .lanes
                 .get_mut(speaker)
                 .ok_or_else(|| invalid("missing voice lane"))?;
-            lane.apply_fades(input, rate)?;
+            lane.apply_fades(input, rate, fade)?;
         }
         for (block, _, at, _, _) in &gaps {
             result.blocks.insert(block.clone(), [*at, *at]);
@@ -688,5 +703,147 @@ impl Timeline {
             *point = add(*point, *lead)?;
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::edit_v4::decode;
+    use otohane_plan::{
+        interval::DisjointSpans,
+        snapshot::ContentHash,
+        time::{Clock, SampleRate},
+        timeline::Cal10FadeConfig,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn plan_with_spacing_and_fade_applies_custom_edge_and_overlap_fades() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script_path = dir.path().join("script.yaml");
+        let doc = json!({
+            "schema": "otohane.script.v1",
+            "variant": "recording",
+            "cast": {"a": {}, "b": {}},
+            "timeline": [
+                {"id": "b0001", "kind": "utterance", "speaker": "a", "text": "あ"},
+                {"id": "b0002", "kind": "utterance", "speaker": "b", "text": "い", "transition": "overlap"}
+            ]
+        });
+        std::fs::write(&script_path, doc.to_string()).expect("write script");
+        let script = Script::load(&script_path).expect("load script");
+
+        let rate = 48_000u32;
+        let source_frames = 48_000i64;
+        let sha = "11".repeat(32);
+        let mut voices = serde_json::Map::new();
+        for (speaker, id) in [("a", "b0001"), ("b", "b0002")] {
+            let b0 = format!("mint:{sha}:0");
+            let b1 = format!("mint:{sha}:20000");
+            let b_end = format!("mint:{sha}:{source_frames}");
+            let edit = json!({
+                "schema": "otohane.edit.v3",
+                "work_id": "work",
+                "track_id": "Tr1",
+                "speaker": speaker,
+                "source": {
+                    "source_id": format!("work_Tr1:voice:{speaker}:edit"),
+                    "sha256": sha,
+                    "sample_rate": rate,
+                    "frame_count": source_frames,
+                    "clock_id": 1
+                },
+                "boundaries": [
+                    {"id": b0, "frame": 0, "origin": "minted"},
+                    {"id": b1, "frame": 20000, "origin": "minted"},
+                    {"id": b_end, "frame": source_frames, "origin": "minted"}
+                ],
+                "segments": [
+                    {"id": "spoken", "kind": "use", "start": b0, "end": b1, "lines": [id]},
+                    {"id": "tail", "kind": "drop", "start": b1, "end": b_end, "reason": "wait", "heard": "drop-001"}
+                ],
+                "se_anchors": []
+            });
+            voices.insert(
+                speaker.into(),
+                json!({
+                    "edit": edit,
+                    "allocations": [{
+                        "segment": "spoken",
+                        "utterance_id": id,
+                        "src_start": 0,
+                        "src_end": 20000
+                    }]
+                }),
+            );
+        }
+        let ledgers = decode(
+            &serde_json::to_vec(&json!({
+                "schema": "otohane.edit.v4",
+                "track": "Tr1",
+                "work_id": "work",
+                "voices": voices
+            }))
+            .expect("encode v4"),
+            &script.voice_slots().expect("voice slots"),
+        )
+        .expect("decode v4");
+
+        let clock = Clock::new(1, SampleRate::new(rate).expect("rate")).expect("clock");
+        let full = DisjointSpans::new(
+            clock,
+            vec![SourceRange::from_values(clock, 0, source_frames).expect("range")],
+        )
+        .expect("full");
+        let empty = DisjointSpans::empty(clock);
+        let hash = ContentHash::parse_hex(&"ab".repeat(32)).expect("hash");
+
+        let inputs: BTreeMap<String, LaneInput<'_>> = ledgers
+            .iter()
+            .map(|(speaker, ledger)| {
+                let id = if speaker == "a" { "b0001" } else { "b0002" };
+                (
+                    speaker.clone(),
+                    LaneInput {
+                        ir: None,
+                        edges: Some([full.clone(), empty.clone(), empty.clone()]),
+                        quiet: vec![],
+                        analysis_id: hash,
+                        snapshot: hash,
+                        ledger,
+                        cue_candidates: BTreeMap::new(),
+                        speech: BTreeMap::from([(id.to_owned(), vec![[5_000, 15_000]])]),
+                    },
+                )
+            })
+            .collect();
+
+        let default_tl = Timeline::plan_with_spacing(&script, &inputs, rate, &BTreeMap::new())
+            .expect("default plan");
+        let custom_fade = Cal10FadeConfig {
+            cut_in_ms: 20.0,
+            cut_out_ms: 30.0,
+            sounding_crossfade_ms: 15.0,
+            ..Cal10FadeConfig::default()
+        };
+        let custom_tl = Timeline::plan_with_spacing_and_fade(
+            &script,
+            &inputs,
+            rate,
+            &BTreeMap::new(),
+            &custom_fade,
+        )
+        .expect("custom plan");
+
+        assert_eq!(default_tl.lanes["a"].clips[0].fade_in, 2_304);
+        assert_eq!(default_tl.lanes["a"].clips[0].fade_out, 3_264);
+        assert_eq!(custom_tl.lanes["a"].clips[0].fade_in, 960);
+        assert_eq!(custom_tl.lanes["a"].clips[0].fade_out, 1_440);
+
+        // Overlap pull-in for speaker b should increase from 7 ms (336 frames) to 15 ms (720 frames).
+        let default_b_start = default_tl.lanes["b"].clips[0].program[0];
+        let custom_b_start = custom_tl.lanes["b"].clips[0].program[0];
+        assert_eq!(default_b_start - custom_b_start, 720 - 336);
     }
 }

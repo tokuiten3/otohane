@@ -1,6 +1,6 @@
 use super::{
     audition_se::{run_explicit, AuditionRequest},
-    cli_args::{yaml::format_yaml, SeCommand},
+    cli_args::SeCommand,
     config::extract_work_se_info,
     invalid,
     util::InvalidResultExt,
@@ -23,7 +23,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const HELP: &str = "se: SE庫の生成・検証・台本解決・試聴を行います。\n  otohane se index <DIR> --out <FILE> [--json]\n  otohane se check <LIBRARY> [--json]\n  otohane se resolve <WORK> [--out <FILE>] [--json]\n  otohane se audition <WORK> --out <DIR> [--build-report FILE] [--steps DB,...] [--cache FILE] [--record-verdict JSON] [--json]";
+pub const HELP: &str = "se: SE庫の生成・検証・台本解決・試聴を行います。\n  otohane se index <DIR> --out <FILE> [--json]\n  otohane se check <LIBRARY> [--json]\n  otohane se resolve <WORK> [--out <FILE>] [--machine-home DIR] [--json]\n  otohane se audition <WORK> --out <DIR> [--build-report FILE] [--steps DB,...] [--cache FILE] [--record-verdict JSON] [--json]";
 
 pub fn run(args: &[String]) -> io::Result<Value> {
     match SeCommand::parse(args)? {
@@ -95,11 +95,11 @@ fn run_resolve(
     let library_paths = resolve_library_paths(&info.se_libraries, machine_home)?;
     let libraries = library_paths
         .iter()
-        .map(|path| LoadedSeLibrary::load(path))
+        .map(|path| LoadedSeLibrary::load_for_work(path))
         .collect::<io::Result<Vec<_>>>()?;
 
     let script_labels: Vec<String> = extracted.into_iter().collect();
-    let report = resolve_labels(&script_labels, &libraries);
+    let report = resolve_labels(&script_labels, &libraries)?;
 
     let written_out = match out {
         Some(out_path) => {
@@ -161,17 +161,24 @@ fn write_resolved_labels_yaml(
     path: &Path,
     labels: &std::collections::BTreeMap<String, otohane_io::se::library::ResolvedSeLabelEntry>,
 ) -> io::Result<()> {
+    #[derive(serde::Serialize)]
+    struct ResolvedLabelsDoc<'a> {
+        schema: &'static str,
+        labels:
+            &'a std::collections::BTreeMap<String, otohane_io::se::library::ResolvedSeLabelEntry>,
+    }
+
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
 
-    let doc = json!({
-        "schema": SE_LABELS_SCHEMA_VERSION,
-        "labels": labels,
-    });
-    let content = format_yaml(&doc);
+    let doc = ResolvedLabelsDoc {
+        schema: SE_LABELS_SCHEMA_VERSION,
+        labels,
+    };
+    let content = otohane_io::yaml::format_yaml(&doc)?;
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             if meta.file_type().is_symlink() {
@@ -425,5 +432,92 @@ tracks:
         .expect("record verdict");
         assert_eq!(recorded["entries"][0]["fit"]["status"], "verified");
         assert!(cache_path.is_file());
+    }
+
+    #[test]
+    fn se_resolve_roundtrips_yaml_1_2_tricky_scalars_and_help_documents_machine_home() {
+        assert!(HELP.contains("[--machine-home DIR]"));
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonicalize");
+        let lib_dir = root.join("se_lib");
+        let wav_path = lib_dir.join("packs/click.wav");
+        write_test_wav(&wav_path, 9_600);
+        let sha = otohane_io::snapshot::hash_path(&wav_path)
+            .expect("hash wav")
+            .to_hex();
+
+        let lib_yaml = lib_dir.join("library.yaml");
+        fs::write(
+            &lib_yaml,
+            "schema: otohane.se-library.v1\nid: studio\nassets: assets.yaml\nsounds: sounds.yaml\n",
+        )
+        .expect("write lib");
+        fs::write(
+            lib_dir.join("assets.yaml"),
+            format!("- id: \"0x10\"\n  path: packs/click.wav\n  sha256: {sha}\n"),
+        )
+        .expect("write assets");
+        fs::write(
+            lib_dir.join("sounds.yaml"),
+            concat!(
+                "- id: s1\n",
+                "  names: [\"0x10\", \"0o10\", \".inf\", \"+.inf\", \"-.inf\", \".nan\"]\n",
+                "  mode: one_shot\n",
+                "  asset: \"0x10\"\n",
+                "  range_s: [0.0, 0.1]\n",
+                "  gain_db: -6.0\n",
+                "  object: \"0o77\"\n",
+                "  review_state: heard\n",
+            ),
+        )
+        .expect("write sounds");
+
+        let work = root.join("work");
+        fs::create_dir_all(work.join("script")).expect("mkdir script");
+        fs::write(
+            work.join("script/Tr1.txt"),
+            "[SE: 0x10]\n[SE: 0o10]\n[SE: .inf]\n[SE: +.inf]\n[SE: -.inf]\n[SE: .nan]\n",
+        )
+        .expect("write script");
+        fs::write(
+            work.join("otohane.yaml"),
+            concat!(
+                "schema: otohane.work.v1\n",
+                "work_id: demo\n",
+                "script: script/{track}.txt\n",
+                "se:\n",
+                "  libraries: [../se_lib/library.yaml]\n",
+                "tracks:\n",
+                "  - id: Tr1\n",
+                "    audio:\n",
+                "      edit: recording/Tr1.wav\n",
+            ),
+        )
+        .expect("write otohane.yaml");
+
+        let out_labels = work.join("se_labels.yaml");
+        let work_s = work.to_string_lossy().into_owned();
+        let out_s = out_labels.to_string_lossy().into_owned();
+        let report =
+            run(&words(&["resolve", &work_s, "--out", &out_s, "--json"])).expect("se resolve");
+        assert_eq!(report["resolved_count"], 6);
+
+        let lib = LoadedSeLibrary::load(&lib_yaml).expect("load lib");
+        let reloaded = Labels::load_with_libraries(&out_labels, &work, &[lib])
+            .expect("YAML 1.2 scalars must round-trip into Labels");
+        for key in ["0x10", "0o10", ".inf", "+.inf", "-.inf", ".nan"] {
+            assert!(
+                reloaded.bindings.contains_key(key),
+                "missing round-tripped key {key:?}"
+            );
+            assert_eq!(
+                reloaded.bindings[key]
+                    .physical
+                    .get("object")
+                    .map(String::as_str),
+                Some("0o77")
+            );
+        }
     }
 }

@@ -118,5 +118,18 @@ tracks:
             "inspect", &u2m_str, "--work", &work_str, "--cast", cast_json
         ]))
         .is_err());
+
+        let compiled_upper = root.join("COMPILED.YAML");
+        fs::write(
+            &compiled_upper,
+            "schema: otohane.script.v1\nvariant: recording\ncast: {a: {name: 葵}}\ntimeline:\n  - {id: b0001, kind: utterance, speaker: a, text: おはよう}\n  - {id: b0002, kind: utterance, speaker: a, text: おはよう}\n",
+        )
+        .expect("write uppercase compiled yaml");
+        let compiled_str = compiled_upper.to_string_lossy().into_owned();
+        let compiled_out = run(&words(&["inspect", &compiled_str, "--json"]))
+            .expect("inspect uppercase compiled yaml");
+        assert_eq!(compiled_out["cast"]["a"]["display_name"], "葵");
+        assert_eq!(compiled_out["timeline"][0]["display_no"], 1);
+        assert_eq!(compiled_out["timeline"][1]["display_no"], 2);
     }
 }

@@ -12,7 +12,7 @@ use otohane_foundation::config::{
     CastMember, ConfigProvenance, MachineConfig, Preset, ResolvedSettings, WORK_SCHEMA_VERSION,
 };
 use serde::{Deserialize, Serialize};
-pub(crate) use settings::hash_analysis_config;
+pub(crate) use settings::hash_analysis_config_for_track;
 use std::{
     collections::BTreeMap,
     io::{self, Read},
@@ -152,7 +152,7 @@ fn normalize_overlay_gain(scope: &str, db: Option<f64>) -> io::Result<Option<f64
     .transpose()
 }
 
-fn identifier(s: &str) -> io::Result<()> {
+pub(super) fn identifier(s: &str) -> io::Result<()> {
     let mut bytes = s.bytes();
     if !bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
         || !bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
@@ -394,14 +394,20 @@ pub(super) fn resolve_v1_settings(
     let profile_path = raw
         .extends
         .as_deref()
-        .map(|rel| input(root, rel, None))
+        .map(|rel| {
+            let resolved = input(root, rel, None)?;
+            Ok::<_, io::Error>(std::fs::canonicalize(&resolved).unwrap_or(resolved))
+        })
         .transpose()?;
     let profile_doc = profile_path
         .as_deref()
         .map(|path| ProfileDocument::load(path).map_err(invalid))
         .transpose()?;
     let profile_pair = profile_path.as_deref().zip(profile_doc.as_ref());
-    let work_path = config_path(root);
+    let raw_work_path = config_path(root);
+    let work_path = crate::filesystem::resolve_input(&raw_work_path)
+        .and_then(std::fs::canonicalize)
+        .unwrap_or(raw_work_path);
     let (settings, provenance) = resolve_settings(
         raw.preset,
         profile_pair,
@@ -423,7 +429,16 @@ pub(super) fn resolve_v1_se_libraries(root: &Path, raw: &RawWorkV1) -> io::Resul
                 .collect();
         }
     }
-    let has_labels = raw.se.as_ref().and_then(|se| se.labels.as_ref()).is_some();
+    let Some(labels_rel) = raw.se.as_ref().and_then(|se| se.labels.as_deref()) else {
+        return Ok(Vec::new());
+    };
+    let Ok(labels_path) = input(root, labels_rel, None) else {
+        return Ok(Vec::new());
+    };
+    let referenced_assets = referenced_label_asset_ids(&labels_path);
+    if referenced_assets.is_empty() {
+        return Ok(Vec::new());
+    }
     let Ok(home) = otohane_foundation::config::machine_home() else {
         return Ok(Vec::new());
     };
@@ -436,16 +451,72 @@ pub(super) fn resolve_v1_se_libraries(root: &Path, raw: &RawWorkV1) -> io::Resul
     match crate::filesystem::resolve_input(&default_lib) {
         Ok(resolved) if resolved.is_file() => {
             open_source(&resolved)?;
-            Ok(vec![resolved])
+            if crate::se::library::LoadedSeLibrary::contains_any_asset_id(
+                &resolved,
+                &referenced_assets,
+            )? {
+                Ok(vec![resolved])
+            } else {
+                Ok(Vec::new())
+            }
         }
-        Ok(_) if has_labels => Err(invalid(format!(
+        Ok(_) => Err(invalid(format!(
             "default_se_library is not a file: {}",
             default_lib.display()
         ))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound && !has_labels => Ok(Vec::new()),
         Err(error) => Err(error),
-        Ok(_) => Ok(Vec::new()),
     }
+}
+
+fn referenced_label_asset_ids(labels_path: &Path) -> std::collections::BTreeSet<String> {
+    let mut ids = std::collections::BTreeSet::new();
+    let Ok(text) = read(labels_path) else {
+        return ids;
+    };
+    let Ok(value) = serde_yaml::from_str::<serde_yaml::Value>(&text) else {
+        return ids;
+    };
+    let Some(root_map) = value.as_mapping() else {
+        return ids;
+    };
+    let entries = root_map
+        .get(serde_yaml::Value::String("labels".to_owned()))
+        .and_then(serde_yaml::Value::as_mapping)
+        .unwrap_or(root_map);
+    for (_, entry) in entries {
+        let Some(map) = entry.as_mapping() else {
+            continue;
+        };
+        if let Some(id) = map
+            .get(serde_yaml::Value::String("asset".to_owned()))
+            .and_then(serde_yaml::Value::as_str)
+        {
+            ids.insert(id.to_owned());
+        }
+        if let Some(patterns) = map
+            .get(serde_yaml::Value::String("patterns".to_owned()))
+            .and_then(serde_yaml::Value::as_sequence)
+        {
+            for pattern in patterns {
+                if let Some(layers) = pattern
+                    .as_mapping()
+                    .and_then(|m| m.get(serde_yaml::Value::String("layers".to_owned())))
+                    .and_then(serde_yaml::Value::as_sequence)
+                {
+                    for layer in layers {
+                        if let Some(id) = layer
+                            .as_mapping()
+                            .and_then(|m| m.get(serde_yaml::Value::String("asset".to_owned())))
+                            .and_then(serde_yaml::Value::as_str)
+                        {
+                            ids.insert(id.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ids
 }
 
 pub(super) fn load_se_libraries(
@@ -453,7 +524,7 @@ pub(super) fn load_se_libraries(
 ) -> io::Result<Vec<crate::se::library::LoadedSeLibrary>> {
     paths
         .iter()
-        .map(|path| crate::se::library::LoadedSeLibrary::load(path))
+        .map(|path| crate::se::library::LoadedSeLibrary::load_for_work(path))
         .collect()
 }
 
@@ -483,5 +554,69 @@ pub(super) fn continuous_onset_from_foundation(
         otohane_foundation::config::ContinuousSeOnset::RequireVoiceOverlap => {
             ContinuousSeOnset::RequireVoiceOverlap
         }
+    }
+}
+
+#[cfg(test)]
+mod config_regression_tests {
+    use super::*;
+    use crate::work::Work;
+
+    fn write_wav(path: &Path, frames: usize) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let samples = vec![10_000_i32; frames];
+        otohane_audio::media::wave::write_pcm24(path, &samples, 48_000, 1).unwrap();
+    }
+
+    #[test]
+    fn load_final_excerpt_matches_load_project_hash_with_se_library_categories() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let lib_dir = root.join("se_lib");
+        let wav_path = lib_dir.join("rain.wav");
+        write_wav(&wav_path, 4_800);
+        let sha = crate::snapshot::hash_path(&wav_path).unwrap().to_hex();
+        std::fs::write(
+            lib_dir.join("assets.yaml"),
+            format!("- id: rain\n  path: rain.wav\n  sha256: {sha}\n  category: amb\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            lib_dir.join("library.yaml"),
+            "schema: otohane.se-library.v1\nid: lib1\ncategories:\n  amb: 環境音\nassets: assets.yaml\n",
+        )
+        .unwrap();
+
+        let work_dir = root.join("work");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        write_wav(&work_dir.join("Tr1.wav"), 4_800);
+        write_wav(&work_dir.join("final.wav"), 4_800);
+        std::fs::write(work_dir.join("Tr1.txt"), "こんにちは。\n").unwrap();
+        std::fs::write(
+            work_dir.join("otohane.yaml"),
+            "schema: otohane.work.v1\nwork_id: demo\nscript: '{track}.txt'\naudio: { edit: '{track}.wav' }\nse:\n  libraries: [../se_lib/library.yaml]\ntracks: [Tr1]\n",
+        )
+        .unwrap();
+
+        let project = profile::load_project(&work_dir).unwrap();
+        let final_work =
+            Work::load_final_excerpt(&work_dir, "Tr1", &work_dir.join("final.wav")).unwrap();
+        assert_eq!(final_work.project.hash, project.hash);
+        assert!(final_work.se_libraries.is_empty());
+    }
+
+    #[test]
+    fn resolve_v1_se_libraries_returns_empty_when_no_labels_and_no_libraries() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("Tr1.txt"), "こんにちは。\n").unwrap();
+        std::fs::write(root.join("Tr1.wav"), b"").unwrap();
+        let raw = parse_work_document(
+            "schema: otohane.work.v1\nwork_id: demo\nscript: '{track}.txt'\naudio: { edit: '{track}.wav' }\ntracks: [Tr1]\n",
+        )
+        .unwrap();
+        assert!(resolve_v1_se_libraries(root, &raw).unwrap().is_empty());
     }
 }

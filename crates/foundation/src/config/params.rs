@@ -15,6 +15,19 @@ pub const WORK_SCHEMA_VERSION: &str = "otohane.work.v1";
 pub const SOLO_SPEAKER_ID: &str = "solo";
 pub const DECLICK_MS: f64 = 3.0;
 pub const MIN_LONG_WAIT_SECONDS: f64 = 0.5;
+pub const MIN_FADE_MS: f64 = 1.0;
+pub const MAX_FADE_MS: f64 = 5_000.0;
+pub const MAX_PAUSE_SECONDS: f64 = 600.0;
+
+fn deserialize_some_option<'de, T, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -129,9 +142,9 @@ impl FadeParams {
                 self.sounding_crossfade_ms,
             ),
         ] {
-            if !value.is_finite() || !(0.0..=5_000.0).contains(&value) {
+            if !value.is_finite() || !(MIN_FADE_MS..=MAX_FADE_MS).contains(&value) {
                 return Err(Error::value(format!(
-                    "{name} must be finite and within [0, 5000] ms"
+                    "{name} must be finite and within [{MIN_FADE_MS}, {MAX_FADE_MS}] ms"
                 )));
             }
         }
@@ -208,10 +221,32 @@ pub struct PartialNonverbalParams {
 #[serde(default, deny_unknown_fields)]
 pub struct PartialAnalysisParams {
     pub long_wait_s: Option<f64>,
-    pub asr_prompt: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_some_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub asr_prompt: Option<Option<String>>,
     pub retake_markers: Option<Vec<String>>,
     pub reading_aliases: Option<Aliases>,
     pub nonverbal: Option<PartialNonverbalParams>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PartialPauseParams {
+    #[serde(
+        default,
+        deserialize_with = "deserialize_some_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub min_s: Option<Option<f64>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_some_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_s: Option<Option<f64>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
@@ -227,7 +262,12 @@ pub struct PartialFadeParams {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PartialVoiceParams {
-    pub target_lufs: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_some_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub target_lufs: Option<Option<f64>>,
     pub overlay_gain_db: Option<f64>,
 }
 
@@ -240,7 +280,12 @@ pub struct PartialSeEditingParams {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PartialEditingParams {
-    pub pause: Option<PauseParams>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_some_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pause: Option<Option<PartialPauseParams>>,
     pub fade: Option<PartialFadeParams>,
     pub voice: Option<PartialVoiceParams>,
     pub se: Option<PartialSeEditingParams>,
@@ -412,9 +457,14 @@ impl ResolvedSettings {
                 .map_err(|error| Error::value(format!("analysis.nonverbal.patterns: {error}")))?;
         }
         if let (Some(min_s), Some(max_s)) = (self.editing.pause.min_s, self.editing.pause.max_s) {
-            if !min_s.is_finite() || !max_s.is_finite() || min_s < 0.0 || max_s < min_s {
+            if !min_s.is_finite()
+                || !max_s.is_finite()
+                || min_s < 0.0
+                || max_s < min_s
+                || max_s > MAX_PAUSE_SECONDS
+            {
                 return Err(Error::value(
-                    "editing.pause requires finite 0 <= min_s <= max_s",
+                    "editing.pause requires finite 0 <= min_s <= max_s <= 600.0",
                 ));
             }
         } else if self.editing.pause.min_s.is_some() != self.editing.pause.max_s.is_some() {
@@ -617,7 +667,7 @@ fn apply_overrides(
         provenance.record("analysis.long_wait_s", origin.clone(), json!(long_wait_s));
     }
     if let Some(asr_prompt) = &analysis.asr_prompt {
-        settings.analysis.asr_prompt = Some(asr_prompt.clone());
+        settings.analysis.asr_prompt = asr_prompt.clone();
         provenance.record("analysis.asr_prompt", origin.clone(), json!(asr_prompt));
     }
     if let Some(retake_markers) = &analysis.retake_markers {
@@ -631,6 +681,9 @@ fn apply_overrides(
     if let Some(aliases) = &analysis.reading_aliases {
         let mut modified = false;
         for (surface, entries) in aliases {
+            if entries.is_empty() {
+                continue;
+            }
             let target = settings
                 .analysis
                 .reading_aliases
@@ -676,22 +729,25 @@ fn apply_overrides(
             );
         }
     }
-    if let Some(pause) = editing.pause {
-        if pause.min_s.is_none() && pause.max_s.is_none() {
-            settings.editing.pause = PauseParams {
-                min_s: None,
-                max_s: None,
-            };
-            provenance.record("editing.pause.min_s", origin.clone(), json!(null));
-            provenance.record("editing.pause.max_s", origin.clone(), json!(null));
-        } else {
-            if let Some(min_s) = pause.min_s {
-                settings.editing.pause.min_s = Some(min_s);
-                provenance.record("editing.pause.min_s", origin.clone(), json!(min_s));
+    if let Some(pause_override) = editing.pause {
+        match pause_override {
+            None => {
+                settings.editing.pause = PauseParams {
+                    min_s: None,
+                    max_s: None,
+                };
+                provenance.record("editing.pause.min_s", origin.clone(), json!(null));
+                provenance.record("editing.pause.max_s", origin.clone(), json!(null));
             }
-            if let Some(max_s) = pause.max_s {
-                settings.editing.pause.max_s = Some(max_s);
-                provenance.record("editing.pause.max_s", origin.clone(), json!(max_s));
+            Some(pause) => {
+                if let Some(min_s) = pause.min_s {
+                    settings.editing.pause.min_s = min_s;
+                    provenance.record("editing.pause.min_s", origin.clone(), json!(min_s));
+                }
+                if let Some(max_s) = pause.max_s {
+                    settings.editing.pause.max_s = max_s;
+                    provenance.record("editing.pause.max_s", origin.clone(), json!(max_s));
+                }
             }
         }
     }
@@ -731,7 +787,7 @@ fn apply_overrides(
     }
     if let Some(voice) = editing.voice {
         if let Some(target_lufs) = voice.target_lufs {
-            settings.editing.voice.target_lufs = Some(target_lufs);
+            settings.editing.voice.target_lufs = target_lufs;
             provenance.record(
                 "editing.voice.target_lufs",
                 origin.clone(),
@@ -991,12 +1047,12 @@ local_voice_diff_lu = 4.5
             ..PartialAnalysisParams::default()
         };
         let work_editing = PartialEditingParams {
-            pause: Some(PauseParams {
-                min_s: Some(0.40),
+            pause: Some(Some(PartialPauseParams {
+                min_s: Some(Some(0.40)),
                 max_s: None,
-            }),
+            })),
             voice: Some(PartialVoiceParams {
-                target_lufs: Some(-23.0),
+                target_lufs: Some(Some(-23.0)),
                 overlay_gain_db: None,
             }),
             ..PartialEditingParams::default()
@@ -1137,5 +1193,177 @@ unknown = true"#
             markers(),
         )
         .is_err());
+
+        for sub_ms in [0.0, 0.5] {
+            let bad_fade = PartialEditingParams {
+                fade: Some(PartialFadeParams {
+                    cut_in_ms: Some(sub_ms),
+                    ..PartialFadeParams::default()
+                }),
+                ..PartialEditingParams::default()
+            };
+            assert!(resolve_settings(
+                Preset::Default,
+                None,
+                None,
+                (
+                    &PartialAnalysisParams::default(),
+                    &bad_fade,
+                    &PartialQcParams::default(),
+                ),
+                markers(),
+            )
+            .is_err());
+        }
+
+        let bad_pause = PartialEditingParams {
+            pause: Some(Some(PartialPauseParams {
+                min_s: Some(Some(1.0)),
+                max_s: Some(Some(601.0)),
+            })),
+            ..PartialEditingParams::default()
+        };
+        assert!(resolve_settings(
+            Preset::Default,
+            None,
+            None,
+            (
+                &PartialAnalysisParams::default(),
+                &bad_pause,
+                &PartialQcParams::default(),
+            ),
+            markers(),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn explicit_null_clears_inherited_optional_fields_and_tracks_provenance() {
+        let profile = ProfileDocument::parse_toml(
+            r#"
+schema = "otohane.profile.v1"
+
+[analysis]
+asr_prompt = "studio prompt"
+
+[editing.voice]
+target_lufs = -23.0
+"#,
+        )
+        .expect("parse profile");
+        let profile_path = Path::new("/studio/profile.toml");
+        let work_path = Path::new("/work/otohane.yaml");
+
+        let work_analysis: PartialAnalysisParams =
+            serde_json::from_value(json!({ "asr_prompt": null })).expect("parse null asr_prompt");
+        let work_editing: PartialEditingParams = serde_json::from_value(json!({
+            "voice": { "target_lufs": null },
+            "pause": { "min_s": null, "max_s": null }
+        }))
+        .expect("parse null editing overrides");
+
+        let (resolved, prov) = resolve_settings(
+            Preset::Narration,
+            Some((profile_path, &profile)),
+            Some(work_path),
+            (&work_analysis, &work_editing, &PartialQcParams::default()),
+            markers(),
+        )
+        .expect("resolve cleared settings");
+
+        assert_eq!(resolved.analysis.asr_prompt, None);
+        assert_eq!(resolved.editing.voice.target_lufs, None);
+        assert_eq!(
+            resolved.editing.pause,
+            PauseParams {
+                min_s: None,
+                max_s: None
+            }
+        );
+        let work_origin = ValueOrigin::Work(work_path.to_path_buf());
+        assert_eq!(prov.origin_of("analysis.asr_prompt"), Some(&work_origin));
+        assert_eq!(
+            prov.get("analysis.asr_prompt").map(|e| &e.value),
+            Some(&json!(null))
+        );
+        assert_eq!(
+            prov.origin_of("editing.voice.target_lufs"),
+            Some(&work_origin)
+        );
+        assert_eq!(
+            prov.get("editing.voice.target_lufs").map(|e| &e.value),
+            Some(&json!(null))
+        );
+        assert_eq!(prov.origin_of("editing.pause.min_s"), Some(&work_origin));
+        assert_eq!(prov.origin_of("editing.pause.max_s"), Some(&work_origin));
+
+        // Partial null clearing on pause must fail validation instead of inheriting the other bound.
+        let half_null_pause: PartialEditingParams =
+            serde_json::from_value(json!({ "pause": { "min_s": null } }))
+                .expect("parse half null pause");
+        assert!(resolve_settings(
+            Preset::Narration,
+            Some((profile_path, &profile)),
+            Some(work_path),
+            (
+                &PartialAnalysisParams::default(),
+                &half_null_pause,
+                &PartialQcParams::default(),
+            ),
+            markers(),
+        )
+        .is_err());
+
+        // Omitting fields preserves inherited values.
+        let (inherited, _) = resolve_settings(
+            Preset::Narration,
+            Some((profile_path, &profile)),
+            Some(work_path),
+            (
+                &PartialAnalysisParams::default(),
+                &PartialEditingParams::default(),
+                &PartialQcParams::default(),
+            ),
+            markers(),
+        )
+        .expect("resolve inherited settings");
+        assert_eq!(
+            inherited.analysis.asr_prompt.as_deref(),
+            Some("studio prompt")
+        );
+        assert_eq!(inherited.editing.voice.target_lufs, Some(-23.0));
+        assert_eq!(inherited.editing.pause.min_s, Some(0.35));
+        assert_eq!(inherited.editing.pause.max_s, Some(0.80));
+    }
+
+    #[test]
+    fn empty_reading_aliases_surface_map_does_not_diverge_from_provenance() {
+        let mut aliases: Aliases = BTreeMap::new();
+        aliases.insert("日本".into(), BTreeMap::new());
+        let analysis = PartialAnalysisParams {
+            reading_aliases: Some(aliases),
+            ..PartialAnalysisParams::default()
+        };
+        let (resolved, prov) = resolve_settings(
+            Preset::Default,
+            None,
+            None,
+            (
+                &analysis,
+                &PartialEditingParams::default(),
+                &PartialQcParams::default(),
+            ),
+            markers(),
+        )
+        .expect("resolve empty inner reading_aliases");
+        assert!(resolved.analysis.reading_aliases.is_empty());
+        assert_eq!(
+            prov.get("analysis.reading_aliases").map(|e| &e.value),
+            Some(&json!(resolved.analysis.reading_aliases))
+        );
+        assert_eq!(
+            prov.origin_of("analysis.reading_aliases"),
+            Some(&ValueOrigin::Default)
+        );
     }
 }

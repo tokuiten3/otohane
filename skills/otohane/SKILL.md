@@ -10,7 +10,7 @@ Use this skill when driving `otohane` to initialize and configure works, inspect
 ## Preflight
 
 1. Run `otohane doctor --json` to verify capability readiness (`align`, `edit`, `render`). If `onnx_runtime` is missing, run `otohane install` (or `otohane install --offline --onnx-dir DIR --ort-lib FILE`) per the [installation guide](https://github.com/tokuiten3/otohane#install) before processing audio.
-2. Confirm FFmpeg (plus `ffprobe` for `--mp4`) and `soundcraft-cli` (required for `build` and `mix`) are resolved via `$OTOHANE_HOME/config.toml` (`[paths]`), `OTOHANE_FFMPEG` / `OTOHANE_SOUNDCRAFT_BINARY`, or `PATH`.
+2. Confirm FFmpeg (plus `ffprobe` for `--mp4`) and `soundcraft-cli` (required for `build` and `mix`) are resolved via `OTOHANE_FFMPEG` / `OTOHANE_SOUNDCRAFT_BINARY`, `$OTOHANE_HOME/config.toml` (`[paths].*`), or `PATH` (in that precedence order).
 
 ## Exit codes
 

@@ -1,8 +1,8 @@
 use super::{
     machine::MACHINE_SCHEMA_VERSION,
     params::{
-        FadeParams, Preset, QcParams, VoiceParams, MIN_LONG_WAIT_SECONDS, PROFILE_SCHEMA_VERSION,
-        WORK_SCHEMA_VERSION,
+        FadeParams, Preset, QcParams, VoiceParams, MAX_FADE_MS, MAX_PAUSE_SECONDS, MIN_FADE_MS,
+        MIN_LONG_WAIT_SECONDS, PROFILE_SCHEMA_VERSION, WORK_SCHEMA_VERSION,
     },
 };
 use serde_json::{json, Value};
@@ -41,7 +41,7 @@ pub fn machine_schema() -> Value {
                                 "model": { "type": "string", "minLength": 1 },
                                 "api_key_file": { "type": "string", "minLength": 1 },
                                 "base_url": { "type": "string", "minLength": 1 },
-                                "thinking_level": { "type": "string", "minLength": 1 }
+                                "thinking_level": { "enum": ["minimal", "low", "medium", "high"] }
                             }
                         }
                     }
@@ -86,22 +86,22 @@ pub fn editing_sections_schema() -> Value {
             "additionalProperties": false,
             "properties": {
                 "pause": {
-                    "type": "object",
+                    "type": ["object", "null"],
                     "additionalProperties": false,
                     "properties": {
-                        "min_s": { "type": ["number", "null"], "minimum": 0.0, "default": null, "x-unit": "s", "x-stage": "build" },
-                        "max_s": { "type": ["number", "null"], "minimum": 0.0, "default": null, "x-unit": "s", "x-stage": "build" }
+                        "min_s": { "type": ["number", "null"], "minimum": 0.0, "maximum": MAX_PAUSE_SECONDS, "default": null, "x-unit": "s", "x-stage": "build" },
+                        "max_s": { "type": ["number", "null"], "minimum": 0.0, "maximum": MAX_PAUSE_SECONDS, "default": null, "x-unit": "s", "x-stage": "build" }
                     }
                 },
                 "fade": {
                     "type": "object",
                     "additionalProperties": false,
                     "properties": {
-                        "cut_in_ms": { "type": "number", "minimum": 0.0, "maximum": 5000.0, "default": fade.cut_in_ms, "x-unit": "ms", "x-stage": "build" },
-                        "cut_out_ms": { "type": "number", "minimum": 0.0, "maximum": 5000.0, "default": fade.cut_out_ms, "x-unit": "ms", "x-stage": "build" },
-                        "quiet_crossfade_ms": { "type": "number", "minimum": 0.0, "maximum": 5000.0, "default": fade.quiet_crossfade_ms, "x-unit": "ms", "x-stage": "build" },
-                        "nondialogue_crossfade_ms": { "type": "number", "minimum": 0.0, "maximum": 5000.0, "default": fade.nondialogue_crossfade_ms, "x-unit": "ms", "x-stage": "build" },
-                        "sounding_crossfade_ms": { "type": "number", "minimum": 0.0, "maximum": 5000.0, "default": fade.sounding_crossfade_ms, "x-unit": "ms", "x-stage": "build" }
+                        "cut_in_ms": { "type": "number", "minimum": MIN_FADE_MS, "maximum": MAX_FADE_MS, "default": fade.cut_in_ms, "x-unit": "ms", "x-stage": "build" },
+                        "cut_out_ms": { "type": "number", "minimum": MIN_FADE_MS, "maximum": MAX_FADE_MS, "default": fade.cut_out_ms, "x-unit": "ms", "x-stage": "build" },
+                        "quiet_crossfade_ms": { "type": "number", "minimum": MIN_FADE_MS, "maximum": MAX_FADE_MS, "default": fade.quiet_crossfade_ms, "x-unit": "ms", "x-stage": "build" },
+                        "nondialogue_crossfade_ms": { "type": "number", "minimum": MIN_FADE_MS, "maximum": MAX_FADE_MS, "default": fade.nondialogue_crossfade_ms, "x-unit": "ms", "x-stage": "build" },
+                        "sounding_crossfade_ms": { "type": "number", "minimum": MIN_FADE_MS, "maximum": MAX_FADE_MS, "default": fade.sounding_crossfade_ms, "x-unit": "ms", "x-stage": "build" }
                     }
                 },
                 "voice": {
@@ -347,7 +347,6 @@ pub fn se_labels_schema() -> Value {
                 "properties": {
                     "path": { "type": ["string", "null"], "minLength": 1 },
                     "asset": { "type": ["string", "null"], "minLength": 1 },
-                    "sound": { "type": ["string", "null"], "minLength": 1 },
                     "range_s": {
                         "oneOf": [
                             { "type": "null" },
@@ -389,6 +388,116 @@ pub fn se_labels_schema() -> Value {
     })
 }
 
+fn work_audio_def_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "recording_session": { "type": ["string", "null"], "minLength": 1 },
+            "reference_lufs": { "type": ["number", "null"], "x-unit": "LUFS" },
+            "edit": { "type": ["string", "null"], "minLength": 1 },
+            "delivery": { "type": ["string", "null"], "minLength": 1 },
+            "processed": { "type": ["string", "null"], "minLength": 1 },
+            "marker": { "type": ["string", "null"], "minLength": 1 }
+        }
+    })
+}
+
+fn work_recording_schema() -> Value {
+    json!({
+        "type": ["object", "null"],
+        "additionalProperties": false,
+        "properties": {
+            "mute": {
+                "oneOf": [
+                    { "type": "null" },
+                    {
+                        "type": "array",
+                        "uniqueItems": true,
+                        "items": { "enum": ["edit", "delivery"] }
+                    }
+                ]
+            },
+            "marker_detection": {
+                "oneOf": [
+                    { "type": "null" },
+                    {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["threshold", "min_gap_frames"],
+                        "properties": {
+                            "threshold": { "type": "number", "exclusiveMinimum": 0.0 },
+                            "min_gap_frames": { "type": "integer", "minimum": 0 }
+                        }
+                    }
+                ]
+            }
+        }
+    })
+}
+
+fn work_tracks_schema() -> Value {
+    json!({
+        "type": "array",
+        "minItems": 1,
+        "items": {
+            "oneOf": [
+                { "type": "string", "minLength": 1 },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["id"],
+                    "properties": {
+                        "id": { "type": "string", "minLength": 1 },
+                        "script": { "type": ["string", "null"], "minLength": 1 },
+                        "audio": {
+                            "oneOf": [
+                                { "type": "null" },
+                                { "$ref": "#/$defs/audio" }
+                            ]
+                        },
+                        "voices": {
+                            "oneOf": [
+                                { "type": "null" },
+                                {
+                                    "type": "object",
+                                    "minProperties": 1,
+                                    "additionalProperties": { "$ref": "#/$defs/audio" }
+                                }
+                            ]
+                        },
+                        "voices_template": {
+                            "oneOf": [
+                                { "type": "null" },
+                                { "$ref": "#/$defs/audio" }
+                            ]
+                        },
+                        "overlay_gain_db": { "type": ["number", "null"], "minimum": -144.0, "maximum": 0.0, "x-unit": "dB" }
+                    }
+                }
+            ]
+        }
+    })
+}
+
+fn work_references_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "audio"],
+            "properties": {
+                "id": { "type": "string", "minLength": 1 },
+                "audio": { "type": "string", "minLength": 1 },
+                "note": { "type": ["string", "null"] },
+                "kind": { "enum": ["alternate_take", "other_scene", null] },
+                "track": { "type": ["string", "null"], "minLength": 1 }
+            }
+        }
+    })
+}
+
 pub fn work_schema() -> Value {
     let sections = editing_sections_schema();
     let presets: Vec<&str> = Preset::ALL.iter().map(|p| p.as_str()).collect();
@@ -400,9 +509,9 @@ pub fn work_schema() -> Value {
         "properties": {
             "schema": { "const": WORK_SCHEMA_VERSION },
             "work_id": { "type": "string", "minLength": 1 },
-            "output": { "type": "string", "default": "build" },
+            "output": { "type": "string", "minLength": 1, "default": "build" },
             "preset": { "enum": presets, "default": "default" },
-            "extends": { "type": ["string", "null"] },
+            "extends": { "type": ["string", "null"], "minLength": 1 },
             "cast": {
                 "type": "object",
                 "additionalProperties": {
@@ -411,23 +520,34 @@ pub fn work_schema() -> Value {
                     "required": ["name"],
                     "properties": {
                         "name": { "type": "string", "minLength": 1 },
-                        "acting": { "type": "string" }
+                        "acting": { "type": ["string", "null"], "minLength": 1 }
                     }
                 }
             },
-            "script": { "type": ["string", "null"] },
+            "script": { "type": ["string", "null"], "minLength": 1 },
+            "audio": {
+                "oneOf": [
+                    { "type": "null" },
+                    { "$ref": "#/$defs/audio" }
+                ]
+            },
             "se": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                     "libraries": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-                    "labels": { "type": ["string", "null"] }
+                    "labels": { "type": ["string", "null"], "minLength": 1 }
                 }
             },
+            "recording": work_recording_schema(),
             "analysis": sections["analysis"],
             "editing": sections["editing"],
             "qc": sections["qc"],
-            "tracks": { "type": "array", "minItems": 1 }
+            "tracks": work_tracks_schema(),
+            "references": work_references_schema()
+        },
+        "$defs": {
+            "audio": work_audio_def_schema()
         }
     })
 }
@@ -478,5 +598,57 @@ mod tests {
         assert_eq!(se_labels["additionalProperties"], false);
         assert!(se_labels["$defs"]["binding"]["properties"]["path"].is_object());
         assert!(se_labels["$defs"]["binding"]["properties"]["gain_reference_lufs"].is_object());
+        assert!(se_labels["$defs"]["binding"]["properties"]
+            .get("sound")
+            .is_none());
+
+        assert_eq!(
+            machine["properties"]["asr"]["properties"]["providers"]["additionalProperties"]
+                ["properties"]["thinking_level"]["enum"],
+            json!(["minimal", "low", "medium", "high"])
+        );
+
+        assert!(work["properties"]["audio"].is_object());
+        assert!(work["properties"]["recording"].is_object());
+        assert!(work["properties"]["references"].is_object());
+        assert_eq!(work["properties"]["output"]["minLength"], 1);
+        assert_eq!(work["properties"]["extends"]["minLength"], 1);
+        assert_eq!(work["properties"]["script"]["minLength"], 1);
+        assert_eq!(
+            work["properties"]["se"]["properties"]["labels"]["minLength"],
+            1
+        );
+        assert_eq!(
+            work["properties"]["cast"]["additionalProperties"]["properties"]["acting"]["type"],
+            json!(["string", "null"])
+        );
+        assert_eq!(
+            work["properties"]["cast"]["additionalProperties"]["properties"]["acting"]["minLength"],
+            1
+        );
+        assert_eq!(
+            work["properties"]["tracks"]["items"]["oneOf"][1]["additionalProperties"],
+            false
+        );
+        assert_eq!(
+            work["properties"]["editing"]["properties"]["pause"]["properties"]["min_s"]["maximum"],
+            MAX_PAUSE_SECONDS
+        );
+        assert_eq!(
+            work["properties"]["editing"]["properties"]["pause"]["properties"]["max_s"]["maximum"],
+            MAX_PAUSE_SECONDS
+        );
+        for key in [
+            "cut_in_ms",
+            "cut_out_ms",
+            "quiet_crossfade_ms",
+            "nondialogue_crossfade_ms",
+            "sounding_crossfade_ms",
+        ] {
+            assert_eq!(
+                work["properties"]["editing"]["properties"]["fade"]["properties"][key]["minimum"],
+                MIN_FADE_MS
+            );
+        }
     }
 }

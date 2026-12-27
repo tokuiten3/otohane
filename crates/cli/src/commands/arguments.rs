@@ -10,8 +10,8 @@ pub(super) const HELP: &str = r"otohane --version | -V | --help | -h
 otohane install [--offline] [--verify] [--machine-home DIR] [--onnx-dir DIR] [--ort-lib FILE] [--json]
 otohane doctor [--machine-home DIR] [--json]
 otohane init [DIR] [--work-id ID] [--preset default|narration|dialogue|asmr] [--example] [--json]
-otohane config schema [--kind work|profile|machine|se-library|se-labels] [--json] | config show <WORK> [--json] | config explain <WORK> [KEY] [--json] | config validate <WORK> --json
-otohane se index <DIR> --out <FILE> [--json] | se check <LIBRARY> [--json] | se resolve <WORK> [--out <FILE>] [--json] | se audition <WORK> --out <DIR> [--build-report FILE] [--steps DB,...] [--cache FILE] [--record-verdict JSON] [--json]
+otohane config schema [--kind work|profile|machine|se-library|se-labels] [--json] | config show <WORK> [--json] | config explain <WORK> [KEY] [--json] | config validate <WORK> --json [--expect-hash SHA256]
+otohane se index <DIR> --out <FILE> [--json] | se check <LIBRARY> [--json] | se resolve <WORK> [--out <FILE>] [--machine-home DIR] [--json] | se audition <WORK> --out <DIR> [--build-report FILE] [--steps DB,...] [--cache FILE] [--record-verdict JSON] [--json]
 otohane script inspect <FILE> [--work WORK | --cast JSON] [--json]
 otohane analyze <work> --out DIR [--asr-transcript PATH] [--track ID] [--jobs N] [--json]
 otohane build <work> [--analysis DIR] --edit PATH --map PATH [--drop-heard PATH] [--final-asr] [--track ID] [--jobs N] [--json] [--draft]
@@ -19,20 +19,20 @@ otohane mix --build-report FILE --config FILE --out DIR [--range START:END] [--c
 otohane mix --plugins builtin|au|clap|vst3 [--json]
 otohane mix --describe PLUGIN_ID [--json]
 otohane check <work> [--track ID] [--json] [--jobs N] [--audition-cache FILE] [--require-se-audition]
-otohane check <work> [--analysis DIR] --edit PATH --map PATH [--drop-heard PATH] [--track ID] [--jobs N] [--json] [--audition-cache FILE] [--require-se-audition]
-otohane check <work> --build-report FILE [--analysis DIR] [--edit PATH] [--map PATH] [--track ID] [--jobs N] [--json]
-otohane status <work> [--analysis DIR] [--edit PATH] [--map PATH] [--track ID] [--jobs N] [--json]
-otohane excerpt <work> --track ID (--from build [--build-report FILE] | --from source [--analysis DIR] | --from final --audio WAV [--asr-transcript FILE]) (--selection FILE | --lines FROM-TO) --out DIR [--json]
+otohane check <work> [--analysis DIR] --edit PATH --map PATH [--drop-heard PATH] [--final-asr] [--track ID] [--jobs N] [--json] [--audition-cache FILE] [--require-se-audition]
+otohane check <work> --build-report FILE [--analysis DIR] [--edit PATH] [--map PATH] [--drop-heard PATH] [--final-asr] [--track ID] [--jobs N] [--json]
+otohane status <work> [--analysis DIR] [--edit PATH] [--map PATH] [--drop-heard PATH] [--final-asr] [--track ID] [--jobs N] [--json]
+otohane excerpt <work> --track ID (--from build [--build-report FILE] [--final-asr] | --from source [--analysis DIR] | --from final --audio WAV [--asr-transcript FILE]) (--selection FILE | --lines FROM-TO) --out DIR [--json]
 otohane transcript <work> --track ID --audio WAV [--asr-transcript FILE] --out DIR [--json]
 otohane align --audio FILE --script FILE --out DIR [--vtt] [--star-logp FLOAT] [--json]
 otohane probe <work> --track ID (--from source --analysis DIR [--speaker ID --boundary-edge start|end] [--build-report FILE] | --from build --build-report FILE) --range START:END [--mint [START:END]] [--out DIR] [--json]
-otohane map <work> --track ID [--speaker ID] --analysis DIR --out DIR [--json]
-otohane propose <work> --track ID --analysis DIR [--map [SPEAKER=]PATH ...] [--cache FILE] --out FILE [--json]
-otohane pack asr (<work> --track ID [--speaker ID] | --audio WAV) --out DIR [--mp4] [--json]
-otohane pack drop <work> --track ID [--speaker ID] --edit FILE --out DIR [--cache FILE] [--context-sec SEC] [--max-reel-sec SEC] [--segment ID ...] [--mp4] [--json]
+otohane map <work> --track ID [--speaker ID] [--analysis DIR] [--out DIR] [--json]
+otohane propose <work> --track ID [--analysis DIR] [--map [SPEAKER=]PATH ...] [--cache FILE] [--out FILE] [--json]
+otohane pack asr (<work> --track ID [--speaker ID] [--out DIR] | --audio WAV --out DIR) [--mp4] [--json]
+otohane pack drop <work> --track ID [--speaker ID] --edit FILE [--out DIR] [--cache FILE] [--context-sec SEC] [--max-reel-sec SEC] [--segment ID ...] [--mp4] [--json]
 otohane pack mix (--build-report FILE | --mix-report FILE) --out DIR [--diff-from PREV_BUILD_REPORT] [--section-sec SEC] [--overlap-sec SEC] [--context-sec SEC] [--script FILE | --no-script] [--mp4] [--json]
 otohane attest --pack DIR (--log JSONL ... [--verdicts FILE] | --verdicts FILE [--owner-confirm]) (--out FILE [--merge-cache FILE] | --diagnose) [--waveform-ncc-min FLOAT] [--json]
-otohane reconcile --build-report FILE --findings FILE [--findings FILE ...] [--pack DIR] [--part-offset N=SEC ...] [--out FILE] [--json]";
+otohane reconcile (--build-report FILE | --mix-report FILE) --findings FILE [--findings FILE ...] [--pack DIR] [--part-offset N=SEC ...] [--post-mix-asr FILE] [--out FILE] [--json]";
 
 pub(super) const ANALYZE_HELP: &str = r"analyze: --out DIR の下にトラック別の解析を保存します。
   --asr-transcript PATH は pack asr の回答を原音と照合し、外部送信なしで整列します。複数レーンは DIR/{project_id}/transcript.json またはレーン別パターンを指定します。
@@ -50,6 +50,7 @@ pub(super) const TRANSCRIPT_HELP: &str = r"transcript: 指定した完成音源�
   時刻は整数フレームの半開区間で、未整列の発話には時刻を割り当てません。ASR の本文と台本の本文は区別します。
   --out DIR に既に同じ内容があれば冪等に成功し、異なる内容があれば拒否します。";
 pub(super) const MAP_HELP: &str = r"map: analyze の --out DIR または個別の解析版を読みます。
+  --analysis 省略時は <output>/tracks/<track>/analysis、--out 省略時は <output>/tracks/<track>/map（--speaker 指定時は <output>/tracks/<track>/map/<speaker>）を使います。
   新しい --out DIR に境界 ID の map.json、聴取用の PCM24 WAV、全域の edit.draft.json を保存します。
   語中切断の可能性がある ReadingEdge / CandidateEdge と、Minted 静音条件を満たす近接静音谷候補を splice-edge-hints.json に保存します。候補は自動採用しません。
   --json は map.json と同じ内容を標準出力に返します。";
@@ -75,7 +76,7 @@ pub(super) const INPUT_HELP: &str = r"作品入力: <work> は schema: otohane.w
   editing.se.continuous_onset: require_voice_overlap で継続 SE の開始・切替・終了に台詞か演技の重なりを求めます。既定は allow_unmasked です。
   話者の音声設定 recording_session は通常発声 LUFS を共有する収録単位です。省略時は同一話者の default セッションです。通常発声がない場合は reference_lufs を指定します。
   voices の台本では bed_start と同じ話者の bed_stop で他の話者の台詞を挟むと、その区間に演技を重ねます。末尾は最大 0.35 秒でフェードします。editing.voice.overlay_gain_db (0 以下の dB) で role=overlay の裏トラック音量を下げられます。
-  SE ゲインの上書きは edit 台帳の se_overrides (per_placement / per_label) に記録します。
+  SE ゲインの上書きは作品ディレクトリの decisions/<track>.json の se_overrides に記録します。
   references: [{id: ref01, audio: 'recording/other.wav', note: 別シーン, kind: other_scene}] は参考音です。存在だけを確かめ、解析・編集・build・設定の識別子には入れません。kind: alternate_take には対象トラックを track: Tr1 で指定します。
   一括で受け取った音声のうち編集するものだけを tracks に、別シーンや比較用の音は references に置きます。
   check <work> --json で入力を検証し、inputs.edit と inputs.references に各音声の尺・チャンネル数・レートを返します。";
@@ -96,8 +97,7 @@ check: 作品入力または edit.v3 台帳を照合します。--build-report �
   SE の allow_nonverbal_overlap は非語彙発声を跨ぐ配置を許可します。
   台帳では drop が時間削除、drop の in_place: true が同じ長さの消音、use の attenuation_db: 12 が尺を保つ 12 dB の減衰です。
   check --build-report と status は保存済みの参照を使います。絶対パスの参照は作品内に同じ末尾のパスがあれば優先します。--analysis / --edit / --map で参照先を指定できます。
-  Review 所見は台帳の accepted_findings に finding_id、fingerprint、reason を記録して受領できます。
-  ASR が誤結合等で落とした台詞を実聴で確認した場合は、heard_lines に line_id、segment_id、heard、note を記録して帰属を確定できます。
+  Review 所見・SE ゲイン上書き・実聴確認済みの台詞は、作品ディレクトリの decisions/<track>.json に accepted_findings（finding_id、fingerprint、reason）、se_overrides、heard_lines（line_id、segment_id、heard、note）として記録できます。
   複数トラック作品の build では全トラックを指定します。<project_id>/edit.json、<project_id>/map.json を持つフォルダか、{track}、{n}、{project_id} を含むパターンを指定します。
   話者別の map.json の <project_id> は <work_id>_<track>:voice:<speaker> です。Windows のフォルダ名では : を %3A と書きます。
   SE の se_key は台本の SE 行 ID または se:<台本中の全 SE 行の通し番号 (1 始まり)>:<ラベル> です。開始・停止はそれぞれの SE 行を参照します。
@@ -203,17 +203,21 @@ impl MapArguments {
             if slot.is_some() {
                 return Err(invalid(format!("引数が重複しています {flag}")));
             }
-            *slot = Some(args.value().ok_or_else(|| invalid(HELP))?);
+            let val = args.value().ok_or_else(|| invalid(HELP))?;
+            if val.is_empty() {
+                return Err(invalid(HELP));
+            }
+            *slot = Some(val);
         }
-        let (Some(track), Some(analysis), Some(out)) = (track, analysis, out) else {
+        let Some(track) = track else {
             return Err(invalid(HELP));
         };
         Ok(Self {
             work: work.into(),
             speaker: speaker.map(str::to_owned),
             track: track.into(),
-            analysis: analysis.into(),
-            out: out.into(),
+            analysis: analysis.map(PathBuf::from).unwrap_or_default(),
+            out: out.map(PathBuf::from).unwrap_or_default(),
         })
     }
 }
@@ -266,7 +270,7 @@ impl Arguments {
                     options.draft = true;
                     continue;
                 }
-                ("--final-asr", Build) if !options.final_asr => {
+                ("--final-asr", Build | Check | Status | Excerpt) if !options.final_asr => {
                     options.final_asr = true;
                     continue;
                 }
@@ -547,5 +551,68 @@ mod tests {
         ] {
             assert!(parse_step_offsets(invalid).is_err(), "{invalid:?}");
         }
+    }
+
+    #[test]
+    fn final_asr_is_allowed_on_build_check_status_and_excerpt() {
+        for cmd in [
+            "build work --edit edit.json --map map.json --final-asr",
+            "check work --edit edit.json --map map.json --final-asr",
+            "check work --build-report build/build-report.json --final-asr",
+            "status work --final-asr",
+            "excerpt work --track Tr1 --from build --lines 1-2 --out clips --final-asr",
+        ] {
+            assert!(
+                parse(cmd).expect("valid --final-asr").final_asr,
+                "expected final_asr=true for {cmd}"
+            );
+        }
+        for bad in [
+            "status work --final-asr --final-asr",
+            "analyze work --out out --final-asr",
+            "transcript work --track Tr1 --audio a.wav --out out --final-asr",
+        ] {
+            assert!(parse(bad).is_err(), "expected rejection for {bad}");
+        }
+    }
+
+    #[test]
+    fn map_arguments_allow_omitting_analysis_and_out() {
+        let words: Vec<String> = ["work", "--track", "Tr1"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let parsed = super::MapArguments::parse(&words).expect("map defaults");
+        assert_eq!(parsed.work, std::path::PathBuf::from("work"));
+        assert_eq!(parsed.track, "Tr1");
+        assert!(parsed.analysis.as_os_str().is_empty());
+        assert!(parsed.out.as_os_str().is_empty());
+
+        let empty_out: Vec<String> = ["work", "--track", "Tr1", "--out", ""]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert!(super::MapArguments::parse(&empty_out).is_err());
+    }
+
+    #[test]
+    fn help_texts_stay_in_sync_with_v02_flags_and_decisions_layout() {
+        for needle in [
+            "config validate <WORK> --json [--expect-hash SHA256]",
+            "se resolve <WORK> [--out <FILE>] [--machine-home DIR] [--json]",
+            "[--drop-heard PATH] [--final-asr]",
+            "(--build-report FILE | --mix-report FILE)",
+            "[--post-mix-asr FILE]",
+            "otohane map <work> --track ID [--speaker ID] [--analysis DIR] [--out DIR]",
+            "otohane propose <work> --track ID [--analysis DIR]",
+        ] {
+            assert!(super::HELP.contains(needle), "HELP missing {needle}");
+        }
+        assert!(super::INPUT_HELP.contains("decisions/<track>.json"));
+        assert!(!super::INPUT_HELP.contains("per_placement"));
+        assert!(super::OUTPUT_HELP.contains("decisions/<track>.json"));
+        assert!(super::OUTPUT_HELP.contains("se_overrides"));
+        assert!(super::OUTPUT_HELP.contains("accepted_findings"));
+        assert!(super::OUTPUT_HELP.contains("heard_lines"));
     }
 }

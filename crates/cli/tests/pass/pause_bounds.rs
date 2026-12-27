@@ -74,7 +74,7 @@ fn render_pauses(fixture: PauseFixture) -> RenderedPauses {
     ];
     if authored {
         let mut rows: Vec<_> = text.iter().enumerate().map(|(i, text)| {
-            serde_json::json!({"kind":"utterance","id":format!("b{i:04}"),"speaker":"a","text":text})
+            serde_json::json!({"kind":"utterance","id":format!("b{:04}", i + 1),"speaker":"a","text":text})
         }).collect();
         rows[1]["gap_override_s"] = 0.8.into();
         rows[2]["transition"] = "tight".into();

@@ -1,11 +1,11 @@
 # Example per-work SE label bindings (schema: otohane.se-labels.v1)
-# Works can bind labels directly to audio files (Level 1: `path:`),
-# or reference assets/sounds from an otohane.se-library.v1 library (Level 2: `asset:` / `sound:`),
-# or generate this file via: otohane se resolve <WORK> --out se_labels.yaml
+# Works can bind labels directly to local WAV files (Level 1: `path:`),
+# or reference library assets from an otohane.se-library.v1 library (Level 2: `asset:` / `patterns:`),
+# or generate this file from library `sounds` via: otohane se resolve <WORK> --out se_labels.yaml
 # Inspect the full JSON Schema with: otohane config schema --kind se-labels --json
 schema: otohane.se-labels.v1
 labels:
-  # Level 1: direct relative path to a WAV/FLAC file (no SE library required)
+  # Level 1: direct relative path to a WAV file (no SE library required)
   クリック:
     path: se/click.wav
     gain_db: -6.0
@@ -22,10 +22,12 @@ labels:
     after_se_gap_s: 0.10
     object: door
 
-  # Level 2: reference a sound definition from a configured se.libraries entry
+  # Level 2: continuous loop asset resolved from a library sound (e.g. `s_rain`)
   雨音:
-    sound: s_rain
+    asset: rain_loop_01
+    range_s: [0.0, 4.0]
     gain_db: -16.0
+    gain_reference_lufs: -23.0
     spatial_role:
       fixed: 0.0
     end_post_roll_s: 0.50

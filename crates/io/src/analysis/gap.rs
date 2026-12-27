@@ -65,6 +65,7 @@ pub fn from_observations(
                 protected,
                 gap_discovery::GapOptions {
                     additional,
+                    long_wait_s: track.project.settings.long_wait_s,
                     ..Default::default()
                 },
             )
@@ -507,4 +508,198 @@ fn observation_payload_hash(
         }
     }
     hash.finalize()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::script::{Line, LineKind, Script};
+    use otohane_foundation::config::ProjectConfig;
+    use otohane_plan::{
+        bundle::{ChannelBundle, Channels, MediaAsset, MediaId},
+        decisions::{BindingInput, SourceBinding},
+        interval::SourceRange,
+        observation::{
+            AcousticEnvelope, AsrSegment, AsrTranscript, ChannelEnvelope, EnvelopeWindow,
+            MethodIdentityInput, ObservationInput, ObservationSubject,
+        },
+        snapshot::{AudioIdentity, InputSnapshot, InputSnapshotInput, VersionedContent},
+        time::{Clock, SampleRate},
+    };
+    use std::sync::Arc;
+
+    #[test]
+    fn independent_gap_evidence_respects_project_long_wait_s() {
+        let rate = SampleRate::new(48_000).expect("rate");
+        let clock = Clock::new(7, rate).expect("clock");
+        let total_frames = 480_000;
+        let hash = |c: char| ContentHash::parse_hex(&c.to_string().repeat(64)).expect("hash");
+        let binding = SourceBinding::parse(BindingInput {
+            work_id: "SYNTHETIC".into(),
+            track_id: "Tr1".into(),
+            source_id: "raw-Tr1".into(),
+            sha256: hash('a').to_hex(),
+            clock,
+            frame_count: total_frames,
+        })
+        .expect("binding");
+        let media = MediaAsset::new(
+            MediaId::new("raw-Tr1").expect("media id"),
+            rate,
+            total_frames,
+            Channels::Mono,
+        )
+        .expect("media");
+        let edit = AudioIdentity::new(AudioRole::Edit, media.clone(), hash('a'), clock)
+            .expect("audio identity");
+        let bundle = ChannelBundle::new(clock, media, None, None).expect("bundle");
+        let snapshot = InputSnapshot::new(InputSnapshotInput {
+            identity: hash('1'),
+            config: hash('b'),
+            script: hash('c'),
+            profile: VersionedContent::new("profile".into(), "1".into(), hash('d'))
+                .expect("profile"),
+            source: binding,
+            bundle,
+            audio: vec![edit],
+            se_labels: None,
+            se_catalog: None,
+        })
+        .expect("snapshot");
+
+        let extent = snapshot.bundle().extent();
+        let range = |start, end| SourceRange::from_values(clock, start, end).expect("range");
+        let spans = |items: &[(i64, i64)]| {
+            DisjointSpans::new(clock, items.iter().map(|&(a, b)| range(a, b)).collect())
+                .expect("spans")
+        };
+
+        // Speech at [0, 48_000] and [216_000, 264_000] leaves a 3.5 s quiet wait (168_000 frames).
+        let asr_value = ObservationValue::Asr(AsrTranscript {
+            unplaced_ranges: None,
+            coverage: spans(&[(0, total_frames)]),
+            segments: vec![
+                AsrSegment {
+                    text: "a".into(),
+                    range: range(0, 48_000),
+                    position: AsrPositionEvidence::ProviderVerified,
+                },
+                AsrSegment {
+                    text: "b".into(),
+                    range: range(216_000, 264_000),
+                    position: AsrPositionEvidence::ProviderVerified,
+                },
+            ],
+            unaligned: vec![],
+        });
+        let audible = spans(&[(0, 48_000), (216_000, 264_000)]);
+        let protected = spans(&[]);
+        let env_value = ObservationValue::Envelope(AcousticEnvelope {
+            windows: (0..total_frames)
+                .step_by(480)
+                .map(|start| {
+                    let r = range(start, start + 480);
+                    let rms = if audible.intersects(r).expect("intersects") {
+                        0.1
+                    } else {
+                        0.0
+                    };
+                    EnvelopeWindow {
+                        range: r,
+                        channels: vec![ChannelEnvelope { rms, peak: rms }],
+                    }
+                })
+                .collect(),
+        });
+        let make_obs = |id: &str, value: ObservationValue, params: BTreeMap<String, String>| {
+            let method = MethodIdentity::new(MethodIdentityInput {
+                implementation: VersionedContent::contract(id, "1").expect("impl"),
+                runtime: VersionedContent::contract("test", "1").expect("runtime"),
+                parameters: params,
+                parameters_hash: hash('e'),
+                models: BTreeMap::new(),
+                provider: "test".into(),
+            })
+            .expect("method");
+            MeasuredObservation::new(
+                ObservationInput {
+                    id: id.into(),
+                    snapshot_id: snapshot.identity(),
+                    subject: ObservationSubject {
+                        role: AudioRole::Edit,
+                        media_id: Some(MediaId::new("raw-Tr1").expect("id")),
+                        range: extent,
+                    },
+                    method: Some(method),
+                    origin: Some(ObservationOrigin::Live),
+                    state: ObservationState::Observed(value),
+                    provenance: None,
+                },
+                &snapshot,
+            )
+            .expect("observation")
+        };
+        let asr = make_obs("asr", asr_value, BTreeMap::new());
+        let envelope = make_obs(
+            "env",
+            env_value,
+            BTreeMap::from([
+                ("window_samples".into(), "480".into()),
+                ("hop_samples".into(), "480".into()),
+            ]),
+        );
+
+        let build_with_wait = |long_wait_s: f64| {
+            let mut project = ProjectConfig::default();
+            project.settings.long_wait_s = Some(long_wait_s);
+            let track = PreparedTrack {
+                project: Arc::new(project),
+                edit_audio: Default::default(),
+                snapshot: snapshot.clone(),
+                script: Script {
+                    compiled: None,
+                    readings: Default::default(),
+                    events: Default::default(),
+                    sha256: snapshot.script().to_hex(),
+                    lines: vec![Line {
+                        id: "line-1".into(),
+                        line_number: 1,
+                        kind: LineKind::Dialogue("声".into()),
+                    }],
+                },
+                processed_sync: None,
+                labels: None,
+                continuous_se_onset: Default::default(),
+                se_gain_adjustments: Default::default(),
+                se_label_gain_adjustments: Default::default(),
+                build_settings_sha256: hash('9'),
+                config_file_sha256: hash('0'),
+            };
+            let artifact = from_observations(
+                &track,
+                &asr,
+                &envelope,
+                &audible,
+                &protected,
+                None,
+                CandidateGeometry::default(),
+                &BTreeMap::new(),
+                GapEvidence::Independent(&[]),
+            )
+            .expect("from_observations");
+            crate::analysis::decode(artifact.bytes, &track.snapshot).expect("decode analysis")
+        };
+
+        let default_wait = build_with_wait(5.0);
+        assert!(
+            default_wait.input.candidates.is_empty(),
+            "3.5 s gap must not be flagged when long_wait_s = 5.0"
+        );
+
+        let short_wait = build_with_wait(3.0);
+        assert!(
+            !short_wait.input.candidates.is_empty(),
+            "3.5 s gap must be flagged when long_wait_s = 3.0"
+        );
+    }
 }

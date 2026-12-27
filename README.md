@@ -33,7 +33,7 @@ flowchart LR
 
 - **Recording analysis and gapless edit ledgers.** Splits the entire recording into contiguous 12–24 s windows for verbatim transcription, and verifies each utterance's frame positions with a local Japanese phoneme CTC model (Beatrice v4) and embedded dictionary (`jpreprocess`). Every source frame is partitioned without gaps into `use`, `drop`, or `unreviewed`, keeping ASR misses, whispers, and breaths in the ledger for review. Supports single-speaker (`u2`) tracks as well as multi-speaker (`u2m`) dialogue, parallel overlaps, unison, and sustained background beds.
 - **Offline drop packs and publication gates.** Dropping audible audio requires a judgment from listening to that audio. `pack drop` exports candidate drops with surrounding context as WAV (or MP4), and `attest` verifies external agent execution logs (waveform correlation, media hashes, full coverage) or owner confirmation. Publishable `build` runs require valid evidence for every mandatory segment (and support N=1 independent per-track publication via `editing.voice.target_lufs` + frozen `.otohane/gain-reference.json`), while `build --draft` renders isolated auditions during editing.
-- **Progressive SE libraries and SoundCraft mixing.** Start with zero SE configuration (Level 0), bind local WAV/FLAC paths directly in `se_labels.yaml` (Level 1), or scale to SHA-256 verified reusable libraries (`otohane.se-library.v1`) with `se {index, check, resolve, audition}`, physical `object`/`target`/`site` overlap detection, and cross-track level checks (Level 2). Rendering and finishing run through SoundCraft with built-in processors, AU / CLAP / VST3 plugins, auxiliary buses, sends, sidechain routing, and loudness / true-peak ceilings, producing both `mix.wav` (with SE) and `voice.wav` (voice only through the same master chain).
+- **Progressive SE libraries and SoundCraft mixing.** Start with zero SE configuration (Level 0), bind local WAV paths directly in `se_labels.yaml` (Level 1; WAV is required for SE library and label assets), or scale to SHA-256 verified reusable libraries (`otohane.se-library.v1`) with `se {index, check, resolve, audition}`, physical `object`/`target`/`site` overlap detection, and cross-track level checks (Level 2). Rendering and finishing run through SoundCraft with built-in processors, AU / CLAP / VST3 plugins, auxiliary buses, sends, sidechain routing, and loudness / true-peak ceilings, producing both `mix.wav` (with SE) and `voice.wav` (voice only through the same master chain).
 - **Mix review reconciliation and local subtitle timing.** `pack mix` splits rendered audio into overlapping sections (or diff neighborhoods against a prior build) paired with script excerpts, and `reconcile` aligns listening reports against build reports, SE placements, timelines, and optional `--post-mix-asr` full-frame coverage. To generate subtitle timestamps from finished audio and a script, `align` runs standalone on the local machine.
 
 Machine settings live in `$OTOHANE_HOME/config.toml` (`otohane.machine.v1`), work settings in `otohane.yaml` (`otohane.work.v1`) with optional single-level `extends:` profiles (`otohane.profile.v1`) and 4 engine-wired presets (`default`, `narration`, `dialogue`, `asmr`), and editorial decisions in `decisions/<track>.json` separated across 4 stage hashes. Critical invariants are checked by TLA+ specifications under [`formal/`](formal/listening_attestation/ListeningAttestation.tla).
@@ -51,8 +51,8 @@ Supported platforms: macOS 14+ (Apple silicon), Linux (glibc 2.28+, `x86_64` / `
 ### 1. Install the binary and external tools
 
 1. Download the matching archive (`aarch64-apple-darwin.tar.gz`, `x86_64-unknown-linux-gnu.tar.gz`, `aarch64-unknown-linux-gnu.tar.gz`, or `x86_64-pc-windows-msvc.zip`) and `SHA256SUMS.txt` from [Releases](https://github.com/tokuiten3/otohane/releases/latest). Verify the SHA-256 checksum, extract, and place `otohane` on `PATH`.
-2. Install [FFmpeg](https://ffmpeg.org/) on `PATH` (or configure `[paths].ffmpeg` in `$OTOHANE_HOME/config.toml`; video packs with `--mp4` also require `ffprobe`).
-3. For `build` and `mix`, install [SoundCraft](https://github.com/storytold/soundcraft) and put `soundcraft-cli` on `PATH` (or configure `[paths].soundcraft` in `$OTOHANE_HOME/config.toml`).
+2. Install [FFmpeg](https://ffmpeg.org/) on `PATH` (resolved in order: `OTOHANE_FFMPEG` > `$OTOHANE_HOME/config.toml` `[paths].ffmpeg` > `PATH`; video packs with `--mp4` also require `ffprobe`).
+3. For `build` and `mix`, install [SoundCraft](https://github.com/storytold/soundcraft) and make `soundcraft-cli` available (resolved in order: `OTOHANE_SOUNDCRAFT_BINARY` > `$OTOHANE_HOME/config.toml` `[paths].soundcraft` > `PATH`).
 
 <details>
 <summary>Build from source</summary>
@@ -71,10 +71,10 @@ Place `target/release/otohane` (or `target\release\otohane.exe` on Windows) on `
 
 ### 2. Install the alignment runtime and run `otohane doctor`
 
-Register the Beatrice v4 FP32 ONNX model and CPU [ONNX Runtime v1.26.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.26.0) shared library once, then verify capability readiness (`align` / `edit` / `render`) with `otohane doctor`:
+`otohane install` downloads `model.onnx` and `model-manifest.json` (Apache-2.0) from the pinned `tokuiten3/otohane` `runtime-beatrice-v4` release and CPU [ONNX Runtime v1.26.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.26.0) (MIT) directly from the official `microsoft/onnxruntime` `v1.26.0` GitHub Release, verifying SHA-256 for every artifact. Then verify capability readiness (`align` / `edit` / `render`) with `otohane doctor`:
 
 ```sh
-# Online install from the pinned `runtime-beatrice-v4` release:
+# Online install (downloads Beatrice v4 from runtime-beatrice-v4 + ONNX Runtime v1.26.0 from microsoft/onnxruntime):
 otohane install --json
 
 # Or offline install from local files (macOS: .dylib, Linux: .so.1.26.0, Windows: onnxruntime.dll):

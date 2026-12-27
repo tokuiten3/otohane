@@ -153,7 +153,8 @@ pub(crate) fn propose_lane(
     map_path: Option<&Path>,
     cache_path: Option<&Path>,
 ) -> io::Result<LaneProposal> {
-    let mut script = Script::load(&lane.script)?;
+    let cast = (!work.cast.is_empty()).then_some(&work.cast);
+    let mut script = Script::load_with_cast(&lane.script, cast)?;
     let slots = match &lane.speaker {
         Some(speaker) => {
             let slots = script.voice_slots()?.remove(speaker);
@@ -350,13 +351,17 @@ fn render_lane_into(
 
 pub(super) fn run(args: MapArguments) -> io::Result<Value> {
     let work = Work::load(&args.work)?;
+    let paths = crate::pass::destinations::WorkPaths::from_work(&work)?;
     let track = work
         .tracks
         .iter()
         .find(|track| track.name == args.track)
         .ok_or_else(|| invalid("指定したトラックが作品にありません"))?;
-    let analysis = fs::canonicalize(&args.analysis)?;
+    let analysis_arg = (!args.analysis.as_os_str().is_empty()).then_some(args.analysis.as_path());
+    let out_arg = (!args.out.as_os_str().is_empty()).then_some(args.out.as_path());
+    let analysis = fs::canonicalize(paths.resolve_analysis_dir(&track.name, analysis_arg))?;
     let cache = ObservationCache::discover();
+    let cast = (!work.cast.is_empty()).then_some(&work.cast);
 
     if args.speaker.is_none() && !track.voices.is_empty() {
         let lanes = track.lanes();
@@ -367,14 +372,15 @@ pub(super) fn run(args: MapArguments) -> io::Result<Value> {
                 .speaker
                 .clone()
                 .ok_or_else(|| invalid("voices: の話者がありません"))?;
-            let mut script = Script::load(&lane.script)?;
+            let mut script = Script::load_with_cast(&lane.script, cast)?;
             script.retain_voice(&speaker)?;
             let archive = Archive::load(&analysis, &work.work_id, &lane, &script)?;
             input_paths.push(fs::canonicalize(&archive.revision)?);
             prepared.push((speaker, lane, script, archive));
         }
         let input_refs: Vec<&Path> = input_paths.iter().map(PathBuf::as_path).collect();
-        let out = output_path(&args.out, &input_refs)?;
+        let out_dir = paths.resolve_map_dir(&track.name, None, out_arg);
+        let out = output_path(&out_dir, &input_refs)?;
         for (speaker, _, _, _) in &prepared {
             crate::pass::destinations::speaker_subdir(&out, speaker)?;
         }
@@ -431,13 +437,14 @@ pub(super) fn run(args: MapArguments) -> io::Result<Value> {
             .ok_or_else(|| invalid("unknown map speaker"))?,
     };
     let track = &lane;
-    let mut script = Script::load(&track.script)?;
+    let mut script = Script::load_with_cast(&track.script, cast)?;
     if let Some(speaker) = &track.speaker {
         script.retain_voice(speaker)?;
     }
     let archive = Archive::load(&analysis, &work.work_id, track, &script)?;
     let revision = fs::canonicalize(&archive.revision)?;
-    let out = output_path(&args.out, &[analysis.as_path(), revision.as_path()])?;
+    let out_dir = paths.resolve_map_dir(&track.name, args.speaker.as_deref(), out_arg);
+    let out = output_path(&out_dir, &[analysis.as_path(), revision.as_path()])?;
     let mut manifest = Value::Null;
     publish_directory(&out, |stage| {
         let (map, measured_envelope) =
@@ -490,4 +497,204 @@ fn output_path(out: &Path, inputs: &[&Path]) -> io::Result<PathBuf> {
             .ok_or_else(|| invalid("--out のパスを解決できません"))?,
     )?;
     Ok(out)
+}
+
+#[cfg(test)]
+pub(crate) mod regression_tests {
+    use super::*;
+
+    fn synthetic_asr(
+        snapshot: &otohane_plan::snapshot::InputSnapshot,
+        segments: &[([i64; 2], &str)],
+    ) -> io::Result<otohane_plan::observation::Observation> {
+        use otohane_plan::{
+            interval::{DisjointSpans, SourceRange},
+            observation::{
+                AsrPositionEvidence, AsrSegment, AsrTranscript, MethodIdentity,
+                MethodIdentityInput, Observation, ObservationInput, ObservationOrigin,
+                ObservationState, ObservationSubject, ObservationValue,
+            },
+            snapshot::{AudioRole, VersionedContent},
+        };
+        let clock = snapshot.bundle().clock();
+        let extent = snapshot.bundle().extent();
+        let hash = snapshot.identity();
+        let version =
+            VersionedContent::new("synthetic".into(), "v1".into(), hash).map_err(invalid)?;
+        let method = MethodIdentity::new(MethodIdentityInput {
+            implementation: version.clone(),
+            runtime: version,
+            parameters: BTreeMap::new(),
+            parameters_hash: hash,
+            models: BTreeMap::new(),
+            provider: "synthetic-replay".into(),
+        })
+        .map_err(invalid)?;
+        let mut parsed_segments = Vec::with_capacity(segments.len());
+        for &([start, end], text) in segments {
+            parsed_segments.push(AsrSegment {
+                range: SourceRange::from_values(clock, start, end).map_err(invalid)?,
+                text: text.to_owned(),
+                position: AsrPositionEvidence::ProviderVerified,
+            });
+        }
+        let transcript = AsrTranscript {
+            segments: parsed_segments,
+            coverage: DisjointSpans::new(clock, vec![extent]).map_err(invalid)?,
+            unaligned: Vec::new(),
+            unplaced_ranges: Some(DisjointSpans::empty(clock)),
+        };
+        let media_id = snapshot
+            .audio(AudioRole::Edit)
+            .ok_or_else(|| invalid("missing edit audio"))?
+            .media()
+            .id()
+            .clone();
+        Observation::new(
+            ObservationInput {
+                id: "asr-synthetic".into(),
+                snapshot_id: hash,
+                subject: ObservationSubject {
+                    role: AudioRole::Edit,
+                    media_id: Some(media_id),
+                    range: extent,
+                },
+                method: Some(method),
+                origin: Some(ObservationOrigin::Replay { cache_key: hash }),
+                state: ObservationState::Observed(ObservationValue::Asr(transcript)),
+                provenance: None,
+            },
+            snapshot,
+        )
+        .map_err(invalid)
+    }
+
+    pub(crate) fn u2m_multi_speaker_fixture() -> io::Result<(tempfile::TempDir, PathBuf)> {
+        let fixture = tests::multi_speaker_fixture(
+            &[([48_000, 96_000], "はじめのことばです")],
+            &[([48_000, 96_000], "つぎのことばです")],
+        )?;
+        let dir = fixture.root.path();
+        fs::write(
+            dir.join("script.txt"),
+            "トラック1：挨拶\n葵：はじめのことばです\n凛：つぎのことばです\n",
+        )?;
+        fs::write(
+            dir.join("otohane.yaml"),
+            "schema: otohane.work.v1\nwork_id: synthetic\noutput: build\ncast:\n  a: {name: 葵}\n  b: {name: 凛}\nscript: script.txt\ntracks:\n  - id: Tr1\n    voices:\n      a: {edit: a.wav, reference_lufs: -24}\n      b: {edit: b.wav, reference_lufs: -24}\n",
+        )?;
+        let work = Work::load(dir)?;
+        let paths = crate::pass::destinations::WorkPaths::from_work(&work)?;
+        let analysis_dir = paths.analysis_dir("Tr1");
+        let track = work
+            .tracks
+            .iter()
+            .find(|t| t.name == "Tr1")
+            .ok_or_else(|| invalid("missing Tr1"))?;
+        let ctx = otohane_io::work::PreparationContext::new(None);
+        let profile = otohane_io::snapshot::ProfileInput::from_work(&work)?;
+        for (lane, text) in track
+            .lanes()
+            .into_iter()
+            .zip(["はじめのことばです", "つぎのことばです"])
+        {
+            let prepared = work.prepare_lane(
+                &lane,
+                otohane_io::work::PrepareOptions {
+                    clock_id: 7,
+                    profile: profile.clone(),
+                    catalog_path: None,
+                    catalog: &[],
+                    sync_profile: None,
+                },
+                &ctx,
+            )?;
+            let asr = synthetic_asr(&prepared.snapshot, &[([48_000, 96_000], text)])?;
+            let clock = prepared.snapshot.bundle().clock();
+            let lane_dir = analysis_dir
+                .join(crate::commands::util::project_component(&lane.project_id).as_ref());
+            let id = crate::pass::analyze_measured_pcm(
+                &prepared,
+                dir,
+                crate::pass::AnalysisInputs {
+                    asr: &asr,
+                    protected: &otohane_plan::interval::DisjointSpans::empty(clock),
+                    confirmed_clean: None,
+                    local: None,
+                    additional: &[],
+                },
+                &lane_dir,
+            )?;
+            crate::commands::util::write_json(&lane_dir.join("latest.json"), &id.to_hex())?;
+        }
+        Ok((fixture.root, analysis_dir))
+    }
+
+    #[test]
+    fn map_uses_work_paths_defaults_when_analysis_and_out_omitted() {
+        let fixture = tests::multi_speaker_fixture(
+            &[([48_000, 96_000], "はじめのことばです")],
+            &[([48_000, 96_000], "つぎのことばです")],
+        )
+        .expect("multi_speaker_fixture");
+        let report = run(MapArguments {
+            speaker: None,
+            work: fixture.root.path().to_path_buf(),
+            track: "Tr1".into(),
+            analysis: PathBuf::new(),
+            out: PathBuf::new(),
+        })
+        .expect("map with WorkPaths defaults");
+        assert_eq!(report["schema"], serde_json::json!("otohane.map.batch.v1"));
+        let default_map = fixture
+            .root
+            .path()
+            .join("build")
+            .join("tracks")
+            .join("Tr1")
+            .join("map");
+        assert!(default_map.join("a").join(MANIFEST).is_file());
+        assert!(default_map.join("b").join(MANIFEST).is_file());
+    }
+
+    #[test]
+    fn map_and_propose_lane_support_multi_speaker_u2m_txt_scripts() {
+        let (root, analysis_dir) = u2m_multi_speaker_fixture().expect("u2m fixture");
+        let dir = root.path();
+        let work = Work::load(dir).expect("load u2m work");
+        let track = work.tracks.iter().find(|t| t.name == "Tr1").expect("Tr1");
+
+        let batch_out = dir.join("u2m-maps");
+        let report = run(MapArguments {
+            speaker: None,
+            work: dir.to_path_buf(),
+            track: "Tr1".into(),
+            analysis: PathBuf::new(),
+            out: batch_out.clone(),
+        })
+        .expect("batch map u2m txt");
+        assert_eq!(report["speakers"], serde_json::json!(["a", "b"]));
+
+        let single_out = dir.join("u2m-map-a");
+        let single = run(MapArguments {
+            speaker: Some("a".into()),
+            work: dir.to_path_buf(),
+            track: "Tr1".into(),
+            analysis: PathBuf::new(),
+            out: single_out.clone(),
+        })
+        .expect("single map u2m txt");
+        assert_eq!(single["schema"], serde_json::json!(SCHEMA));
+
+        let lane_a = track.lanes().into_iter().next().expect("lane a");
+        let proposal = propose_lane(
+            &work,
+            &lane_a,
+            &analysis_dir,
+            Some(&single_out.join(MANIFEST)),
+            None,
+        )
+        .expect("propose_lane u2m txt");
+        assert_eq!(proposal.unadopted, 0);
+    }
 }

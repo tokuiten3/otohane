@@ -8,7 +8,11 @@ use otohane_io::{script::Script, work::Work};
 use otohane_plan::edit_v4::VoiceLedger;
 use serde_json::{json, Value};
 
-use super::{invalid, map, util::ArgCursor};
+use super::{
+    cli_args::{extract_json_flag, validate_identifier},
+    invalid, map,
+    util::ArgCursor,
+};
 use crate::pass::destinations::{speaker_map_manifest, WorkPaths};
 
 pub(super) const HELP: &str = "\
@@ -56,7 +60,10 @@ fn parse(cursor: &mut ArgCursor<'_>) -> io::Result<Args> {
             "--map" => {
                 let raw = value()?;
                 let (speaker, path) = match raw.split_once('=') {
-                    Some((speaker, path)) if !speaker.contains(['/', '\\', ':', '.']) => {
+                    Some((speaker, path)) if validate_identifier(speaker).is_ok() => {
+                        if path.is_empty() {
+                            return Err(invalid("--map requires a path"));
+                        }
                         (Some(speaker.to_owned()), path)
                     }
                     _ => (None, raw),
@@ -187,8 +194,9 @@ fn publish_new(out: &Path, encoded: &[u8]) -> io::Result<()> {
         })
 }
 
-pub(super) fn run(args: &[String]) -> io::Result<Value> {
-    let mut cursor = ArgCursor::new(args);
+pub(crate) fn run(args: &[String]) -> io::Result<Value> {
+    let (_, rest) = extract_json_flag(args)?;
+    let mut cursor = ArgCursor::new(&rest);
     let work_dir = cursor.value().ok_or_else(|| invalid(HELP))?;
     let args = parse(&mut cursor)?;
     let track_name = args.track.ok_or_else(|| invalid(HELP))?;
@@ -241,7 +249,8 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
     } else if has_unadopted {
         encode_partial_v4(&work.work_id, &track.name, &lanes, &proposals)?
     } else {
-        let slots = Script::load(&track.script)?.voice_slots()?;
+        let cast = (!work.cast.is_empty()).then_some(&work.cast);
+        let slots = Script::load_with_cast(&track.script, cast)?.voice_slots()?;
         let mut voices = BTreeMap::new();
         for (lane, proposal) in lanes.iter().zip(proposals) {
             let speaker = lane
@@ -433,5 +442,65 @@ mod tests {
             assert!(!missing.exists());
             assert_eq!(fs::read_link(&link).expect("read_link"), missing);
         }
+    }
+
+    #[test]
+    fn parse_allows_dotted_speaker_ids_in_map_and_json_anywhere() {
+        let words: Vec<String> = [
+            "--track",
+            "Tr1",
+            "--map",
+            "va.1=/tmp/va1/map.json",
+            "--map",
+            "./dir/map.json",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let mut cursor = ArgCursor::new(&words);
+        let parsed = parse(&mut cursor).expect("parse dotted speaker");
+        assert_eq!(
+            parsed.maps.get(&Some("va.1".to_owned())),
+            Some(&PathBuf::from("/tmp/va1/map.json"))
+        );
+        assert_eq!(
+            parsed.maps.get(&None),
+            Some(&PathBuf::from("./dir/map.json"))
+        );
+
+        let empty_path: Vec<String> = ["--track", "Tr1", "--map", "va.1="]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let mut cursor = ArgCursor::new(&empty_path);
+        assert!(parse(&mut cursor).is_err());
+
+        // Leading --json before <work> works end-to-end.
+        let fixture = multi_speaker_fixture(
+            &[([48_000, 96_000], "はじめのことばです")],
+            &[([48_000, 96_000], "つぎのことばです")],
+        )
+        .expect("multi_speaker_fixture");
+        let report = run(&[
+            "--json".into(),
+            fixture.root.path().display().to_string(),
+            "--track".into(),
+            "Tr1".into(),
+        ])
+        .expect("propose with leading --json");
+        assert_eq!(report["output"], json!("edit_v4"));
+    }
+
+    #[test]
+    fn propose_supports_multi_speaker_u2m_txt_script_end_to_end() {
+        let (root, _) = map::regression_tests::u2m_multi_speaker_fixture().expect("u2m fixture");
+        let report = run(&[
+            root.path().display().to_string(),
+            "--track".into(),
+            "Tr1".into(),
+        ])
+        .expect("propose u2m txt");
+        assert_eq!(report["output"], json!("edit_v4"));
+        assert_eq!(report["has_unadopted"], json!(false));
     }
 }

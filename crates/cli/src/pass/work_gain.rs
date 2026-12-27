@@ -50,7 +50,7 @@ pub(super) use timing::{prepare_track_timing, ObservedEditTiming};
 
 pub(crate) use voice::lane_plan;
 pub(super) use voice::validate_crossfade_geometry_cached;
-use voice::{add_program_splits, apply_voice_fades, make_voice_plan, plan_track};
+use voice::{add_program_splits, apply_voice_fades, make_voice_plan_with_work, plan_track};
 
 pub(super) const MAX_OFFSET_BOOST_DB: f64 = 6.0;
 
@@ -263,6 +263,18 @@ pub(super) fn resolve_cached_with_reference(
             .flatten();
         (evidence.outcome, evidence.measurements, pending_freeze)
     } else {
+        let reference_path = options
+            .output
+            .join(work.state_dir_name())
+            .join("gain-reference.json");
+        if otohane_io::work::load_gain_reference(&reference_path)
+            .map_err(not_run)?
+            .is_some()
+        {
+            return Err(stop(invalid(
+                "editing.voice.target_lufs was removed while frozen gain-reference.json exists",
+            )));
+        }
         let evidence = measure_work_gain_for_work_cached(
             work,
             &tracks,
@@ -348,7 +360,7 @@ pub(super) fn resolve_cached_with_reference(
     )
     .map_err(not_run)?
     {
-        make_voice_plan(snapshot, archived, ready, input).map_err(stop)?
+        make_voice_plan_with_work(snapshot, work, archived, ready, input).map_err(stop)?
     } else {
         base
     };

@@ -208,27 +208,45 @@ pub fn fetch_artifact(artifact: &Value, directory: &Path, offline: bool) -> Resu
     Ok(target)
 }
 
-pub fn local_ffmpeg() -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("OTOHANE_FFMPEG").filter(|path| !path.is_empty()) {
+fn resolve_ffmpeg_for_home(
+    home: Option<&Path>,
+    env_override: Option<std::ffi::OsString>,
+) -> Result<PathBuf> {
+    if let Some(path) = env_override.filter(|path| !path.is_empty()) {
         return find_executable(&path.to_string_lossy());
+    }
+    if let Some(home) = home {
+        if let Some(config) = otohane_foundation::config::MachineConfig::load_from_home(home)
+            .map_err(|e| Error::new(e.kind, e.message))?
+        {
+            if let Some(path) = config
+                .try_resolve_ffmpeg(home)
+                .map_err(|e| Error::new(e.kind, e.message))?
+            {
+                return find_executable(&path.to_string_lossy()).map_err(|_| {
+                    Error::value(format!(
+                        "configured paths.ffmpeg is not executable: {}",
+                        path.display()
+                    ))
+                });
+            }
+        }
     }
     find_executable("ffmpeg").map_err(|_| Error::value("install ffmpeg or set OTOHANE_FFMPEG"))
 }
 
+pub fn local_ffmpeg() -> Result<PathBuf> {
+    let env_override = std::env::var_os("OTOHANE_FFMPEG");
+    let home = if env_override.as_ref().is_some_and(|v| !v.is_empty()) {
+        None
+    } else {
+        crate::setup_machine::machine_home_candidate(None).ok()
+    };
+    resolve_ffmpeg_for_home(home.as_deref(), env_override)
+}
+
 pub(crate) fn local_ffmpeg_for_home(home: &Path) -> Result<PathBuf> {
-    if let Some(config) = otohane_foundation::config::MachineConfig::load_from_home(home)
-        .map_err(|e| Error::new(e.kind, e.message))?
-    {
-        if let Some(path) = config.resolve_ffmpeg(home) {
-            return find_executable(&path.to_string_lossy()).map_err(|_| {
-                Error::value(format!(
-                    "configured paths.ffmpeg is not executable: {}",
-                    path.display()
-                ))
-            });
-        }
-    }
-    local_ffmpeg()
+    resolve_ffmpeg_for_home(Some(home), std::env::var_os("OTOHANE_FFMPEG"))
 }
 
 pub fn require_executable(path: &Path) -> Result<()> {
@@ -339,5 +357,45 @@ mod tests {
         publish_download(contents.as_slice(), &target, &expected, false).unwrap();
         let artifact = serde_json::json!({"filename":"x", "sha256":expected});
         assert_eq!(fetch_artifact(&artifact, d.path(), true).unwrap(), target);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_ffmpeg_precedence_prefers_env_over_config_over_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = dir.path().canonicalize().expect("canonicalize");
+        let home = base.join("home");
+        let env_bin = base.join("env-ffmpeg");
+        let cfg_bin = base.join("cfg-ffmpeg");
+        fs::create_dir_all(&home).expect("mkdir home");
+        for bin in [&env_bin, &cfg_bin] {
+            fs::write(bin, "#!/bin/sh\nexit 0\n").expect("write bin");
+            fs::set_permissions(bin, fs::Permissions::from_mode(0o755)).expect("chmod bin");
+        }
+        fs::write(
+            home.join(otohane_foundation::config::MACHINE_CONFIG_FILE),
+            format!(
+                "schema = \"otohane.machine.v1\"\n[paths]\nffmpeg = \"{}\"\n",
+                cfg_bin.display()
+            ),
+        )
+        .expect("write config.toml");
+
+        assert_eq!(
+            resolve_ffmpeg_for_home(Some(&home), Some(env_bin.as_os_str().to_os_string()))
+                .expect("env override"),
+            env_bin
+        );
+        assert_eq!(
+            resolve_ffmpeg_for_home(Some(&home), Some(std::ffi::OsString::new()))
+                .expect("empty env falls back to config"),
+            cfg_bin
+        );
+        assert_eq!(
+            resolve_ffmpeg_for_home(Some(&home), None).expect("config.toml ffmpeg"),
+            cfg_bin
+        );
     }
 }

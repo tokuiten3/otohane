@@ -202,7 +202,17 @@ impl Work {
         raw: RawWorkV1,
         mode: InputMode<'_>,
     ) -> io::Result<Self> {
-        let (resolved_settings, provenance, _) = resolve_v1_settings(root, &raw)?;
+        let (resolved_settings, provenance, profile_path) = resolve_v1_settings(root, &raw)?;
+        let config_file_sha256 = if let Some(profile) = profile_path.as_deref() {
+            let profile_text = read(profile)?;
+            let mut digest = Sha256::new();
+            digest.update(b"otohane.work-config-files.v1\0");
+            digest.update(config_file_sha256.as_bytes());
+            digest.update(Sha256::digest(profile_text.as_bytes()));
+            ContentHash::from(<[u8; 32]>::from(digest.finalize()))
+        } else {
+            config_file_sha256
+        };
         let work_mode = match mode {
             InputMode::Edit => WorkMode::Edit(Box::new(raw.clone())),
             InputMode::Final { .. } => WorkMode::Final,
@@ -322,14 +332,15 @@ impl Work {
             .filter(|_| matches!(mode, InputMode::Edit))
             .map(|s| input(root, s, None))
             .transpose()?;
+        let configured_libraries = resolve_v1_se_libraries(root, &raw)?;
+        let loaded_libraries = load_se_libraries(&configured_libraries)?;
+        let categories = merge_se_library_categories(&loaded_libraries);
+        let project = project_config_from_resolved(&resolved_settings, &categories)?;
         let se_libraries = if matches!(mode, InputMode::Edit) {
-            resolve_v1_se_libraries(root, &raw)?
+            configured_libraries
         } else {
             Vec::new()
         };
-        let loaded_libraries = load_se_libraries(&se_libraries)?;
-        let categories = merge_se_library_categories(&loaded_libraries);
-        let project = project_config_from_resolved(&resolved_settings, &categories)?;
         let output_dir = output(root, &raw.output)?;
         let mut decisions_by_track = BTreeMap::new();
         for spec in &raw.tracks {
@@ -340,7 +351,6 @@ impl Work {
         let gain_ref =
             load_gain_reference(&output_dir.join(STATE_DIR).join("gain-reference.json"))?;
         let stage_hashes = v1_stage_hashes(
-            root,
             &raw,
             &resolved_settings,
             se_labels.as_deref(),

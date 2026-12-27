@@ -12,7 +12,7 @@ use super::{
 use crate::{
     decisions::Id,
     gain_plan::GainPlan,
-    se::{Playback, SePlacementId},
+    se::{Playback, SePlacement, SePlacementId},
     time::ProgramFrame,
     timeline::{GapPurpose, SilenceInsertion, SilentGap, TimelineIr},
     Error, Result,
@@ -378,30 +378,46 @@ pub(super) fn plan_spacing(
             }
         }
     }
-    for (i, left) in resolved.iter().enumerate() {
-        let ResolvedDuration::Until { end, stop, .. } = left.duration else {
-            continue;
+    let mut repeat_placements: Vec<(&Cue, &SePlacement, i64, i64)> = Vec::new();
+    let mut placement_iter = placements.iter();
+    for r in &resolved {
+        let stop_info = match r.duration {
+            ResolvedDuration::Until {
+                end,
+                stop,
+                post_roll,
+            } => Some((shifted(end, &gaps, stop.into())?, post_roll)),
+            ResolvedDuration::Once => None,
         };
-        let start = start_position(left, &gaps)?;
-        let end = shifted(end, &gaps, stop.into())?;
-        for right in &resolved[i + 1..] {
-            let ResolvedDuration::Until {
-                end: other_end,
-                stop: other_stop,
-                ..
-            } = right.duration
-            else {
-                continue;
-            };
-            if start >= shifted(other_end, &gaps, other_stop.into())?
-                || start_position(right, &gaps)? >= end
-            {
+        for _ in &r.cue.layers {
+            if let Some(p) = placement_iter.next() {
+                if let Some((stop_anchor, post_roll)) = stop_info {
+                    if p.playback() == Playback::Repeat {
+                        repeat_placements.push((r.cue, p, stop_anchor, post_roll));
+                    }
+                }
+            }
+        }
+    }
+    for (i, &(left_cue, left_p, left_stop, left_post_roll)) in repeat_placements.iter().enumerate()
+    {
+        for &(right_cue, right_p, right_stop, right_post_roll) in &repeat_placements[i + 1..] {
+            if left_cue.id == right_cue.id {
                 continue;
             }
-            let resources = conflicting_resources(left.cue, right.cue);
+            if !left_p.program().intersects(right_p.program())? {
+                continue;
+            }
+            if is_switch_crossfade(
+                (left_cue, left_p, left_stop, left_post_roll),
+                (right_cue, right_p, right_stop, right_post_roll),
+            ) {
+                continue;
+            }
+            let resources = conflicting_resources(left_cue, right_cue);
             if !resources.is_empty() {
                 overlaps.insert(
-                    (left.cue.id.clone(), right.cue.id.clone()),
+                    (left_cue.id.clone(), right_cue.id.clone()),
                     OverlapBasis::StreamConflict { resources },
                 );
             }
@@ -420,6 +436,37 @@ pub(super) fn plan_spacing(
             .collect(),
         reviews,
     })
+}
+
+fn is_switch_crossfade(
+    left: (&Cue, &SePlacement, i64, i64),
+    right: (&Cue, &SePlacement, i64, i64),
+) -> bool {
+    let check = |out: (&Cue, &SePlacement, i64, i64), inc: (&Cue, &SePlacement, i64, i64)| {
+        let (out_cue, out_p, out_stop, out_post_roll) = out;
+        let (in_cue, in_p, _, _) = inc;
+        let out_start = out_p.program().start().value();
+        let out_end = out_p.program().end().value();
+        let in_start = in_p.program().start().value();
+        let in_end = in_p.program().end().value();
+        if !(out_start < in_start && out_end < in_end) {
+            return false;
+        }
+        let overlap = out_end - in_start;
+        if overlap <= 0 {
+            return false;
+        }
+        let explicit_switch = out_cue.continuous_fades[1] == Some(overlap)
+            && in_cue.continuous_fades[0] == Some(overlap)
+            && out_p.fade_out_frames() == overlap
+            && in_p.fade_in_frames() == overlap;
+        let boundary_switch = out_stop == in_start
+            && out_post_roll == overlap
+            && overlap <= out_p.fade_out_frames()
+            && overlap <= in_p.fade_in_frames();
+        explicit_switch || boundary_switch
+    };
+    check(left, right) || check(right, left)
 }
 
 fn extend_gap(gaps: &mut BTreeMap<i64, i64>, at: i64, amount: i64) -> Result<()> {
@@ -703,5 +750,142 @@ mod tests {
         )
         .expect("plan diff site");
         assert!(clean.overlaps.is_empty());
+    }
+
+    #[test]
+    fn continuous_conflict_checks_post_roll_and_head_offset_but_excludes_switch_crossfade() {
+        let f = Fixture::new().expect("fixture");
+
+        // Post-roll extends past second start (not at switch boundary): must conflict.
+        let first_post = f
+            .cue(
+                "first",
+                &f.asset_a,
+                20,
+                Duration::Until {
+                    stop: Anchor::End(f.source.at(80).expect("80")),
+                    post_roll: 25,
+                },
+                &[("object", "rain")],
+                false,
+            )
+            .expect("first");
+        let second_after = f
+            .cue(
+                "second",
+                &f.asset_b,
+                95,
+                Duration::Until {
+                    stop: Anchor::End(f.source.at(160).expect("160")),
+                    post_roll: 0,
+                },
+                &[("object", "rain")],
+                false,
+            )
+            .expect("second");
+        let post_conflict = plan_spacing(
+            &f.ir,
+            &f.track_id,
+            &[first_post, second_after],
+            &BTreeMap::new(),
+            None,
+            &BTreeMap::new(),
+            |_| Ok(true),
+        )
+        .expect("plan post_roll");
+        assert_eq!(post_conflict.overlaps.len(), 1);
+        assert_eq!(
+            post_conflict.overlaps[0].basis,
+            OverlapBasis::StreamConflict {
+                resources: vec!["object=rain".into()],
+            }
+        );
+
+        // Head offset pulls second placement start before first stop: must conflict.
+        let first_head = f
+            .cue(
+                "first",
+                &f.asset_a,
+                20,
+                Duration::Until {
+                    stop: Anchor::End(f.source.at(80).expect("80")),
+                    post_roll: 0,
+                },
+                &[("object", "rain")],
+                false,
+            )
+            .expect("first");
+        let mut second_head = f
+            .cue(
+                "second",
+                &f.asset_b,
+                85,
+                Duration::Until {
+                    stop: Anchor::End(f.source.at(160).expect("160")),
+                    post_roll: 0,
+                },
+                &[("object", "rain")],
+                false,
+            )
+            .expect("second");
+        second_head.layers[0].semantic_offset = 10;
+        let head_conflict = plan_spacing(
+            &f.ir,
+            &f.track_id,
+            &[first_head, second_head],
+            &BTreeMap::new(),
+            None,
+            &BTreeMap::new(),
+            |_| Ok(true),
+        )
+        .expect("plan head_offset");
+        assert_eq!(head_conflict.overlaps.len(), 1);
+        assert_eq!(
+            head_conflict.overlaps[0].basis,
+            OverlapBasis::StreamConflict {
+                resources: vec!["object=rain".into()],
+            }
+        );
+
+        // Intentional switch_to crossfade (explicit matching fades == overlap): excluded.
+        let mut sw_out = f
+            .cue(
+                "out",
+                &f.asset_a,
+                20,
+                Duration::Until {
+                    stop: Anchor::End(f.source.at(80).expect("80")),
+                    post_roll: 8,
+                },
+                &[("object", "rain")],
+                false,
+            )
+            .expect("sw_out");
+        sw_out.continuous_fades = [None, Some(6)];
+        let mut sw_in = f
+            .cue(
+                "in",
+                &f.asset_b,
+                82,
+                Duration::Until {
+                    stop: Anchor::End(f.source.at(160).expect("160")),
+                    post_roll: 0,
+                },
+                &[("object", "rain")],
+                false,
+            )
+            .expect("sw_in");
+        sw_in.continuous_fades = [Some(6), None];
+        let switch_ok = plan_spacing(
+            &f.ir,
+            &f.track_id,
+            &[sw_out, sw_in],
+            &BTreeMap::new(),
+            None,
+            &BTreeMap::new(),
+            |_| Ok(true),
+        )
+        .expect("plan switch");
+        assert!(switch_ok.overlaps.is_empty());
     }
 }

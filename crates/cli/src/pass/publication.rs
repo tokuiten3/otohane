@@ -23,7 +23,7 @@ use crate::workflow::Status;
 pub(super) fn track_in_work<'a>(work: &'a Work, snapshot: &InputSnapshot) -> io::Result<&'a Track> {
     let binding = snapshot.source_binding();
     if work.work_id != binding.work_id().as_str()
-        || work.config_sha256 != snapshot.config().to_hex()
+        || work.analysis_config_for_track(binding.track_id().as_str())? != snapshot.config()
     {
         return Err(invalid("work settings differ from the build snapshot"));
     }

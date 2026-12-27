@@ -47,10 +47,12 @@ impl GainReference {
             return Err(crate::Error::Invalid("non-finite track loudness or peak"));
         }
         let gain_db = self.output_lufs - track_lufs;
-        if track_peak_dbfs + gain_db > self.peak_ceiling_dbfs + 1e-6 {
+        let quantized = (gain_db * 10.0).round() / 10.0;
+        let quantized = if quantized == 0.0 { 0.0 } else { quantized };
+        if !quantized.is_finite() || track_peak_dbfs + quantized > self.peak_ceiling_dbfs + 1e-6 {
             return Err(crate::Error::Invalid("gain_reference_unreachable"));
         }
-        Ok((gain_db * 10.0).round() / 10.0)
+        Ok(quantized)
     }
 }
 
@@ -74,6 +76,8 @@ pub struct ScriptBindings {
     pub recording_dialogue_sha256: Option<String>,
     pub line_ids: BTreeMap<String, String>,
     pub se_ids: BTreeMap<String, String>,
+    #[serde(default)]
+    pub next_se_id: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -165,10 +169,20 @@ fn normalize_optional_finite(value: Option<f64>) -> crate::Result<Option<f64>> {
 
 fn canonicalize_json_value(value: &serde_json::Value) -> serde_json::Value {
     match value {
-        serde_json::Value::Null
-        | serde_json::Value::Bool(_)
-        | serde_json::Value::Number(_)
-        | serde_json::Value::String(_) => value.clone(),
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::String(_) => {
+            value.clone()
+        }
+        serde_json::Value::Number(number) => {
+            if number
+                .as_f64()
+                .is_some_and(|v| v == 0.0 && v.is_sign_negative())
+            {
+                serde_json::Number::from_f64(0.0)
+                    .map_or_else(|| value.clone(), serde_json::Value::Number)
+            } else {
+                value.clone()
+            }
+        }
         serde_json::Value::Array(items) => {
             serde_json::Value::Array(items.iter().map(canonicalize_json_value).collect())
         }
@@ -216,10 +230,32 @@ mod tests {
             Err(Error::Invalid("gain_reference_unreachable"))
         );
 
+        let quantized_overflow = reference.track_gain_db(-26.06, -4.06);
+        assert_eq!(
+            quantized_overflow,
+            Err(Error::Invalid("gain_reference_unreachable"))
+        );
+
         assert!(reference.track_gain_db(f64::NAN, -5.0).is_err());
         assert!(reference.track_gain_db(-26.0, f64::INFINITY).is_err());
         assert!(GainReference::new(-26.0, -23.0, 0.1).is_err());
         assert!(GainReference::new(f64::NAN, -23.0, -1.0).is_err());
+    }
+
+    #[test]
+    fn canonicalize_json_value_normalizes_negative_zero() {
+        let neg = TrackDecisions {
+            ledger: Some(serde_json::json!({ "offset": -0.0, "nested": [-0.0, 0.0] })),
+            ..TrackDecisions::default()
+        };
+        let pos = TrackDecisions {
+            ledger: Some(serde_json::json!({ "offset": 0.0, "nested": [0.0, 0.0] })),
+            ..TrackDecisions::default()
+        };
+        assert_eq!(
+            neg.ledger_canonical_bytes().expect("neg"),
+            pos.ledger_canonical_bytes().expect("pos")
+        );
     }
 
     #[test]
@@ -244,6 +280,7 @@ mod tests {
                 recording_dialogue_sha256: Some("a".repeat(64)),
                 line_ids: BTreeMap::from([("L001".to_owned(), "old-1".to_owned())]),
                 se_ids: BTreeMap::from([("SE001".to_owned(), "door-1".to_owned())]),
+                next_se_id: 2,
             },
             accepted_findings: Vec::new(),
             heard_lines: Vec::new(),

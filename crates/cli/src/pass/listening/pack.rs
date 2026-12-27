@@ -29,10 +29,13 @@ use super::{
     merge_ranges, write_audio_ranges, Frames,
 };
 use crate::{
-    commands::util::{sha256_hex, write_json, ArgCursor},
+    commands::{
+        cli_args::extract_json_flag,
+        util::{sha256_hex, write_json, ArgCursor},
+    },
     pass::{
         build_report,
-        destinations::{pack_destination, WorkPaths},
+        destinations::{pack_destination, pack_destination_outside, WorkPaths},
         digest, invalid, read,
     },
 };
@@ -481,7 +484,8 @@ fn load_drop_ledger(
         let ledger = decode_edit_v3(std::str::from_utf8(&bytes).map_err(invalid)?)?;
         return Ok((ledger, track.clone()));
     }
-    let slots = Script::load(&track.script)?.voice_slots()?;
+    let cast = (!work.cast.is_empty()).then_some(&work.cast);
+    let slots = Script::load_with_cast(&track.script, cast)?.voice_slots()?;
     otohane_persistence::strict_json_loads(&bytes)?;
     let ledgers = otohane_io::edit_v4::decode(&bytes, &slots)?;
     let chosen = match (speaker, track.voices.len()) {
@@ -502,7 +506,6 @@ fn load_drop_ledger(
         .into_iter()
         .find(|lane| lane.speaker.as_deref() == Some(chosen.as_str()))
         .ok_or_else(|| invalid(format!("unknown speaker {chosen} in work")))?;
-    let _ = work;
     Ok((voice.edit().clone(), lane))
 }
 
@@ -528,22 +531,26 @@ struct DropSegmentMeta {
 }
 
 fn run_drop(args: &[String]) -> io::Result<Value> {
-    let mut cursor = ArgCursor::new(args);
+    let (_, rest) = extract_json_flag(args)?;
+    let mut cursor = ArgCursor::new(&rest);
     let work_dir = cursor.value().ok_or_else(|| invalid(HELP))?;
     let mut track_name: Option<String> = None;
     let mut speaker: Option<String> = None;
     let mut edit_path: Option<PathBuf> = None;
     let mut out_dir: Option<PathBuf> = None;
     let mut cache_path: Option<PathBuf> = None;
-    let mut context_sec = DEFAULT_DROP_CONTEXT_SEC;
-    let mut max_reel_sec = DEFAULT_MAX_REEL_SEC;
+    let mut context_sec: Option<f64> = None;
+    let mut max_reel_sec: Option<f64> = None;
     let mut segments_filter: Vec<String> = Vec::new();
     let mut mp4 = false;
 
     while let Some(flag) = cursor.next() {
+        let bare = !cursor.has_inline_value();
         match flag {
-            "--json" => continue,
-            "--mp4" => {
+            "--mp4" if bare => {
+                if mp4 {
+                    return Err(invalid("duplicate --mp4"));
+                }
                 mp4 = true;
                 continue;
             }
@@ -578,12 +585,18 @@ fn run_drop(args: &[String]) -> io::Result<Value> {
                 cache_path = Some(PathBuf::from(cursor.value().ok_or_else(|| invalid(HELP))?));
             }
             "--context-sec" => {
+                if context_sec.is_some() {
+                    return Err(invalid("duplicate --context-sec"));
+                }
                 let raw = cursor.value().ok_or_else(|| invalid(HELP))?;
-                context_sec = parse_nonnegative_f64("--context-sec", raw)?;
+                context_sec = Some(parse_nonnegative_f64("--context-sec", raw)?);
             }
             "--max-reel-sec" => {
+                if max_reel_sec.is_some() {
+                    return Err(invalid("duplicate --max-reel-sec"));
+                }
                 let raw = cursor.value().ok_or_else(|| invalid(HELP))?;
-                max_reel_sec = parse_positive_f64("--max-reel-sec", raw)?;
+                max_reel_sec = Some(parse_positive_f64("--max-reel-sec", raw)?);
             }
             "--segment" => {
                 let id = cursor.value().ok_or_else(|| invalid(HELP))?;
@@ -595,6 +608,9 @@ fn run_drop(args: &[String]) -> io::Result<Value> {
             other => return Err(invalid(format!("unsupported argument {other}\n{HELP}"))),
         }
     }
+
+    let context_sec = context_sec.unwrap_or(DEFAULT_DROP_CONTEXT_SEC);
+    let max_reel_sec = max_reel_sec.unwrap_or(DEFAULT_MAX_REEL_SEC);
 
     let track_name = track_name.ok_or_else(|| invalid(HELP))?;
     let edit_path = edit_path.ok_or_else(|| invalid(HELP))?;
@@ -1243,25 +1259,32 @@ fn script_excerpt_for_range(
 }
 
 fn run_mix(args: &[String]) -> io::Result<Value> {
-    let mut cursor = ArgCursor::new(args);
+    let (_, rest) = extract_json_flag(args)?;
+    let mut cursor = ArgCursor::new(&rest);
     let mut build_report_path: Option<PathBuf> = None;
     let mut diff_from: Option<PathBuf> = None;
     let mut out_dir: Option<PathBuf> = None;
-    let mut section_sec = DEFAULT_SECTION_SEC;
-    let mut overlap_sec = DEFAULT_OVERLAP_SEC;
-    let mut context_sec = DEFAULT_DIFF_CONTEXT_SEC;
+    let mut section_sec: Option<f64> = None;
+    let mut overlap_sec: Option<f64> = None;
+    let mut context_sec: Option<f64> = None;
     let mut explicit_script: Option<PathBuf> = None;
     let mut no_script = false;
     let mut mp4 = false;
 
     while let Some(flag) = cursor.next() {
+        let bare = !cursor.has_inline_value();
         match flag {
-            "--json" => continue,
-            "--no-script" => {
+            "--no-script" if bare => {
+                if no_script {
+                    return Err(invalid("duplicate --no-script"));
+                }
                 no_script = true;
                 continue;
             }
-            "--mp4" => {
+            "--mp4" if bare => {
+                if mp4 {
+                    return Err(invalid("duplicate --mp4"));
+                }
                 mp4 = true;
                 continue;
             }
@@ -1285,16 +1308,25 @@ fn run_mix(args: &[String]) -> io::Result<Value> {
                 out_dir = Some(PathBuf::from(cursor.value().ok_or_else(|| invalid(HELP))?));
             }
             "--section-sec" => {
+                if section_sec.is_some() {
+                    return Err(invalid("duplicate --section-sec"));
+                }
                 let raw = cursor.value().ok_or_else(|| invalid(HELP))?;
-                section_sec = parse_positive_f64("--section-sec", raw)?;
+                section_sec = Some(parse_positive_f64("--section-sec", raw)?);
             }
             "--overlap-sec" => {
+                if overlap_sec.is_some() {
+                    return Err(invalid("duplicate --overlap-sec"));
+                }
                 let raw = cursor.value().ok_or_else(|| invalid(HELP))?;
-                overlap_sec = parse_nonnegative_f64("--overlap-sec", raw)?;
+                overlap_sec = Some(parse_nonnegative_f64("--overlap-sec", raw)?);
             }
             "--context-sec" => {
+                if context_sec.is_some() {
+                    return Err(invalid("duplicate --context-sec"));
+                }
                 let raw = cursor.value().ok_or_else(|| invalid(HELP))?;
-                context_sec = parse_nonnegative_f64("--context-sec", raw)?;
+                context_sec = Some(parse_nonnegative_f64("--context-sec", raw)?);
             }
             "--script" => {
                 if explicit_script.is_some() {
@@ -1305,6 +1337,10 @@ fn run_mix(args: &[String]) -> io::Result<Value> {
             other => return Err(invalid(format!("unsupported argument {other}\n{HELP}"))),
         }
     }
+
+    let section_sec = section_sec.unwrap_or(DEFAULT_SECTION_SEC);
+    let overlap_sec = overlap_sec.unwrap_or(DEFAULT_OVERLAP_SEC);
+    let context_sec = context_sec.unwrap_or(DEFAULT_DIFF_CONTEXT_SEC);
 
     if no_script && explicit_script.is_some() {
         return Err(invalid("--no-script conflicts with --script"));
@@ -1317,7 +1353,17 @@ fn run_mix(args: &[String]) -> io::Result<Value> {
 
     let current = load_sealed_mix(&build_report_path)?;
     let previous = diff_from.as_deref().map(load_sealed_mix).transpose()?;
-    let out = pack_destination(&out_dir, Some(&current.dir))?;
+    let mut protected_roots: Vec<&Path> = vec![current.dir.as_path()];
+    if let Some(report_dir) = current.path.parent() {
+        protected_roots.push(report_dir);
+    }
+    if let Some(prev) = &previous {
+        protected_roots.push(prev.dir.as_path());
+        if let Some(report_dir) = prev.path.parent() {
+            protected_roots.push(report_dir);
+        }
+    }
+    let out = pack_destination_outside(&out_dir, &protected_roots)?;
     if out.try_exists()? {
         return Err(invalid("pack output directory must be new"));
     }
@@ -1477,7 +1523,8 @@ fn run_mix(args: &[String]) -> io::Result<Value> {
 }
 
 pub(crate) fn run(args: &[String]) -> io::Result<Value> {
-    let (sub, tail) = args.split_first().ok_or_else(|| invalid(HELP))?;
+    let (_, rest) = extract_json_flag(args)?;
+    let (sub, tail) = rest.split_first().ok_or_else(|| invalid(HELP))?;
     match sub.as_str() {
         "asr" => asr::run(tail),
         "drop" => run_drop(tail),
@@ -1520,5 +1567,225 @@ mod tests {
         );
         let tail_removed = vec![((0, 10), (0, 10))];
         assert_eq!(compare_joins(tail_removed, 30, 10).0, vec![10, 10]);
+    }
+
+    fn write_sealed_build(dir: &Path, build_id: &str) -> PathBuf {
+        fs::create_dir_all(dir).expect("create build dir");
+        let mix_path = dir.join("mix.wav");
+        let frames = 48_000i64;
+        let mut wav = otohane_audio::output::wav::float_wave_header(2, 48_000, frames)
+            .expect("float_wave_header");
+        wav.resize(wav.len() + (frames as usize) * 2 * 4, 0);
+        fs::write(&mix_path, wav).expect("write mix.wav");
+        let mix_sha = hash_path(&mix_path).expect("hash mix").to_hex();
+        let timeline_bytes = serde_json::to_vec(&json!({
+            "schema": "otohane.timeline.v2",
+            "program_frames": frames,
+            "items": [],
+            "seams": [],
+            "se": []
+        }))
+        .expect("serialize timeline");
+        let timeline_sha = sha256_hex(&timeline_bytes);
+        fs::write(dir.join("timeline.json"), timeline_bytes).expect("write timeline");
+        let receipt = json!({
+            "build_id": build_id,
+            "snapshot_sha256": "11".repeat(32),
+            "analysis_id": "22".repeat(32),
+            "decisions_sha256": "33".repeat(32),
+            "timeline_sha256": timeline_sha,
+            "status": "complete",
+            "gain": {"median_lufs": -23.0, "common_gain_db": 0.0, "tracks": {}},
+            "reasons": [],
+            "checks": {},
+            "output_wav_sha256": {"mix": mix_sha}
+        });
+        let report_bytes = serde_json::to_vec_pretty(&receipt).expect("serialize receipt");
+        let report_sha = sha256_hex(&report_bytes);
+        let report_path = dir.join("build-report.json");
+        fs::write(&report_path, &report_bytes).expect("write report");
+        fs::write(dir.join("build-report.sha256"), &report_sha).expect("write report sha");
+        report_path
+    }
+
+    #[test]
+    fn pack_drop_and_mix_reject_duplicate_flags() {
+        for dup_drop in [
+            vec![
+                "drop", "w", "--track", "Tr1", "--edit", "e.json", "--mp4", "--mp4",
+            ],
+            vec![
+                "drop",
+                "w",
+                "--track",
+                "Tr1",
+                "--edit",
+                "e.json",
+                "--context-sec",
+                "1",
+                "--context-sec",
+                "2",
+            ],
+            vec![
+                "drop",
+                "w",
+                "--track",
+                "Tr1",
+                "--edit",
+                "e.json",
+                "--max-reel-sec",
+                "60",
+                "--max-reel-sec",
+                "120",
+            ],
+        ] {
+            let args: Vec<String> = dup_drop.into_iter().map(str::to_owned).collect();
+            let err = run(&args).expect_err("expected duplicate flag error");
+            assert!(err.to_string().contains("duplicate"), "{err}");
+        }
+
+        for dup_mix in [
+            vec![
+                "mix",
+                "--build-report",
+                "b.json",
+                "--out",
+                "o",
+                "--mp4",
+                "--mp4",
+            ],
+            vec![
+                "mix",
+                "--build-report",
+                "b.json",
+                "--out",
+                "o",
+                "--no-script",
+                "--no-script",
+            ],
+            vec![
+                "mix",
+                "--build-report",
+                "b.json",
+                "--out",
+                "o",
+                "--section-sec",
+                "60",
+                "--section-sec",
+                "120",
+            ],
+            vec![
+                "mix",
+                "--build-report",
+                "b.json",
+                "--out",
+                "o",
+                "--overlap-sec",
+                "5",
+                "--overlap-sec",
+                "10",
+            ],
+            vec![
+                "mix",
+                "--build-report",
+                "b.json",
+                "--out",
+                "o",
+                "--context-sec",
+                "1",
+                "--context-sec",
+                "2",
+            ],
+        ] {
+            let args: Vec<String> = dup_mix.into_iter().map(str::to_owned).collect();
+            let err = run(&args).expect_err("expected duplicate flag error");
+            assert!(err.to_string().contains("duplicate"), "{err}");
+        }
+    }
+
+    #[test]
+    fn pack_mix_protects_mix_report_dir_and_diff_from_dir() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let build_id_a = "aa".repeat(32);
+        let build_id_b = "bb".repeat(32);
+        let build_a = root.path().join(&build_id_a);
+        let build_b = root.path().join(&build_id_b);
+        let report_a = write_sealed_build(&build_a, &build_id_a);
+        let report_b = write_sealed_build(&build_b, &build_id_b);
+
+        // Create a sealed mix-report.json in a separate mix directory referencing build_a.
+        let mix_dir = root.path().join("finished-mix");
+        fs::create_dir(&mix_dir).expect("create mix_dir");
+        fs::write(
+            mix_dir.join("mix.wav"),
+            fs::read(build_a.join("mix.wav")).expect("read mix.wav"),
+        )
+        .expect("write mix.wav");
+        let mix_sha = hash_path(&mix_dir.join("mix.wav"))
+            .expect("hash mix")
+            .to_hex();
+        let mix_report_doc = json!({
+            "schema": "otohane.mix.v1",
+            "preview": false,
+            "source_report": report_a,
+            "build_id": build_id_a,
+            "source_mix_sha256": mix_sha,
+            "render": {"wavs": {"mix": {"wav": {"wav_sha256": mix_sha}}}}
+        });
+        let mix_report_bytes = serde_json::to_vec_pretty(&mix_report_doc).expect("serialize mix");
+        let mix_report_path = mix_dir.join("mix-report.json");
+        fs::write(&mix_report_path, &mix_report_bytes).expect("write mix-report.json");
+        fs::write(
+            mix_dir.join("mix-report.sha256"),
+            sha256_hex(&mix_report_bytes),
+        )
+        .expect("write mix-report.sha256");
+
+        // Writing inside mix-report's own dir must fail without creating subdirectories.
+        assert!(run(&[
+            "mix".into(),
+            "--mix-report".into(),
+            mix_report_path.display().to_string(),
+            "--no-script".into(),
+            "--out".into(),
+            mix_dir.join("sub").join("pack").display().to_string(),
+        ])
+        .is_err());
+        assert!(!mix_dir.join("sub").exists());
+
+        // Writing inside --diff-from's sealed build dir must also fail cleanly.
+        assert!(run(&[
+            "mix".into(),
+            "--build-report".into(),
+            report_a.display().to_string(),
+            "--diff-from".into(),
+            report_b.display().to_string(),
+            "--no-script".into(),
+            "--out".into(),
+            build_b.join("sub").join("pack").display().to_string(),
+        ])
+        .is_err());
+        assert!(!build_b.join("sub").exists());
+    }
+
+    #[test]
+    fn load_drop_ledger_supports_multi_speaker_u2m_txt_script() {
+        let (root, _) =
+            crate::commands::map::regression_tests::u2m_multi_speaker_fixture().expect("u2m");
+        let dir = root.path();
+        let edit_path = dir.join("edit.v4.json");
+        crate::commands::propose::run(&[
+            dir.display().to_string(),
+            "--track".into(),
+            "Tr1".into(),
+            "--out".into(),
+            edit_path.display().to_string(),
+        ])
+        .expect("propose u2m edit.v4");
+        let work = Work::load(dir).expect("load u2m work");
+        let track = work.tracks.first().expect("Tr1");
+        let (_, lane) =
+            load_drop_ledger(&work, track, Some("a"), &edit_path).expect("load_drop_ledger u2m");
+        assert_eq!(lane.speaker.as_deref(), Some("a"));
     }
 }

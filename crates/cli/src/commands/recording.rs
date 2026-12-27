@@ -256,22 +256,17 @@ impl Settings {
     }
 
     fn installed() -> io::Result<Self> {
-        let machine_soundcraft = otohane_foundation::config::machine_home()
-            .ok()
-            .and_then(|home| {
-                otohane_foundation::config::MachineConfig::load_from_home(&home)
-                    .ok()
-                    .flatten()
-                    .and_then(|cfg| cfg.resolve_soundcraft(&home))
-            });
-        let explicit_soundcraft = env::var_os("OTOHANE_SOUNDCRAFT_BINARY")
-            .filter(|value| !value.is_empty())
-            .or_else(|| machine_soundcraft.map(PathBuf::into_os_string));
-        let soundcraft = find_soundcraft(
-            explicit_soundcraft.as_deref(),
+        let env_override = env::var_os("OTOHANE_SOUNDCRAFT_BINARY");
+        let home = if env_override.as_ref().is_some_and(|v| !v.is_empty()) {
+            None
+        } else {
+            otohane_foundation::config::machine_home().ok()
+        };
+        let soundcraft = resolve_installed_soundcraft(
+            home.as_deref(),
+            env_override.as_deref(),
             env::var_os("PATH").as_deref(),
-        )
-        .unwrap_or_else(|| PathBuf::from(SOUNDCRAFT));
+        );
         Ok(Self {
             schema: String::new(),
             soundcraft,
@@ -403,6 +398,25 @@ impl Settings {
             })
             .ok_or_else(|| invalid(format!("{name} に記録済み入力の設定がありません")))
     }
+}
+
+fn resolve_installed_soundcraft(
+    home: Option<&Path>,
+    env_override: Option<&OsStr>,
+    path: Option<&OsStr>,
+) -> PathBuf {
+    let explicit = env_override
+        .filter(|value| !value.is_empty())
+        .map(OsStr::to_os_string)
+        .or_else(|| {
+            let home = home?;
+            otohane_foundation::config::MachineConfig::load_from_home(home)
+                .ok()
+                .flatten()
+                .and_then(|cfg| cfg.try_resolve_soundcraft(home).ok().flatten())
+                .map(PathBuf::into_os_string)
+        });
+    find_soundcraft(explicit.as_deref(), path).unwrap_or_else(|| PathBuf::from(SOUNDCRAFT))
 }
 
 fn find_soundcraft(explicit: Option<&OsStr>, path: Option<&OsStr>) -> Option<PathBuf> {
@@ -646,6 +660,52 @@ mod tests {
         assert_eq!(
             find_soundcraft(None, Some(root.as_os_str())).as_ref(),
             Some(&binary)
+        );
+    }
+
+    #[test]
+    fn installed_soundcraft_prefers_env_over_config_over_path() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().canonicalize().expect("canonicalize");
+        let home = root.join("home");
+        let bin = root.join("bin");
+        let env_bin = root.join("env-soundcraft");
+        let cfg_bin = root.join("cfg-soundcraft");
+        let path_bin = bin.join("soundcraft-cli");
+        fs::create_dir_all(&home).expect("mkdir home");
+        fs::create_dir_all(&bin).expect("mkdir bin");
+        for candidate in [&env_bin, &cfg_bin, &path_bin] {
+            fs::write(candidate, "#!/bin/sh\n").expect("write bin");
+            fs::set_permissions(candidate, fs::Permissions::from_mode(0o700)).expect("chmod bin");
+        }
+        fs::write(
+            home.join(otohane_foundation::config::MACHINE_CONFIG_FILE),
+            format!(
+                "schema = \"otohane.machine.v1\"\n[paths]\nsoundcraft = \"{}\"\n",
+                cfg_bin.display()
+            ),
+        )
+        .expect("write config.toml");
+
+        assert_eq!(
+            resolve_installed_soundcraft(
+                Some(&home),
+                Some(env_bin.as_os_str()),
+                Some(bin.as_os_str())
+            ),
+            env_bin
+        );
+        assert_eq!(
+            resolve_installed_soundcraft(Some(&home), Some(OsStr::new("")), Some(bin.as_os_str())),
+            cfg_bin
+        );
+        assert_eq!(
+            resolve_installed_soundcraft(Some(&home), None, Some(bin.as_os_str())),
+            cfg_bin
+        );
+        assert_eq!(
+            resolve_installed_soundcraft(None, None, Some(bin.as_os_str())),
+            path_bin
         );
     }
 }

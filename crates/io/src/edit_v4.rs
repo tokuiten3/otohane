@@ -183,6 +183,17 @@ pub fn decode(
 }
 
 pub fn encode(voices: &BTreeMap<String, VoiceLedger>) -> io::Result<Vec<u8>> {
+    encode_inner(voices, true)
+}
+
+pub fn encode_without_accepts(voices: &BTreeMap<String, VoiceLedger>) -> io::Result<Vec<u8>> {
+    encode_inner(voices, false)
+}
+
+fn encode_inner(
+    voices: &BTreeMap<String, VoiceLedger>,
+    include_accepts: bool,
+) -> io::Result<Vec<u8>> {
     let binding = voices
         .first_key_value()
         .ok_or_else(|| invalid("empty voice set"))?
@@ -204,7 +215,11 @@ pub fn encode(voices: &BTreeMap<String, VoiceLedger>) -> io::Result<Vec<u8>> {
             return Err(invalid("edit voice binding mismatch"));
         }
         let edit = voice.edit();
-        let edit = edit_v3::document(edit, edit.accepted_findings());
+        let edit = if include_accepts {
+            edit_v3::document(edit, edit.accepted_findings())
+        } else {
+            edit_v3::document(edit, &[])
+        };
         let allocations = voice
             .allocations()
             .iter()
@@ -256,4 +271,69 @@ pub fn encode(voices: &BTreeMap<String, VoiceLedger>) -> io::Result<Vec<u8>> {
         );
     }
     serde_json::to_vec_pretty(&doc).map_err(invalid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use otohane_plan::edit_v3::AcceptedFindingV3;
+    use serde_json::json;
+
+    #[test]
+    fn encode_without_accepts_strips_per_speaker_accepted_findings() {
+        let sha = "11".repeat(32);
+        let doc = json!({
+            "schema": SCHEMA,
+            "work_id": "demo",
+            "track": "Tr1",
+            "voices": {
+                "a": {
+                    "edit": {
+                        "schema": "otohane.edit.v3",
+                        "work_id": "demo",
+                        "track_id": "Tr1",
+                        "speaker": "a",
+                        "source": {
+                            "source_id": "voice_a",
+                            "sha256": sha,
+                            "clock_id": 1,
+                            "sample_rate": 48000,
+                            "frame_count": 48000
+                        },
+                        "boundaries": [
+                            {"id": "s", "frame": 0, "origin": "source_edge"},
+                            {"id": "e", "frame": 48000, "origin": "source_edge"}
+                        ],
+                        "segments": [
+                            {"id": "u0", "start": "s", "end": "e", "kind": "use", "lines": ["b0001"]}
+                        ],
+                        "se_anchors": []
+                    },
+                    "allocations": [
+                        {"segment": "u0", "utterance_id": "b0001", "src_start": 0, "src_end": 48000}
+                    ]
+                }
+            }
+        });
+        let slots = BTreeMap::from([(
+            "a".to_owned(),
+            BTreeMap::from([(Id::parse("b0001".into()).unwrap(), 0)]),
+        )]);
+        let bytes = serde_json::to_vec(&doc).unwrap();
+        let base = decode(&bytes, &slots).unwrap();
+
+        let mut accepted_doc = doc.clone();
+        accepted_doc["voices"]["a"]["edit"]["accepted_findings"] = json!([AcceptedFindingV3 {
+            finding_id: Id::parse("a.voice.review".into()).unwrap(),
+            fingerprint: "aa".repeat(32),
+            reason: "listened".into(),
+        }]);
+        let with_accept = decode(&serde_json::to_vec(&accepted_doc).unwrap(), &slots).unwrap();
+
+        assert_ne!(encode(&base).unwrap(), encode(&with_accept).unwrap());
+        assert_eq!(
+            encode_without_accepts(&base).unwrap(),
+            encode_without_accepts(&with_accept).unwrap()
+        );
+    }
 }

@@ -6,9 +6,7 @@ use otohane_plan::{
     decisions::{BindingInput, SourceBinding},
     interval::{DisjointSpans, SourceRange},
     se::GainDb,
-    snapshot::{
-        AudioIdentity, AudioRole, ContentHash, InputSnapshot, InputSnapshotInput, VersionedContent,
-    },
+    snapshot::{AudioIdentity, AudioRole, InputSnapshot, InputSnapshotInput, VersionedContent},
     time::{Clock, SampleRate, Source},
     timeline::{
         ClipRequest, FadeLaw, GapPurpose, ItemRequest, SeamRequest, SilentGap, TimelineIr,
@@ -71,12 +69,10 @@ impl Fixture {
             source,
             bundle: bundle.clone(),
             audio,
-            config: ContentHash::parse_hex(
-                &otohane_io::work::Work::load(dir.path())
-                    .unwrap()
-                    .config_sha256,
-            )
-            .unwrap(),
+            config: otohane_io::work::Work::load(dir.path())
+                .unwrap()
+                .analysis_config_for_track("Tr1")
+                .unwrap(),
             script: hash(b"synthetic"),
             profile: VersionedContent::new("profile".into(), "v1".into(), hash(b"profile"))
                 .unwrap(),

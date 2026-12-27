@@ -57,42 +57,72 @@ fn norm(s: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
-fn cue(s: &str) -> Option<&str> {
-    let s = s.trim();
-    let s = if s.starts_with('[') && s.ends_with('}') {
-        s.rsplit_once("]{id=").map_or(s, |(head, _)| head)
-    } else {
-        s
+
+fn is_standalone_se(s: &str) -> bool {
+    let s = txt::trim_line(s);
+    let empty_map = BTreeMap::new();
+    let empty_cast = BTreeMap::new();
+    matches!(
+        txt::parse_se_tag_prefix(s, &empty_map, &empty_cast, 1, false),
+        Ok(Some((_, rest))) if txt::trim_line(rest).is_empty()
+    )
+}
+
+fn assign_missing_display_nos(timeline: &mut [serde_json::Value]) {
+    let mut next_no = 1usize;
+    let mut ensure = |node: &mut serde_json::Value| {
+        if let Some(obj) = node.as_object_mut() {
+            let current = obj
+                .get("display_no")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0) as usize;
+            if current > 0 {
+                next_no = next_no.max(current + 1);
+            } else {
+                obj.insert("display_no".to_owned(), serde_json::json!(next_no));
+                next_no += 1;
+            }
+        }
     };
-    let body = s
-        .strip_prefix('[')
-        .map(|inner| inner.strip_suffix(']').unwrap_or(inner))
-        .unwrap_or(s);
-    let (key, value) = body.split_once([':', '：'])?;
-    let key = key.trim();
-    let key = key.strip_suffix("(間)").unwrap_or(key);
-    (key.eq_ignore_ascii_case("SE") || key == "ＳＥ").then_some(value)
-}
-fn labelled<'a>(s: &'a str, label: &str) -> Option<&'a str> {
-    let inner = s.strip_prefix('[')?.strip_suffix(']')?;
-    let (key, body) = inner.split_once([':', '：'])?;
-    (key.trim() == label).then_some(body)
-}
-fn is_rule_line(text: &str) -> bool {
-    let mut chars = text.chars();
-    let is_rule = |c| matches!(c, '━' | '─' | '═' | '=' | '-' | '＝' | '―' | '～');
-    chars.next().is_some_and(is_rule) && chars.next().is_some_and(is_rule) && chars.all(is_rule)
-}
-fn is_track_title(text: &str) -> bool {
-    text.strip_prefix("トラック")
-        .and_then(|text| text.split_once([':', '：']))
-        .is_some_and(|(number, title)| {
-            !number.is_empty()
-                && number
-                    .chars()
-                    .all(|c| c.is_ascii_digit() || ('０'..='９').contains(&c))
-                && !title.trim().is_empty()
-        })
+    for block in timeline {
+        let kind = block["kind"].as_str().unwrap_or("").to_owned();
+        match kind.as_str() {
+            "utterance" | "bed_start" => ensure(block),
+            "parallel_group" => {
+                if let Some(obj) = block.as_object_mut() {
+                    if let Some(lead) = obj.get_mut("lead") {
+                        ensure(lead);
+                    }
+                    if let Some(concurrent) = obj
+                        .get_mut("concurrent")
+                        .and_then(serde_json::Value::as_array_mut)
+                    {
+                        for child in concurrent {
+                            ensure(child);
+                        }
+                    }
+                }
+            }
+            "unison" => {
+                if let Some(lines) = block
+                    .get_mut("lines")
+                    .and_then(serde_json::Value::as_array_mut)
+                {
+                    for line in lines {
+                        if let Some(voices) = line
+                            .get_mut("voices")
+                            .and_then(serde_json::Value::as_object_mut)
+                        {
+                            for voice in voices.values_mut() {
+                                ensure(voice);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 impl Script {
     pub fn line_ids(&self) -> (Vec<Id>, Vec<Id>) {
@@ -205,10 +235,9 @@ impl Script {
     }
 
     pub fn is_compiled(path: &Path) -> bool {
-        matches!(
-            path.extension().and_then(|s| s.to_str()),
-            Some("yaml" | "yml")
-        )
+        path.extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"))
     }
 
     pub fn archive(path: &Path, bytes: &[u8], stage: &Path) -> io::Result<&'static str> {
@@ -223,7 +252,7 @@ impl Script {
     }
 
     pub fn load(path: &Path) -> io::Result<Self> {
-        Self::read(path, true)
+        Self::read_with_cast(path, None, true)
     }
 
     pub fn load_with_cast(
@@ -231,7 +260,7 @@ impl Script {
         cast: Option<&BTreeMap<String, CastMember>>,
     ) -> io::Result<Self> {
         if Self::is_compiled(path) {
-            return Self::read(path, true);
+            return Self::read_with_cast(path, cast, true);
         }
         if cast.is_some_and(|map| map.len() >= 2) {
             let mut text = String::new();
@@ -241,7 +270,7 @@ impl Script {
             let value = txt::compile_txt_to_script_value(&inspect)?;
             return compiled::load_value(value, sha256, true);
         }
-        Self::read(path, true)
+        Self::read_with_cast(path, cast, true)
     }
 
     pub fn inspect(
@@ -262,6 +291,7 @@ impl Script {
                 for (id, member) in obj {
                     let display_name = member["display_name"]
                         .as_str()
+                        .or_else(|| member["name"].as_str())
                         .or_else(|| cast.and_then(|c| c.get(id)).map(|m| m.name.as_str()))
                         .unwrap_or(id.as_str())
                         .to_owned();
@@ -292,7 +322,8 @@ impl Script {
                     raw: line.to_owned(),
                 })
                 .collect();
-            let timeline = doc_val["timeline"].as_array().cloned().unwrap_or_default();
+            let mut timeline = doc_val["timeline"].as_array().cloned().unwrap_or_default();
+            assign_missing_display_nos(&mut timeline);
             return Ok(txt::ScriptInspectDocument {
                 schema: txt::SCRIPT_INSPECT_SCHEMA_VERSION.to_owned(),
                 mode,
@@ -314,123 +345,278 @@ impl Script {
     }
 
     pub fn load_without_se(path: &Path) -> io::Result<Self> {
-        Self::read(path, false)
+        Self::read_with_cast(path, None, false)
     }
 
-    fn read(path: &Path, interpret_cues: bool) -> io::Result<Self> {
+    fn read_with_cast(
+        path: &Path,
+        cast: Option<&BTreeMap<String, CastMember>>,
+        interpret_cues: bool,
+    ) -> io::Result<Self> {
         let mut text = String::new();
         open_source(path)?.read_to_string(&mut text)?;
         let sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
         if Self::is_compiled(path) {
             return compiled::load(path, &text, sha256, interpret_cues);
         }
-        let mut active: HashMap<String, usize> = HashMap::new();
+        let txt::CastMaps {
+            cast: inspect_cast,
+            name_to_id,
+            ..
+        } = txt::build_cast_maps(cast)?;
+        let speaker_names: Vec<String> = inspect_cast
+            .values()
+            .map(|m| m.display_name.clone())
+            .collect();
+        let mut active: HashMap<String, (usize, String, String)> = HashMap::new();
         let mut lines = Vec::new();
-        for (index, raw) in text.lines().enumerate() {
-            let text = raw.trim_start_matches('\u{feff}').trim().to_owned();
-            if text.is_empty() || is_rule_line(&text) {
+        type ReadingEntry = (String, (String, Vec<(usize, usize)>));
+        let mut pending_readings: Vec<ReadingEntry> = Vec::new();
+        let mut has_content = false;
+        let mut has_track = false;
+
+        let push_se_line = |lines: &mut Vec<Line>,
+                            active: &mut HashMap<String, (usize, String, String)>,
+                            line_number: usize,
+                            pending_id: String,
+                            action: &str,
+                            label: String,
+                            stream: Option<String>|
+         -> io::Result<()> {
+            let label = norm(&label);
+            let stream = stream.map(|s| norm(&s));
+            let (mode, resolved_label, linked_start) = match action {
+                "stream_start" => {
+                    let stream_key = stream.unwrap_or_else(|| label.clone());
+                    if let Some((first, _, _)) = active.insert(
+                        stream_key.clone(),
+                        (line_number, pending_id.clone(), label.clone()),
+                    ) {
+                        return Err(invalid(format!(
+                            "line {line_number}, {stream_key:?}: continuous SE already started at line {first}"
+                        )));
+                    }
+                    (CueMode::Start, label, None)
+                }
+                "stream_stop" => {
+                    let stream_key = stream.unwrap_or_else(|| label.clone());
+                    let (_, start_id, start_label) =
+                        active.remove(&stream_key).ok_or_else(|| {
+                            invalid(format!(
+                                "line {line_number}, {stream_key:?}: continuous SE stop has no matching start"
+                            ))
+                        })?;
+                    (CueMode::Stop, start_label, Some(start_id))
+                }
+                _ => (CueMode::OneShot, label, None),
+            };
+            lines.push(Line {
+                id: pending_id,
+                line_number,
+                kind: LineKind::Se {
+                    label: resolved_label,
+                    mode,
+                    linked_start,
+                },
+            });
+            Ok(())
+        };
+
+        for (index, raw) in txt::split_lines(&text).into_iter().enumerate() {
+            let clean_raw = if index == 0 {
+                raw.strip_prefix('\u{feff}').unwrap_or(raw)
+            } else {
+                raw
+            };
+            let trimmed = txt::trim_line(clean_raw);
+            if trimmed.is_empty() || txt::is_rule_line(trimmed) {
                 continue;
             }
             let line_number = index + 1;
             let id = format!("pending:{line_number}");
-            let kind = if let Some(value) = cue(&text) {
-                if !interpret_cues {
-                    lines.push(Line {
-                        id,
-                        line_number: index + 1,
-                        kind: LineKind::Other(text),
-                    });
-                    continue;
+
+            if txt::parse_track_heading(trimmed).is_some() {
+                if has_track || has_content {
+                    return Err(invalid(format!("{line_number}行: トラック見出し重複")));
                 }
-                let display = norm(value);
-                let (name, mode) = if let Some(s) = display.strip_suffix("以降") {
-                    (s, CueMode::Start)
-                } else if let Some(s) = display.strip_suffix("停止") {
-                    (s, CueMode::Stop)
-                } else {
-                    (display.as_str(), CueMode::OneShot)
-                };
-                let label = if mode == CueMode::OneShot {
-                    norm(name)
-                } else {
-                    norm(name.trim_end_matches(['、', ',', '，', ' ']))
-                };
-                if label.is_empty() {
-                    return Err(invalid(format!(
-                        "line {line_number}: empty SE label in {text:?}"
-                    )));
-                }
-                let linked_start = match mode {
-                    CueMode::Start => {
-                        if let Some(first) = active.insert(label.clone(), line_number) {
-                            return Err(invalid(format!(
-                                "line {line_number}, {label:?}: continuous SE already started at line {first}"
-                            )));
-                        }
-                        None
-                    }
-                    CueMode::Stop => {
-                        let start = active.remove(&label).ok_or_else(|| invalid(format!(
-                            "line {line_number}, {label:?}: continuous SE stop has no matching start"
-                        )))?;
-                        Some(format!("pending:{start}"))
-                    }
-                    CueMode::OneShot => None,
-                };
-                LineKind::Se {
-                    label,
-                    mode,
-                    linked_start,
-                }
-            } else if let Some(value) = labelled(&text, "ト書き") {
-                LineKind::StageDirection(norm(value))
-            } else if let Some(value) = labelled(&text, "演技") {
-                if value.trim().is_empty() {
+                has_track = true;
+                lines.push(Line {
+                    id,
+                    line_number,
+                    kind: LineKind::Other(trimmed.to_owned()),
+                });
+                continue;
+            }
+            if let Some((acting_speaker, body)) = txt::parse_acting_line(trimmed) {
+                let normalized = norm(body);
+                if normalized.is_empty() {
                     return Err(invalid("empty performance"));
                 }
-                LineKind::Performance(norm(value))
-            } else if let Some(value) = text
+                if let Some(speaker_name) = acting_speaker {
+                    if !name_to_id.contains_key(speaker_name)
+                        && !inspect_cast.contains_key(speaker_name)
+                    {
+                        return Err(invalid(format!(
+                            "{line_number}行: 演技対象が未登録または未指定です {speaker_name}"
+                        )));
+                    }
+                }
+                lines.push(Line {
+                    id,
+                    line_number,
+                    kind: LineKind::Performance(normalized),
+                });
+                continue;
+            }
+            if let Some((parsed_se, rest)) = txt::parse_se_tag_prefix(
+                trimmed,
+                &name_to_id,
+                &inspect_cast,
+                line_number,
+                interpret_cues,
+            )? {
+                if txt::trim_line(rest).is_empty() {
+                    if !interpret_cues {
+                        lines.push(Line {
+                            id,
+                            line_number,
+                            kind: LineKind::Other(trimmed.to_owned()),
+                        });
+                        continue;
+                    }
+                    has_content = true;
+                    push_se_line(
+                        &mut lines,
+                        &mut active,
+                        line_number,
+                        id,
+                        &parsed_se.action,
+                        parsed_se.label,
+                        parsed_se.stream,
+                    )?;
+                    continue;
+                }
+            }
+            if let Some(value) = txt::parse_stage_direction_tag(trimmed) {
+                let normalized = norm(value);
+                if normalized.is_empty() {
+                    return Err(invalid(format!("{line_number}行: ト書きが空です")));
+                }
+                lines.push(Line {
+                    id,
+                    line_number,
+                    kind: LineKind::StageDirection(normalized),
+                });
+                continue;
+            }
+            if txt::is_section_tag(trimmed) {
+                lines.push(Line {
+                    id,
+                    line_number,
+                    kind: LineKind::Other(trimmed.to_owned()),
+                });
+                continue;
+            }
+            if let Some(value) = trimmed
                 .strip_prefix("///")
-                .or_else(|| text.strip_prefix("／／／"))
+                .or_else(|| trimmed.strip_prefix("／／／"))
             {
-                LineKind::StageDirection(norm(value))
-            } else if (text.starts_with('（') && text.ends_with('）'))
-                || (text.starts_with('(') && text.ends_with(')'))
-            {
-                let body: String = text
-                    .chars()
-                    .skip(1)
-                    .take(text.chars().count() - 2)
-                    .collect();
-                if cue(&body).is_some() {
-                    LineKind::Other(text)
+                lines.push(Line {
+                    id,
+                    line_number,
+                    kind: LineKind::StageDirection(norm(value)),
+                });
+                continue;
+            }
+            if let Some(body) = txt::strip_standalone_parenthesized(trimmed) {
+                let kind = if is_standalone_se(body) {
+                    LineKind::Other(trimmed.to_owned())
                 } else {
-                    LineKind::StageDirection(body)
+                    LineKind::StageDirection(body.to_owned())
+                };
+                lines.push(Line {
+                    id,
+                    line_number,
+                    kind,
+                });
+                continue;
+            }
+
+            let mut dialogue_slice = trimmed;
+            if let Some((binaural, rest)) = txt::parse_japanese_binaural_prefix(trimmed) {
+                lines.push(Line {
+                    id: format!("pending:{line_number}:binaural"),
+                    line_number,
+                    kind: LineKind::Binaural {
+                        angle: binaural.angle.to_string(),
+                        distance: binaural.distance_m.to_string(),
+                        voice: binaural.voice,
+                    },
+                });
+                let rest_trimmed = txt::trim_line(rest);
+                if rest_trimmed.is_empty() {
+                    continue;
                 }
-            } else if (index == 0 && is_track_title(&text))
-                || (text.starts_with("【トラック") && text.ends_with('】'))
-            {
-                LineKind::Other(text)
-            } else if let Some(binaural) = txt::parse_japanese_binaural(&text) {
-                LineKind::Binaural {
-                    angle: binaural.angle.to_string(),
-                    distance: binaural.distance_m.to_string(),
-                    voice: binaural.voice,
+                dialogue_slice = rest_trimmed;
+            } else if let Some(note) = txt::classify_non_binaural_bracketed(trimmed) {
+                match note {
+                    txt::BracketedNote::TrackHeader => {
+                        lines.push(Line {
+                            id,
+                            line_number,
+                            kind: LineKind::Other(trimmed.to_owned()),
+                        });
+                        continue;
+                    }
+                    txt::BracketedNote::InvalidBinaural(inner) => {
+                        return Err(invalid(format!(
+                            "{line_number}行: 不正なバイノーラル定位タグ: 【{inner}】"
+                        )));
+                    }
+                    txt::BracketedNote::Performance => {
+                        lines.push(Line {
+                            id,
+                            line_number,
+                            kind: LineKind::Performance(trimmed.to_owned()),
+                        });
+                        continue;
+                    }
                 }
-            } else if text.starts_with('【') && text.ends_with('】') {
-                LineKind::Performance(text)
-            } else if text.starts_with('[') || text.ends_with(']') {
-                LineKind::Other(text)
-            } else {
-                LineKind::Dialogue(text)
-            };
+            }
+
+            let parsed = txt::parse_speech(
+                dialogue_slice,
+                txt::ScriptMode::U2,
+                &name_to_id,
+                &inspect_cast,
+                &speaker_names,
+                line_number,
+                interpret_cues,
+            )?;
+            has_content = true;
+            if let Some(reading) = txt::build_reading_map(&parsed.text, &parsed.ruby_spans) {
+                pending_readings.push((id.clone(), reading));
+            }
             lines.push(Line {
                 id,
-                line_number: index + 1,
-                kind,
+                line_number,
+                kind: LineKind::Dialogue(parsed.text),
             });
+            if interpret_cues {
+                for (se_idx, se_ev) in parsed.se_events.into_iter().enumerate() {
+                    push_se_line(
+                        &mut lines,
+                        &mut active,
+                        line_number,
+                        format!("pending:{line_number}:se:{se_idx}"),
+                        &se_ev.action,
+                        se_ev.label,
+                        se_ev.stream,
+                    )?;
+                }
+            }
         }
-        if let Some((label, first)) = active.iter().min_by_key(|(_, n)| *n) {
+        if let Some((label, (first, _, _))) = active.iter().min_by_key(|(_, (n, _, _))| *n) {
             return Err(invalid(format!(
                 "line {first}, {label:?}: continuous SE has no matching stop"
             )));
@@ -489,11 +675,17 @@ impl Script {
                     .clone();
             }
         }
+        let mut readings = BTreeMap::new();
+        for (pending_id, reading) in pending_readings {
+            if let Some(final_id) = replacements.get(&pending_id) {
+                readings.insert(final_id.clone(), reading);
+            }
+        }
         Ok(Self {
             sha256,
             lines,
             compiled: None,
-            readings: Default::default(),
+            readings,
             events: Default::default(),
         })
     }
@@ -619,5 +811,186 @@ mod tests {
         )
         .expect("write legacy yaml");
         assert!(Script::load(&legacy).is_err());
+    }
+
+    #[test]
+    fn u2_txt_load_and_inspect_agree_on_se_ruby_binaural_and_headers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("u2_unified.txt");
+        fs::write(
+            &path,
+            "\n━━━\nトラック1：統一確認\n【トラック1：冒頭】\n【自由な演技メモ】\n[SE#rain: 雨音、以降]{id=r1}\n【右・密着】夜《よる》だね[SE@solo: 足音]{id=s1}。\n[SE: 扉] こんにちは\n[SE: a]{id=a1}と[SE: b]{id=b1}\n（笑）本当だよ（照）\n[SE#rain: 停止]{id=r2}\n",
+        )
+        .expect("write u2 unified");
+
+        let loaded = Script::load(&path).expect("Script::load u2");
+        let inspected = Script::inspect(&path, None).expect("Script::inspect u2");
+
+        let loaded_dialogues: Vec<&str> = loaded
+            .lines
+            .iter()
+            .filter_map(|l| match &l.kind {
+                LineKind::Dialogue(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        let inspect_dialogues: Vec<&str> = inspected
+            .timeline
+            .iter()
+            .filter(|b| b["kind"] == "utterance")
+            .filter_map(|b| b["text"].as_str())
+            .collect();
+        assert_eq!(
+            loaded_dialogues,
+            vec!["夜だね。", "こんにちは", "と", "（笑）本当だよ（照）"]
+        );
+        assert_eq!(loaded_dialogues, inspect_dialogues);
+
+        assert_eq!(loaded.readings.len(), 1);
+        let (_, (reading, _)) = loaded.readings.iter().next().expect("reading");
+        assert_eq!(reading, "よるだね。");
+
+        let loaded_se_count = loaded
+            .lines
+            .iter()
+            .filter(|l| matches!(l.kind, LineKind::Se { .. }))
+            .count();
+        assert_eq!(loaded_se_count, 6);
+        assert!(loaded.lines.iter().any(|l| matches!(
+            &l.kind,
+            LineKind::Binaural { angle, distance, voice }
+            if angle == "90" && distance == "0.1" && voice == "normal"
+        )));
+        assert!(loaded
+            .lines
+            .iter()
+            .any(|l| matches!(&l.kind, LineKind::Performance(s) if s == "【自由な演技メモ】")));
+        assert!(inspected
+            .raw_lines
+            .iter()
+            .any(|r| r.raw == "【自由な演技メモ】" && r.kind == "performance"));
+        assert!(inspected
+            .raw_lines
+            .iter()
+            .any(|r| r.raw == "【トラック1：冒頭】" && r.kind == "section"));
+
+        let bad_binaural = dir.path().join("bad_binaural.txt");
+        fs::write(
+            &bad_binaural,
+            "トラック1：誤定位\n【右・遠い】こんにちは。\n",
+        )
+        .expect("write bad binaural");
+        assert!(Script::load(&bad_binaural).is_err());
+        assert!(Script::inspect(&bad_binaural, None).is_err());
+    }
+
+    #[test]
+    fn compiled_yaml_hardening_rejects_invalid_ids_unknown_fields_and_collisions() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        for (name, yaml) in [
+            (
+                "zero_block_id.yaml",
+                "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}}\ntimeline:\n  - {id: b0000, kind: utterance, speaker: a, text: あ}\n",
+            ),
+            (
+                "zero_se_id.yaml",
+                "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}}\ntimeline:\n  - {id: b0001, kind: utterance, speaker: a, text: あ, se_events: [{id: se0000, label: tap}]}\n",
+            ),
+            (
+                "overflow_id.yaml",
+                "schema: otohane.script.v1\nvariant: recording\nnext_ids: {block: 10, se: 1}\ncast: {a: {}}\ntimeline:\n  - {id: b99999999999999999999999999999, kind: utterance, speaker: a, text: あ}\n",
+            ),
+            (
+                "padded_collision.yaml",
+                "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}}\ntimeline:\n  - {id: b0001, kind: utterance, speaker: a, text: あ}\n  - {id: b00001, kind: utterance, speaker: a, text: い}\n",
+            ),
+            (
+                "unknown_root_field.yaml",
+                "schema: otohane.script.v1\nvariant: recording\nextra: 1\ncast: {a: {}}\ntimeline: []\n",
+            ),
+            (
+                "unknown_cast_field.yaml",
+                "schema: otohane.script.v1\nvariant: recording\ncast: {a: {bogus: true}}\ntimeline: []\n",
+            ),
+            (
+                "unknown_utterance_field.yaml",
+                "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}}\ntimeline:\n  - {id: b0001, kind: utterance, speaker: a, text: あ, bogus: 1}\n",
+            ),
+            (
+                "unknown_binaural_field.yaml",
+                "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}}\ntimeline:\n  - {id: b0001, kind: utterance, speaker: a, text: あ, binaural: {angle: 0, distance_m: 1, voice: normal, extra: 1}}\n",
+            ),
+            (
+                "unknown_se_field.yaml",
+                "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}}\ntimeline:\n  - {id: b0001, kind: utterance, speaker: a, text: あ, se_events: [{id: se0001, label: tap, bogus: 1}]}\n",
+            ),
+            (
+                "parallel_same_speaker.yaml",
+                "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}, b: {}}\ntimeline:\n  - {id: b0001, kind: parallel_group, lead: {id: b0002, speaker: a, text: あ}, concurrent: [{id: b0003, speaker: a, role: peer, anchor: start, text: い}]}\n",
+            ),
+            (
+                "invalid_transition.yaml",
+                "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}}\ntimeline:\n  - {id: b0001, kind: utterance, speaker: a, text: あ, transition: fast}\n",
+            ),
+            (
+                "invalid_gap_override.yaml",
+                "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}}\ntimeline:\n  - {id: b0001, kind: utterance, speaker: a, text: あ, gap_override_s: -0.2}\n",
+            ),
+            (
+                "invalid_binaural_distance.yaml",
+                "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}}\ntimeline:\n  - {id: b0001, kind: utterance, speaker: a, text: あ, binaural: {angle: 0, distance_m: 0, voice: normal}}\n",
+            ),
+            (
+                "invalid_binaural_voice.yaml",
+                "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}}\ntimeline:\n  - {id: b0001, kind: utterance, speaker: a, text: あ, binaural: {angle: 0, distance_m: 1, voice: shout}}\n",
+            ),
+            (
+                "empty_unison_lines.yaml",
+                "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}, b: {}}\ntimeline:\n  - {id: b0001, kind: unison, sync: per_line_speech_onset, lines: []}\n",
+            ),
+            (
+                "zero_unison_duration.yaml",
+                "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}, b: {}}\ntimeline:\n  - {id: b0001, kind: unison, sync: per_line_speech_onset, duration_hint_sec: 0, lines: [{id: b0002, voices: {a: {id: b0003, text: あ}, b: {id: b0004, text: い}}}]}\n",
+            ),
+            (
+                "se_event_cue_at.yaml",
+                "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}}\ntimeline:\n  - {id: b0001, kind: se_event, mode: standalone_gap, se: {id: se0001, label: tap, at: 'cue:q'}}\n",
+            ),
+        ] {
+            let path = dir.path().join(name);
+            fs::write(&path, yaml).expect("write invalid yaml");
+            assert!(
+                Script::load(&path).is_err(),
+                "expected failure for {name}"
+            );
+        }
+
+        let lookahead_path = dir.path().join("LOOKAHEAD.YAML");
+        fs::write(
+            &lookahead_path,
+            r#"schema: otohane.script.v1
+variant: recording
+cast: {a: {name: 葵}}
+timeline:
+  - {id: b0001, kind: utterance, speaker: a, text: こんにちは, binaural: {angle: 0, distance_m: 0.8, voice: normal}}
+  - {id: b0002, kind: se_event, mode: concurrent_next, se: {id: se0001, label: tap, owner: a}}
+  - {id: b0003, kind: se_event, mode: standalone_gap, se: {id: se0002, label: gap, owner: a}}
+  - {id: b0004, kind: utterance, speaker: a, text: こんにちは, binaural: {angle: 90, distance_m: 0.1, voice: voiced_whisper}}
+"#,
+        )
+        .expect("write lookahead yaml");
+        assert!(Script::is_compiled(&lookahead_path));
+        let loaded = Script::load(&lookahead_path).expect("load uppercase YAML");
+        assert_eq!(loaded.events["se0001"].angle, Some(90.0));
+        assert_eq!(loaded.events["se0002"].angle, Some(0.0));
+
+        let inspected = Script::inspect(&lookahead_path, None).expect("inspect uppercase YAML");
+        assert_eq!(inspected.cast["a"].display_name, "葵");
+        assert_eq!(inspected.timeline[0]["display_no"], 1);
+        assert_eq!(inspected.timeline[3]["display_no"], 2);
+        let bindings = txt::verify_and_rebind(&inspected, &Default::default())
+            .expect("repeated lines with fallback display_no do not collide");
+        assert_eq!(bindings.line_ids.len(), 2);
     }
 }

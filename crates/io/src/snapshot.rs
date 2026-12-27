@@ -631,7 +631,7 @@ pub(crate) fn load_snapshot(
         frame_count: edit.0.frames(),
     })
     .map_err(|e| invalid(format!("{e:?}")))?;
-    let config = crate::work::hash_analysis_config(&input.config)?;
+    let config = crate::work::hash_analysis_config_for_track(&input.config, &input.track_id)?;
     let script = hash_path(&input.script)?;
     let profile_hash = input.profile.hash;
     let profile = VersionedContent::new(

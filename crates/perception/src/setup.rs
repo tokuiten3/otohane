@@ -264,7 +264,7 @@ pub(crate) fn install_with_sources(
                         ),
                         None => {
                             return Err(Error::value(format!(
-                                "provide --onnx-dir and --ort-lib, OTOHANE_CTC_ONNX_DIR and ORT_DYLIB_PATH, or {key}_URL with {key}_SHA256 (pinned release {PINNED_RUNTIME_RELEASE} assets are not yet bundled)"
+                                "provide --onnx-dir and --ort-lib, OTOHANE_CTC_ONNX_DIR and ORT_DYLIB_PATH, or {key}_URL with {key}_SHA256 (no pinned asset for current platform)"
                             )));
                         }
                     },

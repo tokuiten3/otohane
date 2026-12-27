@@ -232,9 +232,16 @@ fn verify_publication(
     let decisions_hash = edit::identity(ledger)?;
     let settings = context.track.build_settings_sha256;
     let binding = build_decisions_binding(decisions_hash, context.gain, settings)?;
-    let expected_id = |unmeasured| {
-        let contract = script_match_contract(context.options, unmeasured)?;
+    let expected_id_with_provider = |unmeasured, sealed_provider: Option<&str>| {
+        let contract = if let Some(provider) = sealed_provider {
+            super::digest(
+                &serde_json::to_vec(&(required_names(), provider, unmeasured)).or_invalid()?,
+            )?
+        } else {
+            script_match_contract(context.options, unmeasured)?
+        };
         let contract = drop_proof_contract(contract, ready.drop_proofs())?;
+        let contract = super::build::qc_policy_contract(contract, context.work)?;
         Ok::<_, io::Error>(BuildId::from_inputs_bound_to_decisions(
             BuildInputs {
                 snapshot: snapshot.identity(),
@@ -247,7 +254,7 @@ fn verify_publication(
             binding,
         ))
     };
-    let measured_id = expected_id(None)?;
+    let measured_id = expected_id_with_provider(None, None)?;
     let build_id = requested_build.unwrap_or(measured_id);
     let inspected = match inspect_build(&context.output, build_id, context.executable.checkout())? {
         BuildArtifacts::Missing => {
@@ -282,7 +289,21 @@ fn verify_publication(
         .get(SCRIPT_MATCH_CHECK)
         .filter(|check| check.state == "unmeasured")
         .and_then(|check| check.reason.as_deref());
-    if build_id != expected_id(unmeasured)?
+    let sealed_final_asr_provider = if requested_build.is_some()
+        && context.options.recorded_script_match.is_none()
+        && context.options.live_script_match.is_none()
+    {
+        report
+            .checks
+            .get(SCRIPT_MATCH_CHECK)
+            .filter(|check| {
+                check.conditions.get("contract").map(String::as_str) == Some("final-asr.v1")
+            })
+            .and_then(|check| check.conditions.get("provider").map(String::as_str))
+    } else {
+        None
+    };
+    if build_id != expected_id_with_provider(unmeasured, sealed_final_asr_provider)?
         || report.build_id != build_id.to_hex()
         || report.build_settings_sha256.as_deref() != Some(settings.to_hex().as_str())
         || report.analysis_id != analysis_id.to_hex()
@@ -305,7 +326,8 @@ fn verify_publication(
     if !published_matches || !inspection_binding_matches(&report, snapshot, ir) {
         return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
     }
-    let enabled = super::checks::script_match_enabled(context.options);
+    let enabled =
+        super::checks::script_match_enabled(context.options) || sealed_final_asr_provider.is_some();
     if report.checks.get(SCRIPT_MATCH_CHECK).is_none_or(|check| {
         let capability = check.conditions.get("capability").map(String::as_str);
         let invalid_state = if enabled {

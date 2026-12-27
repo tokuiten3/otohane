@@ -515,7 +515,8 @@ fn audition_pack_pcm_and_cache_follow_the_current_ranges_and_roles() {
         480
     );
     let mixed = pcm(&pattern["pattern_audio"]["provisional_mix"]);
-    let scale = 10.0_f64.powf(-6.0 / 20.0);
+    let layer0 = 0.25 * 10.0_f64.powf(-6.0 / 20.0);
+    let layer1 = 0.125 * 10.0_f64.powf(0.0 / 20.0);
     assert_eq!(
         (
             mixed.info.frames,
@@ -524,9 +525,15 @@ fn audition_pack_pcm_and_cache_follow_the_current_ranges_and_roles() {
         ),
         (720, RATE, 2)
     );
-    for (frame, left) in [(0, 0.25), (239, 0.25), (240, 0.5), (479, 0.5), (480, 0.25)] {
-        near(mixed.samples[frame * 2], left * scale);
-        near(mixed.samples[frame * 2 + 1], -left * scale / 2.0);
+    for (frame, expected) in [
+        (0, layer0),
+        (239, layer0),
+        (240, layer0 + layer1),
+        (479, layer0 + layer1),
+        (480, layer1),
+    ] {
+        near(mixed.samples[frame * 2], expected);
+        near(mixed.samples[frame * 2 + 1], -expected / 2.0);
     }
     let pattern_normalized = pcm(&pattern["pattern_audio"]["normalized"]);
     near(pattern_normalized.samples[480], peak);

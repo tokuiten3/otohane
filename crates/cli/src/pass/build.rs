@@ -120,6 +120,20 @@ pub(crate) fn finish_edit_with_drop_energy_cached(
             &executable,
         )?;
         if let Some(outcome) = publication.reuse(ready)? {
+            if let Some(reference) = frozen_gain_reference {
+                let definition = publication::track_in_work(&work, snapshot)?;
+                let staging = match destination {
+                    BuildDestination::Published { staging } => staging,
+                    BuildDestination::Draft => None,
+                };
+                stage_or_persist_gain_reference(
+                    staging,
+                    inputs.options.output,
+                    work.state_dir_name(),
+                    &definition.project_id,
+                    &reference,
+                )?;
+            }
             cache.retained_measurements.persist();
             return Ok(outcome);
         }
@@ -207,6 +221,7 @@ fn publish_voice_pass(
         },
     )?;
     let contract = drop_proof_contract(contract, &staged.drop_proofs)?;
+    let contract = qc_policy_contract(contract, work)?;
     let id = BuildId::from_inputs_bound_to_decisions(
         BuildInputs {
             snapshot: snapshot.identity(),
@@ -346,17 +361,53 @@ fn publish_voice_pass(
     };
     acceptance::publish(&path, verdict.as_ref(), &active_seal)?;
     if let Some(reference) = frozen_gain_reference {
-        let ref_path = options
-            .output
-            .join(work.state_dir_name())
-            .join("gain-reference.json");
-        if !ref_path.exists() {
-            otohane_io::work::save_gain_reference(&ref_path, &reference)?;
-        }
+        stage_or_persist_gain_reference(
+            staging,
+            options.output,
+            work.state_dir_name(),
+            &definition.project_id,
+            &reference,
+        )?;
     }
     result.build_id = Some(id);
     result.artifact = Some(path);
     Ok(result)
+}
+
+pub(super) fn qc_policy_contract(existing: ContentHash, work: &Work) -> io::Result<ContentHash> {
+    let raw = work.resolved_settings.qc.local_voice_diff_lu;
+    let limit = if raw == 0.0 { 0.0 } else { raw };
+    digest(
+        &serde_json::to_vec(&("otohane.qc-policy.v1", existing.to_hex(), limit.to_bits()))
+            .or_invalid()?,
+    )
+}
+
+pub(super) fn stage_or_persist_gain_reference(
+    staging: Option<&Path>,
+    output: &Path,
+    state_dir_name: &str,
+    project_id: &str,
+    reference: &GainReference,
+) -> Result<(), VoicePassError> {
+    if let Some(staging_root) = staging {
+        let staged_path = staging_root.join(format!("gain-reference-{project_id}.json"));
+        match otohane_io::work::save_gain_reference(&staged_path, reference) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                let existing = otohane_io::work::load_gain_reference(&staged_path)?;
+                if existing.as_ref() == Some(reference) {
+                    Ok(())
+                } else {
+                    Err(VoicePassError::Publication(error))
+                }
+            }
+            Err(error) => Err(VoicePassError::Publication(error)),
+        }
+    } else {
+        let ref_path = output.join(state_dir_name).join("gain-reference.json");
+        super::speaker_qa::persist_gain_reference(&ref_path, reference)
+    }
 }
 
 struct Staged {
@@ -575,5 +626,33 @@ mod tests {
         ] {
             assert_ne!(base, changed);
         }
+    }
+
+    #[test]
+    fn qc_policy_contract_changes_with_local_voice_diff_lu_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("Tr1.txt"), "こんにちは\n").unwrap();
+        std::fs::write(root.join("Tr1.wav"), b"").unwrap();
+        let write_work = |qc: &str| {
+            std::fs::write(
+                root.join("otohane.yaml"),
+                format!(
+                    "schema: otohane.work.v1\nwork_id: demo\nscript: '{{track}}.txt'\naudio: {{ edit: '{{track}}.wav' }}\ntracks: [Tr1]\n{qc}"
+                ),
+            )
+            .unwrap();
+            otohane_io::work::Work::load(root).unwrap()
+        };
+        let base_work = write_work("qc: { local_voice_diff_lu: 6.0 }\n");
+        let tighter_work = write_work("qc: { local_voice_diff_lu: 2.0 }\n");
+        assert_eq!(
+            base_work.stage_hashes.build,
+            tighter_work.stage_hashes.build
+        );
+        let seed = otohane_plan::snapshot::ContentHash::from([7; 32]);
+        let base_contract = super::qc_policy_contract(seed, &base_work).unwrap();
+        let tighter_contract = super::qc_policy_contract(seed, &tighter_work).unwrap();
+        assert_ne!(base_contract, tighter_contract);
     }
 }

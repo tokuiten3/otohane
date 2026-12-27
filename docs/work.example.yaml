@@ -27,12 +27,14 @@ se:
     - se-library.example.yaml
   labels: se-labels.example.yaml
 
-recording:
-  mute: [delivery]
-  # Required only when `audio.marker` is configured:
-  # marker_detection:
-  #   threshold: 0.01
-  #   min_gap_frames: 4800
+# Optional recording settings:
+# recording:
+#   # Uncomment when `delivery:` tracks are configured below:
+#   mute: [delivery]
+#   # Required only when `audio.marker` is configured:
+#   marker_detection:
+#     threshold: 0.01
+#     min_gap_frames: 4800
 
 editing:
   voice:

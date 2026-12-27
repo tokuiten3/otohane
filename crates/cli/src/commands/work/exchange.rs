@@ -227,7 +227,7 @@ impl Runner<'_> {
             )
         };
         let out = self.args.out.as_deref().expect("validated --out");
-        Ok(excerpt::run(
+        Ok(excerpt::run_with_fade(
             excerpt::Inputs {
                 script: &prepared.script,
                 snapshot_sha256: &prepared.snapshot.identity().to_hex(),
@@ -237,6 +237,7 @@ impl Runner<'_> {
                 protected: &protected.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
             },
             target,
+            &self.work.resolved_settings.editing.fade,
         )?)
     }
 }

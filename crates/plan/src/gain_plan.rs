@@ -350,6 +350,9 @@ pub fn plan_with_reference(
             gain_db: sum,
         });
     }
+    if measured.sample_peak_dbfs.value() + voice_gain > reference.peak_ceiling_dbfs + 1e-6 {
+        return Err(Error::Invalid("gain_reference_unreachable"));
+    }
     Ok(GainOutcome::Ready(GainPlan {
         median_lufs: reference.voice_median_lufs,
         common_gain: GainDb::new(common)?,
@@ -465,7 +468,7 @@ fn rounded_tenth(value: bigdecimal::BigDecimal) -> Result<f64> {
     rounded.to_f64().ok_or(Error::Overflow)
 }
 
-pub(crate) fn quantize(value: f64) -> Result<f64> {
+pub fn quantize(value: f64) -> Result<f64> {
     let bits = value.abs().to_bits();
     let exponent = (bits >> 52) as i32 - 1023;
     if exponent < -5 {
@@ -745,5 +748,28 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn plan_with_reference_rejects_quantized_peak_ceiling_overshoot() {
+        let work_id = parse_id("work").expect("work id");
+        let tr1_id = parse_id("Tr1").expect("Tr1 id");
+        let reference =
+            GainReference::new(-25.0, -23.04, DEFAULT_PEAK_CEILING_DBFS).expect("valid reference");
+        // Unquantized gain is 2.02 dB (-3.02 + 2.02 = -1.00 <= -1.0),
+        // but common=2.0 + offset=0.1 => quantized voice_gain=2.1 dB (-3.02 + 2.1 = -0.92 > -1.0).
+        let (snap, meas) =
+            measured_track("work", "Tr1", Some(-25.06), -3.02).expect("track overshoot");
+        let err = plan_with_reference(
+            &work_id,
+            &tr1_id,
+            &TrackMeasurement {
+                snapshot: &snap,
+                measurement: &meas,
+                audible: true,
+            },
+            &reference,
+        );
+        assert_eq!(err, Err(Error::Invalid("gain_reference_unreachable")));
     }
 }

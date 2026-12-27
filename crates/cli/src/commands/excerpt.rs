@@ -8,12 +8,10 @@ use std::{
 
 use otohane_dsp::{
     dialogue_gap::to_program,
-    excerpt::{
-        cut, Cut, CutMethod, Edge, LevelMeter, Levels, QUIET_FADE_IN_MS, QUIET_FADE_OUT_MS,
-        SOUNDING_FADE_MS,
-    },
+    excerpt::{cut, Cut, CutMethod, Edge, LevelMeter, Levels},
     fade::{envelope, FadeLaw},
 };
+use otohane_foundation::config::FadeParams;
 use otohane_io::{
     audio::{with_verified_audio, AudioReader},
     excerpt::{Endpoint, Selection},
@@ -198,12 +196,19 @@ fn law_name(law: FadeLaw) -> &'static str {
     }
 }
 
-fn edge_cut(edge: Edge, gap: (i64, i64), line: i64, levels: &Levels, rate: u32) -> EdgeCut {
+fn edge_cut(
+    edge: Edge,
+    gap: (i64, i64),
+    line: i64,
+    levels: &Levels,
+    rate: u32,
+    fade: &FadeParams,
+) -> EdgeCut {
     let found: Cut = cut(edge, gap, levels, f64::from(rate));
     let (ms, law) = match (found.quiet, edge) {
-        (true, Edge::Start) => (QUIET_FADE_IN_MS, FadeLaw::Linear),
-        (true, Edge::End) => (QUIET_FADE_OUT_MS, FadeLaw::Linear),
-        (false, _) => (SOUNDING_FADE_MS, FadeLaw::EqualPower),
+        (true, Edge::Start) => (fade.cut_in_ms, FadeLaw::Linear),
+        (true, Edge::End) => (fade.cut_out_ms, FadeLaw::Linear),
+        (false, _) => (fade.quiet_crossfade_ms, FadeLaw::EqualPower),
     };
     let room = match edge {
         Edge::Start => line - found.frame,
@@ -328,6 +333,7 @@ fn plan_clip(
     frames: i64,
     levels: &Levels,
     rate: u32,
+    fade: &FadeParams,
 ) -> Result<Plan, String> {
     let mut review = Vec::new();
     let start = match clip.from {
@@ -340,7 +346,10 @@ fn plan_clip(
             }
             let lo = previous.map_or(0, |p| p.1.min(first));
             let gap = outside_voice(Edge::Start, (lo, first), &lines.voiced);
-            (edge_cut(Edge::Start, gap, first, levels, rate), json!(n))
+            (
+                edge_cut(Edge::Start, gap, first, levels, rate, fade),
+                json!(n),
+            )
         }
     };
     let end = match clip.to {
@@ -353,7 +362,7 @@ fn plan_clip(
             }
             let hi = next.map_or(frames, |p| p.0.max(last));
             let gap = outside_voice(Edge::End, (last, hi), &lines.voiced);
-            (edge_cut(Edge::End, gap, last, levels, rate), json!(n))
+            (edge_cut(Edge::End, gap, last, levels, rate, fade), json!(n))
         }
     };
     let length = end.0.frame - start.0.frame;
@@ -627,7 +636,11 @@ struct MeasuredClips {
     reasons: Vec<OutcomeReason>,
 }
 
-pub(super) fn run(inputs: Inputs<'_>, target: Target) -> io::Result<Outcome> {
+pub(super) fn run_with_fade(
+    inputs: Inputs<'_>,
+    target: Target,
+    fade: &FadeParams,
+) -> io::Result<Outcome> {
     let evidence = inputs.evidence;
     if evidence.snapshot_sha256 != inputs.snapshot_sha256 {
         return Err(invalid(
@@ -697,7 +710,7 @@ pub(super) fn run(inputs: Inputs<'_>, target: Target) -> io::Result<Outcome> {
         let mut report_clips = Vec::new();
         let mut reasons = Vec::new();
         for clip in &inputs.selection.clips {
-            match plan_clip(clip, &lines, frames, &levels, info.sample_rate) {
+            match plan_clip(clip, &lines, frames, &levels, info.sample_rate, fade) {
                 Ok(plan) => plans.push((plan, clip.note.clone())),
                 Err(reason) => {
                     reasons.push(OutcomeReason::RequiredMissing(format!(
@@ -841,5 +854,53 @@ mod tests {
         assert_eq!(outside_voice(Edge::Start, (100, 500), &voiced), (250, 450));
         let voiced = [(0, 140), (300, 320), (500, 600)];
         assert_eq!(outside_voice(Edge::End, (100, 500), &voiced), (140, 300));
+    }
+
+    #[test]
+    fn edge_cut_uses_configured_fade_lengths() {
+        let quiet_levels = Levels {
+            window: 480,
+            db: vec![-60.0; 200],
+            quiet_below_db: -40.0,
+            floor_db: -60.0,
+        };
+        let sounding_levels = Levels {
+            window: 480,
+            db: vec![-20.0; 200],
+            quiet_below_db: -40.0,
+            floor_db: -60.0,
+        };
+        let custom = FadeParams {
+            cut_in_ms: 25.0,
+            cut_out_ms: 40.0,
+            quiet_crossfade_ms: 60.0,
+            ..FadeParams::default()
+        };
+        let rate = 48_000;
+        let q_start = edge_cut(
+            Edge::Start,
+            (0, 48_000),
+            48_000,
+            &quiet_levels,
+            rate,
+            &custom,
+        );
+        assert_eq!(q_start.fade, ms_frames(25.0, rate));
+        assert_eq!(q_start.law, FadeLaw::Linear);
+
+        let q_end = edge_cut(Edge::End, (0, 48_000), 0, &quiet_levels, rate, &custom);
+        assert_eq!(q_end.fade, ms_frames(40.0, rate));
+        assert_eq!(q_end.law, FadeLaw::Linear);
+
+        let s_start = edge_cut(
+            Edge::Start,
+            (0, 48_000),
+            48_000,
+            &sounding_levels,
+            rate,
+            &custom,
+        );
+        assert_eq!(s_start.fade, ms_frames(60.0, rate));
+        assert_eq!(s_start.law, FadeLaw::EqualPower);
     }
 }

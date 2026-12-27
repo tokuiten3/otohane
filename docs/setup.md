@@ -20,7 +20,7 @@ Across a machine and a work directory, `otohane` keeps configuration and decisio
 
 1. **`$OTOHANE_HOME/config.toml` (`otohane.machine.v1`)** — machine tools, default SE library path, and ASR providers.
 2. **`WORK/otohane.yaml` (`otohane.work.v1`)** — work inputs, cast, tracks, SE config, preset, optional single-level `extends:` external profile (`otohane.profile.v1`), and work-level overrides.
-3. **`WORK/se_labels.yaml` (`otohane.se-labels.v1`)** — per-work SE label bindings (`path:` direct files or `asset:`/`sound:` library references).
+3. **`WORK/se_labels.yaml` (`otohane.se-labels.v1`)** — per-work SE label bindings (`path:` direct WAV files or `asset:`/`patterns:` library references; `otohane se resolve` resolves library `sounds` into `asset:`/`patterns:` bindings in `se_labels.yaml`).
 4. **`WORK/decisions/<track>.json` (`otohane.decisions.v1`)** — human/QC editorial state (`ledger`, `se_overrides`, `script_bindings`, `accepted_findings`, `heard_lines`). Never overwritten by `otohane init` or re-imports.
 
 ## 2. Install and verify the phoneme alignment runtime
@@ -29,7 +29,7 @@ All alignment commands (`analyze`, `align`, `transcript`, `excerpt --from final`
 
 ### Pinned runtime release (online)
 
-When pre-converted assets are published under the pinned `runtime-beatrice-v4` release tag, install and verify them in one command:
+`otohane install` downloads `model.onnx` and `model-manifest.json` (Apache-2.0) from the pinned `tokuiten3/otohane` `runtime-beatrice-v4` release and CPU [ONNX Runtime v1.26.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.26.0) (MIT) directly from the official `microsoft/onnxruntime` `v1.26.0` GitHub Release, verifying SHA-256 checksums for every artifact:
 
 ```sh
 otohane install --json
@@ -179,7 +179,7 @@ Formal runtime environment variables:
 
 Optional command-time overrides:
 
-- Tool binaries resolve in order: `$OTOHANE_HOME/config.toml` `[paths]`, then `OTOHANE_FFMPEG` / `OTOHANE_SOUNDCRAFT_BINARY`, then `PATH`.
+- Tool binaries resolve in order: `OTOHANE_FFMPEG` / `OTOHANE_SOUNDCRAFT_BINARY`, then `$OTOHANE_HOME/config.toml` `[paths].*`, then `PATH`.
 - `OTOHANE_PERCEPTION_SERVER`: restricts ASR requests to a single named entry under `[asr.providers]` in `config.toml`.
 - Final rendered-voice ASR during `build` is controlled strictly by the explicit CLI flag `otohane build ... --final-asr` (never by an environment variable).
 
@@ -298,7 +298,7 @@ If your script has no `[SE: ...]` cues, omit the `se:` section in `otohane.yaml`
 
 ### Level 1: Direct file paths in `se_labels.yaml`
 
-For works with a handful of WAV/FLAC sound effects, map script labels directly to local files using `path:` in `se_labels.yaml` (`schema: otohane.se-labels.v1`, see [se-labels.example.yaml](se-labels.example.yaml)):
+For works with a handful of WAV sound effects, map script labels directly to local WAV files using `path:` in `se_labels.yaml` (`schema: otohane.se-labels.v1`, see [se-labels.example.yaml](se-labels.example.yaml)). SE library and label assets (`se index`, `se check`, and Level 1 `path:`) require WAV files:
 
 ```yaml
 # otohane.yaml
@@ -342,7 +342,7 @@ otohane se check ./se_lib/library.yaml --json
 
 4. **Point your work (or machine default) to the library and resolve script cues:**
 
-Reference `se.libraries: [../se_lib/library.yaml]` in `otohane.yaml` (or set `paths.default_se_library` in `$OTOHANE_HOME/config.toml`), then generate `se_labels.yaml` from all `[SE: ...]` cues in the work's scripts:
+Reference `se.libraries: [../se_lib/library.yaml]` in `otohane.yaml` (or set `paths.default_se_library` in `$OTOHANE_HOME/config.toml`), then resolve library `sounds` into `asset:`/`patterns:` bindings in `se_labels.yaml` from all `[SE: ...]` cues in the work's scripts:
 
 ```sh
 otohane se resolve . --out se_labels.yaml --json
@@ -367,8 +367,8 @@ otohane se audition . --out audition_out --steps -6,0,6 \
   3. `library.yaml` manifest `loudness_reference_lufs`
   4. None (apply `gain_db` directly without reference-LUFS compensation)
 - **`review_state` (`unheard` / `heard` / `rejected`):**
-  - `unheard` (the default for new library sounds): emits a warning on `build --draft` and **blocks publishable `build`** until reviewed and set to `heard`.
-  - `heard`: cleared for publishable builds.
+  - `unheard` (the default for new library sounds): produces warnings in `otohane se check` and is listed under `unheard` in `otohane se resolve` output until reviewed and updated to `heard`. Build-time SE audition gating is enforced separately via `otohane se audition` + `otohane check --require-se-audition`.
+  - `heard`: reviewed library sound (cleared of `se check` / `se resolve` unheard warnings).
   - `rejected`: skipped by `otohane se resolve`.
 - **Physical conflict detection (`target`, `site`, `object`):**
   Declare `object` (and optionally `target` / `site`) on related continuous and one-shot sounds. `check` and `build` detect overlapping cues that share the same physical `object`, `target`/`site`, or identical asset SHA-256 and raise `se_stream_conflict`.
