@@ -651,3 +651,103 @@ fn audition_pack_pcm_and_cache_follow_the_current_ranges_and_roles() {
         4.0
     );
 }
+
+#[test]
+fn generated_take_stays_separate_until_adoption_and_requires_fresh_audition() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let work = root.join("work");
+    fs::create_dir(root.join("se")).unwrap();
+    configure_audition(root, "schema: otohane.se-labels.v1\nlabels: {}\n", &[]);
+    fs::write(work.join("otohane.yaml"),"schema: otohane.work.v1\nwork_id: FIXTURE\noutput: edit\ntracks: [Tr1]\nse: {labels: se_labels.yaml}\nscript: script.txt\naudio: {edit: voice.wav}\n").unwrap();
+    write_stereo_frames(&work.join("voice.wav"), 4800, |_| 0);
+    fs::write(work.join("script.txt"), "はじめのことばです\n").unwrap();
+    let source = root.join("raw.wav");
+    write_stereo_frames(&source, 24000, |i| if i % 96 < 48 { 1000 } else { -1000 });
+    let call = |args: &[&OsStr], code| {
+        let result = audition_command()
+            .current_dir(root)
+            .env("OTOHANE_HOME", root.join(".otohane"))
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(code), "{result:?}");
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let crop = root.join("crop.wav");
+    let trim = cli_args![
+        "audio",
+        "trim",
+        source,
+        "--start",
+        "0.01",
+        "--end",
+        "0.41",
+        "--fade-in",
+        "0.001",
+        "--out",
+        crop
+    ];
+    assert_eq!(call(&trim, 0)["frames"], 19200);
+    call(&trim, 4);
+    call(
+        &cli_args!["audio", "trim", source, "--start", "0", "--end", "1", "--out", "bad.wav"],
+        4,
+    );
+    assert!(!root.join("bad.wav").exists());
+    assert_eq!(call(&cli_args!["audio", "inspect", crop], 0)["channels"], 2);
+    assert_eq!(
+        call(
+            &cli_args!["audio", "compare", "--reference", crop, "--candidate", crop],
+            0
+        )["candidate_minus_reference"]["peak_dbfs"],
+        0.0
+    );
+    assert!(call(&cli_args!["audio", "loop-check", crop], 0)["findings"].is_array());
+    let cache = root.join("cache.json");
+    let check = |exit| {
+        cli_report(
+            audition_command(),
+            root,
+            &work,
+            "check",
+            &cli_args!["--audition-cache", cache, "--require-se-audition"],
+            exit,
+        )["reasons"]
+            .clone()
+    };
+    let before = check(0);
+    let take = work.join("selected");
+    let import = cli_args!["se", "import", crop, "--label", "door", "--out", take];
+    assert_eq!(call(&import, 0)["adopted"], false);
+    call(&import, 4);
+    assert_eq!(check(0), before);
+    fs::write(
+        work.join("script.txt"),
+        "[SE: door]\nはじめのことばです\n[SE: door]\n",
+    )
+    .unwrap();
+    let brief = cli_args!["se", "brief", work];
+    let cues = call(&brief, 0);
+    assert_eq!(cues["cues"].as_array().unwrap().len(), 2);
+    assert_eq!(cues["cues"][0]["state"], "unresolved");
+    fs::write(
+        work.join("se_labels.yaml"),
+        "schema: otohane.se-labels.v1\nlabels:\n  door: {path: selected/take.wav}\n",
+    )
+    .unwrap();
+    assert_eq!(call(&brief, 0)["cues"][1]["state"], "bound");
+    check(2);
+    let out = root.join("preview");
+    let manifest = cached_audition(root, &out, &cache, false, 0);
+    let key = entry(&manifest, "door", None)["cache_key"].clone();
+    save_json(
+        root.join("verdict.json"),
+        &json!({"schema":"otohane.se-audition-verdicts.v1","verdicts":[{"cache_key":key,"authority":"owner","verdict":"verified"}]}),
+    );
+    cached_audition(root, &out, &cache, true, 0);
+    check(0);
+    write_stereo_frames(&take.join("take.wav"), 19200, |_| 123);
+    check(2);
+}

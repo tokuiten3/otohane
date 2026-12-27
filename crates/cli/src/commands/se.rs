@@ -1,3 +1,4 @@
+mod preparation;
 use super::{
     audition_se::{run_explicit, AuditionRequest},
     cli_args::SeCommand,
@@ -23,9 +24,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const HELP: &str = "se: SE庫の生成・検証・台本解決・試聴を行います。\n  otohane se index <DIR> --out <FILE> [--json]\n  otohane se check <LIBRARY> [--json]\n  otohane se resolve <WORK> [--out <FILE>] [--force] [--machine-home DIR] [--json]\n  otohane se audition <WORK> --out <DIR> [--build-report FILE] [--steps DB,...] [--cache FILE] [--record-verdict JSON] [--json]";
+pub const HELP: &str = "se: se brief WORK [--machine-home DIR] は未割当の確認、se import WAV --label NAME --out DIR は新規下書きの作成。\n  SE庫の生成・検証・台本解決・試聴を行います。\n  otohane se index <DIR> --out <FILE> [--json]\n  otohane se check <LIBRARY> [--json]\n  otohane se resolve <WORK> [--out <FILE>] [--force] [--machine-home DIR] [--json]\n  otohane se audition <WORK> --out <DIR> [--build-report FILE] [--steps DB,...] [--cache FILE] [--record-verdict JSON] [--json]";
 
 pub fn run(args: &[String]) -> io::Result<Value> {
+    if matches!(args.first().map(String::as_str), Some("brief" | "import")) {
+        return preparation::run(args);
+    }
     match SeCommand::parse(args)? {
         SeCommand::Index { dir, out } => {
             let report = index_directory(&dir, &out)?;
@@ -350,6 +354,10 @@ tracks:
 
         let report =
             run(&words(&["resolve", &work_s, "--out", &out_s, "--json"])).expect("se resolve");
+        let brief = run(&words(&["brief", &work_s])).unwrap();
+        assert_eq!(brief["cues"].as_array().unwrap().len(), 3);
+        assert_eq!(brief["cues"][0]["state"], "library_candidate");
+        assert_eq!(brief["cues"][1]["state"], "library_candidate_unheard");
         assert_eq!(report["resolved_count"], 2);
         assert_eq!(report["unresolved"], json!(["未登録音"]));
         assert_eq!(report["unheard"].as_array().expect("unheard").len(), 1);

@@ -155,3 +155,7 @@ otohane excerpt . --track Tr1 --from final --audio finished.wav --asr-transcript
 
 - **Transcribe finished audio with configured ASR:** `otohane transcript . --track Tr1 --audio finished.wav --out transcript_dir --json`
 - **Align subtitles locally:** `otohane align --audio finished.wav --script script.txt --out align_dir --vtt --json`
+
+## Missing effects and audition
+
+Run `otohane se brief . --json` before requesting generation. For candidate comparison, staging, adoption and the strict audition gate follow [audio-generation.md](audio-generation.md).

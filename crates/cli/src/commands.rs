@@ -7,6 +7,7 @@ use crate::pass::{self, VoicePassError};
 
 mod align;
 mod arguments;
+mod audio;
 mod audition_se;
 pub mod cli_args;
 mod config;
@@ -131,6 +132,7 @@ fn command_help(command: &str) -> Option<String> {
         "install" => (lifecycle::HELP, false, false, false),
         "mix" => (mix::HELP, false, false, false),
         "script" => (script::HELP, false, false, false),
+        "audio" => (audio::HELP, false, false, false),
         "se" => (se::HELP, false, false, false),
         "pack" => (pass::pack::HELP, false, false, false),
         "attest" => (pass::attest::HELP, false, false, false),
@@ -168,7 +170,8 @@ fn subcommand_help(command: &str, sub: &str) -> Option<&'static str> {
     match (command, sub) {
         ("pack", "asr" | "drop" | "mix") => Some(pass::pack::HELP),
         ("config", "schema" | "show" | "explain" | "validate") => Some(config::HELP),
-        ("se", "index" | "check" | "resolve" | "audition") => Some(se::HELP),
+        ("audio", "inspect" | "compare" | "trim" | "loop-check") => Some(audio::HELP),
+        ("se", "brief" | "import" | "index" | "check" | "resolve" | "audition") => Some(se::HELP),
         ("script", "inspect") => Some(script::HELP),
         _ => None,
     }
@@ -228,6 +231,10 @@ fn dispatch(args: &[String], json: bool) -> Result<i32, VoicePassError> {
         }
         Some("doctor") => {
             print_artifacts(doctor::run(&args[1..])?, json);
+            return Ok(0);
+        }
+        Some("audio") => {
+            print_artifacts(audio::run(&args[1..])?, json);
             return Ok(0);
         }
         Some("se") => {
@@ -339,6 +346,12 @@ mod tests {
             &["config", "show", "--help"],
             &["config", "explain", "--help"],
             &["config", "validate", "--help"],
+            &["audio", "inspect", "--help"],
+            &["audio", "compare", "--help"],
+            &["audio", "trim", "--help"],
+            &["audio", "loop-check", "--help"],
+            &["se", "brief", "--help"],
+            &["se", "import", "--help"],
             &["se", "index", "--help"],
             &["se", "check", "--help"],
             &["se", "resolve", "--help"],

@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Offline WAV inspection, comparison, trimming and loop checks, per-cue SE briefs, isolated draft imports and agent instructions for optional Sound generation.
+
 ## [0.2.0] - 2026-12-27
 
 ### Added

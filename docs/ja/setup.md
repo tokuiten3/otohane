@@ -6,6 +6,10 @@
 
 `otohane align` またはオフラインの [Agent ASR](../../skills/otohane/references/agent-asr.md)（`pack asr` + `--asr-transcript`）のみで運用する場合、3 章の ASR プロバイダ登録は省略できます。
 
+## 音声素材の準備
+
+`audio inspect`、`audio compare`、`audio loop-check`、`audio trim`、`se brief`、`se import` に認証情報やアライメントモデルは不要です。単体素材には8〜384 kHz、全チャンネル合計3200万サンプル以下のモノまたはステレオWAVを使います。trimは秒指定を偶数丸めでフレームに変換し、新規PCM24に書き出します。線形フェードは0または2フレーム以上で、重複は不可です。
+
 ## 1. 機器ホーム（`OTOHANE_HOME`）と設定の 4 階層
 
 `OTOHANE_HOME` の既定値は macOS / Linux が `~/.otohane`、Windows が `%LOCALAPPDATA%\otohane` です。明示指定する場合は絶対パスである必要があります。

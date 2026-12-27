@@ -6,6 +6,10 @@ This guide covers everything needed to set up `otohane` from scratch: machine ho
 
 You can skip Section 3's ASR provider setup when running `otohane align` or offline [Agent ASR](../skills/otohane/references/agent-asr.md) (`pack asr` + `--asr-transcript`).
 
+## Preparing audio takes
+
+No credentials or alignment model are needed for `audio inspect`, `audio compare`, `audio loop-check`, `audio trim`, `se brief` or `se import`. Use mono or stereo WAV, 8–384 kHz, up to 32 million interleaved samples. Trim accepts seconds, rounds ties to even and writes a new PCM24 file. Linear fades must be zero or at least two frames and cannot overlap.
+
 ## 1. Machine home (`OTOHANE_HOME`) and configuration hierarchy
 
 `OTOHANE_HOME` defaults to `~/.otohane` on macOS/Linux and `%LOCALAPPDATA%\otohane` on Windows. When set explicitly, it must be an absolute path.

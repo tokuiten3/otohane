@@ -6,6 +6,10 @@ This defensive publication describes the implementation of `otohane`. Section 7 
 
 This document discloses, in enough detail to be reproduced, how `otohane` prevents speech-recognition gaps and alignment failures from being mistaken for silence and deleted, gates publication on independent listening proofs, and verifies rendered output after gain and mixing. All numbers are implementation defaults, not limits of the method.
 
+## Preparing audio takes
+
+The driving agent owns generation. Local audio commands use the WAV reader, DSP meters and production loop detector. SE briefs preserve occurrences and separate library suggestions from bindings. Import publishes a fresh directory with a draft relative to that directory. Adoption requires rebasing the path to the work root, rebuilding and checking with `--require-se-audition`.
+
 ## Terms
 
 | Term | Meaning |

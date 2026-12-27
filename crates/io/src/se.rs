@@ -162,7 +162,7 @@ impl Seconds {
     }
 }
 
-pub(crate) fn label(s: &str) -> String {
+pub fn label(s: &str) -> String {
     s.nfc()
         .collect::<String>()
         .split_whitespace()

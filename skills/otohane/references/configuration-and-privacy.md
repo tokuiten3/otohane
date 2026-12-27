@@ -6,7 +6,7 @@ For `OTOHANE_HOME` layout, configuration precedence, alignment runtime installat
 
 | Command | Sends audio off the machine? |
 | --- | --- |
-| `align`, `install`, `doctor`, `init`, `config`, `script`, `se`, `map`, `propose`, `pack`, `attest`, `reconcile`, `check`, `status`, `probe`, `mix` | No |
+| `audio`, `align`, `install`, `doctor`, `init`, `config`, `script`, `se`, `map`, `propose`, `pack`, `attest`, `reconcile`, `check`, `status`, `probe`, `mix` | No |
 | `build` (default) | No |
 | `build --final-asr` | Yes (to the ASR provider configured in `$OTOHANE_HOME/config.toml`) |
 | `analyze`, `transcript`, `excerpt --from final` with `--asr-transcript FILE` | No (validates the supplied response locally; sharing a pack externally requires separate permission) |
@@ -26,3 +26,5 @@ Cache layout and cleanup:
 
 - `$OTOHANE_HOME/perception-state/replay/cloud-asr-responses` caches provider responses by audio and request so updating `otohane` does not invalidate paid responses. The adjacent `derived` cache stores local alignment results that updates can recompute.
 - To clear local caches safely, remove `perception-state` under `OTOHANE_HOME`, remove `build-cache` and `cache` under the temporary root, and remove work output directories. Never delete a shared temporary root itself.
+
+The driving agent may use Sound outside the CLI. Send only authorized prompt content. A brief can include private labels and asset paths. Keep WAVs, provider state and scripts local unless sharing is authorized.

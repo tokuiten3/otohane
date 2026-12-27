@@ -18,6 +18,10 @@ English | [日本語](README.ja.md)
 
 An AI agent or human editor handles listening and editorial decisions, while `otohane` performs phoneme alignment, ledger verification, listening attestation, and rendering. With the bundled Agent Skill ([`skills/otohane/`](skills/otohane/SKILL.md)), an audio-capable agent can handle transcription and listening checks directly across the entire workflow.
 
+## Preparing audio takes
+
+Use `otohane se brief . --json` to find missing cues. The [agent skill](skills/otohane/references/audio-generation.md) covers optional Sound generation, local comparison and audition. The CLI never launches Codex.
+
 ## Pipeline
 
 ```mermaid

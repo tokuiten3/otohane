@@ -18,6 +18,10 @@
 
 聴取や編集判断は AI エージェントや人が行い、`otohane` は音素整列、区間台帳の検査、聴取証跡の照合、書き出しを担当します。同梱の Agent Skill（[`skills/otohane/`](skills/otohane/SKILL.md)）を音声対応エージェントに読ませれば、エージェント自身の文字起こしと聴取を使って収録解析から検聴まで一貫して進められます。
 
+## 音声素材の準備
+
+`otohane se brief . --json` で不足SEを確認できます。[エージェント用スキル](skills/otohane/references/audio-generation.md) にSoundを使った生成とローカルでの比較・試聴手順をまとめています。CLIからCodexは起動しません。
+
 ## パイプライン
 
 ```mermaid
