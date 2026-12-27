@@ -378,7 +378,7 @@ tracks:
         fs::write(
             home.join(MACHINE_CONFIG_FILE),
             format!(
-                "schema = \"otohane.machine.v1\"\n[paths]\ndefault_se_library = \"{}\"\n",
+                "schema = \"otohane.machine.v1\"\n[paths]\ndefault_se_library = '{}'\n",
                 lib_yaml.display()
             ),
         )

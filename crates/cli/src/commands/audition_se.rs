@@ -1150,7 +1150,7 @@ mod tests {
         fs::write(
             machine_home.join(otohane_foundation::config::MACHINE_CONFIG_FILE),
             format!(
-                "schema = \"otohane.machine.v1\"\n[paths]\ndefault_se_library = \"{}\"\n",
+                "schema = \"otohane.machine.v1\"\n[paths]\ndefault_se_library = '{}'\n",
                 broken_lib.display()
             ),
         )

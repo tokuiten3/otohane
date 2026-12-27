@@ -15,6 +15,11 @@ permissions:
   contents: read
 
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
   build:
     strategy:
       fail-fast: false
@@ -122,7 +127,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: build
+    needs: [ci, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
