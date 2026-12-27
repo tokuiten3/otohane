@@ -232,7 +232,7 @@ fn voice_to_se_to_ir_consumer() {
         off_grid
     );
     gain_cue.word_gain = GainDb::new(-0.15).unwrap();
-    let gain_tenth = gain_from_peak(-1.05);
+    let gain_tenth = gain_from_peak(-1.1);
     assert_eq!(gain_tenth.common_gain.db(), 0.1);
     let result = plan(&ir, &[gain_cue], &gain_tenth).unwrap();
     assert_eq!(result.ir.se()[0].gain().db(), -0.1);

@@ -471,16 +471,93 @@ fn reject_protected(path: &Path, protected: &[PathBuf]) -> io::Result<()> {
     Ok(())
 }
 
+fn referenced_label_asset_ids(labels_path: &Path) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
+    let Ok(mut file) = otohane_io::filesystem::open_source(labels_path) else {
+        return ids;
+    };
+    let mut text = String::new();
+    if io::Read::read_to_string(&mut file, &mut text).is_err() {
+        return ids;
+    }
+    let Ok(value) = otohane_io::yaml::parse_yaml_to_json(&text) else {
+        return ids;
+    };
+    let Some(root_map) = value.as_object() else {
+        return ids;
+    };
+    let entries = root_map
+        .get("labels")
+        .and_then(Value::as_object)
+        .unwrap_or(root_map);
+    for entry in entries.values() {
+        let Some(map) = entry.as_object() else {
+            continue;
+        };
+        if let Some(id) = map.get("asset").and_then(Value::as_str) {
+            ids.insert(id.to_owned());
+        }
+        if let Some(patterns) = map.get("patterns").and_then(Value::as_array) {
+            for pattern in patterns {
+                if let Some(layers) = pattern
+                    .as_object()
+                    .and_then(|m| m.get("layers"))
+                    .and_then(Value::as_array)
+                {
+                    for layer in layers {
+                        if let Some(id) = layer
+                            .as_object()
+                            .and_then(|m| m.get("asset"))
+                            .and_then(Value::as_str)
+                        {
+                            ids.insert(id.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ids
+}
+
+fn resolve_audition_libraries(
+    explicit_libraries: &[PathBuf],
+    labels_path: &Path,
+    machine_home: Option<&Path>,
+) -> io::Result<Vec<LoadedSeLibrary>> {
+    if !explicit_libraries.is_empty() {
+        return explicit_libraries
+            .iter()
+            .map(|path| LoadedSeLibrary::load_for_work(path))
+            .collect();
+    }
+    let referenced_assets = referenced_label_asset_ids(labels_path);
+    if referenced_assets.is_empty() {
+        return Ok(Vec::new());
+    }
+    let lib_paths = super::se::resolve_library_paths(explicit_libraries, machine_home)?;
+    let mut libraries = Vec::new();
+    for path in &lib_paths {
+        if LoadedSeLibrary::contains_any_asset_id(path, &referenced_assets)? {
+            libraries.push(LoadedSeLibrary::load_for_work(path)?);
+        }
+    }
+    Ok(libraries)
+}
+
 pub(super) fn run_explicit(request: AuditionRequest) -> io::Result<Value> {
+    run_explicit_with_machine_home(request, None)
+}
+
+fn run_explicit_with_machine_home(
+    request: AuditionRequest,
+    machine_home: Option<&Path>,
+) -> io::Result<Value> {
     let info = extract_work_se_info(&request.work, true)?;
     let mut protected = vec![info.root.clone(), destination(&info.output)?];
     let labels = if let Some(labels_path) = &info.se_labels {
         protected.push(labels_path.clone());
-        let lib_paths = super::se::resolve_library_paths(&info.se_libraries, None)?;
-        let libraries = lib_paths
-            .iter()
-            .map(|path| LoadedSeLibrary::load_for_work(path))
-            .collect::<io::Result<Vec<_>>>()?;
+        let libraries = resolve_audition_libraries(&info.se_libraries, labels_path, machine_home)?;
         for library in &libraries {
             protected.push(library.root_dir.clone());
         }
@@ -981,5 +1058,183 @@ mod tests {
             unref["sources"][0]["audio"]["provisional_mix"]["requested_gain_db"].as_f64(),
             Some(-6.0)
         );
+    }
+
+    #[test]
+    fn audition_half_way_gain_rounding_matches_single_se_mix_gain() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonicalize");
+        let work = root.join("work");
+        fs::create_dir_all(work.join("script")).expect("mkdir script");
+        fs::create_dir_all(work.join("se")).expect("mkdir se");
+        fs::create_dir_all(work.join("build").join(STATE_DIR)).expect("mkdir state");
+
+        let wav_path = work.join("se/tap.wav");
+        let samples: Vec<i32> = (0..4_800)
+            .map(|i| {
+                ((2.0 * std::f64::consts::PI * 440.0 * i as f64 / 48_000.0).sin()
+                    * 0.1
+                    * f64::from(i32::MAX)) as i32
+            })
+            .collect();
+        otohane_audio::media::wave::write_pcm24(&wav_path, &samples, 48_000, 1).expect("write wav");
+        fs::write(work.join("script/Tr1.txt"), "[SE: タップ]\n").expect("write script");
+        fs::write(
+            work.join("se_labels.yaml"),
+            concat!(
+                "schema: otohane.se-labels.v1\n",
+                "labels:\n",
+                "  タップ:\n",
+                "    path: se/tap.wav\n",
+                "    gain_db: -0.05\n",
+            ),
+        )
+        .expect("write labels");
+        fs::write(
+            work.join("otohane.yaml"),
+            concat!(
+                "schema: otohane.work.v1\n",
+                "work_id: demo\n",
+                "output: build\n",
+                "script: script/{track}.txt\n",
+                "se:\n",
+                "  labels: se_labels.yaml\n",
+                "tracks:\n",
+                "  - id: Tr1\n",
+                "    audio:\n",
+                "      edit: recording/Tr1.wav\n",
+            ),
+        )
+        .expect("write work");
+        // Common gain = +1.0 dB (-23.0 - (-24.0)).
+        fs::write(
+            work.join("build").join(STATE_DIR).join("gain-reference.json"),
+            r#"{"schema":"otohane.gain-reference.v1","voice_median_lufs":-24.0,"output_lufs":-23.0,"peak_ceiling_dbfs":-1.0}"#,
+        )
+        .expect("write gain-reference");
+
+        let out = root.join("audition_out");
+        let manifest = run_explicit_with_machine_home(
+            AuditionRequest {
+                work,
+                out,
+                build_report: None,
+                steps: vec![0.0],
+                cache: None,
+                record_verdict: None,
+            },
+            None,
+        )
+        .expect("run audition");
+        let entries = manifest["entries"].as_array().expect("entries");
+        let tap = entries
+            .iter()
+            .find(|e| e["label"] == "タップ")
+            .expect("tap entry");
+        // word -0.05 + layer 0.0 + common +1.0 = +0.95 -> +1.0 dB (single se_mix_gain round).
+        assert_eq!(
+            tap["sources"][0]["audio"]["provisional_mix"]["requested_gain_db"].as_f64(),
+            Some(1.0)
+        );
+    }
+
+    #[test]
+    fn audition_skips_unrelated_broken_machine_default_library_for_direct_path_only_work() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonicalize");
+
+        let machine_home = root.join("machine_home");
+        fs::create_dir_all(&machine_home).expect("mkdir machine_home");
+        let broken_lib = machine_home.join("broken-library.yaml");
+        fs::write(&broken_lib, "schema: invalid\n::not: [valid yaml\n").expect("write broken lib");
+        fs::write(
+            machine_home.join(otohane_foundation::config::MACHINE_CONFIG_FILE),
+            format!(
+                "schema = \"otohane.machine.v1\"\n[paths]\ndefault_se_library = \"{}\"\n",
+                broken_lib.display()
+            ),
+        )
+        .expect("write machine config");
+
+        let work = root.join("work");
+        fs::create_dir_all(work.join("script")).expect("mkdir script");
+        fs::create_dir_all(work.join("se")).expect("mkdir se");
+        let wav_path = work.join("se/direct.wav");
+        let samples: Vec<i32> = (0..4_800)
+            .map(|i| {
+                ((2.0 * std::f64::consts::PI * 440.0 * i as f64 / 48_000.0).sin()
+                    * 0.1
+                    * f64::from(i32::MAX)) as i32
+            })
+            .collect();
+        otohane_audio::media::wave::write_pcm24(&wav_path, &samples, 48_000, 1).expect("write wav");
+        fs::write(work.join("script/Tr1.txt"), "[SE: 直接]\n").expect("write script");
+        fs::write(
+            work.join("se_labels.yaml"),
+            concat!(
+                "schema: otohane.se-labels.v1\n",
+                "labels:\n",
+                "  直接:\n",
+                "    path: se/direct.wav\n",
+                "    gain_db: -6.0\n",
+            ),
+        )
+        .expect("write labels");
+        fs::write(
+            work.join("otohane.yaml"),
+            concat!(
+                "schema: otohane.work.v1\n",
+                "work_id: demo\n",
+                "script: script/{track}.txt\n",
+                "se:\n",
+                "  labels: se_labels.yaml\n",
+                "tracks:\n",
+                "  - id: Tr1\n",
+                "    audio:\n",
+                "      edit: recording/Tr1.wav\n",
+            ),
+        )
+        .expect("write work");
+
+        let out = root.join("audition_out");
+        let manifest = run_explicit_with_machine_home(
+            AuditionRequest {
+                work: work.clone(),
+                out,
+                build_report: None,
+                steps: vec![0.0],
+                cache: None,
+                record_verdict: None,
+            },
+            Some(&machine_home),
+        )
+        .expect("direct-path-only work must ignore broken machine default library");
+        assert_eq!(manifest["entries"].as_array().expect("entries").len(), 1);
+
+        // Contrast: a work that DOES reference a library asset ID attempts to read the default library and fails on the broken file.
+        fs::write(
+            work.join("se_labels.yaml"),
+            concat!(
+                "schema: otohane.se-labels.v1\n",
+                "labels:\n",
+                "  直接:\n",
+                "    asset: missing_lib_asset\n",
+                "    gain_db: -6.0\n",
+            ),
+        )
+        .expect("write asset labels");
+        let err = run_explicit_with_machine_home(
+            AuditionRequest {
+                work,
+                out: root.join("audition_out_err"),
+                build_report: None,
+                steps: vec![0.0],
+                cache: None,
+                record_verdict: None,
+            },
+            Some(&machine_home),
+        )
+        .expect_err("library-referencing work must consult machine default library");
+        assert!(err.kind() == io::ErrorKind::InvalidData, "{err}");
     }
 }

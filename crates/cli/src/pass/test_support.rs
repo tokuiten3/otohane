@@ -182,6 +182,7 @@ pub(super) fn dialogue_track(
         continuous_se_onset: Default::default(),
         se_gain_adjustments: Default::default(),
         se_label_gain_adjustments: Default::default(),
+        se_pan_adjustments: Default::default(),
         build_settings_sha256: hash('9'),
         config_file_sha256: hash('0'),
     }

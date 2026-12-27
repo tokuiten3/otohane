@@ -123,8 +123,14 @@ fn half_up_clamp_and_limits() {
     let GainOutcome::Ready(p) = test_plan(&request(&input)).unwrap() else {
         panic!()
     };
-    assert_eq!(p.common_gain.db(), 0.1);
-    assert_eq!(p.se_gain(-0.15, 0.0).unwrap().db(), -0.1);
+    assert_eq!(p.common_gain.db(), 0.0);
+    assert_eq!(p.se_gain(-0.15, 0.0).unwrap().db(), -0.2);
+    let input_tenth = [producer("A", Some(-20.0), -1.1)];
+    let GainOutcome::Ready(p_tenth) = test_plan(&request(&input_tenth)).unwrap() else {
+        panic!()
+    };
+    assert_eq!(p_tenth.common_gain.db(), 0.1);
+    assert_eq!(p_tenth.se_gain(-0.15, 0.0).unwrap().db(), -0.1);
     let clamped = [producer("A", Some(-20.0), -40.0)];
     let out = test_plan(&request(&clamped)).unwrap();
     assert!(matches!(

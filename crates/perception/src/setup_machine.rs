@@ -1038,7 +1038,7 @@ fn check_default_se_library(config: Option<&MachineTomlConfig>, home: &Path) -> 
         Ok(_) => DiagnosticCheck {
             name: "default_se_library".into(),
             status: CheckStatus::Ok,
-            message: "default SE library verified".into(),
+            message: "default SE library structure ok (manifest/assets/WAV headers; run 'otohane se check' for full SHA-256 verification)".into(),
             path: Some(path),
             hint: None,
         },
@@ -1364,6 +1364,15 @@ api_key_file = "{}"
             "{}",
             serde_json::to_string_pretty(&diag).expect("serialize diag")
         );
+        let se_check = diag
+            .checks
+            .iter()
+            .find(|c| c.name == "default_se_library")
+            .expect("default_se_library check");
+        assert_eq!(se_check.status, CheckStatus::Ok);
+        assert!(se_check.message.contains("structure ok"));
+        assert!(se_check.message.contains("otohane se check"));
+        assert!(!se_check.message.contains("default SE library verified"));
         assert!(diag.capabilities.align.ready);
         assert!(diag.capabilities.edit.ready);
         assert!(diag.capabilities.render.ready);

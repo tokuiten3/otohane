@@ -444,3 +444,65 @@ fn work_v1_allows_per_track_and_per_speaker_audio_processed_and_txt_voices() {
         .unwrap();
     assert!(lane_b.snapshot.bundle().processed().is_none());
 }
+
+#[test]
+fn per_track_build_settings_bind_local_voice_diff_lu_but_not_cross_track_diff_lu() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write_test_wav(&root.join("Tr1_a.wav"), 4_800, 10_000);
+    write_test_wav(&root.join("Tr1_b.wav"), 4_800, 10_000);
+    std::fs::write(root.join("Tr1.txt"), "葵：おはよう。\n凛：こんにちは。\n").unwrap();
+
+    let load_with_qc = |local: f64, cross: f64| {
+        std::fs::write(
+            root.join("otohane.yaml"),
+            format!(
+                concat!(
+                    "schema: otohane.work.v1\n",
+                    "work_id: demo\n",
+                    "cast:\n",
+                    "  a: {{ name: \"葵\" }}\n",
+                    "  b: {{ name: \"凛\" }}\n",
+                    "qc:\n",
+                    "  local_voice_diff_lu: {local}\n",
+                    "  cross_track_diff_lu: {cross}\n",
+                    "tracks:\n",
+                    "  - id: Tr1\n",
+                    "    script: Tr1.txt\n",
+                    "    voices:\n",
+                    "      a: {{ edit: Tr1_a.wav }}\n",
+                    "      b: {{ edit: Tr1_b.wav }}\n",
+                ),
+                local = local,
+                cross = cross,
+            ),
+        )
+        .unwrap();
+        let work = Work::load(root).unwrap();
+        let profile = crate::snapshot::ProfileInput::from_work(&work).unwrap();
+        let context = crate::work::PreparationContext::new(None);
+        let lane_a = work
+            .prepare_lane(
+                &work.tracks[0].lanes()[0],
+                crate::work::PrepareOptions {
+                    clock_id: 1,
+                    profile,
+                    catalog_path: None,
+                    catalog: &[],
+                    sync_profile: None,
+                },
+                &context,
+            )
+            .unwrap();
+        (work.stage_hashes.build, lane_a.build_settings_sha256)
+    };
+
+    let (base_stage_build, base_track_settings) = load_with_qc(6.0, 6.0);
+    let (cross_stage_build, cross_track_settings) = load_with_qc(6.0, 2.5);
+    let (local_stage_build, local_track_settings) = load_with_qc(3.0, 6.0);
+
+    assert_eq!(cross_stage_build, base_stage_build);
+    assert_eq!(cross_track_settings, base_track_settings);
+    assert_eq!(local_stage_build, base_stage_build);
+    assert_ne!(local_track_settings, base_track_settings);
+}

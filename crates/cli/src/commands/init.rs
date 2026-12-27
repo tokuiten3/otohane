@@ -248,7 +248,7 @@ struct DetectedTrack {
 fn run_detect(dir: &Path, work_id: &str, preset: &str) -> io::Result<Value> {
     let scripts = detect_files(dir, "script", &["txt"])?;
     let recordings = detect_files(dir, "recording", &["wav"])?;
-    let tracks = pair_tracks(&scripts, &recordings);
+    let tracks = pair_tracks(&scripts, &recordings)?;
     let has_se_labels = fs::symlink_metadata(dir.join("se_labels.yaml"))
         .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink());
 
@@ -376,21 +376,74 @@ fn sanitize_track_id(raw: &str, index: usize) -> String {
     }
 }
 
-fn pair_tracks(scripts: &[String], recordings: &[String]) -> Vec<DetectedTrack> {
+fn parse_track_number_token(token: &str) -> Option<u32> {
+    for prefix in ["track", "tr", "t", "トラック"] {
+        if let Some(rest) = token.strip_prefix(prefix) {
+            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+                return rest.parse::<u32>().ok();
+            }
+        }
+    }
+    None
+}
+
+fn extract_explicit_track_number(stem: &str) -> Option<u32> {
+    let lower = stem.to_lowercase();
+    if !lower.is_empty() && lower.bytes().all(|b| b.is_ascii_digit()) {
+        return lower.parse::<u32>().ok();
+    }
+    let tokens: Vec<&str> = lower
+        .split(['_', '-', '.', ' '])
+        .filter(|part| !part.is_empty())
+        .collect();
+    for pair in tokens.windows(2).rev() {
+        if let [label, digits] = pair {
+            if matches!(*label, "track" | "tr" | "t" | "トラック")
+                && !digits.is_empty()
+                && digits.bytes().all(|b| b.is_ascii_digit())
+            {
+                return digits.parse::<u32>().ok();
+            }
+        }
+    }
+    for token in tokens.iter().rev() {
+        if let Some(number) = parse_track_number_token(token) {
+            return Some(number);
+        }
+    }
+    None
+}
+
+fn pair_tracks(scripts: &[String], recordings: &[String]) -> io::Result<Vec<DetectedTrack>> {
     if scripts.is_empty() && recordings.is_empty() {
-        return vec![DetectedTrack {
+        return Ok(vec![DetectedTrack {
             id: "Tr1".to_owned(),
             script: "script/Tr1.txt".to_owned(),
             audio: "recording/Tr1.wav".to_owned(),
-        }];
+        }]);
     }
     if scripts.len() == 1 && recordings.len() == 1 {
-        let (_, stem) = file_stem_key(&recordings[0]);
-        return vec![DetectedTrack {
-            id: sanitize_track_id(&stem, 0),
+        let (_, script_stem) = file_stem_key(&scripts[0]);
+        let (_, rec_stem) = file_stem_key(&recordings[0]);
+        if let (Some(script_num), Some(rec_num)) = (
+            extract_explicit_track_number(&script_stem),
+            extract_explicit_track_number(&rec_stem),
+        ) {
+            if script_num != rec_num {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "cannot pair script '{}' (track {}) with recording '{}' (track {}): explicit track numbers disagree",
+                        scripts[0], script_num, recordings[0], rec_num
+                    ),
+                ));
+            }
+        }
+        return Ok(vec![DetectedTrack {
+            id: sanitize_track_id(&rec_stem, 0),
             script: scripts[0].clone(),
             audio: recordings[0].clone(),
-        }];
+        }]);
     }
 
     let mut by_key: BTreeMap<String, (String, Option<String>, Option<String>)> = BTreeMap::new();
@@ -423,7 +476,7 @@ fn pair_tracks(scripts: &[String], recordings: &[String]) -> Vec<DetectedTrack> 
         let audio = audio.unwrap_or_else(|| format!("recording/{id}.wav"));
         tracks.push(DetectedTrack { id, script, audio });
     }
-    tracks
+    Ok(tracks)
 }
 
 #[cfg(test)]
@@ -553,5 +606,80 @@ mod tests {
         assert_eq!(report["tracks"][0]["id"], "take");
         assert_eq!(report["tracks"][0]["script"], "scene.txt");
         assert_eq!(report["tracks"][0]["audio"], "take.wav");
+    }
+
+    #[test]
+    fn init_rejects_mismatched_explicit_track_numbers_and_allows_matching_or_arbitrary_pairs() {
+        assert_eq!(extract_explicit_track_number("Tr1"), Some(1));
+        assert_eq!(extract_explicit_track_number("Tr01"), Some(1));
+        assert_eq!(extract_explicit_track_number("track02"), Some(2));
+        assert_eq!(extract_explicit_track_number("01"), Some(1));
+        assert_eq!(extract_explicit_track_number("t2"), Some(2));
+        assert_eq!(extract_explicit_track_number("story"), None);
+        assert_eq!(extract_explicit_track_number("take1"), None);
+        assert_eq!(extract_explicit_track_number("voice"), None);
+
+        for (script_name, rec_name) in [
+            ("Tr1.txt", "Tr2.wav"),
+            ("track01.txt", "track02.wav"),
+            ("01.txt", "02.wav"),
+            ("t1.txt", "t2.wav"),
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let work = dir.path().join("mismatch");
+            fs::create_dir_all(work.join("script")).expect("mkdir script");
+            fs::create_dir_all(work.join("recording")).expect("mkdir recording");
+            fs::write(work.join("script").join(script_name), "テスト。\n").expect("write script");
+            write_pcm24(
+                &work.join("recording").join(rec_name),
+                &vec![0i32; 2_400 * 2],
+                48_000,
+                2,
+            )
+            .expect("write wav");
+
+            let work_str = work.to_string_lossy().into_owned();
+            let Err(err) = run(&words(&[&work_str])) else {
+                panic!("expected rejection for {script_name} + {rec_name}");
+            };
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            assert!(err.to_string().contains(script_name), "{err}");
+            assert!(err.to_string().contains(rec_name), "{err}");
+            assert!(!work.join("otohane.yaml").exists());
+        }
+
+        for (script_name, rec_name, expected_id) in [
+            ("Tr1.txt", "Tr01.wav", "Tr01"),
+            ("story.txt", "voice.wav", "voice"),
+            ("story.txt", "take1.wav", "take1"),
+            ("Tr1.txt", "voice.wav", "voice"),
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let work = dir.path().join("valid_pair");
+            fs::create_dir_all(work.join("script")).expect("mkdir script");
+            fs::create_dir_all(work.join("recording")).expect("mkdir recording");
+            fs::write(work.join("script").join(script_name), "テスト。\n").expect("write script");
+            write_pcm24(
+                &work.join("recording").join(rec_name),
+                &vec![0i32; 2_400 * 2],
+                48_000,
+                2,
+            )
+            .expect("write wav");
+
+            let work_str = work.to_string_lossy().into_owned();
+            let report = run(&words(&[&work_str])).unwrap_or_else(|err| {
+                panic!("expected acceptance for {script_name} + {rec_name}: {err}")
+            });
+            assert_eq!(report["tracks"][0]["id"], expected_id);
+            assert_eq!(
+                report["tracks"][0]["script"],
+                format!("script/{script_name}")
+            );
+            assert_eq!(
+                report["tracks"][0]["audio"],
+                format!("recording/{rec_name}")
+            );
+        }
     }
 }

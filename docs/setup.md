@@ -330,9 +330,9 @@ otohane se index ./se_packs --out ./se_lib/library.yaml --json
 
 Re-running `se index` updates changed files while preserving existing asset IDs and `category` tags.
 
-2. **Optionally add `categories`, `loudness_reference_lufs`, and `sounds.yaml`:**
+2. **Add `sounds.yaml` (required for automatic `se resolve`) and optional `categories` / `loudness_reference_lufs`:**
 
-Edit `library.yaml` (see [se-library.example.yaml](se-library.example.yaml)) to define human-readable `categories:` (the sole source of truth for category display labels), optional library-wide `loudness_reference_lufs`, and `sounds: sounds.yaml` mapping Japanese cue `names` to assets/ranges/patterns and `review_state`.
+`otohane se index` only creates `assets.yaml`; automatic label resolution with `otohane se resolve` requires `sounds:` mappings in `sounds.yaml` (or inline in `library.yaml`). Edit `library.yaml` (see [se-library.example.yaml](se-library.example.yaml)) to define human-readable `categories:` (the sole source of truth for category display labels), optional library-wide `loudness_reference_lufs`, and `sounds: sounds.yaml` mapping Japanese cue `names` to assets/ranges/patterns and `review_state`.
 
 3. **Validate the library (paths, audio headers, SHA-256 digests, sound definitions):**
 
@@ -340,15 +340,15 @@ Edit `library.yaml` (see [se-library.example.yaml](se-library.example.yaml)) to 
 otohane se check ./se_lib/library.yaml --json
 ```
 
-4. **Point your work (or machine default) to the library and resolve script cues:**
+4. **Point your work (or machine default) to the library and resolve script cues into a draft file:**
 
-Reference `se.libraries: [../se_lib/library.yaml]` in `otohane.yaml` (or set `paths.default_se_library` in `$OTOHANE_HOME/config.toml`), then resolve library `sounds` into `asset:`/`patterns:` bindings in `se_labels.yaml` from all `[SE: ...]` cues in the work's scripts:
+Reference `se.libraries: [../se_lib/library.yaml]` in `otohane.yaml` (or set `paths.default_se_library` in `$OTOHANE_HOME/config.toml`), then write resolved `asset:`/`patterns:` bindings to a separate draft file (such as `se_labels.resolved.yaml`) rather than overwriting an existing `se_labels.yaml`:
 
 ```sh
-otohane se resolve . --out se_labels.yaml --json
+otohane se resolve . --out se_labels.resolved.yaml --json
 ```
 
-The report lists `resolved_count`, `unresolved` cue names, and any `unheard` sounds.
+`otohane se resolve --out` refuses to overwrite an existing file unless `--force` is passed. Inspect `resolved_count`, `unresolved`, `unheard`, and `warnings` (for example, if loaded libraries have 0 `sounds` entries), diff `se_labels.resolved.yaml` against any existing manual `se_labels.yaml`, and merge or adopt changes intentionally.
 
 5. **Audition SE placements at stepped gain offsets and record verdicts:**
 

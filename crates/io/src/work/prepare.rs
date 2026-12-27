@@ -223,11 +223,52 @@ struct ResolvedDecisionSeOverrides {
     label_pans: BTreeMap<String, otohane_plan::se::Pan>,
 }
 
+fn resolve_cue_pans(
+    script: &crate::script::Script,
+    resolved: &ResolvedDecisionSeOverrides,
+) -> BTreeMap<String, otohane_plan::se::Pan> {
+    let mut pans = resolved.cue_pans.clone();
+    for line in &script.lines {
+        if let crate::script::LineKind::Se {
+            label,
+            mode: crate::script::CueMode::OneShot | crate::script::CueMode::Start,
+            ..
+        } = &line.kind
+        {
+            if let Some(&pan) = resolved.label_pans.get(label) {
+                pans.entry(line.id.clone()).or_insert(pan);
+            }
+        }
+    }
+    pans
+}
+
+fn verify_recording_dialogue_fingerprint(
+    track: &Track,
+    cast: Option<&BTreeMap<String, otohane_foundation::config::CastMember>>,
+    decisions: Option<&otohane_plan::edit::TrackDecisions>,
+) -> io::Result<()> {
+    let Some(expected) =
+        decisions.and_then(|d| d.script_bindings.recording_dialogue_sha256.as_deref())
+    else {
+        return Ok(());
+    };
+    let inspected = crate::script::Script::inspect(&track.script, cast)?;
+    let actual = crate::script::txt::dialogue_fingerprint(&inspected);
+    if actual != expected {
+        return Err(invalid(format!(
+            "track {}: post-recording dialogue modification is not permitted (recording_dialogue_sha256 mismatch: expected {expected}, actual {actual})",
+            track.name
+        )));
+    }
+    Ok(())
+}
+
 fn apply_decision_se_overrides(
-    work_root: &Path,
     track: &Track,
     cast: Option<&BTreeMap<String, otohane_foundation::config::CastMember>>,
     script: &crate::script::Script,
+    decisions: Option<&otohane_plan::edit::TrackDecisions>,
     se_gain_adjustments: &mut BTreeMap<SePlacementId, GainDb>,
     se_label_gain_adjustments: &mut BTreeMap<String, GainDb>,
 ) -> io::Result<ResolvedDecisionSeOverrides> {
@@ -237,7 +278,7 @@ fn apply_decision_se_overrides(
         cue_pans: BTreeMap::new(),
         label_pans: BTreeMap::new(),
     };
-    let Some(decisions) = super::load_track_decisions(work_root, &track.name)? else {
+    let Some(decisions) = decisions else {
         return Ok(resolved);
     };
     if decisions.se_overrides.is_empty() {
@@ -470,6 +511,7 @@ pub struct PreparedTrack {
     pub continuous_se_onset: ContinuousSeOnset,
     pub se_gain_adjustments: BTreeMap<SePlacementId, GainDb>,
     pub se_label_gain_adjustments: BTreeMap<String, GainDb>,
+    pub se_pan_adjustments: BTreeMap<String, otohane_plan::se::Pan>,
     pub build_settings_sha256: ContentHash,
     #[doc(hidden)]
     pub config_file_sha256: ContentHash,
@@ -656,14 +698,16 @@ impl Work {
                 "parallel, unison and bed rendering requires per-speaker voice lanes",
             ));
         }
+        let track_decisions = super::load_track_decisions(&self.work_root, &track.name)?;
+        verify_recording_dialogue_fingerprint(track, cast, track_decisions.as_ref())?;
         let mut se_gain_adjustments = track.se_gain_adjustments.clone();
         let mut se_label_gain_adjustments = track.se_label_gain_adjustments.clone();
         let decision_overrides = if matches!(self.mode, super::WorkMode::Edit(_)) {
             apply_decision_se_overrides(
-                &self.work_root,
                 track,
                 cast,
                 &script,
+                track_decisions.as_ref(),
                 &mut se_gain_adjustments,
                 &mut se_label_gain_adjustments,
             )?
@@ -830,10 +874,10 @@ impl Work {
             catalog_hash,
         )?;
         let rate = snapshot.bundle().clock().rate();
-        for (cue_id, gain) in decision_overrides.cue_gains {
-            let count = match (cue_labels.get(&cue_id), labels.as_ref()) {
+        for (cue_id, &gain) in &decision_overrides.cue_gains {
+            let count = match (cue_labels.get(cue_id), labels.as_ref()) {
                 (Some(label_name), Some(labels)) => match labels.bindings.get(label_name) {
-                    Some(binding) => cue_layer_count(&cue_id, binding, rate)?,
+                    Some(binding) => cue_layer_count(cue_id, binding, rate)?,
                     None => 1,
                 },
                 _ => 1,
@@ -862,6 +906,7 @@ impl Work {
                 return Err(invalid("SE asset changed during loading"));
             }
         }
+        let se_pan_adjustments = resolve_cue_pans(&script, &decision_overrides);
         let build_settings_sha256 =
             self.build_settings_for_track(&track.name, labels.as_ref(), &used_labels)?;
         if let Some(speaker) = &track.speaker {
@@ -877,6 +922,7 @@ impl Work {
             continuous_se_onset: self.continuous_se_onset,
             se_gain_adjustments,
             se_label_gain_adjustments,
+            se_pan_adjustments,
             build_settings_sha256,
             config_file_sha256: self.config_file_sha256,
         })
@@ -891,30 +937,18 @@ impl Work {
             return Ok(BTreeMap::new());
         }
         let cast = (!self.cast.is_empty()).then_some(&self.cast);
+        let track_decisions = super::load_track_decisions(&self.work_root, &track.name)?;
         let mut gains = BTreeMap::new();
         let mut label_gains = BTreeMap::new();
         let resolved = apply_decision_se_overrides(
-            &self.work_root,
             track,
             cast,
             script,
+            track_decisions.as_ref(),
             &mut gains,
             &mut label_gains,
         )?;
-        let mut pans = resolved.cue_pans;
-        for line in &script.lines {
-            if let crate::script::LineKind::Se {
-                label,
-                mode: crate::script::CueMode::OneShot | crate::script::CueMode::Start,
-                ..
-            } = &line.kind
-            {
-                if let Some(&pan) = resolved.label_pans.get(label) {
-                    pans.entry(line.id.clone()).or_insert(pan);
-                }
-            }
-        }
-        Ok(pans)
+        Ok(resolve_cue_pans(script, &resolved))
     }
 }
 
@@ -1023,6 +1057,7 @@ mod prepare_regression_tests {
             .se_pan_adjustments(&work.tracks[0], &prepared.script)
             .unwrap();
         assert_eq!(pans.get(&cue_id).map(|p| p.value()), Some(0.5));
+        assert_eq!(prepared.se_pan_adjustments, pans);
 
         let mut bad_pan_only = TrackDecisions::default();
         bad_pan_only.se_overrides.insert(
@@ -1173,6 +1208,174 @@ mod prepare_regression_tests {
         assert_ne!(
             prepared2.build_settings_sha256,
             prepared1.build_settings_sha256
+        );
+    }
+
+    #[test]
+    fn prepare_track_stores_cue_over_label_pan_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_wav(&root.join("Tr1.wav"), 48_000);
+        write_wav(&root.join("se/a.wav"), 4_800);
+        std::fs::write(
+            root.join("Tr1.txt"),
+            "こんにちは。\n[SE: 音]{id=cue-1}\n[SE: 音]{id=cue-2}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("se_labels.yaml"),
+            concat!(
+                "schema: otohane.se-labels.v1\n",
+                "labels:\n",
+                "  音:\n",
+                "    path: se/a.wav\n",
+                "    range_s: [0.0, 0.05]\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("otohane.yaml"),
+            concat!(
+                "schema: otohane.work.v1\n",
+                "work_id: demo\n",
+                "script: '{track}.txt'\n",
+                "audio: { edit: '{track}.wav' }\n",
+                "se: { labels: se_labels.yaml }\n",
+                "tracks: [Tr1]\n",
+            ),
+        )
+        .unwrap();
+
+        let mut decisions = TrackDecisions::default();
+        decisions.se_overrides.insert(
+            "label-oto".into(),
+            SeOverride {
+                label: "音".into(),
+                anchor_id: None,
+                context_fingerprint: "fp-label".into(),
+                gain_db: None,
+                pan: Some(-0.4),
+            },
+        );
+        decisions.se_overrides.insert(
+            "cue-1".into(),
+            SeOverride {
+                label: "音".into(),
+                anchor_id: Some("cue-1".into()),
+                context_fingerprint: "fp-cue".into(),
+                gain_db: None,
+                pan: Some(0.6),
+            },
+        );
+        save_track_decisions(root, "Tr1", &decisions).unwrap();
+
+        let work = Work::load(root).unwrap();
+        let profile = crate::snapshot::ProfileInput::from_work(&work).unwrap();
+        let prepared = work
+            .prepare_track(
+                "Tr1",
+                PrepareOptions {
+                    clock_id: 1,
+                    profile,
+                    catalog_path: None,
+                    catalog: &[],
+                    sync_profile: None,
+                },
+            )
+            .unwrap();
+        let se_ids: Vec<String> = prepared
+            .script
+            .lines
+            .iter()
+            .filter(|line| matches!(line.kind, crate::script::LineKind::Se { .. }))
+            .map(|line| line.id.clone())
+            .collect();
+        assert_eq!(se_ids.len(), 2);
+        assert_eq!(
+            prepared
+                .se_pan_adjustments
+                .get(&se_ids[0])
+                .map(|p| p.value()),
+            Some(0.6)
+        );
+        assert_eq!(
+            prepared
+                .se_pan_adjustments
+                .get(&se_ids[1])
+                .map(|p| p.value()),
+            Some(-0.4)
+        );
+    }
+
+    #[test]
+    fn prepare_track_rejects_mutated_dialogue_when_recording_fingerprint_is_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_wav(&root.join("Tr1.wav"), 48_000);
+        write_wav(&root.join("se/a.wav"), 4_800);
+        std::fs::write(root.join("Tr1.txt"), "こんにちは。\nまたね。\n").unwrap();
+        std::fs::write(
+            root.join("se_labels.yaml"),
+            concat!(
+                "schema: otohane.se-labels.v1\n",
+                "labels:\n",
+                "  音:\n",
+                "    path: se/a.wav\n",
+                "    range_s: [0.0, 0.05]\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("otohane.yaml"),
+            concat!(
+                "schema: otohane.work.v1\n",
+                "work_id: demo\n",
+                "script: '{track}.txt'\n",
+                "audio: { edit: '{track}.wav' }\n",
+                "se: { labels: se_labels.yaml }\n",
+                "tracks: [Tr1]\n",
+            ),
+        )
+        .unwrap();
+
+        let inspected = crate::script::Script::inspect(&root.join("Tr1.txt"), None).unwrap();
+        let fingerprint = crate::script::txt::dialogue_fingerprint(&inspected);
+        let mut decisions = TrackDecisions::default();
+        decisions.script_bindings.recording_dialogue_sha256 = Some(fingerprint);
+        save_track_decisions(root, "Tr1", &decisions).unwrap();
+
+        let prepare = || {
+            let work = Work::load(root).unwrap();
+            let profile = crate::snapshot::ProfileInput::from_work(&work).unwrap();
+            work.prepare_track(
+                "Tr1",
+                PrepareOptions {
+                    clock_id: 1,
+                    profile,
+                    catalog_path: None,
+                    catalog: &[],
+                    sync_profile: None,
+                },
+            )
+        };
+
+        // Matching dialogue succeeds.
+        assert!(prepare().is_ok());
+
+        // Adding SE cue without changing dialogue still succeeds.
+        std::fs::write(root.join("Tr1.txt"), "こんにちは。\n[SE: 音]\nまたね。\n").unwrap();
+        assert!(prepare().is_ok());
+
+        // Mutating recorded dialogue text fails with InvalidData.
+        std::fs::write(root.join("Tr1.txt"), "こんばんは。\n[SE: 音]\nまたね。\n").unwrap();
+        let err = match prepare() {
+            Ok(_) => panic!("expected prepare_track to reject mutated dialogue"),
+            Err(err) => err,
+        };
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            err.to_string().contains("recording_dialogue_sha256"),
+            "{err}"
         );
     }
 }

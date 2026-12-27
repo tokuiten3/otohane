@@ -429,9 +429,9 @@ fn timeline<'a>(
                     let anchor = field(child, "anchor")?;
                     if !matches!(field(child, "role")?, "peer" | "overlay")
                         || !(anchor == "start"
-                            || anchor
-                                .strip_prefix("cue:")
-                                .is_some_and(|k| lead["cues"].get(k).is_some()))
+                            || anchor.strip_prefix("cue:").is_some_and(|k| {
+                                !k.starts_with("se_cue_") && lead["cues"].get(k).is_some()
+                            }))
                     {
                         return Err(invalid("invalid parallel role or anchor"));
                     }
@@ -709,11 +709,18 @@ fn load_parsed(raw: Value, sha256: String, interpret: bool) -> io::Result<Script
     };
     let mut streams = BTreeMap::new();
     let mut angles = BTreeMap::new();
+    let mut seen_anchors = BTreeSet::new();
+    let mut seen_display_nos = BTreeSet::new();
     for (index, entry) in compiled.blocks.iter().enumerate() {
         let block = compiled.node(entry);
         let block_id = id(block, "b", &mut seen)?;
         let (events, utterance, standalone, gap_override_s, lookahead_angles) = match entry {
             TimelineBlock::Utterance { .. } => {
+                if let Some(display_no) = txt::parse_explicit_display_no(block)? {
+                    if !seen_display_nos.insert(display_no) {
+                        return Err(invalid(format!("duplicate display_no: {display_no}")));
+                    }
+                }
                 let speaker = field(block, "speaker")?;
                 if compiled["cast"].get(speaker).is_none() {
                     return Err(invalid("unknown script speaker"));
@@ -786,7 +793,8 @@ fn load_parsed(raw: Value, sha256: String, interpret: bool) -> io::Result<Script
                         check_allowed_keys(cue, CUE_KEYS, "cue")?;
                         if !cue["codepoint_offset"]
                             .as_u64()
-                            .is_some_and(|n| n <= text.chars().count() as u64)
+                            .and_then(|n| usize::try_from(n).ok())
+                            .is_some_and(|n| n <= text.chars().count())
                         {
                             return Err(invalid("cue outside utterance"));
                         }
@@ -904,6 +912,15 @@ fn load_parsed(raw: Value, sha256: String, interpret: bool) -> io::Result<Script
         for event in events {
             check_allowed_keys(event, SE_EVENT_KEYS, "se_event")?;
             let key = id(event, "se", &mut seen)?;
+            if let Some(anchor_val) = event.get("anchor_id").filter(|v| !v.is_null()) {
+                let anchor = anchor_val
+                    .as_str()
+                    .filter(|s| txt::is_valid_anchor_id(s))
+                    .ok_or_else(|| invalid("invalid SE anchor_id"))?;
+                if !seen_anchors.insert(anchor.to_owned()) {
+                    return Err(invalid(format!("duplicate SE anchor_id {anchor}")));
+                }
+            }
             let at = optional(event, "at", "start")?;
             let valid_at = match entry {
                 TimelineBlock::SeEvent { .. } => matches!(at, "start" | "end"),
@@ -956,13 +973,16 @@ fn load_parsed(raw: Value, sha256: String, interpret: bool) -> io::Result<Script
                 let resolved_angle = owner
                     .as_deref()
                     .and_then(|s| lookahead_angles.get(s).or_else(|| angles.get(s)).copied());
+                let offset = at
+                    .strip_prefix("cue:")
+                    .and_then(|id| block["cues"][id]["codepoint_offset"].as_u64())
+                    .map(usize::try_from)
+                    .transpose()
+                    .map_err(|_| invalid("cue offset exceeds platform limit"))?;
                 script.events.insert(
                     key.clone(),
                     EventPlacement {
-                        offset: at
-                            .strip_prefix("cue:")
-                            .and_then(|id| block["cues"][id]["codepoint_offset"].as_u64())
-                            .map(|n| n as usize),
+                        offset,
                         angle: resolved_angle,
                         owner,
                         pan,

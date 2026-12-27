@@ -70,6 +70,12 @@ pub(crate) fn standalone_lengths(
     Ok(result)
 }
 
+pub(crate) type SpeakerEffectsResult = (
+    TimelineIr,
+    Vec<serde_json::Value>,
+    BTreeMap<String, (f64, f64)>,
+);
+
 pub(crate) fn speaker_effects(
     track: &PreparedTrack,
     definition: &otohane_io::work::Track,
@@ -77,7 +83,7 @@ pub(crate) fn speaker_effects(
     timeline: &otohane_io::timeline_v3::Timeline,
     clock: Clock<otohane_plan::time::Program>,
     median_lufs: f64,
-) -> io::Result<(TimelineIr, Vec<serde_json::Value>)> {
+) -> io::Result<SpeakerEffectsResult> {
     use otohane_plan::timeline::{GapPurpose, ItemRequest, SilentGap};
     let gap = SilentGap::new(
         timeline.program_frames,
@@ -97,6 +103,7 @@ pub(crate) fn speaker_effects(
     let mut cues = Vec::new();
     let mut diagnostics = Vec::new();
     let mut gains = BTreeMap::new();
+    let mut raw_gains = BTreeMap::new();
     let id = track.snapshot.source_binding().track_id();
     let anchor = |id: &str| {
         timeline
@@ -165,6 +172,7 @@ pub(crate) fn speaker_effects(
         let word = word.unwrap_or(0.);
         for layer in &mut layers {
             layer.pan = pan;
+            raw_gains.insert(layer.id.as_str().to_owned(), (word, layer.gain.db()));
             gains.insert(
                 layer.id.clone(),
                 otohane_plan::gain_plan::se_mix_gain(0., word, layer.gain.db()).map_err(invalid)?,
@@ -247,6 +255,7 @@ pub(crate) fn speaker_effects(
     Ok((
         placed.ir.with_se_gains(&gains).map_err(invalid)?,
         diagnostics,
+        raw_gains,
     ))
 }
 
@@ -463,5 +472,94 @@ mod tests {
         // Both start and stop overlapping active voice [10_000, 50_000] succeeds.
         run_case(ContinuousSeOnset::RequireVoiceOverlap, 15_000, 45_000)
             .expect("overlapped start and stop must succeed");
+    }
+
+    #[test]
+    fn speaker_effects_preserves_unquantized_word_and_layer_gains() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let se_wav = root.join("tap.wav");
+        let voice_wav = root.join("edit.wav");
+        otohane_audio::media::wave::write_pcm24(&se_wav, &vec![0i32; 4_800], 48_000, 1)
+            .expect("write se wav");
+        otohane_audio::media::wave::write_pcm24(&voice_wav, &vec![0i32; 48_000], 48_000, 1)
+            .expect("write voice wav");
+        let labels_path = root.join("se_labels.yaml");
+        std::fs::write(&labels_path, "タップ:\n  path: tap.wav\n  gain_db: -0.05\n")
+            .expect("write labels");
+        let script_path = root.join("Tr1.txt");
+        std::fs::write(&script_path, "こんにちは。\n[SE: タップ]\n").expect("write script");
+        std::fs::write(
+            root.join("otohane.yaml"),
+            concat!(
+                "schema: otohane.work.v1\n",
+                "work_id: demo\n",
+                "script: Tr1.txt\n",
+                "se:\n",
+                "  labels: se_labels.yaml\n",
+                "tracks:\n",
+                "  - id: Tr1\n",
+                "    audio:\n",
+                "      edit: edit.wav\n",
+            ),
+        )
+        .expect("write work");
+        let work = Work::load(root).expect("load work");
+        let definition = &work.tracks[0];
+        let labels = Labels::load_in_work(&labels_path, root, &[]).expect("load labels");
+        let script = Script {
+            compiled: None,
+            readings: Default::default(),
+            sha256: "0".repeat(64),
+            lines: vec![Line {
+                id: "se1".into(),
+                line_number: 2,
+                kind: LineKind::Se {
+                    label: "タップ".into(),
+                    mode: CueMode::OneShot,
+                    linked_start: None,
+                },
+            }],
+            events: BTreeMap::from([(
+                "se1".into(),
+                EventPlacement {
+                    offset: None,
+                    standalone: false,
+                    gap_override_s: None,
+                    utterance: None,
+                    at: "start".into(),
+                    owner: None,
+                    angle: None,
+                    pan: None,
+                },
+            )]),
+        };
+        let rate = SampleRate::new(48_000).expect("rate");
+        let src_clock = Clock::<Source>::new(1, rate).expect("src clock");
+        let prog_clock = Clock::<Program>::new(2, rate).expect("prog clock");
+        let snap = snapshot(src_clock, 48_000, hash('1'), None, None);
+        let mut prepared = dialogue_track(snap, &[]);
+        prepared.labels = Some(labels);
+        let timeline = Timeline {
+            schema: SCHEMA.into(),
+            program_clock: 48_000,
+            projected_lines: BTreeMap::new(),
+            program_frames: 48_000,
+            lanes: BTreeMap::new(),
+            blocks: BTreeMap::new(),
+            se_anchors: BTreeMap::from([("se1".into(), 10_000)]),
+            pans: BTreeMap::new(),
+            se: vec![],
+            spacing_blocks: vec![],
+        };
+        let (_, _, raw_gains) =
+            speaker_effects(&prepared, definition, &script, &timeline, prog_clock, -23.0)
+                .expect("speaker effects");
+        let &(word_db, layer_db) = raw_gains.get("se:se1:0").expect("raw gain entry");
+        assert_eq!(word_db, -0.05);
+        assert_eq!(layer_db, 0.0);
+        let final_gain =
+            otohane_plan::gain_plan::se_mix_gain(1.0, word_db, layer_db).expect("se_mix_gain");
+        assert_eq!(final_gain.db(), 1.0);
     }
 }

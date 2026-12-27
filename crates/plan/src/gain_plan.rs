@@ -183,29 +183,36 @@ pub fn plan(
     let mut offsets = Vec::with_capacity(n);
     for (id, v, audible) in values {
         let offset = quantize(median - v.integrated_lufs.value())?;
-        let peak = v.sample_peak_dbfs.value() + offset;
+        let sample_peak = v.sample_peak_dbfs.value();
+        let peak = sample_peak + offset;
         if !peak.is_finite() {
             return Err(Error::Overflow);
         }
-        offsets.push((id, offset, peak, audible));
+        offsets.push((id, offset, sample_peak, peak, audible));
     }
     let winner = offsets
         .iter()
-        .filter(|item| item.3)
+        .filter(|item| item.4)
         .max_by(|a, b| {
-            a.2.partial_cmp(&b.2)
+            a.3.partial_cmp(&b.3)
                 .expect("finite peak")
                 .then_with(|| b.0.cmp(&a.0))
         })
         .ok_or(Error::Invalid(
             "no retained audible program regions to derive gain from",
         ))?;
-    let requested = -1.0 - winner.2;
+    let ceiling = crate::edit::DEFAULT_PEAK_CEILING_DBFS;
+    let requested = ceiling - winner.3;
     if !requested.is_finite() {
         return Err(Error::Overflow);
     }
     let clamped = requested.clamp(-30.0, 30.0);
-    let common = quantize(clamped)?;
+    let mut common = if clamped != requested {
+        floor_tenth(decimal(clamped)?)?
+    } else {
+        let exact_requested = decimal(ceiling)? - (decimal(winner.2)? + decimal(winner.1)?);
+        floor_tenth(exact_requested)?.clamp(-30.0, 30.0)
+    };
     if !(-30.0..=30.0).contains(&common) {
         return Err(Error::OutOfBounds);
     }
@@ -216,8 +223,28 @@ pub fn plan(
             clamped_quantized_db: common,
         });
     }
+    let ceiling_dec = decimal(ceiling)?;
+    let exceeds_ceiling = |candidate_common: f64| -> Result<bool> {
+        for (_, offset_db, sample_peak, _, audible) in &offsets {
+            if !*audible {
+                continue;
+            }
+            let voice_gain = quantize(candidate_common + *offset_db)?;
+            if decimal(*sample_peak)? + decimal(voice_gain)? > ceiling_dec {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    while exceeds_ceiling(common)? {
+        let next = quantize(common - 0.1)?;
+        if next < -30.0 || next >= common {
+            return Err(Error::OutOfBounds);
+        }
+        common = next;
+    }
     let mut result = Vec::with_capacity(n);
-    for (track_id, offset_db, _, _) in offsets {
+    for (track_id, offset_db, _, _, _) in offsets {
         let sum = common + offset_db;
         let voice_gain = quantize(sum)?;
         if !(-30.0..=30.0).contains(&sum) {
@@ -466,6 +493,16 @@ fn rounded_tenth(value: bigdecimal::BigDecimal) -> Result<f64> {
         return Err(Error::Overflow);
     }
     rounded.to_f64().ok_or(Error::Overflow)
+}
+
+fn floor_tenth(value: bigdecimal::BigDecimal) -> Result<f64> {
+    use bigdecimal::{RoundingMode, ToPrimitive};
+    let floored = value.with_scale_round(1, RoundingMode::Floor);
+    if floored.digits() > 28 {
+        return Err(Error::Overflow);
+    }
+    let db = floored.to_f64().ok_or(Error::Overflow)?;
+    Ok(if db == 0.0 { 0.0 } else { db })
 }
 
 pub fn quantize(value: f64) -> Result<f64> {
@@ -771,5 +808,70 @@ mod tests {
             &reference,
         );
         assert_eq!(err, Err(Error::Invalid("gain_reference_unreachable")));
+    }
+
+    #[test]
+    fn normal_plan_floors_ceiling_gain_without_overshooting_peak() {
+        let work_id = parse_id("work").expect("work id");
+        let tr1_id = parse_id("Tr1").expect("Tr1 id");
+
+        let (snap, meas) = measured_track("work", "Tr1", Some(-24.0), -3.06).expect("track");
+        let out = plan(
+            &work_id,
+            std::slice::from_ref(&tr1_id),
+            &[TrackMeasurement {
+                snapshot: &snap,
+                measurement: &meas,
+                audible: true,
+            }],
+        )
+        .expect("plan");
+        let GainOutcome::Ready(ready) = out else {
+            assert!(matches!(out, GainOutcome::Ready(_)));
+            return;
+        };
+        assert_eq!(ready.common_gain.db(), 2.0);
+        assert_eq!(ready.tracks[0].voice_gain.db(), 2.0);
+        assert!(-3.06 + ready.tracks[0].voice_gain.db() <= DEFAULT_PEAK_CEILING_DBFS);
+
+        // Negative ceiling-derived gain floors toward -infinity (-0.46 -> -0.5).
+        let (snap_hot, meas_hot) =
+            measured_track("work", "Tr1", Some(-24.0), -0.54).expect("hot track");
+        let out_hot = plan(
+            &work_id,
+            std::slice::from_ref(&tr1_id),
+            &[TrackMeasurement {
+                snapshot: &snap_hot,
+                measurement: &meas_hot,
+                audible: true,
+            }],
+        )
+        .expect("hot plan");
+        let GainOutcome::Ready(ready_hot) = out_hot else {
+            assert!(matches!(out_hot, GainOutcome::Ready(_)));
+            return;
+        };
+        assert_eq!(ready_hot.common_gain.db(), -0.5);
+        assert!(-0.54 + ready_hot.tracks[0].voice_gain.db() <= DEFAULT_PEAK_CEILING_DBFS);
+
+        // Exact decimal boundary (-2.3 + 1.3 = -1.0) is preserved without unnecessary attenuation.
+        let (snap_exact, meas_exact) =
+            measured_track("work", "Tr1", Some(-24.0), -2.3).expect("exact track");
+        let out_exact = plan(
+            &work_id,
+            &[tr1_id],
+            &[TrackMeasurement {
+                snapshot: &snap_exact,
+                measurement: &meas_exact,
+                audible: true,
+            }],
+        )
+        .expect("exact plan");
+        let GainOutcome::Ready(ready_exact) = out_exact else {
+            assert!(matches!(out_exact, GainOutcome::Ready(_)));
+            return;
+        };
+        assert_eq!(ready_exact.common_gain.db(), 1.3);
+        assert_eq!(ready_exact.tracks[0].voice_gain.db(), 1.3);
     }
 }

@@ -226,6 +226,7 @@ pub enum SeCommand {
         work: PathBuf,
         out: Option<PathBuf>,
         machine_home: Option<PathBuf>,
+        force: bool,
     },
     Audition {
         work: PathBuf,
@@ -294,8 +295,16 @@ impl SeCommand {
                 let mut work: Option<PathBuf> = None;
                 let mut out: Option<PathBuf> = None;
                 let mut machine_home: Option<PathBuf> = None;
+                let mut force = false;
                 while let Some(word) = cursor.next() {
+                    let bare = !cursor.has_inline_value();
                     match word {
+                        "--force" if bare => {
+                            if force {
+                                return Err(invalid("引数が重複しています --force"));
+                            }
+                            force = true;
+                        }
                         "--out" => {
                             if out.is_some() {
                                 return Err(invalid("引数が重複しています --out"));
@@ -330,6 +339,7 @@ impl SeCommand {
                     work,
                     out,
                     machine_home,
+                    force,
                 })
             }
             "audition" => {
@@ -720,6 +730,26 @@ mod tests {
                 out: PathBuf::from("lib.yaml"),
             }
         );
+        let res = SeCommand::parse(&words(&[
+            "resolve",
+            "work",
+            "--out",
+            "se_labels.resolved.yaml",
+            "--force",
+            "--json",
+        ]))
+        .expect("se resolve with force");
+        assert_eq!(
+            res,
+            SeCommand::Resolve {
+                work: PathBuf::from("work"),
+                out: Some(PathBuf::from("se_labels.resolved.yaml")),
+                machine_home: None,
+                force: true,
+            }
+        );
+        assert!(SeCommand::parse(&words(&["resolve", "work", "--force", "--force"])).is_err());
+        assert!(SeCommand::parse(&words(&["resolve", "work", "--force=true"])).is_err());
         let aud = SeCommand::parse(&words(&[
             "audition",
             "work",

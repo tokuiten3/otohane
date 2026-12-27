@@ -294,17 +294,66 @@ pub fn se_labels_schema() -> Value {
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
-        "additionalProperties": false,
-        "required": ["schema", "labels"],
         "properties": {
-            "schema": { "const": SE_LABELS_SCHEMA_VERSION },
-            "labels": {
-                "type": "object",
+            "schema": { "const": SE_LABELS_SCHEMA_VERSION }
+        },
+        "oneOf": [
+            {
+                "additionalProperties": false,
+                "required": ["schema"],
+                "properties": {
+                    "schema": { "const": SE_LABELS_SCHEMA_VERSION },
+                    "labels": {
+                        "oneOf": [
+                            { "type": "null" },
+                            {
+                                "type": "object",
+                                "additionalProperties": { "$ref": "#/$defs/binding" }
+                            }
+                        ]
+                    }
+                }
+            },
+            {
+                "not": { "required": ["schema"] },
                 "additionalProperties": { "$ref": "#/$defs/binding" }
             }
-        },
+        ],
         "$defs": {
             "spatial_role": spatial_role_schema(),
+            "range_s": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": { "type": "number", "minimum": 0.0 }
+            },
+            "optional_range": {
+                "oneOf": [
+                    {
+                        "properties": {
+                            "range_s": { "type": "null" },
+                            "source_start_s": { "type": "null" },
+                            "source_end_s": { "type": "null" }
+                        }
+                    },
+                    {
+                        "required": ["range_s"],
+                        "properties": {
+                            "range_s": { "$ref": "#/$defs/range_s" },
+                            "source_start_s": { "type": "null" },
+                            "source_end_s": { "type": "null" }
+                        }
+                    },
+                    {
+                        "required": ["source_start_s", "source_end_s"],
+                        "properties": {
+                            "range_s": { "type": "null" },
+                            "source_start_s": { "type": "number", "minimum": 0.0 },
+                            "source_end_s": { "type": "number", "minimum": 0.0 }
+                        }
+                    }
+                ]
+            },
             "layer": {
                 "type": "object",
                 "additionalProperties": false,
@@ -315,19 +364,54 @@ pub fn se_labels_schema() -> Value {
                     "range_s": {
                         "oneOf": [
                             { "type": "null" },
-                            {
-                                "type": "array",
-                                "minItems": 2,
-                                "maxItems": 2,
-                                "items": { "type": "number", "minimum": 0.0 }
-                            }
+                            { "$ref": "#/$defs/range_s" }
                         ]
                     },
                     "source_start_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
                     "source_end_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
                     "at_s": { "type": "number", "minimum": 0.0, "x-unit": "s" },
                     "gain_db": { "type": ["number", "null"], "x-unit": "dB" }
-                }
+                },
+                "allOf": [
+                    {
+                        "oneOf": [
+                            {
+                                "required": ["asset"],
+                                "properties": {
+                                    "asset": { "type": "string", "minLength": 1 },
+                                    "path": { "type": "null" }
+                                }
+                            },
+                            {
+                                "required": ["path"],
+                                "properties": {
+                                    "path": { "type": "string", "minLength": 1 },
+                                    "asset": { "type": "null" }
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "oneOf": [
+                            {
+                                "required": ["range_s"],
+                                "properties": {
+                                    "range_s": { "$ref": "#/$defs/range_s" },
+                                    "source_start_s": { "type": "null" },
+                                    "source_end_s": { "type": "null" }
+                                }
+                            },
+                            {
+                                "required": ["source_start_s", "source_end_s"],
+                                "properties": {
+                                    "range_s": { "type": "null" },
+                                    "source_start_s": { "type": "number", "minimum": 0.0 },
+                                    "source_end_s": { "type": "number", "minimum": 0.0 }
+                                }
+                            }
+                        ]
+                    }
+                ]
             },
             "pattern": {
                 "type": "object",
@@ -337,6 +421,18 @@ pub fn se_labels_schema() -> Value {
                     "layers": {
                         "type": "array",
                         "minItems": 1,
+                        "prefixItems": [
+                            {
+                                "allOf": [
+                                    { "$ref": "#/$defs/layer" },
+                                    {
+                                        "properties": {
+                                            "at_s": { "minimum": 0.0, "maximum": 0.0 }
+                                        }
+                                    }
+                                ]
+                            }
+                        ],
                         "items": { "$ref": "#/$defs/layer" }
                     }
                 }
@@ -350,12 +446,7 @@ pub fn se_labels_schema() -> Value {
                     "range_s": {
                         "oneOf": [
                             { "type": "null" },
-                            {
-                                "type": "array",
-                                "minItems": 2,
-                                "maxItems": 2,
-                                "items": { "type": "number", "minimum": 0.0 }
-                            }
+                            { "$ref": "#/$defs/range_s" }
                         ]
                     },
                     "source_start_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
@@ -377,12 +468,65 @@ pub fn se_labels_schema() -> Value {
                     "after_se_gap_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
                     "end_post_roll_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
                     "default_length_s": { "type": ["number", "null"], "exclusiveMinimum": 0.0, "x-unit": "s" },
-                    "repeat_gap_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
+                    "repeat_gap_s": { "type": ["number", "null"], "exclusiveMinimum": 0.0, "x-unit": "s" },
                     "allow_nonverbal_overlap": { "type": "boolean", "default": false },
                     "target": { "type": ["string", "null"], "minLength": 1 },
                     "site": { "type": ["string", "null"], "minLength": 1 },
                     "object": { "type": ["string", "null"], "minLength": 1 }
-                }
+                },
+                "allOf": [
+                    {
+                        "if": {
+                            "required": ["gain_reference_lufs"],
+                            "properties": { "gain_reference_lufs": { "type": "number" } }
+                        },
+                        "then": {
+                            "required": ["gain_db"],
+                            "properties": { "gain_db": { "type": "number" } }
+                        }
+                    },
+                    {
+                        "oneOf": [
+                            {
+                                "required": ["asset"],
+                                "not": { "required": ["repeat_gap_s"] },
+                                "properties": {
+                                    "asset": { "type": "string", "minLength": 1 },
+                                    "path": { "type": "null" },
+                                    "patterns": { "type": "null" },
+                                    "default_length_s": { "type": "null" }
+                                },
+                                "allOf": [{ "$ref": "#/$defs/optional_range" }]
+                            },
+                            {
+                                "required": ["path"],
+                                "not": { "required": ["repeat_gap_s"] },
+                                "properties": {
+                                    "path": { "type": "string", "minLength": 1 },
+                                    "asset": { "type": "null" },
+                                    "patterns": { "type": "null" },
+                                    "default_length_s": { "type": "null" }
+                                },
+                                "allOf": [{ "$ref": "#/$defs/optional_range" }]
+                            },
+                            {
+                                "required": ["patterns"],
+                                "properties": {
+                                    "patterns": {
+                                        "type": "array",
+                                        "minItems": 1,
+                                        "items": { "$ref": "#/$defs/pattern" }
+                                    },
+                                    "asset": { "type": "null" },
+                                    "path": { "type": "null" },
+                                    "range_s": { "type": "null" },
+                                    "source_start_s": { "type": "null" },
+                                    "source_end_s": { "type": "null" }
+                                }
+                            }
+                        ]
+                    }
+                ]
             }
         }
     })
@@ -532,7 +676,7 @@ pub fn work_schema() -> Value {
                 ]
             },
             "se": {
-                "type": "object",
+                "type": ["object", "null"],
                 "additionalProperties": false,
                 "properties": {
                     "libraries": { "type": "array", "items": { "type": "string", "minLength": 1 } },
@@ -595,7 +739,7 @@ mod tests {
             se_labels["properties"]["schema"]["const"],
             SE_LABELS_SCHEMA_VERSION
         );
-        assert_eq!(se_labels["additionalProperties"], false);
+        assert_eq!(se_labels["oneOf"][0]["additionalProperties"], false);
         assert!(se_labels["$defs"]["binding"]["properties"]["path"].is_object());
         assert!(se_labels["$defs"]["binding"]["properties"]["gain_reference_lufs"].is_object());
         assert!(se_labels["$defs"]["binding"]["properties"]
@@ -650,5 +794,299 @@ mod tests {
                 MIN_FADE_MS
             );
         }
+    }
+
+    fn matches_type(instance: &Value, expected: &str) -> bool {
+        match expected {
+            "null" => instance.is_null(),
+            "boolean" => instance.is_boolean(),
+            "integer" => instance.is_i64() || instance.is_u64(),
+            "number" => instance.is_number(),
+            "string" => instance.is_string(),
+            "array" => instance.is_array(),
+            "object" => instance.is_object(),
+            _ => false,
+        }
+    }
+
+    fn resolve_ref<'a>(root: &'a Value, ref_str: &str) -> &'a Value {
+        let mut current = root;
+        for part in ref_str.strip_prefix("#/").expect("local ref").split('/') {
+            current = &current[part];
+        }
+        current
+    }
+
+    fn validate_schema(root: &Value, schema: &Value, instance: &Value) -> bool {
+        if let Some(ref_str) = schema.get("$ref").and_then(Value::as_str) {
+            if !validate_schema(root, resolve_ref(root, ref_str), instance) {
+                return false;
+            }
+        }
+        if let Some(expected) = schema.get("const") {
+            if instance != expected {
+                return false;
+            }
+        }
+        if let Some(variants) = schema.get("enum").and_then(Value::as_array) {
+            if !variants.iter().any(|v| v == instance) {
+                return false;
+            }
+        }
+        if let Some(ty) = schema.get("type") {
+            let ok = match ty {
+                Value::String(name) => matches_type(instance, name),
+                Value::Array(names) => names
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|name| matches_type(instance, name)),
+                _ => false,
+            };
+            if !ok {
+                return false;
+            }
+        }
+        if let Some(s) = instance.as_str() {
+            if let Some(min_len) = schema.get("minLength").and_then(Value::as_u64) {
+                if (s.chars().count() as u64) < min_len {
+                    return false;
+                }
+            }
+        }
+        if let Some(n) = instance.as_f64() {
+            if let Some(min) = schema.get("minimum").and_then(Value::as_f64) {
+                if n < min {
+                    return false;
+                }
+            }
+            if let Some(max) = schema.get("maximum").and_then(Value::as_f64) {
+                if n > max {
+                    return false;
+                }
+            }
+            if let Some(excl_min) = schema.get("exclusiveMinimum").and_then(Value::as_f64) {
+                if n <= excl_min {
+                    return false;
+                }
+            }
+        }
+        if let Some(items) = instance.as_array() {
+            if let Some(min_items) = schema.get("minItems").and_then(Value::as_u64) {
+                if (items.len() as u64) < min_items {
+                    return false;
+                }
+            }
+            if let Some(max_items) = schema.get("maxItems").and_then(Value::as_u64) {
+                if (items.len() as u64) > max_items {
+                    return false;
+                }
+            }
+            let prefix_len =
+                if let Some(prefix) = schema.get("prefixItems").and_then(Value::as_array) {
+                    for (item, subschema) in items.iter().zip(prefix.iter()) {
+                        if !validate_schema(root, subschema, item) {
+                            return false;
+                        }
+                    }
+                    prefix.len()
+                } else {
+                    0
+                };
+            if let Some(item_schema) = schema.get("items") {
+                for item in items.iter().skip(prefix_len) {
+                    if !validate_schema(root, item_schema, item) {
+                        return false;
+                    }
+                }
+            }
+        }
+        if let Some(obj) = instance.as_object() {
+            if let Some(required) = schema.get("required").and_then(Value::as_array) {
+                for key in required.iter().filter_map(Value::as_str) {
+                    if !obj.contains_key(key) {
+                        return false;
+                    }
+                }
+            }
+            let props = schema.get("properties").and_then(Value::as_object);
+            for (key, value) in obj {
+                if let Some(sub) = props.and_then(|p| p.get(key)) {
+                    if !validate_schema(root, sub, value) {
+                        return false;
+                    }
+                } else if let Some(add) = schema.get("additionalProperties") {
+                    match add {
+                        Value::Bool(false) => return false,
+                        Value::Bool(true) => {}
+                        sub => {
+                            if !validate_schema(root, sub, value) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(all_of) = schema.get("allOf").and_then(Value::as_array) {
+            if !all_of
+                .iter()
+                .all(|sub| validate_schema(root, sub, instance))
+            {
+                return false;
+            }
+        }
+        if let Some(one_of) = schema.get("oneOf").and_then(Value::as_array) {
+            let matches = one_of
+                .iter()
+                .filter(|sub| validate_schema(root, sub, instance))
+                .count();
+            if matches != 1 {
+                return false;
+            }
+        }
+        if let Some(not_schema) = schema.get("not") {
+            if validate_schema(root, not_schema, instance) {
+                return false;
+            }
+        }
+        if let Some(if_schema) = schema.get("if") {
+            if validate_schema(root, if_schema, instance) {
+                if let Some(then_schema) = schema.get("then") {
+                    if !validate_schema(root, then_schema, instance) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    #[test]
+    fn se_labels_schema_matches_parser_for_level1_level2_and_invalid_combinations() {
+        let schema = se_labels_schema();
+
+        let valid_cases = [
+            json!({ "bell": { "asset": "a" } }),
+            json!({ "labels": { "asset": "bell" }, "door": { "path": "se/door.wav", "range_s": [0.0, 0.5] } }),
+            json!({
+                "schema": SE_LABELS_SCHEMA_VERSION,
+                "labels": {
+                    "bell": { "asset": "a", "gain_db": -6.0, "gain_reference_lufs": -23.0 },
+                    "door": { "path": "se/door.wav", "source_start_s": 0.1, "source_end_s": 0.5, "gain_db": -3.0, "gain_reference_lufs": -23.0 },
+                    "steps": {
+                        "patterns": [
+                            {
+                                "layers": [
+                                    { "asset": "step1", "range_s": [0.0, 0.2], "at_s": 0.0 },
+                                    { "path": "se/step2.wav", "source_start_s": 0.0, "source_end_s": 0.2, "at_s": 0.25 }
+                                ]
+                            }
+                        ],
+                        "default_length_s": 1.0,
+                        "repeat_gap_s": 0.5
+                    }
+                }
+            }),
+            json!({ "schema": SE_LABELS_SCHEMA_VERSION, "labels": null }),
+            json!({ "schema": SE_LABELS_SCHEMA_VERSION }),
+        ];
+        for case in &valid_cases {
+            assert!(
+                validate_schema(&schema, &schema, case),
+                "expected valid se-labels document to pass schema: {case}"
+            );
+        }
+
+        let invalid_cases = [
+            json!({ "bell": { "asset": "a", "gain_reference_lufs": -23.0 } }),
+            json!({ "bell": { "asset": "a", "path": "a.wav" } }),
+            json!({ "bell": { "gain_db": -3.0 } }),
+            json!({ "bell": { "asset": "a", "range_s": [0.0, 0.5], "source_start_s": 0.0 } }),
+            json!({ "bell": { "asset": "a", "source_start_s": 0.0 } }),
+            json!({ "bell": { "asset": "a", "default_length_s": 1.0 } }),
+            json!({ "bell": { "asset": "a", "repeat_gap_s": 0.5 } }),
+            json!({
+                "schema": SE_LABELS_SCHEMA_VERSION,
+                "labels": {
+                    "steps": {
+                        "patterns": [
+                            { "layers": [{ "asset": "a", "at_s": 0.0 }] }
+                        ]
+                    }
+                }
+            }),
+            json!({
+                "schema": SE_LABELS_SCHEMA_VERSION,
+                "labels": {
+                    "steps": {
+                        "patterns": [
+                            { "layers": [{ "asset": "a", "path": "a.wav", "range_s": [0.0, 0.2], "at_s": 0.0 }] }
+                        ]
+                    }
+                }
+            }),
+            json!({
+                "schema": SE_LABELS_SCHEMA_VERSION,
+                "labels": {
+                    "steps": {
+                        "patterns": [
+                            { "layers": [{ "asset": "a", "range_s": [0.0, 0.2], "at_s": 0.5 }] }
+                        ]
+                    }
+                }
+            }),
+            json!({
+                "schema": SE_LABELS_SCHEMA_VERSION,
+                "labels": {
+                    "steps": {
+                        "range_s": [0.0, 0.2],
+                        "patterns": [
+                            { "layers": [{ "asset": "a", "range_s": [0.0, 0.2], "at_s": 0.0 }] }
+                        ]
+                    }
+                }
+            }),
+            json!({ "schema": "wrong.v0", "labels": {} }),
+            json!({ "schema": SE_LABELS_SCHEMA_VERSION, "labels": {}, "extra": 1 }),
+        ];
+        for case in &invalid_cases {
+            assert!(
+                !validate_schema(&schema, &schema, case),
+                "expected invalid se-labels document to fail schema: {case}"
+            );
+        }
+    }
+
+    #[test]
+    fn work_schema_accepts_null_se_section() {
+        let schema = work_schema();
+        assert_eq!(
+            schema["properties"]["se"]["type"],
+            json!(["object", "null"])
+        );
+
+        let with_null_se = json!({
+            "schema": WORK_SCHEMA_VERSION,
+            "work_id": "demo",
+            "se": null,
+            "tracks": ["Tr1"]
+        });
+        assert!(validate_schema(&schema, &schema, &with_null_se));
+
+        let with_object_se = json!({
+            "schema": WORK_SCHEMA_VERSION,
+            "work_id": "demo",
+            "se": { "libraries": ["lib.yaml"], "labels": null },
+            "tracks": ["Tr1"]
+        });
+        assert!(validate_schema(&schema, &schema, &with_object_se));
+
+        let with_string_se = json!({
+            "schema": WORK_SCHEMA_VERSION,
+            "work_id": "demo",
+            "se": "invalid",
+            "tracks": ["Tr1"]
+        });
+        assert!(!validate_schema(&schema, &schema, &with_string_se));
     }
 }

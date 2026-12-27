@@ -245,9 +245,11 @@ pub(crate) fn check(
     root: &Path,
     id: ContentHash,
     paths: EditPaths<'_>,
+    decisions: Option<&otohane_plan::edit::TrackDecisions>,
     draft: bool,
 ) -> Result<CheckedEdit, VoicePassError> {
-    let (ledger, catalog) = paths.load(&definition.audio.edit)?;
+    let (mut ledger, catalog) = paths.load(&definition.audio.edit)?;
+    ledger.0 = otohane_io::edit_v3::merge_track_decisions_heard_lines(ledger.0, decisions)?;
     check_voice(track, definition, root, id, ledger, catalog, draft).map(|voice| voice.edit)
 }
 

@@ -356,7 +356,6 @@ pub fn index_directory(dir: &Path, out_library: &Path) -> io::Result<IndexReport
         )));
     }
     let out_dir = parent_dir(out_library);
-    fs::create_dir_all(out_dir)?;
 
     let existing_manifest = match fs::symlink_metadata(out_library) {
         Ok(meta) => {
@@ -388,6 +387,45 @@ pub fn index_directory(dir: &Path, out_library: &Path) -> io::Result<IndexReport
         }
         _ => (PathBuf::from("assets.yaml"), out_dir.join("assets.yaml")),
     };
+    let sounds_path = match existing_manifest.as_ref().and_then(|m| m.sounds.as_ref()) {
+        Some(SoundsSource::File(rel)) => Some(resolve_output_relative(out_dir, rel)?),
+        _ => None,
+    };
+
+    let manifest_norm = normalize_path_for_comparison(out_library)?;
+    let assets_norm = normalize_path_for_comparison(&assets_path)?;
+    if manifest_norm == assets_norm {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "SE library manifest path collides with assets path: {}",
+                out_library.display()
+            ),
+        ));
+    }
+    if let Some(sounds_file) = sounds_path.as_deref() {
+        let sounds_norm = normalize_path_for_comparison(sounds_file)?;
+        if manifest_norm == sounds_norm {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "SE library manifest path collides with sounds path: {}",
+                    out_library.display()
+                ),
+            ));
+        }
+        if assets_norm == sounds_norm {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "SE library assets path collides with sounds path: {}",
+                    assets_path.display()
+                ),
+            ));
+        }
+    }
+
+    fs::create_dir_all(out_dir)?;
     let assets_base_dir = parent_dir(&assets_path);
     fs::create_dir_all(assets_base_dir)?;
 
@@ -416,7 +454,10 @@ pub fn index_directory(dir: &Path, out_library: &Path) -> io::Result<IndexReport
     let mut reserved_ids: BTreeMap<String, String> = BTreeMap::new();
     for (rel_key, _, _, _) in &entries_with_rel {
         if let Some(prev) = existing_by_path.get(rel_key) {
-            if !prev.id.trim().is_empty() && used_ids.insert(prev.id.clone()) {
+            if !prev.id.trim().is_empty()
+                && !prev.id.starts_with("path:")
+                && used_ids.insert(prev.id.clone())
+            {
                 reserved_ids.insert(rel_key.clone(), prev.id.clone());
             }
         }
@@ -701,6 +742,13 @@ fn inspect_library(manifest_path: &Path, verify_asset_digests: bool) -> io::Resu
     for raw in raw_assets {
         if raw.id.trim().is_empty() {
             errors.push("SE asset id must not be empty".to_owned());
+            continue;
+        }
+        if raw.id.starts_with("path:") {
+            errors.push(format!(
+                "SE asset {:?}: asset ID cannot start with reserved prefix 'path:'",
+                raw.id
+            ));
             continue;
         }
         if !seen_asset_ids.insert(raw.id.clone()) {
@@ -1262,7 +1310,12 @@ fn portable_path(path: &Path) -> io::Result<String> {
 
 fn allocate_asset_id(rel_from_source: &Path, used: &mut BTreeSet<String>) -> io::Result<String> {
     let without_ext = rel_from_source.with_extension("");
-    let base = portable_path(&without_ext)?;
+    let raw_base = portable_path(&without_ext)?;
+    let base = if raw_base.starts_with("path:") {
+        format!("asset_{raw_base}")
+    } else {
+        raw_base
+    };
     if used.insert(base.clone()) {
         return Ok(base);
     }
@@ -1292,6 +1345,51 @@ fn derive_library_id(source_dir: &Path, out_dir: &Path) -> String {
         .map(str::trim)
         .filter(|name| !name.is_empty());
     candidate.unwrap_or("default").to_owned()
+}
+
+fn normalize_path_for_comparison(path: &Path) -> io::Result<PathBuf> {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut lexical = PathBuf::new();
+    for component in abs.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                lexical.pop();
+            }
+            Component::Normal(part) => match part.to_str() {
+                Some(text) => lexical.push(text.nfc().collect::<String>()),
+                None => lexical.push(part),
+            },
+            Component::RootDir | Component::Prefix(_) => {
+                lexical.push(component.as_os_str());
+            }
+        }
+    }
+    let mut existing = lexical.as_path();
+    let mut tail = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name() else {
+            break;
+        };
+        tail.push(name.to_os_string());
+        match existing.parent() {
+            Some(parent) => existing = parent,
+            None => break,
+        }
+    }
+    let mut normalized = if existing.exists() {
+        fs::canonicalize(existing)?
+    } else {
+        existing.to_path_buf()
+    };
+    for part in tail.into_iter().rev() {
+        normalized.push(part);
+    }
+    Ok(normalized)
 }
 
 fn parent_dir(path: &Path) -> &Path {
@@ -1912,5 +2010,102 @@ mod tests {
             .find(|a| a.asset.path.to_string_lossy().ends_with("a_new.wav"))
             .expect("new file indexed");
         assert_ne!(new_file_asset.asset.id, "a_new");
+    }
+
+    #[test]
+    fn index_directory_rejects_manifest_assets_and_sounds_path_collisions() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let audio_dir = dir.path().join("audio");
+        write_wav(&audio_dir.join("bell.wav"), 4_800).expect("write wav");
+
+        let colliding_assets = dir.path().join("fresh/assets.yaml");
+        let err = index_directory(&audio_dir, &colliding_assets)
+            .expect_err("--out .../assets.yaml must fail");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("collides with assets"), "{err}");
+        assert!(!colliding_assets.exists());
+
+        let sounds_dir = dir.path().join("sounds_collision");
+        fs::create_dir_all(&sounds_dir).expect("mkdir sounds_collision");
+        let colliding_sounds = sounds_dir.join("sounds.yaml");
+        let original_sounds_manifest = concat!(
+            "schema: otohane.se-library.v1\n",
+            "id: bad_sounds\n",
+            "assets: assets.yaml\n",
+            "sounds: ./sounds.yaml\n",
+        );
+        fs::write(&colliding_sounds, original_sounds_manifest).expect("write manifest");
+        let err = index_directory(&audio_dir, &colliding_sounds)
+            .expect_err("--out .../sounds.yaml colliding with sounds must fail");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("collides with sounds"), "{err}");
+        assert_eq!(
+            fs::read_to_string(&colliding_sounds).expect("read preserved manifest"),
+            original_sounds_manifest
+        );
+
+        let shared_dir = dir.path().join("assets_sounds_collision");
+        fs::create_dir_all(&shared_dir).expect("mkdir shared_dir");
+        let shared_lib = shared_dir.join("library.yaml");
+        fs::write(
+            &shared_lib,
+            concat!(
+                "schema: otohane.se-library.v1\n",
+                "id: bad_shared\n",
+                "assets: shared.yaml\n",
+                "sounds: sub/../shared.yaml\n",
+            ),
+        )
+        .expect("write shared manifest");
+        let err = index_directory(&audio_dir, &shared_lib).expect_err("assets == sounds must fail");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("collides with sounds"), "{err}");
+        assert!(!shared_dir.join("shared.yaml").exists());
+    }
+
+    #[test]
+    fn check_and_load_reject_asset_id_with_reserved_path_prefix() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let wav_path = root.join("bell.wav");
+        write_wav(&wav_path, 4_800).expect("write wav");
+        let sha = crate::snapshot::hash_path(&wav_path)
+            .expect("hash wav")
+            .to_hex();
+
+        let lib_path = root.join("library.yaml");
+        fs::write(
+            &lib_path,
+            format!(
+                concat!(
+                    "schema: otohane.se-library.v1\n",
+                    "id: reserved_prefix\n",
+                    "assets:\n",
+                    "  - id: 'path:bell'\n",
+                    "    path: bell.wav\n",
+                    "    sha256: {sha}\n",
+                ),
+                sha = sha,
+            ),
+        )
+        .expect("write lib");
+
+        let report = check_library(&lib_path).expect("check");
+        assert!(!report.valid);
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|e| e.contains("asset ID cannot start with reserved prefix 'path:'")),
+            "{:?}",
+            report.errors
+        );
+        let err = LoadedSeLibrary::load_for_work(&lib_path)
+            .expect_err("load_for_work must reject reserved path: asset ID");
+        assert!(
+            err.to_string()
+                .contains("asset ID cannot start with reserved prefix 'path:'"),
+            "{err}"
+        );
     }
 }

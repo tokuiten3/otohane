@@ -308,7 +308,7 @@ fn parse_work_v1(root: PathBuf, yaml_path: PathBuf, doc: &Value) -> io::Result<W
     validate_identifier(&work_id)?;
 
     let output = match map.get("output") {
-        None | Some(Value::Null) => "build".to_owned(),
+        None => "build".to_owned(),
         Some(Value::String(text)) if !text.trim().is_empty() => {
             validate_no_placeholders("output", text)?;
             text.clone()
@@ -317,7 +317,7 @@ fn parse_work_v1(root: PathBuf, yaml_path: PathBuf, doc: &Value) -> io::Result<W
     };
 
     let preset = match map.get("preset") {
-        None | Some(Value::Null) => Preset::Default,
+        None => Preset::Default,
         Some(Value::String(name)) => Preset::parse(name).or_invalid()?,
         _ => return Err(invalid("otohane.yaml preset must be a string")),
     };
@@ -332,7 +332,7 @@ fn parse_work_v1(root: PathBuf, yaml_path: PathBuf, doc: &Value) -> io::Result<W
     };
 
     let cast: BTreeMap<String, CastMember> = match map.get("cast") {
-        None | Some(Value::Null) => BTreeMap::new(),
+        None => BTreeMap::new(),
         Some(value) => parse_cast_value(value)?,
     };
 
@@ -383,15 +383,15 @@ fn parse_work_v1(root: PathBuf, yaml_path: PathBuf, doc: &Value) -> io::Result<W
     }
 
     let analysis: PartialAnalysisParams = match map.get("analysis") {
-        None | Some(Value::Null) => PartialAnalysisParams::default(),
+        None => PartialAnalysisParams::default(),
         Some(value) => serde_json::from_value(value.clone()).or_invalid()?,
     };
     let editing: PartialEditingParams = match map.get("editing") {
-        None | Some(Value::Null) => PartialEditingParams::default(),
+        None => PartialEditingParams::default(),
         Some(value) => serde_json::from_value(value.clone()).or_invalid()?,
     };
     let qc: PartialQcParams = match map.get("qc") {
-        None | Some(Value::Null) => PartialQcParams::default(),
+        None => PartialQcParams::default(),
         Some(value) => serde_json::from_value(value.clone()).or_invalid()?,
     };
 
@@ -404,7 +404,7 @@ fn parse_work_v1(root: PathBuf, yaml_path: PathBuf, doc: &Value) -> io::Result<W
     )?;
 
     let references: Vec<ReferenceSpec> = match map.get("references") {
-        None | Some(Value::Null) => Vec::new(),
+        None => Vec::new(),
         Some(value) => serde_json::from_value(value.clone()).or_invalid()?,
     };
     validate_references(&references, &track_ids)?;
@@ -645,7 +645,7 @@ pub(super) fn extract_work_cast(
     let map = doc
         .as_object()
         .ok_or_else(|| invalid("otohane.yaml must be a YAML mapping"))?;
-    let Some(cast_value) = map.get("cast").filter(|value| !value.is_null()) else {
+    let Some(cast_value) = map.get("cast") else {
         return Ok(None);
     };
     let cast = parse_cast_value(cast_value)?;
@@ -828,6 +828,21 @@ fn write_value(value: &Value, json: bool) {
     }
 }
 
+fn validate_explicit_se_libraries(work: &WorkV1) -> io::Result<()> {
+    for raw in &work.se_libraries {
+        let path = resolve_work_path(&work.root, raw)?;
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(invalid(format!(
+                "SE library must be a regular non-symlink file: {}",
+                path.display()
+            )));
+        }
+        let _ = otohane_io::se::library::LoadedSeLibrary::load_for_work(&path)?;
+    }
+    Ok(())
+}
+
 pub(super) fn run(args: &[String]) -> io::Result<i32> {
     let command = ConfigCommand::parse(args)?;
     match command {
@@ -850,6 +865,7 @@ pub(super) fn run(args: &[String]) -> io::Result<i32> {
         } => {
             let parsed = load_work_v1(&work)?;
             let resolved = resolve_work_v1(&parsed)?;
+            validate_explicit_se_libraries(&parsed)?;
             if expect_hash
                 .as_deref()
                 .is_some_and(|expected| expected != resolved.config_sha256)
@@ -1148,5 +1164,148 @@ tracks:
             std::os::unix::fs::symlink(&target, &link).expect("create symlink");
             assert!(resolve_work_path(&root, "link.toml").is_err());
         }
+    }
+
+    #[test]
+    fn config_validate_rejects_top_level_nulls_matching_work_load_and_preserves_tristate_and_se_null(
+    ) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonicalize");
+
+        for field in [
+            "output",
+            "preset",
+            "cast",
+            "analysis",
+            "editing",
+            "qc",
+            "references",
+        ] {
+            let work = root.join(format!("null_{field}"));
+            fs::create_dir_all(&work).expect("mkdir");
+            fs::write(
+                work.join("otohane.yaml"),
+                format!("schema: otohane.work.v1\nwork_id: demo\n{field}: null\ntracks: [Tr1]\n"),
+            )
+            .expect("write yaml");
+            let work_s = work.to_string_lossy().into_owned();
+            assert!(
+                run(&["validate".to_owned(), work_s, "--json".to_owned()]).is_err(),
+                "expected config validate to reject top-level `{field}: null`"
+            );
+        }
+
+        let valid_nulls = root.join("valid_nulls");
+        fs::create_dir_all(&valid_nulls).expect("mkdir valid_nulls");
+        fs::write(
+            valid_nulls.join("otohane.yaml"),
+            concat!(
+                "schema: otohane.work.v1\n",
+                "work_id: demo\n",
+                "se: null\n",
+                "analysis:\n",
+                "  asr_prompt: null\n",
+                "editing:\n",
+                "  pause:\n",
+                "    min_s: null\n",
+                "    max_s: null\n",
+                "  voice:\n",
+                "    target_lufs: null\n",
+                "tracks: [Tr1]\n",
+            ),
+        )
+        .expect("write valid_nulls yaml");
+        let valid_s = valid_nulls.to_string_lossy().into_owned();
+        assert_eq!(
+            run(&["validate".to_owned(), valid_s, "--json".to_owned()])
+                .expect("tri-state child nulls and se: null remain valid"),
+            0
+        );
+    }
+
+    #[test]
+    fn config_validate_rejects_non_finite_yaml_numbers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonicalize");
+
+        for (name, snippet) in [
+            ("nan_ref", "audio:\n  reference_lufs: .nan\n"),
+            ("inf_target", "editing:\n  voice:\n    target_lufs: .inf\n"),
+            ("neg_inf_pause", "editing:\n  pause:\n    min_s: -.inf\n"),
+        ] {
+            let work = root.join(name);
+            fs::create_dir_all(&work).expect("mkdir");
+            fs::write(
+                work.join("otohane.yaml"),
+                format!("schema: otohane.work.v1\nwork_id: demo\n{snippet}tracks: [Tr1]\n"),
+            )
+            .expect("write yaml");
+            let work_s = work.to_string_lossy().into_owned();
+            assert!(
+                run(&["validate".to_owned(), work_s, "--json".to_owned()]).is_err(),
+                "expected config validate to reject {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn config_validate_checks_explicit_se_libraries_existence_and_structure() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonicalize");
+
+        let missing_work = root.join("missing_lib");
+        fs::create_dir_all(&missing_work).expect("mkdir missing_lib");
+        fs::write(
+            missing_work.join("otohane.yaml"),
+            "schema: otohane.work.v1\nwork_id: demo\nse:\n  libraries: [missing.yaml]\ntracks: [Tr1]\n",
+        )
+        .expect("write missing_lib yaml");
+        assert!(run(&[
+            "validate".to_owned(),
+            missing_work.to_string_lossy().into_owned(),
+            "--json".to_owned(),
+        ])
+        .is_err());
+
+        let malformed_work = root.join("malformed_lib");
+        fs::create_dir_all(&malformed_work).expect("mkdir malformed_lib");
+        fs::write(
+            malformed_work.join("bad_lib.yaml"),
+            "schema: wrong.schema.v0\nid: bad\nassets: []\n",
+        )
+        .expect("write bad_lib");
+        fs::write(
+            malformed_work.join("otohane.yaml"),
+            "schema: otohane.work.v1\nwork_id: demo\nse:\n  libraries: [bad_lib.yaml]\ntracks: [Tr1]\n",
+        )
+        .expect("write malformed_lib yaml");
+        assert!(run(&[
+            "validate".to_owned(),
+            malformed_work.to_string_lossy().into_owned(),
+            "--json".to_owned(),
+        ])
+        .is_err());
+
+        let valid_work = root.join("valid_lib");
+        fs::create_dir_all(&valid_work).expect("mkdir valid_lib");
+        fs::write(
+            valid_work.join("good_lib.yaml"),
+            "schema: otohane.se-library.v1\nid: good\nassets: []\n",
+        )
+        .expect("write good_lib");
+        fs::write(
+            valid_work.join("otohane.yaml"),
+            "schema: otohane.work.v1\nwork_id: demo\nse:\n  libraries: [good_lib.yaml]\ntracks: [Tr1]\n",
+        )
+        .expect("write valid_lib yaml");
+        assert_eq!(
+            run(&[
+                "validate".to_owned(),
+                valid_work.to_string_lossy().into_owned(),
+                "--json".to_owned(),
+            ])
+            .expect("valid explicit SE library passes config validate"),
+            0
+        );
     }
 }

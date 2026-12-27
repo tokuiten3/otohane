@@ -114,6 +114,12 @@ impl Runner<'_> {
                     .catalog
                     .ok_or_else(|| invalid("edit.v3 requires map.json"))?,
             )?;
+            let decisions_path = self.work.decisions_path(&track.name);
+            let decisions = match hash_path(&decisions_path) {
+                Ok(hash) => Some(hash),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
             Ok(EditCheckKey {
                 track: track.name.clone(),
                 snapshot: prepared.snapshot.identity(),
@@ -125,6 +131,7 @@ impl Runner<'_> {
                     .map(|path| pass::digest(&pass::facts::verified_bytes(path)?))
                     .transpose()?,
                 catalog,
+                decisions,
             })
         };
         let key = cache_key()?;
@@ -132,12 +139,14 @@ impl Runner<'_> {
         let checked = self.checked_edits.get_or_try_init(key.clone(), || {
             computed = true;
             EDIT_CHECK_COMPUTATIONS.fetch_add(1, Ordering::Relaxed);
+            let track_decisions = self.work.load_track_decisions(&track.name)?;
             edit::check(
                 prepared,
                 track,
                 archive_root,
                 analysis_id,
                 paths,
+                track_decisions.as_ref(),
                 self.args.draft,
             )
         })?;

@@ -32,6 +32,11 @@ fn gain_stop(source: io::Error) -> VoicePassError {
     ))
 }
 
+const SOUNDCRAFT_TRACK_MIN_DB: f64 = -144.0;
+const SOUNDCRAFT_TRACK_MAX_DB: f64 = 12.0;
+const SOUNDCRAFT_REGION_MIN_DB: f64 = -144.0;
+const SOUNDCRAFT_REGION_MAX_DB: f64 = 48.0;
+
 struct VoiceProjection {
     timeline: Timeline,
     project: SessionProjection,
@@ -39,6 +44,7 @@ struct VoiceProjection {
     snapshot: String,
     hash: String,
     reasons: Vec<OutcomeReason>,
+    se_raw_gains: BTreeMap<String, (f64, f64)>,
 }
 
 fn premix_peak(
@@ -98,6 +104,8 @@ impl Runner<'_> {
             .as_ref()
             .map(|all| pass::digest(&otohane_io::edit_v4::encode_without_accepts(all)?))
             .transpose()?;
+        let track_decisions = self.work.load_track_decisions(&track.name)?;
+        let mut matched_heard_indices = BTreeSet::new();
         let mut inputs = BTreeMap::new();
         let mut drops = BTreeMap::new();
         let mut evidence = BTreeMap::new();
@@ -138,12 +146,37 @@ impl Runner<'_> {
                 .map(pass::digest)
                 .transpose()?
                 .map(ContentHash::to_hex);
-            let lane_edit = if let Some(facts) = &heard {
+            let mut lane_edit = if let Some(facts) = &heard {
                 let bytes = otohane_io::edit_v3::encode_edit_v3(voice.edit())?;
                 pass::facts::apply_to_ledger(bytes.as_bytes(), facts, &lane.audio.edit)?
             } else {
                 (voice.edit().clone(), BTreeMap::new(), BTreeMap::new())
             };
+            if let Some(td) = &track_decisions {
+                if !td.heard_lines.is_empty() {
+                    let mut speaker_decisions = otohane_plan::edit::TrackDecisions::default();
+                    for (idx, entry) in td.heard_lines.iter().enumerate() {
+                        let matches_lane = lane_edit.0.segments().iter().any(|segment| {
+                            segment.id.as_str() == entry.segment_id
+                                && matches!(
+                                    &segment.kind,
+                                    otohane_plan::edit_v3::SegmentKindV3::Use { lines, .. }
+                                        if lines.iter().any(|line| line.as_str() == entry.line_id)
+                                )
+                        });
+                        if matches_lane {
+                            matched_heard_indices.insert(idx);
+                            speaker_decisions.heard_lines.push(entry.clone());
+                        }
+                    }
+                    if !speaker_decisions.heard_lines.is_empty() {
+                        lane_edit.0 = otohane_io::edit_v3::merge_track_decisions_heard_lines(
+                            lane_edit.0,
+                            Some(&speaker_decisions),
+                        )?;
+                    }
+                }
+            }
             let edit::CheckedVoiceEdit {
                 edit: checked,
                 positions,
@@ -239,6 +272,19 @@ impl Runner<'_> {
                     finding["speaker"] = speaker.into();
                 }
                 report.reasons.push(reason);
+            }
+        }
+        if ledgers.is_some() {
+            if let Some(td) = &track_decisions {
+                for (idx, entry) in td.heard_lines.iter().enumerate() {
+                    if !matched_heard_indices.contains(&idx) {
+                        return Err(invalid(format!(
+                            "track {}: heard_lines entry ({}, {}) does not reference a dialogue line in any speaker use segment",
+                            track.name, entry.line_id, entry.segment_id
+                        ))
+                        .into());
+                    }
+                }
             }
         }
         let timeline = if !inputs.is_empty() && report.status == Status::Complete {
@@ -424,7 +470,7 @@ impl Runner<'_> {
             let dir = staging.path().join(&def.project_id);
             fs::create_dir(&dir)?;
             let mut diagnostics = TrackResult::new(def, Status::Complete, vec![], vec![], None);
-            let (mut project, speakers, snapshot, hash) =
+            let (mut project, speakers, snapshot, hash, se_raw_gains) =
                 self.speaker_projection(def, &mut timeline, &levels, &dir, &mut diagnostics)?;
             project.global_output_gain_db = -24.;
             peak = peak.max(premix_peak(
@@ -446,6 +492,7 @@ impl Runner<'_> {
                     snapshot,
                     hash,
                     reasons: diagnostics.reasons,
+                    se_raw_gains,
                 },
             );
         }
@@ -523,6 +570,7 @@ impl Runner<'_> {
             snapshot,
             hash,
             reasons,
+            se_raw_gains,
         } = &work.projections[&track.project_id];
         let mut project = project.clone();
         report.reasons.extend(reasons.iter().cloned());
@@ -533,31 +581,13 @@ impl Runner<'_> {
         let temp = tempfile::tempdir_in(&self.work.output)?;
         let assets = work.staging.path().join(&track.project_id);
         project.global_output_gain_db = 0.;
-        for region in &mut project.regions {
-            region.gain_db = ((region.gain_db + common) * 10.).round() / 10.;
-        }
-        for track in &mut project.se_tracks {
-            let regions = project
-                .se_regions
-                .iter_mut()
-                .filter(|r| r.track_id == track.track_id)
-                .collect::<Vec<_>>();
-            let net = regions
-                .iter()
-                .map(|r| GainDb::new(r.instruction_gain_db + common))
-                .collect::<otohane_plan::Result<Vec<_>>>()
-                .map_err(invalid)?;
-            let split = otohane_plan::gain_plan::split_net_gains(&net).map_err(invalid)?;
-            track.gain_db = split.fader.db();
-            for (r, g) in regions.into_iter().zip(split.placements) {
-                r.gain_db = g.region.db();
-                r.instruction_gain_db = g.net.db();
-            }
-        }
+        distribute_voice_track_gains(&mut project, common).map_err(gain_stop)?;
+        apply_se_common_gain(&mut project, se_raw_gains, common)?;
         let mut gains = BTreeMap::new();
         for (speaker, audio) in &track.voices {
             let reference = levels.levels[&(speaker.clone(), audio.recording_session.clone())];
-            let offset = (10. * (levels.median - reference)).round() / 10.;
+            let offset =
+                otohane_plan::gain_plan::quantize(levels.median - reference).map_err(invalid)?;
             gains.insert(speaker.clone(),serde_json::json!({"recording_session":audio.recording_session,"normal_lufs":reference,"offset_db":offset}));
             if let Some(energy) = drops.get(speaker) {
                 let mut findings = edit::drop_findings(energy, &track.name, offset + common)?;
@@ -801,6 +831,10 @@ impl Runner<'_> {
         Ok(ComputedTrack::from_result(report))
     }
 
+    #[expect(
+        clippy::type_complexity,
+        reason = "Projection output bundles session, speaker map, hashes, and raw SE gains"
+    )]
     fn speaker_projection(
         &self,
         track: &Track,
@@ -808,7 +842,16 @@ impl Runner<'_> {
         levels: &voices_gain::SessionLevels,
         temp: &Path,
         report: &mut TrackResult,
-    ) -> Result<(SessionProjection, BTreeMap<String, String>, String, String), VoicePassError> {
+    ) -> Result<
+        (
+            SessionProjection,
+            BTreeMap<String, String>,
+            String,
+            String,
+            BTreeMap<String, (f64, f64)>,
+        ),
+        VoicePassError,
+    > {
         let cast = (!self.work.cast.is_empty()).then_some(&self.work.cast);
         let script = Script::load_with_cast(&track.script, cast)?;
         let mut project = self.voice_projection(track, timeline)?;
@@ -824,13 +867,14 @@ impl Runner<'_> {
             .map(|(s, l)| (s, &l.snapshot_sha256))
             .collect();
         let snapshot = pass::digest(&serde_json::to_vec(&identities).map_err(invalid)?)?.to_hex();
+        let mut se_raw_gains = BTreeMap::new();
 
         if script.se_cues().next().is_some() {
             let prepared = self.prepared(&track.lanes()[0])?;
             for (cue_id, pan) in self.work.se_pan_adjustments(track, &script)? {
                 timeline.pans.insert(cue_id, pan.value());
             }
-            let (effects, findings) = pass::speaker_effects(
+            let (effects, findings, raw_gains) = pass::speaker_effects(
                 &prepared,
                 track,
                 &script,
@@ -838,6 +882,7 @@ impl Runner<'_> {
                 program_clock(&prepared)?,
                 levels.median,
             )?;
+            se_raw_gains = raw_gains;
             timeline.se = effects
                 .se()
                 .iter()
@@ -883,7 +928,7 @@ impl Runner<'_> {
             }
         }
         let hash = pass::digest(&serde_json::to_vec(timeline).map_err(invalid)?)?.to_hex();
-        Ok((project, speakers, snapshot, hash))
+        Ok((project, speakers, snapshot, hash, se_raw_gains))
     }
 
     fn voice_projection(
@@ -981,8 +1026,91 @@ fn apply_session_levels(
             .ok_or_else(|| invalid("unbound voice region"))?;
         let audio = &voices[speaker];
         let reference = levels.levels[&(speaker.clone(), audio.recording_session.clone())];
-        let session_gain_db = (10. * (levels.median - reference)).round() / 10.;
+        let session_gain_db =
+            otohane_plan::gain_plan::quantize(levels.median - reference).map_err(invalid)?;
         region.gain_db += session_gain_db;
+    }
+    distribute_voice_track_gains(project, 0.0)
+}
+
+fn distribute_voice_track_gains(project: &mut SessionProjection, delta_db: f64) -> io::Result<()> {
+    if !delta_db.is_finite() {
+        return Err(invalid("non-finite voice gain delta"));
+    }
+    for track in &mut project.tracks {
+        let mut indices = Vec::new();
+        let mut targets = Vec::new();
+        for (idx, region) in project.regions.iter().enumerate() {
+            if region.track_id == track.track_id {
+                let composite =
+                    otohane_plan::gain_plan::quantize(track.gain_db + region.gain_db + delta_db)
+                        .map_err(invalid)?;
+                indices.push(idx);
+                targets.push(composite);
+            }
+        }
+        if targets.is_empty() {
+            continue;
+        }
+        let min_g = targets.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_g = targets.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let lower = (max_g - SOUNDCRAFT_REGION_MAX_DB).max(SOUNDCRAFT_TRACK_MIN_DB);
+        let upper = (min_g - SOUNDCRAFT_REGION_MIN_DB).min(SOUNDCRAFT_TRACK_MAX_DB);
+        let label = track.speaker.as_deref().unwrap_or(track.track_id.as_str());
+        if lower > upper + 1e-9 {
+            return Err(invalid(format!(
+                "speaker {label}: composite gain [{min_g:.1} dB, {max_g:.1} dB] cannot be represented within SoundCraft track [{SOUNDCRAFT_TRACK_MIN_DB}, {SOUNDCRAFT_TRACK_MAX_DB}] and region [{SOUNDCRAFT_REGION_MIN_DB}, {SOUNDCRAFT_REGION_MAX_DB}] limits"
+            )));
+        }
+        let fader =
+            otohane_plan::gain_plan::quantize(0.0_f64.clamp(lower, upper)).map_err(invalid)?;
+        if !(SOUNDCRAFT_TRACK_MIN_DB..=SOUNDCRAFT_TRACK_MAX_DB).contains(&fader) {
+            return Err(invalid(format!(
+                "speaker {label}: track fader {fader:.1} dB for composite [{min_g:.1} dB, {max_g:.1} dB] is outside SoundCraft limits"
+            )));
+        }
+        track.gain_db = fader;
+        for (idx, target) in indices.into_iter().zip(targets) {
+            let region_gain = otohane_plan::gain_plan::quantize(target - fader).map_err(invalid)?;
+            if !(SOUNDCRAFT_REGION_MIN_DB..=SOUNDCRAFT_REGION_MAX_DB).contains(&region_gain) {
+                return Err(invalid(format!(
+                    "speaker {label}: region gain {region_gain:.1} dB (composite {target:.1} dB) is outside SoundCraft limits"
+                )));
+            }
+            project.regions[idx].gain_db = region_gain;
+        }
+    }
+    Ok(())
+}
+
+fn apply_se_common_gain(
+    project: &mut SessionProjection,
+    se_raw_gains: &BTreeMap<String, (f64, f64)>,
+    common: f64,
+) -> io::Result<()> {
+    for track in &mut project.se_tracks {
+        let regions = project
+            .se_regions
+            .iter_mut()
+            .filter(|r| r.track_id == track.track_id)
+            .collect::<Vec<_>>();
+        let net = regions
+            .iter()
+            .map(|r| {
+                let (word_db, layer_db) = se_raw_gains
+                    .get(&r.placement_id)
+                    .copied()
+                    .unwrap_or((r.instruction_gain_db, 0.0));
+                otohane_plan::gain_plan::se_mix_gain(common, word_db, layer_db)
+            })
+            .collect::<otohane_plan::Result<Vec<_>>>()
+            .map_err(invalid)?;
+        let split = otohane_plan::gain_plan::split_net_gains(&net).map_err(invalid)?;
+        track.gain_db = split.fader.db();
+        for (r, g) in regions.into_iter().zip(split.placements) {
+            r.gain_db = g.region.db();
+            r.instruction_gain_db = g.net.db();
+        }
     }
     Ok(())
 }
@@ -997,10 +1125,14 @@ fn region_gain_db(role: &str, overlay_gain_db: f64) -> f64 {
 
 #[cfg(test)]
 mod overlay_gain_tests {
-    use super::{apply_session_levels, region_gain_db, voices_gain};
+    use super::{
+        apply_se_common_gain, apply_session_levels, distribute_voice_track_gains, region_gain_db,
+        voices_gain,
+    };
     use otohane_io::work::AudioPaths;
     use otohane_render::projection::session::{
-        SessionProjection, VoiceRegion, VoiceRegionProjection, VoiceTrackProjection,
+        SeRegionProjection, SeTrackProjection, SessionProjection, VoiceRegion,
+        VoiceRegionProjection, VoiceTrackProjection,
     };
     use std::collections::BTreeMap;
     use std::path::PathBuf;
@@ -1091,5 +1223,184 @@ mod overlay_gain_tests {
         assert_eq!(project.regions[0].gain_db, 2.0);
         assert_eq!(project.regions[1].gain_db, -9.5);
         assert_eq!(project.regions[2].gain_db, -1.5);
+    }
+
+    fn make_projection(overlay_gain_db: f64) -> (SessionProjection, BTreeMap<String, AudioPaths>) {
+        let audio = AudioPaths {
+            recording_session: "s1".into(),
+            reference_lufs: None,
+            edit: PathBuf::from("a.wav"),
+            delivery: None,
+            processed: None,
+            marker: None,
+        };
+        let mut voices = BTreeMap::new();
+        voices.insert("A".into(), audio.clone());
+        voices.insert("B".into(), audio);
+        let make_region = |id: &str, track_id: &str, role: &str| VoiceRegionProjection {
+            utterance: Some(VoiceRegion {
+                block_id: "b1".into(),
+                utterance_id: id.into(),
+                role: role.into(),
+            }),
+            region_id: id.into(),
+            track_id: track_id.into(),
+            media_id: "m1".into(),
+            program_start_frame: 0,
+            source_start_frame: 0,
+            frame_count: 48000,
+            display_name: None,
+            gain_db: region_gain_db(role, overlay_gain_db),
+            muted: false,
+            fade_in_frames: 0,
+            fade_out_frames: 0,
+            fade_out_type: 0,
+        };
+        let project = SessionProjection {
+            sample_rate: 48000,
+            program_frame_count: 48000,
+            media: vec![],
+            tracks: vec![
+                VoiceTrackProjection {
+                    track_id: "A:edit".into(),
+                    speaker: Some("A".into()),
+                    source_id: "m1".into(),
+                    roles: vec!["edit".into()],
+                    display_name: None,
+                    muted: false,
+                    gain_db: 0.0,
+                },
+                VoiceTrackProjection {
+                    track_id: "B:edit".into(),
+                    speaker: Some("B".into()),
+                    source_id: "m1".into(),
+                    roles: vec!["edit".into()],
+                    display_name: None,
+                    muted: false,
+                    gain_db: 0.0,
+                },
+            ],
+            regions: vec![
+                make_region("r1", "A:edit", "lead"),
+                make_region("r2", "B:edit", "overlay"),
+                make_region("r3", "B:edit", "peer"),
+            ],
+            se_media: vec![],
+            se_tracks: vec![],
+            se_regions: vec![],
+            global_output_gain_db: 0.0,
+        };
+        (project, voices)
+    }
+
+    #[test]
+    fn overlay_gain_is_quantized_before_measurement_so_final_matches_delta() {
+        let (mut project, voices) = make_projection(-6.04);
+        let levels = voices_gain::SessionLevels {
+            median: -24.0,
+            levels: BTreeMap::from([
+                (("A".into(), "s1".into()), -24.0),
+                (("B".into(), "s1".into()), -24.0),
+            ]),
+        };
+        apply_session_levels(&mut project, &voices, &levels).unwrap();
+        let measured_overlay = project.tracks[1].gain_db + project.regions[1].gain_db;
+        assert_eq!(measured_overlay, -6.0);
+
+        let common = 2.0;
+        distribute_voice_track_gains(&mut project, common).unwrap();
+        let final_overlay = project.tracks[1].gain_db + project.regions[1].gain_db;
+        assert_eq!(final_overlay, -4.0);
+        assert_eq!(final_overlay - measured_overlay, common);
+    }
+
+    #[test]
+    fn overlay_and_negative_session_offset_distribute_across_track_and_region_within_soundcraft_bounds(
+    ) {
+        let (mut project, voices) = make_projection(-144.0);
+        let levels = voices_gain::SessionLevels {
+            median: -24.0,
+            levels: BTreeMap::from([
+                (("A".into(), "s1".into()), -24.0),
+                (("B".into(), "s1".into()), -23.0), // session offset = -1.0 dB -> overlay composite -145.0 dB
+            ]),
+        };
+        apply_session_levels(&mut project, &voices, &levels).unwrap();
+        assert_eq!(project.tracks[1].gain_db, -1.0);
+        assert_eq!(project.regions[1].gain_db, -144.0);
+        assert_eq!(project.regions[2].gain_db, 0.0);
+        assert_eq!(
+            project.tracks[1].gain_db + project.regions[1].gain_db,
+            -145.0
+        );
+        assert_eq!(project.tracks[1].gain_db + project.regions[2].gain_db, -1.0);
+
+        // Adding negative common gain continues to stay within SoundCraft bounds.
+        distribute_voice_track_gains(&mut project, -5.0).unwrap();
+        assert_eq!(project.tracks[1].gain_db, -6.0);
+        assert_eq!(project.regions[1].gain_db, -144.0);
+        assert_eq!(project.regions[2].gain_db, 0.0);
+        assert_eq!(
+            project.tracks[1].gain_db + project.regions[1].gain_db,
+            -150.0
+        );
+    }
+
+    #[test]
+    fn unrepresentable_composite_gain_fails_early_with_speaker_and_db() {
+        let (mut project, voices) = make_projection(-144.0);
+        let levels = voices_gain::SessionLevels {
+            median: -180.0,
+            levels: BTreeMap::from([
+                (("A".into(), "s1".into()), -180.0),
+                (("B".into(), "s1".into()), -30.0), // session offset = -150.0 dB -> overlay composite -294.0 dB < -288.0 dB
+            ]),
+        };
+        let err = apply_session_levels(&mut project, &voices, &levels).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("B"), "{msg}");
+        assert!(msg.contains("-294.0"), "{msg}");
+    }
+
+    #[test]
+    fn multi_speaker_se_common_gain_matches_single_round_se_mix_gain() {
+        let mut project = SessionProjection {
+            sample_rate: 48000,
+            program_frame_count: 48000,
+            media: vec![],
+            tracks: vec![],
+            regions: vec![],
+            se_media: vec![],
+            se_tracks: vec![SeTrackProjection {
+                track_id: "se:sfx:1:1".into(),
+                display_name: "01 SE".into(),
+                muted: false,
+                gain_db: 0.0,
+                pan: 0.0,
+            }],
+            se_regions: vec![SeRegionProjection {
+                region_id: "se-region:se:se1:0:0".into(),
+                placement_id: "se:se1:0".into(),
+                track_id: "se:sfx:1:1".into(),
+                media_id: "se:tap".into(),
+                program_start_frame: 0,
+                source_start_frame: 0,
+                frame_count: 4800,
+                gain_db: -0.1,
+                pan: 0.0,
+                fade_in_frames: 0,
+                fade_out_frames: 0,
+                instruction_gain_db: -0.1,
+                muted: false,
+            }],
+            global_output_gain_db: 0.0,
+        };
+        let raw_gains = BTreeMap::from([("se:se1:0".into(), (-0.05, 0.0))]);
+        apply_se_common_gain(&mut project, &raw_gains, 1.0).unwrap();
+        assert_eq!(project.se_regions[0].instruction_gain_db, 1.0);
+        assert_eq!(
+            project.se_tracks[0].gain_db + project.se_regions[0].gain_db,
+            1.0
+        );
     }
 }

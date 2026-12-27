@@ -384,18 +384,19 @@ fn overlay_receipts_require_the_same_speaker_range_and_mix() {
         .iter()
         .any(|f| f["finding"]["check"] == "se_qc" && f["finding"]["speaker"] == "a"));
     let acceptance = json!([{"finding_id":finding["id"],"fingerprint":finding["fingerprint"],"reason":"inspected window"}]);
+    let finding_id = finding["id"].as_str().unwrap();
     let matched = |r: &Value| {
-        r["speakers"]["ears"]
+        r["acceptance"]["verdict"]["answers"]
             .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| !f["acceptance"].is_null())
+            .is_some_and(|answers| answers.iter().any(|a| a["finding_id"] == finding_id))
     };
     overlay.edit["voices"]["b"]["edit"]["accepted_findings"] = acceptance.clone();
     assert!(!matched(&overlay.published().1));
     overlay.edit["voices"]["b"]["edit"]["accepted_findings"] = json!([]);
     overlay.edit["voices"]["a"]["edit"]["accepted_findings"] = acceptance.clone();
-    assert!(matched(&overlay.published().1));
+    let accepted = overlay.published().1;
+    assert_eq!(accepted["build_id"], report["build_id"]);
+    assert!(matched(&accepted));
     let config = overlay.root.path().join("otohane.yaml");
     fs::write(
         &config,
@@ -405,6 +406,9 @@ fn overlay_receipts_require_the_same_speaker_range_and_mix() {
         ),
     )
     .unwrap();
+    let stale_err = overlay.run("build", 4);
+    assert!(stale_err.to_string().contains("FingerprintMismatch") || stale_err["exit_code"] == 4);
+    overlay.edit["voices"]["a"]["edit"]["accepted_findings"] = json!([]);
     let (_, changed) = overlay.published();
     assert_ne!(
         report["output_wav_sha256"]["mix"],
@@ -506,19 +510,24 @@ fn standalone_spacing_preserves_stems_and_refuses_an_active_anchor() {
     let review = reviews(&split_report);
     assert!(review["acceptance"].is_null());
     let answer = json!([{"finding_id":review["id"],"fingerprint":review["fingerprint"],"reason":"listened to gap"}]);
+    let review_id = review["id"].as_str().unwrap();
+    let answer_for = |report: &Value| {
+        report["acceptance"]["verdict"]["answers"]
+            .as_array()
+            .and_then(|answers| answers.iter().find(|a| a["finding_id"] == review_id))
+            .cloned()
+    };
     split_pause.edit["voices"]["b"]["edit"]["accepted_findings"] = answer.clone();
-    assert!(reviews(&split_pause.published().1)["acceptance"].is_null());
+    assert!(answer_for(&split_pause.published().1).is_none());
     split_pause.edit["voices"]["a"]["edit"]["accepted_findings"] = answer;
     let accepted = split_pause.published().1;
-    assert_eq!(
-        reviews(&accepted)["acceptance"]["reason"],
-        "listened to gap"
-    );
+    assert_eq!(accepted["build_id"], split_report["build_id"]);
+    assert_eq!(answer_for(&accepted).unwrap()["reason"], "listened to gap");
     assert!(!accepted["reasons"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|r| r["detail"]["finding"]["id"] == review["id"]));
+        .any(|r| r["detail"] == review_id));
 
     let mut blocked = Scene::new(
         json!([turn(A.0, "a", A.1), turn(B.0, "b", B.1), gap]),

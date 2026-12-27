@@ -328,6 +328,7 @@ fn v1_build_settings_for_track(
             (name.as_str(), gain_ref)
         })
         .collect();
+    let local_voice_diff_lu = crate::settings_hash::normalize_zero(resolved.qc.local_voice_diff_lu);
     let bytes = crate::settings_hash::canonical_bytes(&(
         track_name,
         audio_build,
@@ -335,6 +336,7 @@ fn v1_build_settings_for_track(
         overlay,
         mute,
         &resolved.editing,
+        local_voice_diff_lu,
         se_overrides,
         se_hash.to_hex(),
         effective_gain_refs,

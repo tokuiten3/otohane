@@ -67,11 +67,19 @@ pub struct WorkGainTrack<'a> {
     pub plan: VoicePlanInput,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GainReferencePolicy {
+    FreezeIfMissing,
+    RequireFrozen,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct GainReceipt {
     pub median_lufs: f64,
     pub common_gain_db: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain_reference: Option<GainReference>,
     pub tracks: BTreeMap<String, TrackGainReceipt>,
 }
 
@@ -136,6 +144,7 @@ pub(super) fn resolve_cached(
         ready,
         options,
         publish_summary,
+        GainReferencePolicy::FreezeIfMissing,
         cache,
         context,
     )?;
@@ -153,6 +162,7 @@ pub(super) fn resolve_cached_with_reference(
     ready: &ReadyEditLedgerV3,
     options: &VoicePassOptions<'_>,
     publish_summary: bool,
+    reference_policy: GainReferencePolicy,
     cache: &PassCache,
     context: Option<&PreparationContext>,
 ) -> Result<(PlannedSe, GainReceipt, Option<GainReference>), VoiceBuildError> {
@@ -164,7 +174,17 @@ pub(super) fn resolve_cached_with_reference(
     };
     let selected = retained_plan(track, work, archived, ready, &options.plan, cache, context)
         .map_err(not_run)?;
-    let selected_identity = edit::identity(ready.ledger()).map_err(not_run)?;
+    let selected_decisions = otohane_io::work::load_track_decisions(
+        options.work_root,
+        snapshot.source_binding().track_id().as_str(),
+    )
+    .map_err(not_run)?;
+    let selected_ledger = otohane_io::edit_v3::merge_track_decisions_heard_lines(
+        ready.ledger().clone(),
+        selected_decisions.as_ref(),
+    )
+    .map_err(not_run)?;
+    let selected_identity = edit::identity(&selected_ledger).map_err(not_run)?;
     let mut plans = vec![RetainedPlan {
         snapshot,
         ir: selected.ir,
@@ -189,7 +209,17 @@ pub(super) fn resolve_cached_with_reference(
                 context,
             )
             .map_err(not_run)?;
-            let identity = edit::identity(extra.edit.ledger()).map_err(not_run)?;
+            let extra_decisions = otohane_io::work::load_track_decisions(
+                options.work_root,
+                snapshot.source_binding().track_id().as_str(),
+            )
+            .map_err(not_run)?;
+            let extra_ledger = otohane_io::edit_v3::merge_track_decisions_heard_lines(
+                extra.edit.ledger().clone(),
+                extra_decisions.as_ref(),
+            )
+            .map_err(not_run)?;
+            let identity = edit::identity(&extra_ledger).map_err(not_run)?;
             plans.push(RetainedPlan {
                 snapshot,
                 ir: voice.ir,
@@ -228,20 +258,28 @@ pub(super) fn resolve_cached_with_reference(
         .output
         .join(work.state_dir_name())
         .join("retained-gain");
-    let (outcome, measurements, frozen_reference) = if let Some(target) = target_lufs {
+    let (outcome, measurements, effective_reference, frozen_reference) = if let Some(target) =
+        target_lufs
+    {
         let reference_path = options
             .output
             .join(work.state_dir_name())
             .join("gain-reference.json");
         let existing_reference =
             otohane_io::work::load_gain_reference(&reference_path).map_err(not_run)?;
-        if let Some(existing) = existing_reference {
-            if (existing.output_lufs - target).abs() > 1e-6 {
-                return Err(stop(invalid(format!(
-                    "editing.voice.target_lufs ({target}) differs from frozen gain-reference.json ({})",
-                    existing.output_lufs
-                ))));
+        match (reference_policy, existing_reference) {
+            (GainReferencePolicy::RequireFrozen, None) => {
+                return Err(stop(invalid(
+                    "frozen gain-reference.json is missing during published verification",
+                )));
             }
+            (_, Some(existing)) if (existing.output_lufs - target).abs() > 1e-6 => {
+                return Err(stop(invalid(format!(
+                        "editing.voice.target_lufs ({target}) differs from frozen gain-reference.json ({})",
+                        existing.output_lufs
+                    ))));
+            }
+            _ => {}
         }
         let evidence = measure_track_gain_with_reference_cached(
             work,
@@ -257,11 +295,17 @@ pub(super) fn resolve_cached_with_reference(
             context.map(|context| context.verified_sources()),
         )
         .map_err(stop)?;
+        let effective = existing_reference.or(evidence.reference);
         let pending_freeze = existing_reference
             .is_none()
             .then_some(evidence.reference)
             .flatten();
-        (evidence.outcome, evidence.measurements, pending_freeze)
+        (
+            evidence.outcome,
+            evidence.measurements,
+            effective,
+            pending_freeze,
+        )
     } else {
         let reference_path = options
             .output
@@ -287,7 +331,7 @@ pub(super) fn resolve_cached_with_reference(
             context.map(|context| context.verified_sources()),
         )
         .map_err(stop)?;
-        (evidence.outcome, evidence.measurements, None)
+        (evidence.outcome, evidence.measurements, None, None)
     };
     let gain = match outcome {
         GainOutcome::Ready(gain) => gain,
@@ -395,6 +439,7 @@ pub(super) fn resolve_cached_with_reference(
         GainReceipt {
             median_lufs: gain.median_lufs,
             common_gain_db: gain.common_gain.db(),
+            gain_reference: effective_reference,
             tracks: receipt,
         },
         frozen_reference,

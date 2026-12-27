@@ -469,54 +469,10 @@ pub(super) fn resolve_v1_se_libraries(root: &Path, raw: &RawWorkV1) -> io::Resul
 }
 
 fn referenced_label_asset_ids(labels_path: &Path) -> std::collections::BTreeSet<String> {
-    let mut ids = std::collections::BTreeSet::new();
     let Ok(text) = read(labels_path) else {
-        return ids;
+        return std::collections::BTreeSet::new();
     };
-    let Ok(value) = serde_yaml::from_str::<serde_yaml::Value>(&text) else {
-        return ids;
-    };
-    let Some(root_map) = value.as_mapping() else {
-        return ids;
-    };
-    let entries = root_map
-        .get(serde_yaml::Value::String("labels".to_owned()))
-        .and_then(serde_yaml::Value::as_mapping)
-        .unwrap_or(root_map);
-    for (_, entry) in entries {
-        let Some(map) = entry.as_mapping() else {
-            continue;
-        };
-        if let Some(id) = map
-            .get(serde_yaml::Value::String("asset".to_owned()))
-            .and_then(serde_yaml::Value::as_str)
-        {
-            ids.insert(id.to_owned());
-        }
-        if let Some(patterns) = map
-            .get(serde_yaml::Value::String("patterns".to_owned()))
-            .and_then(serde_yaml::Value::as_sequence)
-        {
-            for pattern in patterns {
-                if let Some(layers) = pattern
-                    .as_mapping()
-                    .and_then(|m| m.get(serde_yaml::Value::String("layers".to_owned())))
-                    .and_then(serde_yaml::Value::as_sequence)
-                {
-                    for layer in layers {
-                        if let Some(id) = layer
-                            .as_mapping()
-                            .and_then(|m| m.get(serde_yaml::Value::String("asset".to_owned())))
-                            .and_then(serde_yaml::Value::as_str)
-                        {
-                            ids.insert(id.to_owned());
-                        }
-                    }
-                }
-            }
-        }
-    }
-    ids
+    crate::se::Labels::extract_referenced_asset_ids(&text)
 }
 
 pub(super) fn load_se_libraries(
@@ -618,5 +574,21 @@ mod config_regression_tests {
         )
         .unwrap();
         assert!(resolve_v1_se_libraries(root, &raw).unwrap().is_empty());
+    }
+
+    #[test]
+    fn referenced_label_asset_ids_detects_level1_label_named_labels_and_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let labels_path = dir.path().join("se_labels.yaml");
+        std::fs::write(
+            &labels_path,
+            "labels:\n  asset: bell\ndoor:\n  asset: oak\n",
+        )
+        .unwrap();
+        let ids = referenced_label_asset_ids(&labels_path);
+        assert_eq!(
+            ids,
+            std::collections::BTreeSet::from(["bell".to_owned(), "oak".to_owned()])
+        );
     }
 }

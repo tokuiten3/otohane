@@ -330,9 +330,9 @@ otohane se index ./se_packs --out ./se_lib/library.yaml --json
 
 再実行すると変更ファイルだけを更新し、既存の素材 ID と `category` 分類を維持します。
 
-2. **必要に応じて `categories`・`loudness_reference_lufs`・`sounds.yaml` を定義：**
+2. **`sounds.yaml`（`se resolve` 自動解決に必須）および任意の `categories`・`loudness_reference_lufs` を定義：**
 
-`library.yaml`（[se-library.example.yaml](../se-library.example.yaml) 参照）にカテゴリ表示名の正本 `categories:`、ライブラリ共通基準 `loudness_reference_lufs`、日本語ラベル名と素材・パターン・`review_state` を結ぶ `sounds: sounds.yaml` を追加します。
+`otohane se index` が生成するのは `assets.yaml` のみであり、`otohane se resolve` による自動ラベル解決には `sounds.yaml`（または `library.yaml` 内のインライン `sounds:`）の定義が必要です。`library.yaml`（[se-library.example.yaml](../se-library.example.yaml) 参照）にカテゴリ表示名の正本 `categories:`、ライブラリ共通基準 `loudness_reference_lufs`、日本語ラベル名と素材・パターン・`review_state` を結ぶ `sounds: sounds.yaml` を追加します。
 
 3. **ライブラリ全体の整合性・SHA-256 検証：**
 
@@ -340,15 +340,15 @@ otohane se index ./se_packs --out ./se_lib/library.yaml --json
 otohane se check ./se_lib/library.yaml --json
 ```
 
-4. **作品（または機器既定）から参照し、台本の SE ラベルを一括解決：**
+4. **作品（または機器既定）から参照し、台本の SE ラベルを別ファイルへ解決・差分確認：**
 
-`otohane.yaml` の `se.libraries: [../se_lib/library.yaml]`（または `$OTOHANE_HOME/config.toml` の `paths.default_se_library`）を設定し、台本内の `[SE: ...]` からライブラリの `sounds` 定義を解決して `se_labels.yaml` の `asset:` / `patterns:` 割当を生成します。
+`otohane.yaml` の `se.libraries: [../se_lib/library.yaml]`（または `$OTOHANE_HOME/config.toml` の `paths.default_se_library`）を設定し、既存の `se_labels.yaml` を直接上書きせず、別の下書きファイル（例：`se_labels.resolved.yaml`）へ解決結果を書き出します。
 
 ```sh
-otohane se resolve . --out se_labels.yaml --json
+otohane se resolve . --out se_labels.resolved.yaml --json
 ```
 
-結果 JSON に `resolved_count`、未解決の `unresolved`、未試聴の `unheard` が返ります。
+`otohane se resolve --out` は `--force` なしでは既存ファイルの上書きを拒否します。結果 JSON の `resolved_count`・未解決の `unresolved`・未試聴の `unheard`・`warnings`（読み込んだライブラリに `sounds:` が 0 件の場合など）を確認し、既存の手動 `se_labels.yaml` と差分を照合したうえで意図的に採用してください。
 
 5. **配置箇所の段階ゲイン試聴と本人判定の記録：**
 

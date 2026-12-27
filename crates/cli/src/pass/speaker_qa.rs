@@ -907,6 +907,11 @@ pub(crate) fn publish(input: Publication<'_>) -> Result<PublishedSpeaker, super:
         .iter()
         .map(|(project_id, track)| (project_id.as_str(), GainTrackIdentity::from(track)))
         .collect();
+    let local_limit = if local_voice_diff_lu == 0.0 {
+        0.0
+    } else {
+        local_voice_diff_lu
+    };
     let analysis_config = json!({
         "contract":"otohane.multi-speaker.v1",
         "speakers":timeline.lanes,
@@ -916,7 +921,8 @@ pub(crate) fn publish(input: Publication<'_>) -> Result<PublishedSpeaker, super:
         "pcm":pcm, "settings":speakers.settings, "gains":speakers.gains,
         "inputs":inputs, "timeline_sha256":render.ir_sha256,
         "work_gain":work_gain_identity,
-        "gain_reference":gain_reference
+        "gain_reference":gain_reference,
+        "local_voice_diff_lu":local_limit
     });
     let analysis = digest(&serde_json::to_vec(&analysis_config).map_err(invalid)?)?;
     let measured_status = if reasons.iter().all(|reason| {
@@ -931,11 +937,6 @@ pub(crate) fn publish(input: Publication<'_>) -> Result<PublishedSpeaker, super:
         Status::Complete
     } else {
         Status::Incomplete
-    };
-    let local_limit = if local_voice_diff_lu == 0.0 {
-        0.0
-    } else {
-        local_voice_diff_lu
     };
     let check_contract = digest(
         &serde_json::to_vec(&(
@@ -981,6 +982,7 @@ pub(crate) fn publish(input: Publication<'_>) -> Result<PublishedSpeaker, super:
         gain: super::work_gain::GainReceipt {
             median_lufs,
             common_gain_db,
+            gain_reference,
             tracks: BTreeMap::new(),
         },
         status: measured_status,

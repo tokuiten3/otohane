@@ -415,12 +415,15 @@ fn strip_se_keyword(head: &str) -> Option<&str> {
         .and_then(|_| head.get(2..))
 }
 
-fn validate_anchor_id(anchor: &str, line_no: usize) -> io::Result<String> {
-    if anchor.is_empty()
-        || !anchor
+pub(crate) fn is_valid_anchor_id(anchor: &str) -> bool {
+    !anchor.is_empty()
+        && anchor
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-    {
+}
+
+fn validate_anchor_id(anchor: &str, line_no: usize) -> io::Result<String> {
+    if !is_valid_anchor_id(anchor) {
         return Err(line_err(
             line_no,
             format!("不正な SE アンカー ID: {anchor}"),
@@ -723,6 +726,10 @@ enum ExplicitRubyAhead {
     UnclosedTagInBase,
 }
 
+fn is_valid_ruby_reading(reading: &str) -> bool {
+    !reading.is_empty() && !reading.contains('《')
+}
+
 fn classify_explicit_ruby_ahead(rest: &str) -> ExplicitRubyAhead {
     let mut base_len = 0usize;
     let mut cursor = rest;
@@ -743,7 +750,7 @@ fn classify_explicit_ruby_ahead(rest: &str) -> ExplicitRubyAhead {
             let Some((reading, _)) = after_open.split_once('》') else {
                 return ExplicitRubyAhead::None;
             };
-            if reading.is_empty() || reading.contains('《') {
+            if !is_valid_ruby_reading(reading) {
                 return ExplicitRubyAhead::None;
             }
             return if base_len == 0 {
@@ -922,7 +929,7 @@ pub(crate) fn parse_speech(
         if ch == '《' {
             if let Some(after_open) = cursor.strip_prefix('《') {
                 if let Some((reading, rest)) = after_open.split_once('》') {
-                    if !reading.is_empty() {
+                    if is_valid_ruby_reading(reading) {
                         let normalized = normalize_inline(&text);
                         let offset = normalized.chars().count();
                         let start = ruby_start
@@ -1054,7 +1061,7 @@ pub(crate) fn parse_speech(
     })
 }
 
-fn track_se_anchors(
+pub(crate) fn track_se_anchors(
     events: &[InspectSeEvent],
     seen_anchors: &mut BTreeSet<String>,
     line_no: usize,
@@ -1766,7 +1773,8 @@ pub fn parse_script_txt(
                     });
                     continue;
                 }
-                BracketedNote::Performance if mode == ScriptMode::U2 => {
+                BracketedNote::TrackHeader => {}
+                BracketedNote::Performance => {
                     raw_lines.push(InspectRawLine {
                         line_no,
                         kind: "performance".to_owned(),
@@ -1774,7 +1782,6 @@ pub fn parse_script_txt(
                     });
                     continue;
                 }
-                BracketedNote::TrackHeader | BracketedNote::Performance => {}
             }
         }
 
@@ -2044,11 +2051,17 @@ pub fn compile_txt_to_script_value(doc: &ScriptInspectDocument) -> io::Result<Va
     if let Some(title) = &doc.title {
         root.insert("title".to_owned(), json!(title));
     }
+    let next_block = max_block
+        .checked_add(1)
+        .ok_or_else(|| invalid("block ID counter exhausted"))?;
+    let next_se = max_se
+        .checked_add(1)
+        .ok_or_else(|| invalid("SE ID counter exhausted"))?;
     root.insert(
         "next_ids".to_owned(),
         json!({
-            "block": max_block + 1,
-            "se": max_se + 1,
+            "block": next_block,
+            "se": next_se,
         }),
     );
     root.insert(
@@ -2059,11 +2072,13 @@ pub fn compile_txt_to_script_value(doc: &ScriptInspectDocument) -> io::Result<Va
     Ok(Value::Object(root))
 }
 
-fn canonical_dialogue_utterance(node: &Value) -> Value {
+fn canonical_dialogue_utterance(node: &Value, referenced_cues: Option<&BTreeSet<&str>>) -> Value {
     let mut recording_cues = Map::new();
     if let Some(cues) = node["cues"].as_object() {
         for (k, v) in cues {
-            if !k.starts_with("se_cue_") {
+            if !k.starts_with("se_cue_")
+                || referenced_cues.is_some_and(|refs| refs.contains(k.as_str()))
+            {
                 recording_cues.insert(k.clone(), v.clone());
             }
         }
@@ -2087,13 +2102,13 @@ fn canonical_dialogue_timeline(timeline: &[Value]) -> Vec<Value> {
             Some("utterance") => {
                 out.push(json!({
                     "kind": "utterance",
-                    "voice": canonical_dialogue_utterance(block),
+                    "voice": canonical_dialogue_utterance(block, None),
                 }));
             }
             Some("bed_start") => {
                 out.push(json!({
                     "kind": "bed_start",
-                    "voice": canonical_dialogue_utterance(block),
+                    "voice": canonical_dialogue_utterance(block, None),
                 }));
             }
             Some("bed_stop") => {
@@ -2103,15 +2118,21 @@ fn canonical_dialogue_timeline(timeline: &[Value]) -> Vec<Value> {
                 }));
             }
             Some("parallel_group") => {
+                let referenced_cues: BTreeSet<&str> = block["concurrent"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|child| child["anchor"].as_str()?.strip_prefix("cue:"))
+                    .collect();
                 let concurrent: Vec<Value> = block["concurrent"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .map(canonical_dialogue_utterance)
+                    .map(|child| canonical_dialogue_utterance(child, None))
                     .collect();
                 out.push(json!({
                     "kind": "parallel_group",
-                    "lead": canonical_dialogue_utterance(&block["lead"]),
+                    "lead": canonical_dialogue_utterance(&block["lead"], Some(&referenced_cues)),
                     "concurrent": concurrent,
                 }));
             }
@@ -2124,7 +2145,10 @@ fn canonical_dialogue_timeline(timeline: &[Value]) -> Vec<Value> {
                         let mut voices = Map::new();
                         if let Some(map) = line["voices"].as_object() {
                             for (speaker, voice) in map {
-                                voices.insert(speaker.clone(), canonical_dialogue_utterance(voice));
+                                voices.insert(
+                                    speaker.clone(),
+                                    canonical_dialogue_utterance(voice, None),
+                                );
                             }
                         }
                         Value::Object(voices)
@@ -2196,7 +2220,127 @@ fn se_base_signature(slot: &str, event: &Value, cues: Option<&Map<String, Value>
     format!("ctx:{slot}|{label}|{action}|{stream}|{at}|{owner}")
 }
 
-fn collect_utterance_and_se_refs(doc: &ScriptInspectDocument) -> (Vec<UtteranceRef>, Vec<SeRef>) {
+pub(crate) fn parse_explicit_display_no(node: &Value) -> io::Result<Option<usize>> {
+    let Some(val) = node.get("display_no").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let raw = val.as_u64().ok_or_else(|| invalid("invalid display_no"))?;
+    if raw == 0 {
+        return Err(invalid("display_no must be positive"));
+    }
+    let num = usize::try_from(raw).map_err(|_| invalid("display_no overflow"))?;
+    num.checked_add(1)
+        .ok_or_else(|| invalid("display_no overflow"))?;
+    Ok(Some(num))
+}
+
+fn collect_claimed_display_nos(timeline: &[Value]) -> io::Result<BTreeSet<usize>> {
+    let mut claimed = BTreeSet::new();
+    let mut record = |node: &Value| -> io::Result<()> {
+        if let Some(num) = parse_explicit_display_no(node)? {
+            if !claimed.insert(num) {
+                return Err(invalid(format!("duplicate display_no: {num}")));
+            }
+        }
+        Ok(())
+    };
+    for block in timeline {
+        match block["kind"].as_str() {
+            Some("utterance" | "bed_start") => record(block)?,
+            Some("parallel_group") => {
+                record(&block["lead"])?;
+                if let Some(arr) = block["concurrent"].as_array() {
+                    for child in arr {
+                        record(child)?;
+                    }
+                }
+            }
+            Some("unison") => {
+                if let Some(lines) = block["lines"].as_array() {
+                    for line in lines {
+                        if let Some(voices) = line["voices"].as_object() {
+                            for voice in voices.values() {
+                                record(voice)?;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(claimed)
+}
+
+fn alloc_unused_display_no(
+    claimed: &mut BTreeSet<usize>,
+    next_no: &mut usize,
+) -> io::Result<usize> {
+    while claimed.contains(next_no) {
+        *next_no = next_no
+            .checked_add(1)
+            .ok_or_else(|| invalid("display_no counter exhausted"))?;
+    }
+    let assigned = *next_no;
+    claimed.insert(assigned);
+    *next_no = next_no
+        .checked_add(1)
+        .ok_or_else(|| invalid("display_no counter exhausted"))?;
+    Ok(assigned)
+}
+
+pub(crate) fn assign_missing_display_nos(timeline: &mut [Value]) -> io::Result<()> {
+    let mut claimed = collect_claimed_display_nos(timeline)?;
+    let mut next_no = 1usize;
+    let mut ensure = |node: &mut Value| -> io::Result<()> {
+        if parse_explicit_display_no(node)?.is_none() {
+            let assigned = alloc_unused_display_no(&mut claimed, &mut next_no)?;
+            if let Some(obj) = node.as_object_mut() {
+                obj.insert("display_no".to_owned(), json!(assigned));
+            }
+        }
+        Ok(())
+    };
+    for block in timeline {
+        let kind = block["kind"].as_str().unwrap_or("").to_owned();
+        match kind.as_str() {
+            "utterance" | "bed_start" => ensure(block)?,
+            "parallel_group" => {
+                if let Some(obj) = block.as_object_mut() {
+                    if let Some(lead) = obj.get_mut("lead") {
+                        ensure(lead)?;
+                    }
+                    if let Some(concurrent) =
+                        obj.get_mut("concurrent").and_then(Value::as_array_mut)
+                    {
+                        for child in concurrent {
+                            ensure(child)?;
+                        }
+                    }
+                }
+            }
+            "unison" => {
+                if let Some(lines) = block.get_mut("lines").and_then(Value::as_array_mut) {
+                    for line in lines {
+                        if let Some(voices) = line.get_mut("voices").and_then(Value::as_object_mut)
+                        {
+                            for voice in voices.values_mut() {
+                                ensure(voice)?;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn collect_utterance_and_se_refs(
+    doc: &ScriptInspectDocument,
+) -> io::Result<(Vec<UtteranceRef>, Vec<SeRef>)> {
+    let mut claimed = collect_claimed_display_nos(&doc.timeline)?;
     let mut utterances = Vec::new();
     let mut se_refs = Vec::new();
     let mut pending_standalone: Vec<(usize, &Value)> = Vec::new();
@@ -2219,18 +2363,14 @@ fn collect_utterance_and_se_refs(doc: &ScriptInspectDocument) -> (Vec<UtteranceR
     let visit_utt = |node: &Value,
                      pending: &mut Vec<(usize, &Value)>,
                      last_no: &mut usize,
+                     claimed_nos: &mut BTreeSet<usize>,
                      next_fallback: &mut usize,
                      utts: &mut Vec<UtteranceRef>,
                      ses: &mut Vec<SeRef>|
-     -> usize {
-        let raw_display_no = node["display_no"].as_u64().unwrap_or(0) as usize;
-        let display_no = if raw_display_no > 0 {
-            *next_fallback = (*next_fallback).max(raw_display_no + 1);
-            raw_display_no
-        } else {
-            let assigned = *next_fallback;
-            *next_fallback += 1;
-            assigned
+     -> io::Result<usize> {
+        let display_no = match parse_explicit_display_no(node)? {
+            Some(num) => num,
+            None => alloc_unused_display_no(claimed_nos, next_fallback)?,
         };
         if !pending.is_empty() {
             flush_standalone(pending, Some(display_no), ses);
@@ -2254,7 +2394,7 @@ fn collect_utterance_and_se_refs(doc: &ScriptInspectDocument) -> (Vec<UtteranceR
             }
         }
         *last_no = display_no;
-        display_no
+        Ok(display_no)
     };
 
     for block in &doc.timeline {
@@ -2267,30 +2407,33 @@ fn collect_utterance_and_se_refs(doc: &ScriptInspectDocument) -> (Vec<UtteranceR
                     block,
                     &mut pending_standalone,
                     &mut last_display_no,
+                    &mut claimed,
                     &mut fallback_display_no,
                     &mut utterances,
                     &mut se_refs,
-                );
+                )?;
             }
             Some("parallel_group") => {
                 visit_utt(
                     &block["lead"],
                     &mut pending_standalone,
                     &mut last_display_no,
+                    &mut claimed,
                     &mut fallback_display_no,
                     &mut utterances,
                     &mut se_refs,
-                );
+                )?;
                 if let Some(arr) = block["concurrent"].as_array() {
                     for child in arr {
                         visit_utt(
                             child,
                             &mut pending_standalone,
                             &mut last_display_no,
+                            &mut claimed,
                             &mut fallback_display_no,
                             &mut utterances,
                             &mut se_refs,
-                        );
+                        )?;
                     }
                 }
             }
@@ -2306,10 +2449,11 @@ fn collect_utterance_and_se_refs(doc: &ScriptInspectDocument) -> (Vec<UtteranceR
                                     voice,
                                     &mut pending_standalone,
                                     &mut last_display_no,
+                                    &mut claimed,
                                     &mut fallback_display_no,
                                     &mut utterances,
                                     &mut se_refs,
-                                );
+                                )?;
                                 if first_display.is_none() {
                                     first_display = Some(d);
                                     first_cues = voice["cues"].as_object();
@@ -2341,7 +2485,7 @@ fn collect_utterance_and_se_refs(doc: &ScriptInspectDocument) -> (Vec<UtteranceR
         flush_standalone(&mut pending_standalone, None, &mut se_refs);
     }
 
-    (utterances, se_refs)
+    Ok((utterances, se_refs))
 }
 
 fn parse_se_num(id: &str) -> Option<u64> {
@@ -2367,12 +2511,20 @@ pub fn verify_and_rebind(
         }
     }
 
-    let (utterances, se_refs) = collect_utterance_and_se_refs(doc);
+    let (utterances, se_refs) = collect_utterance_and_se_refs(doc)?;
 
     let mut next_line_ids = BTreeMap::new();
     if bindings.line_ids.is_empty() {
         for utt in &utterances {
-            next_line_ids.insert(utt.binding_key.clone(), utt.id.clone());
+            if next_line_ids
+                .insert(utt.binding_key.clone(), utt.id.clone())
+                .is_some()
+            {
+                return Err(invalid(format!(
+                    "duplicate line binding key: {}",
+                    utt.binding_key
+                )));
+            }
         }
     } else {
         if bindings.line_ids.len() != utterances.len() {
@@ -2387,7 +2539,15 @@ pub fn verify_and_rebind(
                     utt.binding_key
                 ))
             })?;
-            next_line_ids.insert(utt.binding_key.clone(), bound.clone());
+            if next_line_ids
+                .insert(utt.binding_key.clone(), bound.clone())
+                .is_some()
+            {
+                return Err(invalid(format!(
+                    "duplicate line binding key: {}",
+                    utt.binding_key
+                )));
+            }
         }
     }
 
@@ -2402,11 +2562,17 @@ pub fn verify_and_rebind(
         .filter_map(|id| parse_se_num(id))
         .max()
         .unwrap_or(0);
-    let mut next_se_counter = bindings.next_se_id.max(max_existing.saturating_add(1));
-    let alloc_new_se = |counter: &mut u64| -> String {
-        let id = format!("se{:04}", *counter);
-        *counter += 1;
-        id
+    let min_next_se = max_existing
+        .checked_add(1)
+        .ok_or_else(|| invalid("SE ID counter exhausted"))?;
+    let mut next_se_counter = bindings.next_se_id.max(min_next_se);
+    let alloc_new_se = |counter: &mut u64| -> io::Result<String> {
+        let current = *counter;
+        let next = current
+            .checked_add(1)
+            .ok_or_else(|| invalid("SE ID counter exhausted"))?;
+        *counter = next;
+        Ok(format!("se{:04}", current))
     };
 
     let mut old_anchored: BTreeMap<String, String> = BTreeMap::new();
@@ -2435,20 +2601,30 @@ pub fn verify_and_rebind(
 
     for se_ref in &se_refs {
         if let Some(anchor) = &se_ref.anchor_id {
+            if !is_valid_anchor_id(anchor) {
+                return Err(invalid(format!("invalid SE anchor_id: {anchor}")));
+            }
             let key = format!("anchor:{anchor}");
+            if next_se_ids.contains_key(&key) {
+                return Err(invalid(format!("duplicate SE anchor_id: {anchor}")));
+            }
             let stable_id = if let Some(existing) = old_anchored.get(anchor) {
                 existing.clone()
             } else if is_initial && !se_ref.id.is_empty() {
                 if let Some(num) = parse_se_num(&se_ref.id) {
                     if num >= next_se_counter {
-                        next_se_counter = num + 1;
+                        next_se_counter = num
+                            .checked_add(1)
+                            .ok_or_else(|| invalid("SE ID counter exhausted"))?;
                     }
                 }
                 se_ref.id.clone()
             } else {
-                alloc_new_se(&mut next_se_counter)
+                alloc_new_se(&mut next_se_counter)?
             };
-            next_se_ids.insert(key, stable_id);
+            if next_se_ids.insert(key, stable_id).is_some() {
+                return Err(invalid(format!("duplicate SE anchor_id: {anchor}")));
+            }
         } else {
             new_unanchored
                 .entry(se_ref.base_sig.clone())
@@ -2476,12 +2652,14 @@ pub fn verify_and_rebind(
                     let stable_id = if is_initial && !se_ref.id.is_empty() {
                         if let Some(num) = parse_se_num(&se_ref.id) {
                             if num >= next_se_counter {
-                                next_se_counter = num + 1;
+                                next_se_counter = num
+                                    .checked_add(1)
+                                    .ok_or_else(|| invalid("SE ID counter exhausted"))?;
                             }
                         }
                         se_ref.id.clone()
                     } else {
-                        alloc_new_se(&mut next_se_counter)
+                        alloc_new_se(&mut next_se_counter)?
                     };
                     next_se_ids.insert(format!("{base_sig}#{}", idx + 1), stable_id);
                 }
@@ -3060,12 +3238,275 @@ mod tests {
                 }]
             })],
         };
-        let (_, se_refs) = collect_utterance_and_se_refs(&unison_doc);
+        let (_, se_refs) = collect_utterance_and_se_refs(&unison_doc).expect("collect refs");
         assert_eq!(se_refs.len(), 1);
         assert!(
             se_refs[0].base_sig.contains("|offset:3|"),
             "expected offset:3 from ref_speaker b, got {}",
             se_refs[0].base_sig
+        );
+    }
+
+    #[test]
+    fn verify_and_rebind_rejects_duplicate_anchor_display_no_and_counter_exhaustion() {
+        let base_cast = BTreeMap::from([(
+            "a".to_owned(),
+            InspectCastMember {
+                display_name: "葵".to_owned(),
+                acting: None,
+            },
+        )]);
+
+        let dup_anchor_doc = ScriptInspectDocument {
+            schema: SCRIPT_INSPECT_SCHEMA_VERSION.to_owned(),
+            mode: ScriptMode::U2,
+            track: None,
+            title: None,
+            cast: base_cast.clone(),
+            raw_lines: Vec::new(),
+            timeline: vec![json!({
+                "kind": "utterance",
+                "id": "b0001",
+                "display_no": 1,
+                "speaker": "a",
+                "text": "はい",
+                "se_events": [
+                    {"id": "se0001", "anchor_id": "door", "label": "tap", "action": "once", "at": "start"},
+                    {"id": "se0002", "anchor_id": "door", "label": "bell", "action": "once", "at": "end"}
+                ]
+            })],
+        };
+        let err = verify_and_rebind(&dup_anchor_doc, &ScriptBindings::default())
+            .expect_err("duplicate anchor_id rejected");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        let dup_display_doc = ScriptInspectDocument {
+            schema: SCRIPT_INSPECT_SCHEMA_VERSION.to_owned(),
+            mode: ScriptMode::U2,
+            track: None,
+            title: None,
+            cast: base_cast.clone(),
+            raw_lines: Vec::new(),
+            timeline: vec![
+                json!({"kind": "utterance", "id": "b0001", "display_no": 1, "speaker": "a", "text": "はい"}),
+                json!({"kind": "utterance", "id": "b0002", "display_no": 1, "speaker": "a", "text": "はい"}),
+            ],
+        };
+        let err = verify_and_rebind(&dup_display_doc, &ScriptBindings::default())
+            .expect_err("duplicate display_no rejected");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        let mixed_display_doc = ScriptInspectDocument {
+            schema: SCRIPT_INSPECT_SCHEMA_VERSION.to_owned(),
+            mode: ScriptMode::U2,
+            track: None,
+            title: None,
+            cast: base_cast.clone(),
+            raw_lines: Vec::new(),
+            timeline: vec![
+                json!({"kind": "utterance", "id": "b0001", "speaker": "a", "text": "はい"}),
+                json!({"kind": "utterance", "id": "b0002", "display_no": 1, "speaker": "a", "text": "はい"}),
+            ],
+        };
+        let b1 = verify_and_rebind(&mixed_display_doc, &ScriptBindings::default())
+            .expect("missing + explicit display_no does not collide");
+        assert_eq!(b1.line_ids.len(), 2);
+        let b2 = verify_and_rebind(&mixed_display_doc, &b1).expect("unchanged rebind succeeds");
+        assert_eq!(b2.line_ids, b1.line_ids);
+
+        let max_display_doc = ScriptInspectDocument {
+            schema: SCRIPT_INSPECT_SCHEMA_VERSION.to_owned(),
+            mode: ScriptMode::U2,
+            track: None,
+            title: None,
+            cast: base_cast.clone(),
+            raw_lines: Vec::new(),
+            timeline: vec![json!({
+                "kind": "utterance",
+                "id": "b0001",
+                "display_no": u64::MAX,
+                "speaker": "a",
+                "text": "はい"
+            })],
+        };
+        let err = verify_and_rebind(&max_display_doc, &ScriptBindings::default())
+            .expect_err("u64::MAX display_no rejected without panic");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        let se_added_doc = ScriptInspectDocument {
+            schema: SCRIPT_INSPECT_SCHEMA_VERSION.to_owned(),
+            mode: ScriptMode::U2,
+            track: None,
+            title: None,
+            cast: base_cast.clone(),
+            raw_lines: Vec::new(),
+            timeline: vec![json!({
+                "kind": "utterance",
+                "id": "b0001",
+                "display_no": 1,
+                "speaker": "a",
+                "text": "はい",
+                "se_events": [
+                    {"id": "se0001", "anchor_id": "new-se", "label": "tap", "action": "once", "at": "start"}
+                ]
+            })],
+        };
+        let mut exhausted = verify_and_rebind(
+            &ScriptInspectDocument {
+                schema: SCRIPT_INSPECT_SCHEMA_VERSION.to_owned(),
+                mode: ScriptMode::U2,
+                track: None,
+                title: None,
+                cast: base_cast.clone(),
+                raw_lines: Vec::new(),
+                timeline: vec![json!({
+                    "kind": "utterance",
+                    "id": "b0001",
+                    "display_no": 1,
+                    "speaker": "a",
+                    "text": "はい"
+                })],
+            },
+            &ScriptBindings::default(),
+        )
+        .expect("initial bind");
+        exhausted.next_se_id = u64::MAX;
+        let err = verify_and_rebind(&se_added_doc, &exhausted)
+            .expect_err("u64::MAX next_se_id rejected without overflow");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        let initial_max_se_doc = ScriptInspectDocument {
+            schema: SCRIPT_INSPECT_SCHEMA_VERSION.to_owned(),
+            mode: ScriptMode::U2,
+            track: None,
+            title: None,
+            cast: base_cast,
+            raw_lines: Vec::new(),
+            timeline: vec![json!({
+                "kind": "utterance",
+                "id": "b0001",
+                "display_no": 1,
+                "speaker": "a",
+                "text": "はい",
+                "se_events": [
+                    {"id": format!("se{}", u64::MAX), "anchor_id": "door", "label": "tap", "action": "once", "at": "start"}
+                ]
+            })],
+        };
+        let err = verify_and_rebind(&initial_max_se_doc, &ScriptBindings::default())
+            .expect_err("u64::MAX initial SE ID rejected without overflow");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn parallel_anchor_cue_shift_changes_dialogue_fingerprint_even_for_se_cue_prefix() {
+        let make_doc = |offset: usize| ScriptInspectDocument {
+            schema: SCRIPT_INSPECT_SCHEMA_VERSION.to_owned(),
+            mode: ScriptMode::U2m,
+            track: Some("Tr1".to_owned()),
+            title: None,
+            cast: BTreeMap::from([
+                (
+                    "a".to_owned(),
+                    InspectCastMember {
+                        display_name: "葵".to_owned(),
+                        acting: None,
+                    },
+                ),
+                (
+                    "b".to_owned(),
+                    InspectCastMember {
+                        display_name: "凛".to_owned(),
+                        acting: None,
+                    },
+                ),
+            ]),
+            raw_lines: Vec::new(),
+            timeline: vec![json!({
+                "kind": "parallel_group",
+                "id": "b0001",
+                "lead": {
+                    "id": "b0002",
+                    "display_no": 1,
+                    "speaker": "a",
+                    "text": "あいうえお",
+                    "role": "lead",
+                    "cues": {
+                        "se_cue_1": {"codepoint_offset": offset},
+                        "se_cue_2": {"codepoint_offset": 3}
+                    }
+                },
+                "concurrent": [{
+                    "id": "b0003",
+                    "display_no": 2,
+                    "speaker": "b",
+                    "text": "うん",
+                    "role": "peer",
+                    "anchor": "cue:se_cue_1"
+                }]
+            })],
+        };
+
+        let d1 = make_doc(1);
+        let d2 = make_doc(2);
+        assert_ne!(
+            dialogue_fingerprint(&d1),
+            dialogue_fingerprint(&d2),
+            "moving a cue referenced by a parallel anchor must alter dialogue fingerprint"
+        );
+        let b1 = verify_and_rebind(&d1, &ScriptBindings::default()).expect("bind d1");
+        let err = verify_and_rebind(&d2, &b1).expect_err("parallel anchor shift rejected");
+        assert!(err.to_string().contains("fingerprint"));
+    }
+
+    #[test]
+    fn u2m_treats_standalone_performance_note_as_non_speech() {
+        let cast = two_speaker_cast();
+        let text = "トラック1：演技メモ\n葵：こんにちは\n【笑い】\n凛：おはよう\n";
+        let doc = parse_script_txt(text, Some(&cast)).expect("parse U2M with performance note");
+        let texts: Vec<&str> = doc
+            .timeline
+            .iter()
+            .filter_map(|b| b["text"].as_str())
+            .collect();
+        assert_eq!(texts, vec!["こんにちは", "おはよう"]);
+        assert!(doc
+            .raw_lines
+            .iter()
+            .any(|r| r.raw == "【笑い】" && r.kind == "performance"));
+    }
+
+    #[test]
+    fn implicit_and_explicit_ruby_reject_nested_open_bracket() {
+        let cast = two_speaker_cast();
+        for bad in [
+            "トラック1：ルビ\n漢《よ《み》\n",
+            "トラック1：ルビ\n｜漢《よ《み》\n",
+        ] {
+            assert!(
+                parse_script_txt(bad, None).is_err(),
+                "U2 must reject nested 《 in ruby reading: {bad}"
+            );
+        }
+        for bad in [
+            "トラック1：ルビ\n葵：漢《よ《み》\n",
+            "トラック1：ルビ\n葵：｜漢《よ《み》\n",
+        ] {
+            assert!(
+                parse_script_txt(bad, Some(&cast)).is_err(),
+                "U2M must reject nested 《 in ruby reading: {bad}"
+            );
+        }
+        let nested_kanji = parse_script_txt("トラック1：ルビ\n漢《漢《み》\n", None)
+            .expect("outer 《 stays literal when inner kanji has valid ruby");
+        let spans = nested_kanji.timeline[0]["ruby_spans"]
+            .as_array()
+            .expect("ruby_spans");
+        assert!(
+            spans
+                .iter()
+                .all(|s| !s["reading"].as_str().unwrap_or("").contains('《')),
+            "no ruby reading may contain nested 《"
         );
     }
 }

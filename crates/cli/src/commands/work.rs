@@ -475,6 +475,7 @@ struct EditCheckKey {
     ledger: ContentHash,
     drop_heard: Option<ContentHash>,
     catalog: ContentHash,
+    decisions: Option<ContentHash>,
 }
 
 #[cfg(test)]

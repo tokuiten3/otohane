@@ -69,6 +69,10 @@ pub(crate) fn check_published_edit_cached(
     let Some(ready) = &edit.ready else {
         return Ok(VoicePassOutcome::incomplete(edit.reasons.clone()));
     };
+    let build_work = inputs.track.load_build_work(inputs.options.work_root)?;
+    if !published_gain_reference_matches(&build_work, inputs.options.output)? {
+        return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+    }
     let PreparedPublication {
         work,
         archived,
@@ -138,6 +142,11 @@ impl PreparedPublication {
         let archived = load_analysis(root, &track.snapshot, *id)?;
         let executable = ExecutableIdentity::current()?;
         let work = track.load_build_work(options.work_root)?;
+        let reference_policy = if building {
+            work_gain::GainReferencePolicy::FreezeIfMissing
+        } else {
+            work_gain::GainReferencePolicy::RequireFrozen
+        };
         let (program, gain, frozen_gain_reference) = otohane_render::build_timing::measure(
             otohane_render::build_timing::TimingStage::WorkGainResolve,
             || {
@@ -148,6 +157,7 @@ impl PreparedPublication {
                     ready,
                     options,
                     building,
+                    reference_policy,
                     cache,
                     Some(context),
                 )
@@ -218,6 +228,19 @@ impl<'a> PublicationContext<'a> {
     }
 }
 
+fn published_gain_reference_matches(work: &Work, output: &Path) -> io::Result<bool> {
+    let reference_path = output
+        .join(work.state_dir_name())
+        .join("gain-reference.json");
+    let current = otohane_io::work::load_gain_reference(&reference_path)?;
+    Ok(match work.resolved_settings.editing.voice.target_lufs {
+        Some(target_lufs) => {
+            current.is_some_and(|frozen| (frozen.output_lufs - target_lufs).abs() <= 1e-6)
+        }
+        None => current.is_none(),
+    })
+}
+
 fn verify_publication(
     context: &PublicationContext<'_>,
     ready: &ReadyEditLedgerV3,
@@ -228,7 +251,15 @@ fn verify_publication(
     let analysis_id = context.archived.analysis_id;
     let timeline = context.timeline;
     let ir = &context.program.ir;
-    let ledger = ready.ledger();
+    let track_decisions = otohane_io::work::load_track_decisions(
+        context.options.work_root,
+        snapshot.source_binding().track_id().as_str(),
+    )?;
+    let merged_ledger = otohane_io::edit_v3::merge_track_decisions_heard_lines(
+        ready.ledger().clone(),
+        track_decisions.as_ref(),
+    )?;
+    let ledger = &merged_ledger;
     let decisions_hash = edit::identity(ledger)?;
     let settings = context.track.build_settings_sha256;
     let binding = build_decisions_binding(decisions_hash, context.gain, settings)?;
@@ -312,6 +343,7 @@ fn verify_publication(
         || inspected.file_sha256(Path::new("timeline.json"))
             != Some(report.timeline_sha256.as_str())
         || report.decisions_sha256 != decisions_hash.to_hex()
+        || report.gain.gain_reference != context.gain.gain_reference
         || serde_json::to_vec(&report.gain).or_invalid()?
             != serde_json::to_vec(context.gain).or_invalid()?
     {
@@ -415,10 +447,6 @@ fn verify_publication(
         draft_mix_sha256: None,
     };
     acceptance::verify_saved(&report, ledger).map_err(VoicePassError::InvalidReport)?;
-    let track_decisions = otohane_io::work::load_track_decisions(
-        context.options.work_root,
-        snapshot.source_binding().track_id().as_str(),
-    )?;
     let has_decision_accepts = track_decisions
         .as_ref()
         .is_some_and(|decisions| !decisions.accepted_findings.is_empty());
@@ -431,7 +459,7 @@ fn verify_publication(
             eprintln!("otohane: published_qc=reused");
         } else {
             eprintln!("otohane: published_qc=remeasure_start");
-            if !remeasured_checks_match(context, path, &report, ready, dialogue)? {
+            if !remeasured_checks_match(context, path, &report, ready, ledger, dialogue)? {
                 return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
             }
         }
@@ -534,6 +562,7 @@ fn remeasured_checks_match(
     path: &Path,
     report: &BuildReceipt,
     ready: &ReadyEditLedgerV3,
+    ledger: &otohane_plan::edit_v3::EditLedgerV3,
     dialogue: Option<DialogueEvidence<'_>>,
 ) -> Result<bool, VoicePassError> {
     let snapshot = &context.track.snapshot;
@@ -575,7 +604,7 @@ fn remeasured_checks_match(
         script_match,
         VoiceQcInputs {
             dialogue: dialogue.as_ref(),
-            ledger: Some(ready.ledger()),
+            ledger: Some(ledger),
         },
     )
     .map_err(VoicePassError::Publication)?;
@@ -591,10 +620,231 @@ fn remeasured_checks_match(
     let (script_reviews, se_notes) = super::checks::review_edit(
         context.track,
         context.archived,
-        &edit::ledger_spans(ready.ledger()).expect("validated ready ledger"),
+        &edit::ledger_spans(ledger).expect("validated ready ledger"),
         context.program,
         context.gain,
         &measured,
     )?;
     Ok(check_receipts(&measured, &script_reviews, &se_notes)? == report.checks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pass::test_support::{asr, envelope, recorded, spans, voice_plan, write_wave};
+    use crate::workflow::Status;
+    use otohane_io::{snapshot::ProfileInput, work::PrepareOptions};
+    use otohane_plan::{observation::AsrPositionEvidence, snapshot::AudioRole};
+    use std::{collections::BTreeMap, fs};
+
+    #[test]
+    fn single_speaker_published_verification_reports_stale_when_gain_reference_missing_or_drifted()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let frames = 48_000_i64;
+        write_wave(&root.join("Tr1.wav"), 48_000, frames, |frame| {
+            let phase = (frame % 120) as f32 / 120.0;
+            let sample = 0.08 * (std::f32::consts::TAU * phase).sin();
+            [sample, sample]
+        });
+        fs::write(root.join("Tr1.txt"), "こんにちは。\n").unwrap();
+        fs::write(
+            root.join("otohane.yaml"),
+            concat!(
+                "schema: otohane.work.v1\n",
+                "work_id: single_gain_ref_demo\n",
+                "editing:\n",
+                "  voice:\n",
+                "    target_lufs: -23.0\n",
+                "script: '{track}.txt'\n",
+                "audio: { edit: '{track}.wav' }\n",
+                "tracks: [Tr1]\n",
+            ),
+        )
+        .unwrap();
+
+        let work = Work::load(root).unwrap();
+        let profile = ProfileInput::from_work(&work).unwrap();
+        let prepared = work
+            .prepare_track(
+                "Tr1",
+                PrepareOptions {
+                    clock_id: 1,
+                    profile,
+                    catalog_path: None,
+                    catalog: &[],
+                    sync_profile: None,
+                },
+            )
+            .unwrap();
+        let clock = prepared.snapshot.bundle().clock();
+        let audible = spans(clock, &[(0, frames)]);
+        let empty = spans(clock, &[]);
+        let asr_obs = recorded(
+            &prepared.snapshot,
+            "asr",
+            AudioRole::Edit,
+            asr(
+                &prepared.snapshot,
+                [(
+                    0,
+                    frames,
+                    AsrPositionEvidence::ProviderVerified,
+                    "こんにちは。",
+                )],
+            ),
+            BTreeMap::new(),
+        );
+        let env_obs = recorded(
+            &prepared.snapshot,
+            "envelope",
+            AudioRole::Edit,
+            envelope(frames, 4_800, &audible, 0.08),
+            [
+                ("window_samples".into(), "4800".into()),
+                ("hop_samples".into(), "4800".into()),
+            ]
+            .into(),
+        );
+        let analysis_root = root.join("analysis");
+        let analysis_id = crate::pass::analyze_recorded(
+            &prepared,
+            &asr_obs,
+            &env_obs,
+            &audible,
+            &empty,
+            Some(&empty),
+            &analysis_root,
+        )
+        .unwrap();
+        let archived = load_analysis(&analysis_root, &prepared.snapshot, analysis_id).unwrap();
+        let line_id = prepared.script.lines[0].id.as_str();
+        let ready = crate::pass::test_support::edit_with_cues(
+            &prepared.snapshot,
+            &[(0, frames, None, Some(line_id))],
+            &[],
+        );
+
+        let fake_soundcraft = root.join("soundcraft-fake");
+        fs::write(&fake_soundcraft, b"fake").unwrap();
+        let output = work.output.clone();
+        let options = VoicePassOptions {
+            work_root: root,
+            soundcraft_binary: &fake_soundcraft,
+            output: &output,
+            plan: voice_plan(clock),
+            work_gain_tracks: &[],
+            referrals: vec![],
+            recorded_script_match: None,
+            live_script_match: None,
+        };
+        let cache = PassCache::default();
+        let context = PreparationContext::new(None);
+
+        let (_, receipt, frozen) = work_gain::resolve_cached_with_reference(
+            &prepared,
+            &work,
+            &archived,
+            &ready,
+            &options,
+            true,
+            work_gain::GainReferencePolicy::FreezeIfMissing,
+            &cache,
+            Some(&context),
+        )
+        .unwrap();
+        let frozen = frozen.expect("first build with target_lufs freezes gain reference");
+        assert_eq!(receipt.gain_reference, Some(frozen));
+
+        let ref_path = output
+            .join(work.state_dir_name())
+            .join("gain-reference.json");
+        otohane_io::work::save_gain_reference(&ref_path, &frozen).unwrap();
+
+        let (_, verified_receipt, pending) = work_gain::resolve_cached_with_reference(
+            &prepared,
+            &work,
+            &archived,
+            &ready,
+            &options,
+            false,
+            work_gain::GainReferencePolicy::RequireFrozen,
+            &cache,
+            Some(&context),
+        )
+        .unwrap();
+        assert_eq!(verified_receipt.gain_reference, Some(frozen));
+        assert!(pending.is_none());
+
+        fs::remove_file(&ref_path).unwrap();
+
+        let missing_err = work_gain::resolve_cached_with_reference(
+            &prepared,
+            &work,
+            &archived,
+            &ready,
+            &options,
+            false,
+            work_gain::GainReferencePolicy::RequireFrozen,
+            &cache,
+            Some(&context),
+        )
+        .unwrap_err();
+        assert!(matches!(missing_err, VoiceBuildError::Stopped { .. }));
+
+        let checked = CheckedEdit {
+            ready: Some(ready),
+            reasons: vec![],
+            questions: vec![],
+            performance_attributions: Default::default(),
+            drop_energy: None,
+        };
+        let build_id = BuildId::parse_hex(&"1".repeat(64)).unwrap();
+        let outcome = check_published_edit(
+            &prepared,
+            &analysis_root,
+            analysis_id,
+            checked.clone(),
+            VoicePassOptions {
+                work_root: root,
+                soundcraft_binary: &fake_soundcraft,
+                output: &output,
+                plan: voice_plan(clock),
+                work_gain_tracks: &[],
+                referrals: vec![],
+                recorded_script_match: None,
+                live_script_match: None,
+            },
+            build_id,
+            false,
+        )
+        .unwrap();
+        assert_eq!(outcome.status, Status::Incomplete);
+        assert_eq!(outcome.reasons, vec![OutcomeReason::StaleInputs]);
+
+        let drifted = GainReference::new(frozen.voice_median_lufs, -20.0, -1.0).unwrap();
+        otohane_io::work::save_gain_reference(&ref_path, &drifted).unwrap();
+        let outcome = check_published_edit(
+            &prepared,
+            &analysis_root,
+            analysis_id,
+            checked,
+            VoicePassOptions {
+                work_root: root,
+                soundcraft_binary: &fake_soundcraft,
+                output: &output,
+                plan: voice_plan(clock),
+                work_gain_tracks: &[],
+                referrals: vec![],
+                recorded_script_match: None,
+                live_script_match: None,
+            },
+            build_id,
+            false,
+        )
+        .unwrap();
+        assert_eq!(outcome.status, Status::Incomplete);
+        assert_eq!(outcome.reasons, vec![OutcomeReason::StaleInputs]);
+    }
 }

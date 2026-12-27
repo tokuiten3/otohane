@@ -8,7 +8,7 @@ use otohane_foundation::config::CastMember;
 use otohane_plan::decisions::Id;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io::{self, Read},
     path::Path,
 };
@@ -66,63 +66,6 @@ fn is_standalone_se(s: &str) -> bool {
         txt::parse_se_tag_prefix(s, &empty_map, &empty_cast, 1, false),
         Ok(Some((_, rest))) if txt::trim_line(rest).is_empty()
     )
-}
-
-fn assign_missing_display_nos(timeline: &mut [serde_json::Value]) {
-    let mut next_no = 1usize;
-    let mut ensure = |node: &mut serde_json::Value| {
-        if let Some(obj) = node.as_object_mut() {
-            let current = obj
-                .get("display_no")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0) as usize;
-            if current > 0 {
-                next_no = next_no.max(current + 1);
-            } else {
-                obj.insert("display_no".to_owned(), serde_json::json!(next_no));
-                next_no += 1;
-            }
-        }
-    };
-    for block in timeline {
-        let kind = block["kind"].as_str().unwrap_or("").to_owned();
-        match kind.as_str() {
-            "utterance" | "bed_start" => ensure(block),
-            "parallel_group" => {
-                if let Some(obj) = block.as_object_mut() {
-                    if let Some(lead) = obj.get_mut("lead") {
-                        ensure(lead);
-                    }
-                    if let Some(concurrent) = obj
-                        .get_mut("concurrent")
-                        .and_then(serde_json::Value::as_array_mut)
-                    {
-                        for child in concurrent {
-                            ensure(child);
-                        }
-                    }
-                }
-            }
-            "unison" => {
-                if let Some(lines) = block
-                    .get_mut("lines")
-                    .and_then(serde_json::Value::as_array_mut)
-                {
-                    for line in lines {
-                        if let Some(voices) = line
-                            .get_mut("voices")
-                            .and_then(serde_json::Value::as_object_mut)
-                        {
-                            for voice in voices.values_mut() {
-                                ensure(voice);
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
 }
 impl Script {
     pub fn line_ids(&self) -> (Vec<Id>, Vec<Id>) {
@@ -219,19 +162,32 @@ impl Script {
     }
 
     pub fn inline_cues(&self) -> impl Iterator<Item = (&str, &str, usize)> {
-        compiled::utterances(self.compiled.as_deref()).flat_map(|(id, block)| {
-            block["cues"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .filter_map(move |(cue, position)| {
-                    Some((
-                        id,
-                        cue.as_str(),
-                        position["codepoint_offset"].as_u64()? as usize,
-                    ))
+        let compiled_cues =
+            compiled::utterances(self.compiled.as_deref()).flat_map(|(id, block)| {
+                block["cues"].as_object().into_iter().flatten().filter_map(
+                    move |(cue, position)| {
+                        Some((
+                            id,
+                            cue.as_str(),
+                            usize::try_from(position["codepoint_offset"].as_u64()?).ok()?,
+                        ))
+                    },
+                )
+            });
+        let event_cues = self
+            .compiled
+            .is_none()
+            .then(|| {
+                self.events.values().filter_map(|event| {
+                    let utterance = event.utterance.as_deref()?;
+                    let cue = event.at.strip_prefix("cue:")?;
+                    let offset = event.offset?;
+                    Some((utterance, cue, offset))
                 })
-        })
+            })
+            .into_iter()
+            .flatten();
+        compiled_cues.chain(event_cues)
     }
 
     pub fn is_compiled(path: &Path) -> bool {
@@ -323,7 +279,7 @@ impl Script {
                 })
                 .collect();
             let mut timeline = doc_val["timeline"].as_array().cloned().unwrap_or_default();
-            assign_missing_display_nos(&mut timeline);
+            txt::assign_missing_display_nos(&mut timeline)?;
             return Ok(txt::ScriptInspectDocument {
                 schema: txt::SCRIPT_INSPECT_SCHEMA_VERSION.to_owned(),
                 mode,
@@ -362,16 +318,23 @@ impl Script {
         let txt::CastMaps {
             cast: inspect_cast,
             name_to_id,
-            ..
+            order: cast_order,
         } = txt::build_cast_maps(cast)?;
+        let sole_speaker = cast_order
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "solo".to_owned());
         let speaker_names: Vec<String> = inspect_cast
             .values()
             .map(|m| m.display_name.clone())
             .collect();
         let mut active: HashMap<String, (usize, String, String)> = HashMap::new();
+        let mut seen_anchors: BTreeSet<String> = BTreeSet::new();
+        let mut angles: BTreeMap<String, f64> = BTreeMap::new();
         let mut lines = Vec::new();
         type ReadingEntry = (String, (String, Vec<(usize, usize)>));
         let mut pending_readings: Vec<ReadingEntry> = Vec::new();
+        let mut pending_events: Vec<(String, EventPlacement)> = Vec::new();
         let mut has_content = false;
         let mut has_track = false;
 
@@ -484,6 +447,13 @@ impl Script {
                         });
                         continue;
                     }
+                    if let Some(anchor) = &parsed_se.anchor_id {
+                        if !seen_anchors.insert(anchor.clone()) {
+                            return Err(invalid(format!(
+                                "{line_number}行: SE アンカー ID が重複しています: {anchor}"
+                            )));
+                        }
+                    }
                     has_content = true;
                     push_se_line(
                         &mut lines,
@@ -544,6 +514,7 @@ impl Script {
 
             let mut dialogue_slice = trimmed;
             if let Some((binaural, rest)) = txt::parse_japanese_binaural_prefix(trimmed) {
+                angles.insert(sole_speaker.clone(), f64::from(binaural.angle));
                 lines.push(Line {
                     id: format!("pending:{line_number}:binaural"),
                     line_number,
@@ -597,22 +568,45 @@ impl Script {
             if let Some(reading) = txt::build_reading_map(&parsed.text, &parsed.ruby_spans) {
                 pending_readings.push((id.clone(), reading));
             }
+            let dialogue_pending_id = id.clone();
             lines.push(Line {
                 id,
                 line_number,
                 kind: LineKind::Dialogue(parsed.text),
             });
             if interpret_cues {
+                txt::track_se_anchors(&parsed.se_events, &mut seen_anchors, line_number)?;
                 for (se_idx, se_ev) in parsed.se_events.into_iter().enumerate() {
+                    let se_pending_id = format!("pending:{line_number}:se:{se_idx}");
+                    let offset = se_ev
+                        .at
+                        .strip_prefix("cue:")
+                        .and_then(|cue_key| parsed.cues.get(cue_key))
+                        .map(|cue| cue.codepoint_offset);
+                    let resolved_angle =
+                        se_ev.owner.as_deref().and_then(|s| angles.get(s).copied());
                     push_se_line(
                         &mut lines,
                         &mut active,
                         line_number,
-                        format!("pending:{line_number}:se:{se_idx}"),
+                        se_pending_id.clone(),
                         &se_ev.action,
                         se_ev.label,
                         se_ev.stream,
                     )?;
+                    pending_events.push((
+                        se_pending_id,
+                        EventPlacement {
+                            offset,
+                            standalone: false,
+                            gap_override_s: None,
+                            utterance: Some(dialogue_pending_id.clone()),
+                            at: se_ev.at,
+                            owner: se_ev.owner,
+                            angle: resolved_angle,
+                            pan: se_ev.pan,
+                        },
+                    ));
                 }
             }
         }
@@ -681,12 +675,23 @@ impl Script {
                 readings.insert(final_id.clone(), reading);
             }
         }
+        let mut events = BTreeMap::new();
+        for (pending_se_id, mut placement) in pending_events {
+            if let Some(final_se_id) = replacements.get(&pending_se_id) {
+                if let Some(pending_utt_id) = placement.utterance.as_deref() {
+                    if let Some(final_utt_id) = replacements.get(pending_utt_id) {
+                        placement.utterance = Some(final_utt_id.clone());
+                    }
+                }
+                events.insert(final_se_id.clone(), placement);
+            }
+        }
         Ok(Self {
             sha256,
             lines,
             compiled: None,
             readings,
-            events: Default::default(),
+            events,
         })
     }
 }
@@ -992,5 +997,160 @@ timeline:
         let bindings = txt::verify_and_rebind(&inspected, &Default::default())
             .expect("repeated lines with fallback display_no do not collide");
         assert_eq!(bindings.line_ids.len(), 2);
+    }
+
+    #[test]
+    fn u2_txt_load_preserves_inline_se_placement_and_inline_cues() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("u2_inline_se.txt");
+        fs::write(
+            &path,
+            "[SE: 扉]\n【右・密着】前[SE@solo: 鐘]後\n[SE: 開]こんにちは[SE: 閉]\n",
+        )
+        .expect("write u2 inline se");
+
+        let script = Script::load(&path).expect("load U2 with inline SE");
+        let standalone_se = script
+            .lines
+            .iter()
+            .find(|l| matches!(&l.kind, LineKind::Se { label, .. } if label == "扉"))
+            .expect("standalone SE line");
+        assert!(
+            !script.events.contains_key(&standalone_se.id),
+            "standalone U2 SE keeps legacy alias behavior"
+        );
+        let standalone_alias = script
+            .se_cues()
+            .find(|(l, _, _)| l.id == standalone_se.id)
+            .map(|(_, _, alias)| alias)
+            .expect("standalone SE cue");
+        assert_eq!(standalone_alias, "se:1:扉");
+
+        let mid_utt = script
+            .lines
+            .iter()
+            .find(|l| matches!(&l.kind, LineKind::Dialogue(s) if s == "前後"))
+            .expect("middle dialogue line");
+        let mid_se = script
+            .lines
+            .iter()
+            .find(|l| matches!(&l.kind, LineKind::Se { label, .. } if label == "鐘"))
+            .expect("inline SE line");
+        let placement = script
+            .events
+            .get(&mid_se.id)
+            .expect("inline SE must have EventPlacement");
+        assert_eq!(placement.utterance.as_deref(), Some(mid_utt.id.as_str()));
+        assert_eq!(placement.at, "cue:se_cue_1");
+        assert_eq!(placement.offset, Some(1));
+        assert_eq!(placement.owner.as_deref(), Some("solo"));
+        assert_eq!(placement.angle, Some(90.0));
+        assert!(!placement.standalone);
+
+        let cues: Vec<_> = script.inline_cues().collect();
+        assert_eq!(cues, vec![(mid_utt.id.as_str(), "se_cue_1", 1)]);
+
+        let edge_utt = script
+            .lines
+            .iter()
+            .find(|l| matches!(&l.kind, LineKind::Dialogue(s) if s == "こんにちは"))
+            .expect("edge dialogue line");
+        let start_se = script
+            .lines
+            .iter()
+            .find(|l| matches!(&l.kind, LineKind::Se { label, .. } if label == "開"))
+            .expect("start inline SE");
+        let end_se = script
+            .lines
+            .iter()
+            .find(|l| matches!(&l.kind, LineKind::Se { label, .. } if label == "閉"))
+            .expect("end inline SE");
+        assert_eq!(
+            script.events[&start_se.id].utterance.as_deref(),
+            Some(edge_utt.id.as_str())
+        );
+        assert_eq!(script.events[&start_se.id].at, "start");
+        assert_eq!(script.events[&start_se.id].offset, None);
+        assert_eq!(
+            script.events[&end_se.id].utterance.as_deref(),
+            Some(edge_utt.id.as_str())
+        );
+        assert_eq!(script.events[&end_se.id].at, "end");
+        assert_eq!(script.events[&end_se.id].offset, None);
+    }
+
+    #[test]
+    fn u2_txt_rejects_duplicate_se_anchors_in_both_load_and_inspect() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (name, content) in [
+            ("inline_dup.txt", "前[SE: 鐘]{id=x}後[SE: 扉]{id=x}\n"),
+            ("mixed_dup.txt", "[SE: 鐘]{id=x}\n前[SE: 扉]{id=x}後\n"),
+            ("standalone_dup.txt", "[SE: 鐘]{id=x}\n[SE: 扉]{id=x}\n"),
+        ] {
+            let path = dir.path().join(name);
+            fs::write(&path, content).expect("write duplicate anchor script");
+            assert!(
+                Script::load(&path).is_err(),
+                "Script::load must reject {name}"
+            );
+            assert!(
+                Script::inspect(&path, None).is_err(),
+                "Script::inspect must reject {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn compiled_yaml_rejects_duplicate_anchors_display_nos_se_cue_parallel_and_u64_max() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (name, yaml) in [
+            (
+                "dup_anchor_inline.yaml",
+                "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}}\ntimeline:\n  - {id: b0001, kind: utterance, speaker: a, text: あ, se_events: [{id: se0001, anchor_id: door, label: tap}, {id: se0002, anchor_id: door, label: bell}]}\n",
+            ),
+            (
+                "dup_anchor_cross_block.yaml",
+                "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}}\ntimeline:\n  - {id: b0001, kind: se_event, mode: standalone_gap, se: {id: se0001, anchor_id: door, label: tap}}\n  - {id: b0002, kind: utterance, speaker: a, text: あ, se_events: [{id: se0002, anchor_id: door, label: bell}]}\n",
+            ),
+            (
+                "invalid_anchor_id.yaml",
+                "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}}\ntimeline:\n  - {id: b0001, kind: utterance, speaker: a, text: あ, se_events: [{id: se0001, anchor_id: 'bad space', label: tap}]}\n",
+            ),
+            (
+                "dup_display_no.yaml",
+                "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}}\ntimeline:\n  - {id: b0001, kind: utterance, display_no: 1, speaker: a, text: はい}\n  - {id: b0002, kind: utterance, display_no: 1, speaker: a, text: はい}\n",
+            ),
+            (
+                "u64_max_display_no.yaml",
+                "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}}\ntimeline:\n  - {id: b0001, kind: utterance, display_no: 18446744073709551615, speaker: a, text: はい}\n",
+            ),
+            (
+                "parallel_se_cue_anchor.yaml",
+                "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}, b: {}}\ntimeline:\n  - id: b0001\n    kind: parallel_group\n    lead: {id: b0002, speaker: a, text: あいう, cues: {se_cue_1: {codepoint_offset: 1}}}\n    concurrent: [{id: b0003, speaker: b, role: peer, anchor: 'cue:se_cue_1', text: えお}]\n",
+            ),
+        ] {
+            let path = dir.path().join(name);
+            fs::write(&path, yaml).expect("write invalid yaml");
+            let err = Script::load(&path).expect_err(&format!("expected failure for {name}"));
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{name}: {err}");
+            assert!(
+                Script::inspect(&path, None).is_err(),
+                "Script::inspect must also reject {name}"
+            );
+        }
+
+        let collision_path = dir.path().join("missing_plus_explicit_display_no.yaml");
+        fs::write(
+            &collision_path,
+            "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}}\ntimeline:\n  - {id: b0001, kind: utterance, speaker: a, text: はい}\n  - {id: b0002, kind: utterance, display_no: 1, speaker: a, text: はい}\n",
+        )
+        .expect("write missing+explicit yaml");
+        let inspected = Script::inspect(&collision_path, None).expect("inspect missing+explicit");
+        assert_eq!(inspected.timeline[0]["display_no"], 2);
+        assert_eq!(inspected.timeline[1]["display_no"], 1);
+        let b1 = txt::verify_and_rebind(&inspected, &Default::default()).expect("initial bind");
+        assert_eq!(b1.line_ids.len(), 2);
+        let b2 = txt::verify_and_rebind(&inspected, &b1).expect("unchanged rebind");
+        assert_eq!(b2.line_ids, b1.line_ids);
     }
 }

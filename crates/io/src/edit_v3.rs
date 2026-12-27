@@ -1,6 +1,7 @@
 use crate::invalid;
 use otohane_plan::{
     decisions::{BindingInput, Id, MarkerBinding, PointEdge, SourceBinding},
+    edit::TrackDecisions,
     edit_v3::{
         AcceptedFindingV3, BoundaryCatalog, BoundaryPoint, EditLedgerV3, HeardLineV3,
         OmittedLineV3, SeAnchorV3, SeamCrossfadeV3, SegmentAnnotationV3, SegmentV3, EDIT_V3_SCHEMA,
@@ -285,6 +286,175 @@ pub(crate) fn bind_document(
     .map_err(invalid)
 }
 
+pub fn merge_track_decisions_heard_lines(
+    ledger: EditLedgerV3,
+    decisions: Option<&TrackDecisions>,
+) -> io::Result<EditLedgerV3> {
+    let Some(decisions) = decisions.filter(|decisions| !decisions.heard_lines.is_empty()) else {
+        return Ok(ledger);
+    };
+    let mut merged = ledger.heard_lines().to_vec();
+    for entry in &decisions.heard_lines {
+        let converted = HeardLineV3 {
+            line_id: parse_id(entry.line_id.clone())?,
+            segment_id: parse_id(entry.segment_id.clone())?,
+            heard: parse_id(entry.heard.clone())?,
+            note: entry.note.clone(),
+        };
+        if let Some(existing) = merged.iter().find(|item| {
+            item.line_id == converted.line_id && item.segment_id == converted.segment_id
+        }) {
+            if existing.heard == converted.heard && existing.note == converted.note {
+                continue;
+            }
+            return Err(invalid(format!(
+                "conflicting heard_lines entry for ({}, {})",
+                converted.line_id.as_str(),
+                converted.segment_id.as_str()
+            )));
+        }
+        merged.push(converted);
+    }
+    ledger.with_heard_lines(merged).map_err(invalid)
+}
+
 fn source_clock(id: u64, sample_rate: u32) -> io::Result<Clock<Source>> {
     Clock::new(id, SampleRate::new(sample_rate).map_err(invalid)?).map_err(invalid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use otohane_plan::edit::HeardLineAttribution;
+    use serde_json::json;
+
+    fn sample_ledger() -> EditLedgerV3 {
+        let doc = json!({
+            "schema": EDIT_V3_SCHEMA,
+            "work_id": "demo",
+            "track_id": "Tr1",
+            "source": {
+                "source_id": "edit",
+                "sha256": "a".repeat(64),
+                "clock_id": 1,
+                "sample_rate": 48_000,
+                "frame_count": 48_000
+            },
+            "boundaries": [
+                { "id": "b0", "frame": 0, "origin": "source_edge" },
+                { "id": "b1", "frame": 24_000, "origin": "candidate_edge" },
+                { "id": "b2", "frame": 48_000, "origin": "source_edge" }
+            ],
+            "segments": [
+                {
+                    "id": "seg-1",
+                    "start": "b0",
+                    "end": "b1",
+                    "kind": "use",
+                    "lines": ["L1", "L2"]
+                },
+                {
+                    "id": "seg-2",
+                    "start": "b1",
+                    "end": "b2",
+                    "kind": "drop",
+                    "reason": "wait"
+                }
+            ]
+        });
+        decode_edit_v3(&doc.to_string()).unwrap()
+    }
+
+    #[test]
+    fn merge_track_decisions_heard_lines_merges_and_deduplicates_identical_entries() {
+        let ledger = sample_ledger()
+            .with_heard_lines(vec![HeardLineV3 {
+                line_id: Id::parse("L1".into()).unwrap(),
+                segment_id: Id::parse("seg-1".into()).unwrap(),
+                heard: Id::parse("clip-1".into()).unwrap(),
+                note: "listened".into(),
+            }])
+            .unwrap();
+        let mut decisions = TrackDecisions::default();
+        decisions.heard_lines.push(HeardLineAttribution {
+            line_id: "L1".into(),
+            segment_id: "seg-1".into(),
+            heard: "clip-1".into(),
+            note: "listened".into(),
+        });
+        decisions.heard_lines.push(HeardLineAttribution {
+            line_id: "L2".into(),
+            segment_id: "seg-1".into(),
+            heard: "clip-2".into(),
+            note: "verified".into(),
+        });
+
+        let merged = merge_track_decisions_heard_lines(ledger, Some(&decisions)).unwrap();
+        assert_eq!(merged.heard_lines().len(), 2);
+        assert_eq!(merged.heard_lines()[0].line_id.as_str(), "L1");
+        assert_eq!(merged.heard_lines()[1].line_id.as_str(), "L2");
+        assert_eq!(merged.heard_lines()[1].heard.as_str(), "clip-2");
+    }
+
+    #[test]
+    fn merge_track_decisions_heard_lines_rejects_conflicts() {
+        let base = sample_ledger()
+            .with_heard_lines(vec![HeardLineV3 {
+                line_id: Id::parse("L1".into()).unwrap(),
+                segment_id: Id::parse("seg-1".into()).unwrap(),
+                heard: Id::parse("clip-1".into()).unwrap(),
+                note: "listened".into(),
+            }])
+            .unwrap();
+
+        let mut diff_heard = TrackDecisions::default();
+        diff_heard.heard_lines.push(HeardLineAttribution {
+            line_id: "L1".into(),
+            segment_id: "seg-1".into(),
+            heard: "clip-other".into(),
+            note: "listened".into(),
+        });
+        assert!(merge_track_decisions_heard_lines(base.clone(), Some(&diff_heard)).is_err());
+
+        let mut diff_note = TrackDecisions::default();
+        diff_note.heard_lines.push(HeardLineAttribution {
+            line_id: "L1".into(),
+            segment_id: "seg-1".into(),
+            heard: "clip-1".into(),
+            note: "different note".into(),
+        });
+        assert!(merge_track_decisions_heard_lines(base, Some(&diff_note)).is_err());
+    }
+
+    #[test]
+    fn merge_track_decisions_heard_lines_rejects_invalid_line_or_segment() {
+        let base = sample_ledger();
+
+        let mut drop_segment = TrackDecisions::default();
+        drop_segment.heard_lines.push(HeardLineAttribution {
+            line_id: "L1".into(),
+            segment_id: "seg-2".into(),
+            heard: "clip-1".into(),
+            note: "wrong segment".into(),
+        });
+        assert!(merge_track_decisions_heard_lines(base.clone(), Some(&drop_segment)).is_err());
+
+        let mut unknown_line = TrackDecisions::default();
+        unknown_line.heard_lines.push(HeardLineAttribution {
+            line_id: "L999".into(),
+            segment_id: "seg-1".into(),
+            heard: "clip-1".into(),
+            note: "missing line".into(),
+        });
+        assert!(merge_track_decisions_heard_lines(base.clone(), Some(&unknown_line)).is_err());
+
+        let mut blank_note = TrackDecisions::default();
+        blank_note.heard_lines.push(HeardLineAttribution {
+            line_id: "L1".into(),
+            segment_id: "seg-1".into(),
+            heard: "clip-1".into(),
+            note: "   ".into(),
+        });
+        assert!(merge_track_decisions_heard_lines(base, Some(&blank_note)).is_err());
+    }
 }

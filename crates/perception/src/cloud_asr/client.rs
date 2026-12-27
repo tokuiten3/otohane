@@ -475,18 +475,41 @@ impl Client {
             })
             .unwrap_or_default()
             .min(Duration::from_secs(600));
+        let status = response.status().as_u16();
+        if status != 200 {
+            let mut bytes = Vec::new();
+            let mut complete = true;
+            loop {
+                match response.chunk().await {
+                    Ok(Some(chunk)) => {
+                        if bytes.len().saturating_add(chunk.len()) > LIMIT {
+                            complete = false;
+                            break;
+                        }
+                        bytes.extend_from_slice(&chunk);
+                    }
+                    Ok(None) => break,
+                    Err(_) => {
+                        complete = false;
+                        break;
+                    }
+                }
+            }
+            let body: Value = if complete {
+                serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            };
+            return failure(status, &body, delay);
+        }
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
-            if bytes.len() + chunk.len() > LIMIT {
+            if bytes.len().saturating_add(chunk.len()) > LIMIT {
                 return Err(request_error("cloud ASR response exceeded size limit"));
             }
             bytes.extend_from_slice(&chunk);
         }
         let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
-        let status = response.status().as_u16();
-        if status != 200 {
-            return failure(status, &body, delay);
-        }
         if !body["error"].is_null() {
             if is_quota_error(&body) {
                 return Err(rejected("cloud ASR quota exceeded"));
@@ -849,6 +872,118 @@ mod prompt_tests {
                 "expected retry for HTTP {status}"
             );
         }
+    }
+
+    fn start_raw_mock(raw_response: Vec<u8>) -> Result<(String, thread::JoinHandle<()>)> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let base = format!("http://{}/v1", listener.local_addr()?);
+        let handle = thread::spawn(move || {
+            let Ok((mut socket, _)) = listener.accept() else {
+                return;
+            };
+            let mut reader = BufReader::new(&mut socket);
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                match reader.read_until(b'\n', &mut request) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            let size = String::from_utf8_lossy(&request)
+                .to_ascii_lowercase()
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("content-length: ")
+                        .and_then(|v| v.parse::<usize>().ok())
+                })
+                .unwrap_or(0);
+            let mut bytes = vec![0; size];
+            let _ = reader.read_exact(&mut bytes);
+            let _ = socket.write_all(&raw_response);
+            let _ = socket.flush();
+        });
+        Ok((base, handle))
+    }
+
+    fn send_mock_request(raw_response: Vec<u8>) -> Result<Reply> {
+        let (base, handle) = start_raw_mock(raw_response)?;
+        let launch = json!({
+            "asr_provider": "openai-compatible",
+            "asr_model": "whisper",
+            "base_url": base
+        });
+        let client = Client::new(&launch, None)?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let result = runtime.block_on(async {
+            let http = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(Policy::none())
+                .build()
+                .expect("http client");
+            let mut wav = [0; 46];
+            wav[..4].copy_from_slice(b"RIFF");
+            client.request(&http, None, &wav).await
+        });
+        let _ = handle.join();
+        result
+    }
+
+    #[test]
+    fn non_200_status_classification_survives_oversized_and_truncated_bodies() {
+        let oversized = vec![b'x'; LIMIT + 1024];
+
+        let mut resp_503 = format!(
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            oversized.len()
+        )
+        .into_bytes();
+        resp_503.extend_from_slice(&oversized);
+        assert!(matches!(
+            send_mock_request(resp_503).expect("503 should retry"),
+            Reply::Retry(_)
+        ));
+
+        let mut resp_429 = format!(
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 5\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            oversized.len()
+        )
+        .into_bytes();
+        resp_429.extend_from_slice(&oversized);
+        assert!(matches!(
+            send_mock_request(resp_429).expect("429 should retry"),
+            Reply::Retry(delay) if delay == Duration::from_secs(5)
+        ));
+
+        for status in [401_u16, 403_u16] {
+            let mut resp_oversized = format!(
+                "HTTP/1.1 {status} Auth Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                oversized.len()
+            )
+            .into_bytes();
+            resp_oversized.extend_from_slice(&oversized);
+            let err = send_mock_request(resp_oversized).err().expect("auth error");
+            assert_eq!(err.kind, AUTH_ERROR, "oversized HTTP {status}");
+
+            let resp_truncated = format!(
+                "HTTP/1.1 {status} Auth Error\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n{{\"err\":"
+            )
+            .into_bytes();
+            let err = send_mock_request(resp_truncated).err().expect("auth error");
+            assert_eq!(err.kind, AUTH_ERROR, "truncated HTTP {status}");
+        }
+
+        let mut resp_200 = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            oversized.len()
+        )
+        .into_bytes();
+        resp_200.extend_from_slice(&oversized);
+        let err = send_mock_request(resp_200)
+            .err()
+            .expect("oversized 200 error");
+        assert_eq!(err.kind, REQUEST_ERROR);
     }
 }
 

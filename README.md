@@ -172,7 +172,8 @@ otohane build . --analysis analysis --edit edit.json --map map_dir --drop-heard 
 otohane mix --build-report build/.../build-report.json --config docs/mix.example.json --out mix_out --json
 
 otohane pack mix --mix-report mix_out/mix-report.json --out mix_pack --json
-otohane reconcile --build-report build/.../build-report.json --findings mix-attestation.json [--post-mix-asr final-asr.json] --out reconcile.json --json
+otohane attest --pack mix_pack --log mix-session.jsonl --out mix-attestation.json --json
+otohane reconcile --mix-report mix_out/mix-report.json --pack mix_pack --findings mix-attestation.json [--post-mix-asr final-asr.json] --out reconcile.json --json
 ```
 
 You can also test on the bundled synthetic samples ([`retake-cue`](crates/cli/tests/data/retake-cue/truth.json) and [`dialogue-duet`](crates/cli/tests/data/dialogue-duet/truth.json)).

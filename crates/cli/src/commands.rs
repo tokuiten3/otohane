@@ -31,8 +31,9 @@ pub(crate) mod util;
 pub(crate) mod wav;
 mod work;
 use arguments::{
-    Arguments, Command, ANALYZE_HELP, HELP, INPUT_HELP, MAP_HELP, OUTPUT_HELP, PROBE_HELP,
-    RUNTIME_HELP, TRANSCRIPT_HELP,
+    command_usage, Arguments, Command, ANALYZE_HELP, BUILD_HELP, CHECK_HELP, EXCERPT_HELP,
+    EXIT_STATUS_HELP, HELP, INPUT_HELP, JOBS_HELP, MAP_HELP, OUTPUT_HELP, PROBE_HELP, RUNTIME_HELP,
+    STATUS_HELP, TRANSCRIPT_HELP,
 };
 use report::Report;
 
@@ -64,12 +65,6 @@ pub fn main() -> i32 {
             }
         };
     }
-    if let [flag] = args.as_slice() {
-        if flag == "--version" || flag == "-V" {
-            write_stdout(&format!("otohane {}", env!("CARGO_PKG_VERSION")));
-            return 0;
-        }
-    }
     let (json, stripped) = match cli_args::extract_json_flag(&args) {
         Ok(parsed) => parsed,
         Err(error) => {
@@ -81,6 +76,10 @@ pub fn main() -> i32 {
             return Report::command_error(error.into(), build_command).print(json_out);
         }
     };
+    if let Some(version) = version_text(&stripped, json) {
+        write_stdout(&version);
+        return 0;
+    }
     if let Some(help) = help_text(&stripped) {
         write_stdout(&help);
         return 0;
@@ -97,31 +96,72 @@ pub fn main() -> i32 {
         .unwrap_or_else(|error| Report::command_error(error, build_command).print(json))
 }
 
+fn version_text(args: &[String], json: bool) -> Option<String> {
+    match args {
+        [flag] if flag == "--version" || flag == "-V" => {
+            let version = env!("CARGO_PKG_VERSION");
+            if json {
+                Some(
+                    serde_json::json!({
+                        "schema": "otohane.version.v1",
+                        "name": "otohane",
+                        "version": version,
+                    })
+                    .to_string(),
+                )
+            } else {
+                Some(format!("otohane {version}"))
+            }
+        }
+        _ => None,
+    }
+}
+
 fn is_help_flag(arg: &str) -> bool {
     arg == "--help" || arg == "-h"
 }
 
-fn command_help(command: &str) -> Option<(&'static str, bool)> {
-    match command {
-        "align" => Some((align::HELP, false)),
-        "config" => Some((config::HELP, false)),
-        "doctor" => Some((doctor::HELP, false)),
-        "init" => Some((init::HELP, false)),
-        "install" => Some((lifecycle::HELP, false)),
-        "mix" => Some((mix::HELP, false)),
-        "script" => Some((script::HELP, false)),
-        "se" => Some((se::HELP, false)),
-        "pack" => Some((pass::pack::HELP, false)),
-        "attest" => Some((pass::attest::HELP, false)),
-        "reconcile" => Some((pass::reconcile::HELP, false)),
-        "analyze" => Some((ANALYZE_HELP, true)),
-        "propose" => Some((propose::HELP, true)),
-        "build" | "check" | "status" | "excerpt" => Some((OUTPUT_HELP, true)),
-        "probe" => Some((PROBE_HELP, true)),
-        "transcript" => Some((TRANSCRIPT_HELP, true)),
-        "map" => Some((MAP_HELP, true)),
-        _ => None,
+fn command_help(command: &str) -> Option<String> {
+    let usage = command_usage(command)?;
+    let (details, include_jobs, include_exit_status, include_work_input) = match command {
+        "align" => (align::HELP, false, false, false),
+        "config" => (config::HELP, false, false, false),
+        "doctor" => (doctor::HELP, false, false, false),
+        "init" => (init::HELP, false, false, false),
+        "install" => (lifecycle::HELP, false, false, false),
+        "mix" => (mix::HELP, false, false, false),
+        "script" => (script::HELP, false, false, false),
+        "se" => (se::HELP, false, false, false),
+        "pack" => (pass::pack::HELP, false, false, false),
+        "attest" => (pass::attest::HELP, false, false, false),
+        "reconcile" => (pass::reconcile::HELP, false, false, false),
+        "analyze" => (ANALYZE_HELP, true, true, true),
+        "propose" => (propose::HELP, false, false, true),
+        "build" => (BUILD_HELP, true, true, true),
+        "check" => (CHECK_HELP, true, true, true),
+        "status" => (STATUS_HELP, true, true, true),
+        "excerpt" => (EXCERPT_HELP, false, true, true),
+        "probe" => (PROBE_HELP, false, false, true),
+        "transcript" => (TRANSCRIPT_HELP, false, true, true),
+        "map" => (MAP_HELP, false, false, true),
+        _ => return None,
+    };
+    let mut sections = Vec::new();
+    let usage_prefix = format!("otohane {command}");
+    if !details.contains(&usage_prefix) {
+        sections.push(usage);
     }
+    sections.push(details);
+    if include_jobs {
+        sections.push(JOBS_HELP);
+    }
+    if include_exit_status {
+        sections.push(EXIT_STATUS_HELP);
+    }
+    if include_work_input {
+        sections.push(INPUT_HELP);
+    }
+    Some(sections.join("\n\n"))
 }
 
 fn subcommand_help(command: &str, sub: &str) -> Option<&'static str> {
@@ -146,14 +186,7 @@ fn help_text(args: &[String]) -> Option<String> {
             pass::reconcile::HELP,
             lifecycle::HELP
         )),
-        [command, flag] if is_help_flag(flag) => {
-            let (details, include_work_input) = command_help(command)?;
-            Some(if include_work_input {
-                format!("{details}\n\n{INPUT_HELP}")
-            } else {
-                details.to_owned()
-            })
-        }
+        [command, flag] if is_help_flag(flag) => command_help(command),
         [command, sub, flag] if is_help_flag(flag) => {
             subcommand_help(command, sub).map(str::to_owned)
         }
@@ -336,6 +369,133 @@ mod tests {
         assert!(help_text(&words(&["pack", "bogus", "--help"])).is_none());
         assert!(help_text(&words(&["config", "bogus", "--help"])).is_none());
         assert!(help_text(&words(&["bogus", "--help"])).is_none());
+    }
+
+    #[test]
+    fn per_command_help_includes_usage_line_and_required_flags() {
+        let cases: &[(&str, &[&str])] = &[
+            ("init", &["otohane init", "--preset", "--example"]),
+            ("config", &["otohane config", "validate", "--expect-hash"]),
+            (
+                "se",
+                &["otohane se", "resolve", "--force", "--machine-home"],
+            ),
+            ("script", &["otohane script inspect", "--work", "--cast"]),
+            ("install", &["otohane install", "--offline", "--onnx-dir"]),
+            ("doctor", &["otohane doctor", "--machine-home"]),
+            ("analyze", &["otohane analyze", "--out DIR", "--jobs N"]),
+            (
+                "build",
+                &["otohane build", "--edit PATH", "--map PATH", "--jobs N"],
+            ),
+            (
+                "check",
+                &["otohane check", "--build-report FILE", "--jobs N"],
+            ),
+            ("status", &["otohane status", "--jobs N"]),
+            ("excerpt", &["otohane excerpt", "--track ID", "--out DIR"]),
+            (
+                "transcript",
+                &[
+                    "otohane transcript",
+                    "--track ID",
+                    "--audio WAV",
+                    "--out DIR",
+                ],
+            ),
+            (
+                "align",
+                &[
+                    "otohane align",
+                    "--audio FILE",
+                    "--script FILE",
+                    "--out DIR",
+                ],
+            ),
+            (
+                "probe",
+                &["otohane probe", "--track ID", "--range START:END"],
+            ),
+            ("map", &["otohane map", "--track ID"]),
+            ("propose", &["otohane propose", "--track ID"]),
+            (
+                "pack",
+                &["otohane pack asr", "otohane pack drop", "otohane pack mix"],
+            ),
+            ("attest", &["otohane attest", "--pack DIR"]),
+            (
+                "reconcile",
+                &["otohane reconcile", "--mix-report FILE", "--findings FILE"],
+            ),
+            (
+                "mix",
+                &[
+                    "otohane mix",
+                    "--build-report FILE",
+                    "--config FILE",
+                    "--out DIR",
+                ],
+            ),
+        ];
+
+        for (command, required_needles) in cases {
+            let rendered = help_text(&words(&[command, "-h"]))
+                .unwrap_or_else(|| panic!("missing help for {command}"));
+            let long_rendered = help_text(&words(&[command, "--help"]))
+                .unwrap_or_else(|| panic!("missing --help for {command}"));
+            assert_eq!(rendered, long_rendered);
+            for needle in *required_needles {
+                assert!(
+                    rendered.contains(needle),
+                    "{command} -h missing {needle:?}:\n{rendered}"
+                );
+            }
+        }
+
+        let check_help = help_text(&words(&["check", "-h"])).expect("check -h");
+        assert!(check_help.starts_with("otohane check "), "{check_help}");
+        assert!(!check_help.starts_with("build:"), "{check_help}");
+
+        let excerpt_help = help_text(&words(&["excerpt", "-h"])).expect("excerpt -h");
+        assert!(
+            excerpt_help.starts_with("otohane excerpt "),
+            "{excerpt_help}"
+        );
+        assert!(!excerpt_help.starts_with("build:"), "{excerpt_help}");
+    }
+
+    #[test]
+    fn version_flag_supports_plain_and_json_modes_in_any_order() {
+        let expected_plain = format!("otohane {}", env!("CARGO_PKG_VERSION"));
+        for plain_args in [&["-V"][..], &["--version"]] {
+            let (json, stripped) =
+                cli_args::extract_json_flag(&words(plain_args)).expect("extract plain version");
+            assert!(!json);
+            assert_eq!(
+                version_text(&stripped, json).as_deref(),
+                Some(expected_plain.as_str())
+            );
+        }
+
+        for json_args in [
+            &["--json", "-V"][..],
+            &["-V", "--json"],
+            &["--json", "--version"],
+            &["--version", "--json"],
+        ] {
+            let (json, stripped) =
+                cli_args::extract_json_flag(&words(json_args)).expect("extract json version");
+            assert!(json);
+            let rendered = version_text(&stripped, json).expect("json version output");
+            let parsed: serde_json::Value =
+                serde_json::from_str(&rendered).expect("valid version JSON");
+            assert_eq!(parsed["schema"], "otohane.version.v1");
+            assert_eq!(parsed["name"], "otohane");
+            assert_eq!(parsed["version"], env!("CARGO_PKG_VERSION"));
+        }
+
+        assert!(version_text(&words(&["-V", "extra"]), false).is_none());
+        assert!(version_text(&words(&["doctor"]), true).is_none());
     }
 
     #[test]

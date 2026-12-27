@@ -74,8 +74,8 @@ fn selected_track_build_uses_all_tracks_and_binds_their_edits() {
         .as_f64()
         .unwrap();
     assert_eq!(report["gain"]["tracks"].as_object().unwrap().len(), 2);
-    assert_eq!(report["gain"]["common_gain_db"], 20.3);
-    assert_eq!(expected, 23.3);
+    assert_eq!(report["gain"]["common_gain_db"], 20.2);
+    assert_eq!(expected, 23.2);
     let timeline = load_json(path.join("timeline.json"));
     assert!(array(&timeline["items"])
         .iter()

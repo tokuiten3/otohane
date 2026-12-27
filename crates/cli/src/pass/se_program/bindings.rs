@@ -199,6 +199,14 @@ pub(super) fn bind_se_anchors<'a>(
     if cue_count != bound.len() {
         return Err(invalid("SE trigger decision names a missing script cue"));
     }
+    for (cue_id, &pan) in &track.se_pan_adjustments {
+        if !bound.contains_key(cue_id.as_str()) {
+            return Err(invalid(format!(
+                "SE pan override names an unknown cue: {cue_id}"
+            )));
+        }
+        pans.insert(cue_id.as_str(), pan);
+    }
     Ok(SeBindings {
         pans,
         bound,

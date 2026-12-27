@@ -71,7 +71,10 @@ pub(super) fn edit_v3_help_matches_map_requirements() {
         .unwrap();
     assert!(align_help.status.success());
     let align_text = String::from_utf8(align_help.stdout).unwrap();
-    assert!(align_text.starts_with("align:"), "{align_text}");
+    assert!(
+        align_text.starts_with("otohane align ") && align_text.contains("\nalign:"),
+        "{align_text}"
+    );
     assert!(!align_text.contains("作品入力:"), "{align_text}");
 }
 

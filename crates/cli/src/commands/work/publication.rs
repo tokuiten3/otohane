@@ -222,56 +222,26 @@ impl Runner<'_> {
         track: &Track,
         pending: PendingBuild,
     ) -> Result<Option<(PathBuf, PathBuf)>, VoicePassError> {
-        let PendingBuild {
-            state,
-            staged_artifact,
-            published,
-        } = pending;
-        let build = BuildId::parse_hex(&published.build_id)?;
-        if let Some(previous) = maybe_read::<Published>(&state)? {
-            let previous_id = BuildId::parse_hex(&previous.build_id)?;
-            let reference = self.build_reference(track, previous_id);
-            if previous_id != build && !reference.exists() {
-                write_json(&reference, &previous)?;
-            }
-        }
-        let published_artifact = if let Some(staged) = staged_artifact {
-            let final_path = self
-                .work
-                .output
-                .join(&track.project_id)
-                .join(build.to_hex());
-            let parent = final_path
-                .parent()
-                .ok_or_else(|| invalid("published build path has no parent directory"))?;
-            otohane_persistence::durable_mkdirs(parent, 0o755).map_err(io::Error::from)?;
-            otohane_persistence::move_path(&staged, &final_path).map_err(|error| {
-                let io_error = io::Error::from(error);
-                if io_error.kind() == io::ErrorKind::AlreadyExists {
-                    invalid("published build appeared before ordered commitment")
-                } else {
-                    io_error
-                }
-            })?;
-            Some((staged, final_path))
-        } else {
-            None
-        };
-        if let Some(staging) = &self.staging {
-            let staged_ref = staging
+        let build = BuildId::parse_hex(&pending.published.build_id)?;
+        let build_reference_dir = self.build_references(track);
+        let build_reference_path = self.build_reference(track, build);
+        let staged_gain_reference = self.staging.as_ref().map(|staging| {
+            staging
                 .path()
-                .join(format!("gain-reference-{}.json", track.project_id));
-            if let Some(reference) = otohane_io::work::load_gain_reference(&staged_ref)? {
-                let _ = fs::remove_file(&staged_ref);
-                pass::speaker_qa::persist_gain_reference(
-                    &self.work.gain_reference_path(),
-                    &reference,
-                )?;
-            }
-        }
-        write_json(&self.build_reference(track, build), &published)?;
-        write_json(&state, &published)?;
-        Ok(published_artifact)
+                .join(format!("gain-reference-{}.json", track.project_id))
+        });
+        let gain_reference_path = self.work.gain_reference_path();
+        let targets = CommitTargets {
+            output: &self.work.output,
+            state_dir_name: self.work.state_dir_name(),
+            gain_reference_path: &gain_reference_path,
+            target_lufs: self.work.resolved_settings.editing.voice.target_lufs,
+            staged_gain_reference,
+            project_id: &track.project_id,
+            build_reference_dir: &build_reference_dir,
+            build_reference_path: &build_reference_path,
+        };
+        commit_build_with_writer(targets, pending, write_json)
     }
 
     pub(super) fn published(
@@ -446,6 +416,12 @@ impl Runner<'_> {
                     return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
                 }
             }
+            if !recorded_local_voice_diff_lu_matches(
+                config,
+                self.work.resolved_settings.qc.local_voice_diff_lu,
+            ) {
+                return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+            }
             let current_gain_ref = self.work.load_gain_reference()?;
             let expected_gain_ref = match self.work.resolved_settings.editing.voice.target_lufs {
                 Some(target_lufs) => match current_gain_ref {
@@ -497,11 +473,12 @@ impl Runner<'_> {
             let edit_bytes = pass::read(&edit)?;
             let ledgers = otohane_io::edit_v4::decode(&edit_bytes, &active.voice_slots()?)?;
             let track_decisions = self.work.load_track_decisions(&track.name)?;
+            let update_acceptance = check_report && self.args.command == Command::Check;
             return verified.verify_and_update_acceptance(
                 &root,
                 &ledgers,
                 track_decisions.as_ref(),
-                check_report,
+                update_acceptance,
             );
         }
         if published.edit.is_none() {
@@ -567,6 +544,7 @@ impl Runner<'_> {
         let reference = published.edit.as_ref().expect("checked published edit");
         let paths = reference.paths(&published.edit_ledger);
         let checked = self.checked_edit(&prepared, track, root, id, paths)?;
+        let update_acceptance = check_report && self.args.command == Command::Check;
         pass::check_published_edit_cached(
             pass::PublicationInputs {
                 track: &prepared,
@@ -578,7 +556,7 @@ impl Runner<'_> {
             },
             checked,
             build,
-            check_report,
+            update_acceptance,
         )
     }
 
@@ -756,6 +734,206 @@ impl Runner<'_> {
     }
 }
 
+struct CommitTargets<'a> {
+    output: &'a Path,
+    state_dir_name: &'a str,
+    gain_reference_path: &'a Path,
+    target_lufs: Option<f64>,
+    staged_gain_reference: Option<PathBuf>,
+    project_id: &'a str,
+    build_reference_dir: &'a Path,
+    build_reference_path: &'a Path,
+}
+
+fn lock_publication(
+    output: &Path,
+    state_dir: &str,
+) -> io::Result<otohane_persistence::ExclusiveLock> {
+    let normalized = state::normalize_output_path(output)?;
+    let state_root = normalized.join(state_dir);
+    check_non_symlink_dir(&state_root)?;
+    otohane_persistence::durable_mkdirs(&state_root, 0o755).map_err(io::Error::from)?;
+    otohane_persistence::exclusive_lock(state_root.join("publication.lock"), true)
+        .map_err(|error| io::Error::other(format!("publication lock failed: {error}")))
+}
+
+fn gain_stop(source: io::Error) -> VoicePassError {
+    VoicePassError::Workflow(crate::workflow::WorkflowError::BuildStopped(
+        otohane_render::voice_build::VoiceBuildError::Stopped {
+            stage: otohane_render::voice_build::BuildStage::Gain,
+            source,
+        },
+    ))
+}
+
+fn staged_recorded_gain_reference(
+    staged_dir: &Path,
+) -> io::Result<Option<otohane_plan::edit::GainReference>> {
+    let analysis_config = staged_dir.join("analysis-config.json");
+    if analysis_config.is_file() {
+        let value: serde_json::Value = serde_json::from_slice(&pass::read(&analysis_config)?)
+            .map_err(|error| invalid(format!("invalid staged analysis-config.json: {error}")))?;
+        return match value.get("gain_reference") {
+            Some(entry) if !entry.is_null() => {
+                Ok(Some(serde_json::from_value(entry.clone()).or_invalid()?))
+            }
+            _ => Ok(None),
+        };
+    }
+    let build_report = staged_dir.join("build-report.json");
+    if build_report.is_file() {
+        let value: serde_json::Value = serde_json::from_slice(&pass::read(&build_report)?)
+            .map_err(|error| invalid(format!("invalid staged build-report.json: {error}")))?;
+        return match value
+            .get("gain")
+            .and_then(|gain| gain.get("gain_reference"))
+        {
+            Some(entry) if !entry.is_null() => {
+                Ok(Some(serde_json::from_value(entry.clone()).or_invalid()?))
+            }
+            _ => Ok(None),
+        };
+    }
+    Ok(None)
+}
+
+fn commit_build_with_writer<F>(
+    targets: CommitTargets<'_>,
+    pending: PendingBuild,
+    mut write_meta: F,
+) -> Result<Option<(PathBuf, PathBuf)>, VoicePassError>
+where
+    F: FnMut(&Path, &Published) -> io::Result<()>,
+{
+    let _publication_lock = lock_publication(targets.output, targets.state_dir_name)?;
+    let PendingBuild {
+        state,
+        staged_artifact,
+        published,
+    } = pending;
+    let build = BuildId::parse_hex(&published.build_id)?;
+    if let Some(previous) = maybe_read::<Published>(&state)? {
+        let previous_id = BuildId::parse_hex(&previous.build_id)?;
+        let reference = targets
+            .build_reference_dir
+            .join(format!("{}.json", previous_id.to_hex()));
+        if previous_id != build && !reference.exists() {
+            write_meta(&reference, &previous).map_err(VoicePassError::Publication)?;
+        }
+    }
+    let staged_ref = match &targets.staged_gain_reference {
+        Some(path) => otohane_io::work::load_gain_reference(path)?,
+        None => None,
+    };
+    let mut created_gain_ref = false;
+    if let Some(reference) = staged_ref {
+        if let Some(target_lufs) = targets.target_lufs {
+            if (reference.output_lufs - target_lufs).abs() > 1e-6 {
+                return Err(gain_stop(invalid(format!(
+                    "editing.voice.target_lufs ({target_lufs}) differs from staged gain-reference.json ({})",
+                    reference.output_lufs
+                ))));
+            }
+        }
+        let existed_before = targets.gain_reference_path.exists();
+        pass::speaker_qa::persist_gain_reference(targets.gain_reference_path, &reference)?;
+        created_gain_ref = !existed_before;
+    } else {
+        let current = otohane_io::work::load_gain_reference(targets.gain_reference_path)?;
+        match targets.target_lufs {
+            Some(target_lufs) => {
+                let Some(frozen) = current else {
+                    return Err(gain_stop(invalid(
+                        "frozen gain-reference.json disappeared before commit",
+                    )));
+                };
+                if (frozen.output_lufs - target_lufs).abs() > 1e-6 {
+                    return Err(gain_stop(invalid(format!(
+                        "editing.voice.target_lufs ({target_lufs}) differs from frozen gain-reference.json ({})",
+                        frozen.output_lufs
+                    ))));
+                }
+                if let Some(staged) = &staged_artifact {
+                    if let Some(recorded) = staged_recorded_gain_reference(staged)? {
+                        if recorded != frozen {
+                            return Err(gain_stop(invalid(
+                                "frozen gain-reference.json drifted before commit",
+                            )));
+                        }
+                    }
+                }
+            }
+            None => {
+                if current.is_some() {
+                    return Err(gain_stop(invalid(
+                        "editing.voice.target_lufs was removed while frozen gain-reference.json exists",
+                    )));
+                }
+            }
+        }
+    }
+    let published_artifact = if let Some(staged) = staged_artifact {
+        let final_path = targets.output.join(targets.project_id).join(build.to_hex());
+        let parent = final_path
+            .parent()
+            .ok_or_else(|| invalid("published build path has no parent directory"))?;
+        if let Err(error) = otohane_persistence::durable_mkdirs(parent, 0o755)
+            .map_err(io::Error::from)
+            .and_then(|_| {
+                otohane_persistence::move_path(&staged, &final_path).map_err(|error| {
+                    let io_error = io::Error::from(error);
+                    if io_error.kind() == io::ErrorKind::AlreadyExists {
+                        invalid("published build appeared before ordered commitment")
+                    } else {
+                        io_error
+                    }
+                })
+            })
+        {
+            if created_gain_ref {
+                let _ = fs::remove_file(targets.gain_reference_path);
+            }
+            return Err(error.into());
+        }
+        Some((staged, final_path))
+    } else {
+        None
+    };
+    let build_ref_existed = targets.build_reference_path.exists();
+    let rollback = |remove_build_ref: bool| {
+        if remove_build_ref && !build_ref_existed {
+            let _ = fs::remove_file(targets.build_reference_path);
+        }
+        if let Some((staged, final_path)) = &published_artifact {
+            let _ = otohane_persistence::move_path(final_path, staged);
+        }
+        if created_gain_ref {
+            let _ = fs::remove_file(targets.gain_reference_path);
+        }
+    };
+    if let Err(error) = write_meta(targets.build_reference_path, &published) {
+        rollback(false);
+        return Err(VoicePassError::Publication(error));
+    }
+    if let Err(error) = write_meta(&state, &published) {
+        rollback(true);
+        return Err(VoicePassError::Publication(error));
+    }
+    if let Some(staged_ref_path) = &targets.staged_gain_reference {
+        let _ = fs::remove_file(staged_ref_path);
+    }
+    Ok(published_artifact)
+}
+
+fn recorded_local_voice_diff_lu_matches(config: &serde_json::Value, current: f64) -> bool {
+    let expected = if current == 0.0 { 0.0 } else { current };
+    config
+        .get("local_voice_diff_lu")
+        .and_then(serde_json::Value::as_f64)
+        .map(|value| if value == 0.0 { 0.0 } else { value }.to_bits())
+        == Some(expected.to_bits())
+}
+
 fn sealed_report_uses_final_asr(report_path: &Path) -> bool {
     let Ok(bytes) = pass::read(report_path) else {
         return false;
@@ -824,5 +1002,260 @@ mod tests {
             .unwrap();
         assert!(PublicationStaging::create(&symlink_staging).is_err());
         assert!(sentinel.is_file());
+    }
+
+    fn sample_pending(
+        state: PathBuf,
+        staged_artifact: Option<PathBuf>,
+        build_hex: &str,
+    ) -> PendingBuild {
+        PendingBuild {
+            state,
+            staged_artifact,
+            published: Published {
+                analysis_root: PathBuf::from("analysis"),
+                analysis_id: "1".repeat(64),
+                edit_ledger: PathBuf::from("edit.json"),
+                edit: None,
+                build_id: build_hex.into(),
+                companions: vec![],
+            },
+        }
+    }
+
+    #[test]
+    fn commit_build_rejects_gain_reference_conflict_before_moving_artifact() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("build");
+        let state_root = output.join(STATE_DIR);
+        let gain_ref_path = state_root.join("gain-reference.json");
+        let first = otohane_plan::edit::GainReference::new(-26.0, -23.0, -1.0).unwrap();
+        let drifted = otohane_plan::edit::GainReference::new(-24.5, -23.0, -1.0).unwrap();
+        otohane_io::work::save_gain_reference(&gain_ref_path, &first).unwrap();
+
+        let staging = PublicationStaging::create(&output).unwrap();
+        let build_hex = "a".repeat(64);
+        let staged_dir = staging.path().join("Tr2").join(&build_hex);
+        fs::create_dir_all(&staged_dir).unwrap();
+        fs::write(staged_dir.join("marker.txt"), b"staged-artifact").unwrap();
+        let staged_ref = staging.path().join("gain-reference-Tr2.json");
+        otohane_io::work::save_gain_reference(&staged_ref, &drifted).unwrap();
+
+        let state_path = state_root.join("Tr2.json");
+        let build_ref_dir = state_root.join("builds/Tr2");
+        let build_ref_path = build_ref_dir.join(format!("{build_hex}.json"));
+        let targets = CommitTargets {
+            output: &output,
+            state_dir_name: STATE_DIR,
+            gain_reference_path: &gain_ref_path,
+            target_lufs: Some(-23.0),
+            staged_gain_reference: Some(staged_ref),
+            project_id: "Tr2",
+            build_reference_dir: &build_ref_dir,
+            build_reference_path: &build_ref_path,
+        };
+        let err = commit_build_with_writer(
+            targets,
+            sample_pending(state_path.clone(), Some(staged_dir.clone()), &build_hex),
+            write_json,
+        )
+        .unwrap_err();
+        assert_eq!(err.outcome_reason(), OutcomeReason::Stop("gain".into()));
+        assert!(!output.join("Tr2").join(&build_hex).exists());
+        assert!(staged_dir.join("marker.txt").is_file());
+        assert!(!build_ref_path.exists());
+        assert!(!state_path.exists());
+        assert_eq!(
+            otohane_io::work::load_gain_reference(&gain_ref_path).unwrap(),
+            Some(first)
+        );
+    }
+
+    #[test]
+    fn commit_build_rejects_missing_or_drifted_existing_gain_reference_before_move() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("build");
+        let state_root = output.join(STATE_DIR);
+        let gain_ref_path = state_root.join("gain-reference.json");
+
+        let staging = PublicationStaging::create(&output).unwrap();
+        let build_hex = "b".repeat(64);
+        let staged_dir = staging.path().join("Tr2").join(&build_hex);
+        fs::create_dir_all(&staged_dir).unwrap();
+        let expected_ref = otohane_plan::edit::GainReference::new(-26.0, -23.0, -1.0).unwrap();
+        fs::write(
+            staged_dir.join("build-report.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "gain": { "gain_reference": expected_ref }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let state_path = state_root.join("Tr2.json");
+        let build_ref_dir = state_root.join("builds/Tr2");
+        let build_ref_path = build_ref_dir.join(format!("{build_hex}.json"));
+        let targets = CommitTargets {
+            output: &output,
+            state_dir_name: STATE_DIR,
+            gain_reference_path: &gain_ref_path,
+            target_lufs: Some(-23.0),
+            staged_gain_reference: None,
+            project_id: "Tr2",
+            build_reference_dir: &build_ref_dir,
+            build_reference_path: &build_ref_path,
+        };
+        let err = commit_build_with_writer(
+            targets,
+            sample_pending(state_path.clone(), Some(staged_dir.clone()), &build_hex),
+            write_json,
+        )
+        .unwrap_err();
+        assert_eq!(err.outcome_reason(), OutcomeReason::Stop("gain".into()));
+        assert!(!output.join("Tr2").join(&build_hex).exists());
+        assert!(staged_dir.is_dir());
+
+        let drifted = otohane_plan::edit::GainReference::new(-25.0, -23.0, -1.0).unwrap();
+        otohane_io::work::save_gain_reference(&gain_ref_path, &drifted).unwrap();
+        let targets = CommitTargets {
+            output: &output,
+            state_dir_name: STATE_DIR,
+            gain_reference_path: &gain_ref_path,
+            target_lufs: Some(-23.0),
+            staged_gain_reference: None,
+            project_id: "Tr2",
+            build_reference_dir: &build_ref_dir,
+            build_reference_path: &build_ref_path,
+        };
+        let err = commit_build_with_writer(
+            targets,
+            sample_pending(state_path, Some(staged_dir.clone()), &build_hex),
+            write_json,
+        )
+        .unwrap_err();
+        assert_eq!(err.outcome_reason(), OutcomeReason::Stop("gain".into()));
+        assert!(!output.join("Tr2").join(&build_hex).exists());
+        assert!(staged_dir.is_dir());
+    }
+
+    #[test]
+    fn commit_build_rolls_back_moved_artifact_and_new_gain_reference_on_metadata_failure() {
+        for fail_on_state in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let output = temp.path().join("build");
+            let state_root = output.join(STATE_DIR);
+            let gain_ref_path = state_root.join("gain-reference.json");
+            let first = otohane_plan::edit::GainReference::new(-26.0, -23.0, -1.0).unwrap();
+
+            let staging = PublicationStaging::create(&output).unwrap();
+            let build_hex = "c".repeat(64);
+            let staged_dir = staging.path().join("Tr1").join(&build_hex);
+            fs::create_dir_all(&staged_dir).unwrap();
+            fs::write(staged_dir.join("marker.txt"), b"payload").unwrap();
+            let staged_ref = staging.path().join("gain-reference-Tr1.json");
+            otohane_io::work::save_gain_reference(&staged_ref, &first).unwrap();
+
+            let state_path = state_root.join("Tr1.json");
+            let build_ref_dir = state_root.join("builds/Tr1");
+            let build_ref_path = build_ref_dir.join(format!("{build_hex}.json"));
+            let targets = CommitTargets {
+                output: &output,
+                state_dir_name: STATE_DIR,
+                gain_reference_path: &gain_ref_path,
+                target_lufs: Some(-23.0),
+                staged_gain_reference: Some(staged_ref),
+                project_id: "Tr1",
+                build_reference_dir: &build_ref_dir,
+                build_reference_path: &build_ref_path,
+            };
+            let fail_target = if fail_on_state {
+                state_path.clone()
+            } else {
+                build_ref_path.clone()
+            };
+            let err = commit_build_with_writer(
+                targets,
+                sample_pending(state_path.clone(), Some(staged_dir.clone()), &build_hex),
+                |path, value| {
+                    if path == fail_target {
+                        Err(io::Error::other("injected metadata write failure"))
+                    } else {
+                        write_json(path, value)
+                    }
+                },
+            )
+            .unwrap_err();
+            assert_eq!(
+                err.outcome_reason(),
+                OutcomeReason::Stop("publication".into())
+            );
+            assert!(!output.join("Tr1").join(&build_hex).exists());
+            assert!(staged_dir.join("marker.txt").is_file());
+            assert!(!build_ref_path.exists());
+            assert!(!state_path.exists());
+            assert!(!gain_ref_path.exists());
+        }
+    }
+
+    #[test]
+    fn commit_build_preserves_preexisting_gain_reference_on_metadata_rollback() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("build");
+        let state_root = output.join(STATE_DIR);
+        let gain_ref_path = state_root.join("gain-reference.json");
+        let existing = otohane_plan::edit::GainReference::new(-26.0, -23.0, -1.0).unwrap();
+        otohane_io::work::save_gain_reference(&gain_ref_path, &existing).unwrap();
+
+        let staging = PublicationStaging::create(&output).unwrap();
+        let build_hex = "d".repeat(64);
+        let staged_dir = staging.path().join("Tr2").join(&build_hex);
+        fs::create_dir_all(&staged_dir).unwrap();
+        fs::write(staged_dir.join("marker.txt"), b"payload").unwrap();
+
+        let state_path = state_root.join("Tr2.json");
+        let build_ref_dir = state_root.join("builds/Tr2");
+        let build_ref_path = build_ref_dir.join(format!("{build_hex}.json"));
+        let targets = CommitTargets {
+            output: &output,
+            state_dir_name: STATE_DIR,
+            gain_reference_path: &gain_ref_path,
+            target_lufs: Some(-23.0),
+            staged_gain_reference: None,
+            project_id: "Tr2",
+            build_reference_dir: &build_ref_dir,
+            build_reference_path: &build_ref_path,
+        };
+        assert!(commit_build_with_writer(
+            targets,
+            sample_pending(state_path.clone(), Some(staged_dir.clone()), &build_hex),
+            |_, _| Err(io::Error::other("injected failure")),
+        )
+        .is_err());
+        assert!(!output.join("Tr2").join(&build_hex).exists());
+        assert!(staged_dir.join("marker.txt").is_file());
+        assert_eq!(
+            otohane_io::work::load_gain_reference(&gain_ref_path).unwrap(),
+            Some(existing)
+        );
+    }
+
+    #[test]
+    fn recorded_local_voice_diff_lu_check_detects_drift_and_missing_field() {
+        assert!(recorded_local_voice_diff_lu_matches(
+            &serde_json::json!({ "local_voice_diff_lu": 6.0 }),
+            6.0
+        ));
+        assert!(recorded_local_voice_diff_lu_matches(
+            &serde_json::json!({ "local_voice_diff_lu": -0.0 }),
+            0.0
+        ));
+        assert!(!recorded_local_voice_diff_lu_matches(
+            &serde_json::json!({ "local_voice_diff_lu": 6.0 }),
+            3.0
+        ));
+        assert!(!recorded_local_voice_diff_lu_matches(
+            &serde_json::json!({}),
+            6.0
+        ));
     }
 }

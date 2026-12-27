@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use settings::{analysis_parsed_labels_hash, build_parsed_binding_hash};
 pub(crate) use settings::{build_settings_hash, hash_analysis_labels};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::{Component, Path},
 };
@@ -231,6 +231,29 @@ fn finite(v: Option<f64>) -> io::Result<Option<f64>> {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum AssetOrigin<'a> {
+    Library(&'a LoadedSeLibrary),
+    NonLibrary,
+}
+
+fn classify_layer_origin<'a>(layer: &Layer, libraries: &'a [LoadedSeLibrary]) -> AssetOrigin<'a> {
+    if let Some(owner) = libraries.iter().find(|lib| {
+        lib.assets
+            .get(layer.asset.id.as_str())
+            .is_some_and(|resolved| {
+                resolved
+                    .asset
+                    .sha256
+                    .eq_ignore_ascii_case(&layer.asset.sha256)
+            })
+    }) {
+        AssetOrigin::Library(owner)
+    } else {
+        AssetOrigin::NonLibrary
+    }
+}
+
 pub(super) fn parse_extended_labels(text: &str) -> io::Result<BTreeMap<String, ParsedBinding>> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -250,44 +273,47 @@ pub(super) fn parse_extended_labels(text: &str) -> io::Result<BTreeMap<String, P
         None => return Err(invalid("SE labels must be a mapping")),
     };
 
-    let bindings: BTreeMap<String, ParsedBinding> =
-        if let Some(schema) = mapping.get("schema").and_then(|v| v.as_str()) {
-            if schema != SE_LABELS_SCHEMA_VERSION {
-                return Err(invalid(format!("unsupported SE labels schema: {schema}")));
-            }
-            for (key, _) in mapping {
-                match key.as_str() {
-                    Some("schema" | "labels") => {}
-                    Some(other) => {
-                        return Err(invalid(format!(
-                            "unknown top-level field in SE labels document: {other}"
-                        )))
-                    }
-                    None => return Err(invalid("expected a YAML field name")),
+    let bindings: BTreeMap<String, ParsedBinding> = if Labels::is_level2_envelope(mapping) {
+        let schema = mapping
+            .get("schema")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| invalid("missing SE labels schema"))?;
+        if schema != SE_LABELS_SCHEMA_VERSION {
+            return Err(invalid(format!("unsupported SE labels schema: {schema}")));
+        }
+        for (key, _) in mapping {
+            match key.as_str() {
+                Some("schema" | "labels") => {}
+                Some(other) => {
+                    return Err(invalid(format!(
+                        "unknown top-level field in SE labels document: {other}"
+                    )))
                 }
+                None => return Err(invalid("expected a YAML field name")),
             }
-            match mapping.get("labels") {
-                Some(value) if value.is_null() => return Ok(BTreeMap::new()),
-                Some(value) => {
-                    let labels_mapping = value
-                        .as_mapping()
-                        .ok_or_else(|| invalid("SE labels must be a mapping"))?;
-                    validate_label_shape(labels_mapping)?;
-                }
-                None => return Ok(BTreeMap::new()),
+        }
+        match mapping.get("labels") {
+            Some(value) if value.is_null() => return Ok(BTreeMap::new()),
+            Some(value) => {
+                let labels_mapping = value
+                    .as_mapping()
+                    .ok_or_else(|| invalid("SE labels must be a mapping"))?;
+                validate_label_shape(labels_mapping)?;
             }
-            let envelope: LabelsEnvelope = serde_yaml::from_str(text).map_err(invalid)?;
-            if envelope.schema != SE_LABELS_SCHEMA_VERSION {
-                return Err(invalid(format!(
-                    "unsupported SE labels schema: {}",
-                    envelope.schema
-                )));
-            }
-            envelope.labels.unwrap_or_default()
-        } else {
-            validate_label_shape(mapping)?;
-            serde_yaml::from_str(text).map_err(invalid)?
-        };
+            None => return Ok(BTreeMap::new()),
+        }
+        let envelope: LabelsEnvelope = serde_yaml::from_str(text).map_err(invalid)?;
+        if envelope.schema != SE_LABELS_SCHEMA_VERSION {
+            return Err(invalid(format!(
+                "unsupported SE labels schema: {}",
+                envelope.schema
+            )));
+        }
+        envelope.labels.unwrap_or_default()
+    } else {
+        validate_label_shape(mapping)?;
+        serde_yaml::from_str(text).map_err(invalid)?
+    };
     for (name, binding) in &bindings {
         if binding
             .spatial_role
@@ -456,6 +482,69 @@ fn load_direct_path_asset(rel_path: &str, work_root: &Path) -> io::Result<Asset>
 }
 
 impl Labels {
+    pub(crate) fn is_level2_envelope(mapping: &serde_yaml::Mapping) -> bool {
+        mapping
+            .get(serde_yaml::Value::String("schema".to_owned()))
+            .and_then(serde_yaml::Value::as_str)
+            .is_some()
+    }
+
+    pub(crate) fn extract_referenced_asset_ids(text: &str) -> BTreeSet<String> {
+        let mut ids = BTreeSet::new();
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let Ok(value) = serde_yaml::from_str::<serde_yaml::Value>(text) else {
+            return ids;
+        };
+        let Some(root_map) = value.as_mapping() else {
+            return ids;
+        };
+        let entries = if Self::is_level2_envelope(root_map) {
+            match root_map
+                .get(serde_yaml::Value::String("labels".to_owned()))
+                .and_then(serde_yaml::Value::as_mapping)
+            {
+                Some(labels_map) => labels_map,
+                None => return ids,
+            }
+        } else {
+            root_map
+        };
+        for (_, entry) in entries {
+            let Some(map) = entry.as_mapping() else {
+                continue;
+            };
+            if let Some(id) = map
+                .get(serde_yaml::Value::String("asset".to_owned()))
+                .and_then(serde_yaml::Value::as_str)
+            {
+                ids.insert(id.to_owned());
+            }
+            if let Some(patterns) = map
+                .get(serde_yaml::Value::String("patterns".to_owned()))
+                .and_then(serde_yaml::Value::as_sequence)
+            {
+                for pattern in patterns {
+                    if let Some(layers) = pattern
+                        .as_mapping()
+                        .and_then(|m| m.get(serde_yaml::Value::String("layers".to_owned())))
+                        .and_then(serde_yaml::Value::as_sequence)
+                    {
+                        for layer in layers {
+                            if let Some(id) = layer
+                                .as_mapping()
+                                .and_then(|m| m.get(serde_yaml::Value::String("asset".to_owned())))
+                                .and_then(serde_yaml::Value::as_str)
+                            {
+                                ids.insert(id.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ids
+    }
+
     pub fn load_in_work(
         path: &Path,
         work_root: &Path,
@@ -488,33 +577,19 @@ impl Labels {
             if binding.gain_reference_lufs.is_some() || binding.gain_db.is_none() {
                 continue;
             }
-            let bound_asset_id = binding
-                .material
-                .layers()
-                .map(|layer| layer.asset.id.as_str())
-                .find(|id| !id.starts_with("path:"));
-            let Some(asset_id) = bound_asset_id else {
+            let Some(owner) =
+                binding.material.layers().find_map(|layer| {
+                    match classify_layer_origin(layer, libraries) {
+                        AssetOrigin::Library(owner) => Some(owner),
+                        AssetOrigin::NonLibrary => None,
+                    }
+                })
+            else {
                 continue;
             };
 
-            let (sound_ref, library_ref) = if let Some(owner) = libraries
-                .iter()
-                .find(|lib| lib.assets.contains_key(asset_id))
-            {
-                (
-                    non_rejected_sound_ref(owner, label_name).flatten(),
-                    owner.manifest.loudness_reference_lufs,
-                )
-            } else {
-                let mut found = (None, None);
-                for library in libraries {
-                    if let Some(s_ref) = non_rejected_sound_ref(library, label_name) {
-                        found = (s_ref, library.manifest.loudness_reference_lufs);
-                        break;
-                    }
-                }
-                found
-            };
+            let sound_ref = non_rejected_sound_ref(owner, label_name).flatten();
+            let library_ref = owner.manifest.loudness_reference_lufs;
 
             let inherited = resolve_gain_reference_lufs(None, sound_ref, library_ref);
             let Some(ref_lufs) = finite(inherited)? else {
@@ -1033,5 +1108,77 @@ mod tests {
         assert_eq!(loaded_28.bindings["ドア"].gain_reference_lufs, Some(-28.0));
         let hash_28 = build_settings_hash(Some(&loaded_28), &used).expect("hash -28");
         assert_ne!(hash_34, hash_28);
+    }
+
+    #[test]
+    fn extract_referenced_asset_ids_handles_level1_label_named_labels() {
+        let level1 = "labels:\n  asset: bell\ndoor:\n  asset: oak\n";
+        let ids = Labels::extract_referenced_asset_ids(level1);
+        assert_eq!(ids, BTreeSet::from(["bell".to_owned(), "oak".to_owned()]));
+
+        let level2 = "schema: otohane.se-labels.v1\nlabels:\n  labels:\n    asset: bell\n  door:\n    asset: oak\n";
+        assert_eq!(
+            Labels::extract_referenced_asset_ids(level2),
+            BTreeSet::from(["bell".to_owned(), "oak".to_owned()])
+        );
+
+        let empty_level2 = "schema: otohane.se-labels.v1\nlabels: null\n";
+        assert!(Labels::extract_referenced_asset_ids(empty_level2).is_empty());
+    }
+
+    #[test]
+    fn apply_library_gain_references_uses_explicit_library_origin_not_path_prefix() {
+        use super::super::library::{
+            AssetsSource, ResolvedSeLibraryAsset, SeLibraryAsset, SeLibraryManifest,
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let wav = root.join("bell.wav");
+        write_pcm24(&wav, &vec![0i32; 4_800], 48_000, 1).expect("write wav");
+        let sha = crate::snapshot::hash_path(&wav).expect("hash").to_hex();
+
+        let synth_lib = LoadedSeLibrary {
+            manifest_path: root.join("library.yaml"),
+            root_dir: root.to_path_buf(),
+            manifest: SeLibraryManifest {
+                schema: super::super::library::SE_LIBRARY_SCHEMA_VERSION.to_owned(),
+                id: "synth".to_owned(),
+                loudness_reference_lufs: Some(-29.5),
+                categories: BTreeMap::new(),
+                assets: AssetsSource::Inline(Vec::new()),
+                sounds: None,
+            },
+            assets: BTreeMap::from([(
+                "path:bell".to_owned(),
+                ResolvedSeLibraryAsset {
+                    asset: SeLibraryAsset {
+                        id: "path:bell".to_owned(),
+                        path: std::path::PathBuf::from("bell.wav"),
+                        sha256: sha.clone(),
+                        category: None,
+                    },
+                    resolved_path: wav.clone(),
+                    sample_rate: 48_000,
+                    channels: 1,
+                    frames: 4_800,
+                    duration_s: 0.1,
+                },
+            )]),
+            sounds: BTreeMap::new(),
+            name_index: BTreeMap::new(),
+        };
+
+        let labels_path = root.join("se_labels.yaml");
+        fs::write(
+            &labels_path,
+            "ベル:\n  asset: 'path:bell'\n  gain_db: -4.0\n直指定:\n  path: bell.wav\n  gain_db: -4.0\n",
+        )
+        .expect("write labels");
+
+        let loaded =
+            Labels::load_with_libraries(&labels_path, root, &[synth_lib]).expect("load labels");
+        assert_eq!(loaded.bindings["ベル"].gain_reference_lufs, Some(-29.5));
+        assert_eq!(loaded.bindings["直指定"].gain_reference_lufs, None);
     }
 }

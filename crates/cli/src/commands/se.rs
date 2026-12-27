@@ -23,7 +23,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const HELP: &str = "se: SE庫の生成・検証・台本解決・試聴を行います。\n  otohane se index <DIR> --out <FILE> [--json]\n  otohane se check <LIBRARY> [--json]\n  otohane se resolve <WORK> [--out <FILE>] [--machine-home DIR] [--json]\n  otohane se audition <WORK> --out <DIR> [--build-report FILE] [--steps DB,...] [--cache FILE] [--record-verdict JSON] [--json]";
+pub const HELP: &str = "se: SE庫の生成・検証・台本解決・試聴を行います。\n  otohane se index <DIR> --out <FILE> [--json]\n  otohane se check <LIBRARY> [--json]\n  otohane se resolve <WORK> [--out <FILE>] [--force] [--machine-home DIR] [--json]\n  otohane se audition <WORK> --out <DIR> [--build-report FILE] [--steps DB,...] [--cache FILE] [--record-verdict JSON] [--json]";
 
 pub fn run(args: &[String]) -> io::Result<Value> {
     match SeCommand::parse(args)? {
@@ -46,7 +46,8 @@ pub fn run(args: &[String]) -> io::Result<Value> {
             work,
             out,
             machine_home,
-        } => run_resolve(&work, out.as_deref(), machine_home.as_deref()),
+            force,
+        } => run_resolve(&work, out.as_deref(), machine_home.as_deref(), force),
         SeCommand::Audition {
             work,
             out,
@@ -69,6 +70,7 @@ fn run_resolve(
     work_dir: &Path,
     out: Option<&Path>,
     machine_home: Option<&Path>,
+    force: bool,
 ) -> io::Result<Value> {
     let info = extract_work_se_info(work_dir, false)?;
     let cast = (!info.cast.is_empty()).then_some(&info.cast);
@@ -101,9 +103,22 @@ fn run_resolve(
     let script_labels: Vec<String> = extracted.into_iter().collect();
     let report = resolve_labels(&script_labels, &libraries)?;
 
+    let mut warnings = Vec::new();
+    if libraries.is_empty() {
+        if !script_labels.is_empty() {
+            warnings.push(
+                "no SE libraries are loaded; configure se.libraries in otohane.yaml or paths.default_se_library in config.toml for automatic label resolution".to_owned(),
+            );
+        }
+    } else if libraries.iter().all(|lib| lib.sounds.is_empty()) {
+        warnings.push(
+            "loaded SE libraries have 0 sounds entries; automatic label resolution requires sounds: entries in sounds.yaml / library.yaml (otohane se index only creates assets.yaml)".to_owned(),
+        );
+    }
+
     let written_out = match out {
         Some(out_path) => {
-            write_resolved_labels_yaml(out_path, &report.labels)?;
+            write_resolved_labels_yaml(out_path, &report.labels, force)?;
             Some(out_path.to_path_buf())
         }
         None => None,
@@ -127,6 +142,7 @@ fn run_resolve(
         "resolved_count": report.labels.len(),
         "unresolved": report.unresolved,
         "unheard": report.unheard,
+        "warnings": warnings,
         "labels": report.labels,
     });
     if let Some(out_path) = written_out {
@@ -160,12 +176,32 @@ pub(super) fn resolve_library_paths(
 fn write_resolved_labels_yaml(
     path: &Path,
     labels: &std::collections::BTreeMap<String, otohane_io::se::library::ResolvedSeLabelEntry>,
+    force: bool,
 ) -> io::Result<()> {
     #[derive(serde::Serialize)]
     struct ResolvedLabelsDoc<'a> {
         schema: &'static str,
         labels:
             &'a std::collections::BTreeMap<String, otohane_io::se::library::ResolvedSeLabelEntry>,
+    }
+
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(invalid(format!(
+                    "symlink is not allowed: {}",
+                    path.display()
+                )));
+            }
+            if !force {
+                return Err(invalid(format!(
+                    "output file already exists: {}; write to a new file (e.g. se_labels.resolved.yaml) to review diffs first, or pass --force to overwrite",
+                    path.display()
+                )));
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
     }
 
     let parent = path
@@ -180,15 +216,7 @@ fn write_resolved_labels_yaml(
     };
     let content = otohane_io::yaml::format_yaml(&doc)?;
     match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err(invalid(format!(
-                    "symlink is not allowed: {}",
-                    path.display()
-                )));
-            }
-            replace_file(path, parent, |file| file.write_all(content.as_bytes()))
-        }
+        Ok(_) => replace_file(path, parent, |file| file.write_all(content.as_bytes())),
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             publish_file(path, |file| file.write_all(content.as_bytes()))
         }
@@ -437,6 +465,7 @@ tracks:
     #[test]
     fn se_resolve_roundtrips_yaml_1_2_tricky_scalars_and_help_documents_machine_home() {
         assert!(HELP.contains("[--machine-home DIR]"));
+        assert!(HELP.contains("[--force]"));
 
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path().canonicalize().expect("canonicalize");
@@ -519,5 +548,80 @@ tracks:
                 Some("0o77")
             );
         }
+    }
+
+    #[test]
+    fn se_resolve_refuses_overwrite_without_force_and_warns_when_library_has_no_sounds() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonicalize");
+
+        let audio = root.join("audio");
+        write_test_wav(&audio.join("click.wav"), 4_800);
+        let lib_yaml = root.join("se_lib/library.yaml");
+        let audio_s = audio.to_string_lossy().into_owned();
+        let lib_s = lib_yaml.to_string_lossy().into_owned();
+        run(&words(&["index", &audio_s, "--out", &lib_s, "--json"])).expect("se index");
+
+        let work = root.join("demo");
+        let work_s = work.to_string_lossy().into_owned();
+        super::super::init::run(&words(&[&work_s, "--example", "--json"])).expect("init example");
+
+        let yaml_path = work.join("otohane.yaml");
+        let yaml_with_lib = fs::read_to_string(&yaml_path)
+            .expect("read otohane.yaml")
+            .replace(
+                "se:\n  labels: se_labels.yaml\n",
+                "se:\n  libraries: [../se_lib/library.yaml]\n  labels: se_labels.yaml\n",
+            );
+        fs::write(&yaml_path, yaml_with_lib).expect("add se library");
+
+        let existing_labels = work.join("se_labels.yaml");
+        let original_content = fs::read_to_string(&existing_labels).expect("read original labels");
+        let existing_s = existing_labels.to_string_lossy().into_owned();
+
+        let err = run(&words(&[
+            "resolve",
+            &work_s,
+            "--out",
+            &existing_s,
+            "--json",
+        ]))
+        .expect_err("existing --out must fail without --force");
+        assert!(
+            err.to_string().contains("output file already exists"),
+            "{err}"
+        );
+        assert!(err.to_string().contains("--force"), "{err}");
+        assert_eq!(
+            fs::read_to_string(&existing_labels).expect("reread untouched labels"),
+            original_content
+        );
+
+        let draft_out = work.join("se_labels.resolved.yaml");
+        let draft_s = draft_out.to_string_lossy().into_owned();
+        let draft_report =
+            run(&words(&["resolve", &work_s, "--out", &draft_s, "--json"])).expect("resolve draft");
+        assert_eq!(draft_report["resolved_count"], 0);
+        let warnings = draft_report["warnings"].as_array().expect("warnings array");
+        assert_eq!(warnings.len(), 1);
+        let warning_text = warnings[0].as_str().expect("warning string");
+        assert!(warning_text.contains("sounds"), "{warning_text}");
+        assert!(warning_text.contains("assets.yaml"), "{warning_text}");
+        assert!(draft_out.is_file());
+
+        let forced = run(&words(&[
+            "resolve",
+            &work_s,
+            "--out",
+            &existing_s,
+            "--force",
+            "--json",
+        ]))
+        .expect("resolve with --force overwrites");
+        assert_eq!(forced["resolved_count"], 0);
+        assert_ne!(
+            fs::read_to_string(&existing_labels).expect("read overwritten labels"),
+            original_content
+        );
     }
 }

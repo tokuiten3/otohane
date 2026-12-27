@@ -212,7 +212,13 @@ fn publish_voice_pass(
     let evidence = &staged.evidence;
     let renderer =
         ContentHash::parse_hex(&evidence.soundcraft.soundcraft.binary_sha256).or_invalid()?;
-    let decisions_hash = edit::identity(active)?;
+    let track_decisions =
+        otohane_io::work::load_track_decisions(options.work_root, &definition.name)?;
+    let active = otohane_io::edit_v3::merge_track_decisions_heard_lines(
+        active.clone(),
+        track_decisions.as_ref(),
+    )?;
+    let decisions_hash = edit::identity(&active)?;
     let contract = script_match_contract(
         options,
         match evidence.qc.cutcheck_script.state() {
@@ -287,9 +293,7 @@ fn publish_voice_pass(
             .map(|(bus, wave)| (bus.clone(), wave.wav_sha256.clone()))
             .collect(),
     };
-    let track_decisions =
-        otohane_io::work::load_track_decisions(options.work_root, &definition.name)?;
-    let verdict = acceptance::evaluate_with_decisions(active, track_decisions.as_ref(), &receipt)
+    let verdict = acceptance::evaluate_with_decisions(&active, track_decisions.as_ref(), &receipt)
         .map_err(|error| VoicePassError::Workflow(WorkflowError::Decision(error)))?;
     if let Some(verdict) = &verdict {
         result.status = verdict.status;
@@ -313,7 +317,7 @@ fn publish_voice_pass(
     };
     let report = serde_json::to_vec_pretty(&receipt).or_invalid()?;
     let seal = digest(&report)?.to_hex();
-    let edit_bytes = edit::encode(active)?;
+    let edit_bytes = edit::encode(&active)?;
     let publication_output = match staging {
         Some(root) if !output.join(id.to_hex()).exists() => root.join(&definition.project_id),
         _ => output.clone(),
@@ -461,7 +465,17 @@ fn render_voice_pass(
         .as_ref()
         .zip(pairs.as_ref())
         .map(|(data, pairs)| data.evidence(pairs));
-    let edit_sha256 = edit::identity(edit.ledger()).map_err(not_run)?.to_hex();
+    let track_decisions = otohane_io::work::load_track_decisions(
+        options.work_root,
+        track.snapshot.source_binding().track_id().as_str(),
+    )
+    .map_err(not_run)?;
+    let merged_ledger = otohane_io::edit_v3::merge_track_decisions_heard_lines(
+        edit.ledger().clone(),
+        track_decisions.as_ref(),
+    )
+    .map_err(not_run)?;
+    let edit_sha256 = edit::identity(&merged_ledger).map_err(not_run)?.to_hex();
     let pause = match (
         work.resolved_settings.editing.pause.min_s,
         work.resolved_settings.editing.pause.max_s,
@@ -493,7 +507,7 @@ fn render_voice_pass(
         script_match,
         VoiceQcInputs {
             dialogue: dialogue.as_ref(),
-            ledger: Some(edit.ledger()),
+            ledger: Some(&merged_ledger),
         },
         Some(&runtime),
     )

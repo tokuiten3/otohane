@@ -38,11 +38,11 @@ tracks:
 - **Progressive SE (Level 0 → Level 1 → Level 2):**
   - Level 0: omit `se:` completely when the script has no SE.
   - Level 1: map labels to direct WAV files via `path:` in `se_labels.yaml` (`schema: otohane.se-labels.v1`; WAV is required for SE library and label assets including `se index`, `se check`, and Level 1 `path:`).
-  - Level 2: manage reusable SHA-256 verified libraries (`schema: otohane.se-library.v1`):
+  - Level 2: manage reusable SHA-256 verified libraries (`schema: otohane.se-library.v1`). Note that `se index` only builds `assets.yaml`; automatic cue resolution via `se resolve` requires `sounds:` entries in `sounds.yaml` / `library.yaml`. Write `se resolve --out` to a separate draft file (for example `se_labels.resolved.yaml`), inspect `unresolved` and `warnings`, diff against any existing `se_labels.yaml`, and adopt intentionally (`--out` refuses to overwrite existing files without `--force`):
     ```sh
     otohane se index ./se_packs --out ./se_lib/library.yaml --json
     otohane se check ./se_lib/library.yaml --json
-    otohane se resolve . --out se_labels.yaml --json
+    otohane se resolve . --out se_labels.resolved.yaml --json
     otohane se audition . --out audition_out --steps -6,0,6 [--build-report FILE] [--cache FILE] [--record-verdict JSON] --json
     ```
   - Declare `object` (and optional `target` / `site`) on related continuous and one-shot cues so `check` and `build` catch `se_stream_conflict`. `gain_reference_lufs` resolves in order: `se_labels` → `sounds` → `library.loudness_reference_lufs` → none. Library sounds with `review_state: unheard` produce warnings in `otohane se check` and appear in `otohane se resolve`'s `unheard` report list until marked `heard`; build-time SE audition gating is enforced via `otohane se audition` + `otohane check --require-se-audition`.
@@ -78,18 +78,19 @@ otohane propose . --track Tr1 --analysis analysis --map map_dir --out edit.propo
 # Pack uncached drops into context-padded reels (3 s default) with a timetable
 otohane pack drop . --track Tr1 --edit edit.json --out drop_pack [--cache drop-facts.json] [--mp4] --json
 
-# Pack a published build or finished mix into overlapping sections (12 min max, 30 s overlap) with script excerpts
-otohane pack mix (--build-report build/.../build-report.json | --mix-report mix_out/mix-report.json) --out mix_pack [--diff-from prev/.../build-report.json] [--mp4] --json
+# Pack a finished mix (or a published build via --build-report) into overlapping sections (12 min max, 30 s overlap) with script excerpts
+otohane pack mix --mix-report mix_out/mix-report.json --out mix_pack [--diff-from prev/.../build-report.json] [--mp4] --json
 
-# Attest verdicts against execution logs or owner confirmation
+# Attest drop or mix verdicts against execution logs or owner confirmation
 otohane attest --pack drop_pack --log session.jsonl [--verdicts verdicts.json] --out drop-facts.json [--merge-cache old-facts.json] --json
 otohane attest --pack drop_pack --verdicts verdicts.json --owner-confirm --out drop-facts.json --json
+otohane attest --pack mix_pack --log mix-session.jsonl --out mix-attestation.json --json
 
 # Run read-only log diagnostics
-otohane attest --pack mix_pack --log session.jsonl --diagnose --json
+otohane attest --pack mix_pack --log mix-session.jsonl --diagnose --json
 
-# Reconcile mix findings (and optional post-mix ASR coverage) against build-report.json, se-placements.json, and timeline.json
-otohane reconcile --build-report build/.../build-report.json --findings mix-attestation.json [--post-mix-asr final-asr.json] --out reconcile.json --json
+# Reconcile mix findings (and optional post-mix ASR coverage) against mix-report.json (or --build-report for a build pack), se-placements.json, and timeline.json
+otohane reconcile --mix-report mix_out/mix-report.json --pack mix_pack --findings mix-attestation.json [--post-mix-asr final-asr.json] --out reconcile.json --json
 ```
 
 ### Antigravity (Gemini) listening protocol
@@ -105,7 +106,7 @@ otohane reconcile --build-report build/.../build-report.json --findings mix-atte
 - The listener's final answer must contain only the response JSON, including `pack_sha256`. Any separately passed `--verdicts` must match it, and any declared `model` must match the single model in the log.
 - Listening facts are keyed by `(source_sha256, source_range, context_range, clip_wav_sha256)`. Unrelated edits or `se_anchors` changes leave facts valid; changing `--context-sec` creates a new key. `unknown` stays blocked and reappears in the next `pack drop`.
 - `attest --out` and `reconcile --out` accept a new path or a file that already holds identical bytes. To extend existing facts, pass them as `--merge-cache` and write to a new `--out` file.
-- Keep `<out>.receipts/` beside the facts or attestation file; `check`, `build`, and `reconcile` re-derive every `log_verified` or `owner_confirmed` fact from it. Never commit `.receipts/` to a public repository.
+- Keep `<stem>.receipts/` beside the facts or attestation file (for example, `drop-facts.json` -> `drop-facts.receipts/`); `check`, `build`, and `reconcile` re-derive every `log_verified` or `owner_confirmed` fact from it. Never commit `.receipts/` to a public repository.
 - `--cache` on `pack drop` and `propose` reuses only facts that re-derive cleanly from receipts. Handwritten `authority` or `heard` fields are rejected as `unverified_heard`. Map `short-*` clips only locate audio.
 - Setting `--waveform-ncc-min` below `0.99` returns diagnostics only and cannot be combined with `--out`. A waveform match proves content was heard, not stereo imaging or channel balance.
 - Self-reported verdicts without `--log` or `--owner-confirm` receive `authority: attested` and never clear publication gates. Even self-reported `performance` or `unknown` blocks a quiet drop.
