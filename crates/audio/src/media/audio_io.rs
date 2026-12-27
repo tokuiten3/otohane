@@ -296,7 +296,7 @@ mod tests {
         std::fs::write(
             home.join(otohane_foundation::config::MACHINE_CONFIG_FILE),
             format!(
-                "schema = \"otohane.machine.v1\"\n[paths]\nffmpeg = \"{}\"\n",
+                "schema = \"otohane.machine.v1\"\n[paths]\nffmpeg = '{}'\n",
                 cfg_bin.display()
             ),
         )
