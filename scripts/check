@@ -704,7 +704,9 @@ def select(
         )
         if local_rules_path.is_file():
             hygiene_cmd.extend(["--local-rules-file", str(local_rules_path), "--require-local-rules"])
-        checks.append(Check("public-hygiene", hygiene_cmd, root))
+        checked_sha = os.environ.get("OTOHANE_PUBLIC_CHECKED")
+        if local_rules_path.is_file() or not checked_sha or checked_sha != git("rev-parse", "HEAD").decode().strip():
+            checks.append(Check("public-hygiene", hygiene_cmd, root))
         paths = (snapshot.paths if everything else changed) & snapshot.paths
         checks.append(Inspection(
             "repo-hygiene", "リポジトリに入れないパスの検査", root,
