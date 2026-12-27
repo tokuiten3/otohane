@@ -500,11 +500,14 @@ mod tests {
             None
         );
 
-        let toml = r#"
+        let ffmpeg = dir.path().join("abs/ffmpeg");
+        let key_file = dir.path().join("abs/gemini.key");
+        let toml = format!(
+            r#"
 schema = "otohane.machine.v1"
 
 [paths]
-ffmpeg = "/opt/homebrew/bin/ffmpeg"
+ffmpeg = '{}'
 soundcraft = "bin/soundcraft-cli"
 default_se_library = "se/library.yaml"
 
@@ -525,19 +528,19 @@ base_url = "http://127.0.0.1:8000/v1"
 [asr.providers.gemini]
 provider = "gemini"
 model = "gemini-4-carbon"
-api_key_file = "/abs/gemini.key"
+api_key_file = '{}'
 thinking_level = "low"
-"#;
+"#,
+            ffmpeg.display(),
+            key_file.display()
+        );
         std::fs::write(dir.path().join(MACHINE_CONFIG_FILE), toml).expect("write config");
         let loaded = MachineConfig::load_from_home(dir.path())
             .expect("load config")
             .expect("expected config");
         assert_eq!(loaded.asr.when_unavailable, FallbackPolicy::Next);
         assert_eq!(loaded.asr.order, ["openai", "local", "gemini"]);
-        assert_eq!(
-            loaded.resolve_ffmpeg(dir.path()),
-            Some(PathBuf::from("/opt/homebrew/bin/ffmpeg"))
-        );
+        assert_eq!(loaded.resolve_ffmpeg(dir.path()), Some(ffmpeg));
         assert_eq!(
             loaded.resolve_soundcraft(dir.path()),
             Some(dir.path().join("bin/soundcraft-cli"))

@@ -403,11 +403,13 @@ mod machine_config_tests {
             .expect("missing config.toml must fail");
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
 
-        let config_toml = r#"
+        let ffmpeg = home.join("bin/ffmpeg");
+        let config_toml = format!(
+            r#"
 schema = "otohane.machine.v1"
 
 [paths]
-ffmpeg = "/opt/homebrew/bin/ffmpeg"
+ffmpeg = '{}'
 
 [asr]
 order = ["primary", "backup"]
@@ -422,7 +424,9 @@ base_url = "http://127.0.0.1:9002/v1"
 provider = "openai-compatible"
 model = "toml-backup"
 base_url = "http://127.0.0.1:9003/v1"
-"#;
+"#,
+            ffmpeg.display()
+        );
         fs::write(home.join(MACHINE_CONFIG_FILE), config_toml).expect("write config.toml");
 
         let routes = routes_from(
@@ -445,10 +449,7 @@ base_url = "http://127.0.0.1:9003/v1"
             routes.entries[0].client.prompt(),
             Some("作品固有プロンプト")
         );
-        assert_eq!(
-            routes.ffmpeg,
-            Some(PathBuf::from("/opt/homebrew/bin/ffmpeg"))
-        );
+        assert_eq!(routes.ffmpeg, Some(ffmpeg));
     }
 
     #[test]
