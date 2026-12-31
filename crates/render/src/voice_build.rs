@@ -23,7 +23,7 @@ use crate::{
     build_timing::{self, TimingStage},
     cutcheck,
     dialogue_qc::{self, DialogueEvidence, DialogueGapMetric},
-    gap_qc,
+    gap_qc, invalid,
     join_qc::{self, JoinAttenuation},
     onset_qc::{self, OnsetDiagnostic},
     physical_qc::{self, IdentifiedPcm, PhysicalResult, RenderedMix, VoiceWav},
@@ -335,11 +335,7 @@ fn measure_outputs(
                 )
             })
             .map_err(invalid)?;
-            let fade_choices = build_timing::measure(TimingStage::SeamQc, || {
-                seam_qc::check_fade_choices(snapshot, ir, ir_sha256, voice)
-            })
-            .map_err(invalid)?;
-            Ok::<_, io::Error>((seams, fade_choices))
+            Ok::<_, io::Error>(seams)
         });
         let gaps = scope.spawn(|| {
             let dialogue_gaps = match dialogue {
@@ -376,11 +372,14 @@ fn measure_outputs(
         };
 
         let physical = physical.join().expect("physical QC panicked")?;
-        let (seams, fade_choices) = seams.join().expect("seam QC panicked")?;
+        let seams = seams.join().expect("seam QC panicked")?;
         let (attenuation, onsets, cutcheck, cutcheck_script) = cuts?;
         let (dialogue_gaps, seam_gaps) = gaps.join().expect("gap QC panicked")?;
-        let fade_choices =
-            crate::fade_review::resolve(fade_choices, &seam_gaps).map_err(invalid)?;
+        let fade_choices = build_timing::measure(TimingStage::SeamQc, || {
+            let covers = gap_qc::protected_fade_reviews(&seam_gaps);
+            seam_qc::check_fade_choices(snapshot, ir, ir_sha256, voice, &covers)
+        })
+        .map_err(invalid)?;
         Ok(VoiceMeasurements {
             physical,
             seams,
@@ -515,8 +514,4 @@ fn measure_cuts(
     })
     .map_err(invalid)?;
     Ok((attenuation, onsets, cutcheck, cutcheck_script))
-}
-
-fn invalid(error: otohane_plan::Error) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, error)
 }

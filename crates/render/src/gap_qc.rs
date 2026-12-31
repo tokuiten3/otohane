@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{collections::BTreeMap, ops::Range};
 
 #[cfg(test)]
 mod tests;
@@ -8,7 +8,7 @@ use otohane_plan::{
     decisions::Severity,
     edit_v3::{DropReasonV3, EditLedgerV3, SegmentKindV3},
     interval::{ProgramRange, SourceRange},
-    measurement::{MeasurementResult, MeasurementState, RenderScope},
+    measurement::{Finding, MeasurementResult, MeasurementState, RenderScope},
     snapshot::{ContentHash, InputSnapshot},
     timeline::{
         FadeFallback, GapPurpose, Seam, SeamTransition, TimelineIr, TimelineItem, VoiceClip,
@@ -80,6 +80,8 @@ pub enum VoiceGapMetric {
     },
 }
 
+pub const PROTECTED_FADE_CHECK: &str = "voice.seam.protected_short_fade";
+
 pub(crate) fn check_voice_gaps(
     snapshot: &InputSnapshot,
     ir: &TimelineIr,
@@ -99,7 +101,7 @@ pub(crate) fn check_voice_gaps(
             let index = seam.boundary_index;
             results.push(report.review(
                 format!("voice.seam.{index}.protected_short_fade"),
-                "voice.seam.protected_short_fade",
+                PROTECTED_FADE_CHECK,
                 RenderScope::Seam(index),
                 "a protected boundary uses a short fade beside active voice or a long quiet gap",
                 value,
@@ -126,6 +128,25 @@ pub(crate) fn check_voice_gaps(
         results.extend(tail_noise_floor(&report, pcm, dialogue)?);
     }
     Ok(results)
+}
+
+pub(crate) fn protected_fade_reviews(
+    results: &[MeasurementResult<VoiceGapMetric>],
+) -> BTreeMap<usize, &Finding> {
+    results
+        .iter()
+        .filter_map(|result| {
+            let RenderScope::Seam(seam) = result.context().target().scope() else {
+                return None;
+            };
+            let MeasurementState::Measured(VoiceGapMetric::ProtectedShortFade { .. }) =
+                result.state()
+            else {
+                return None;
+            };
+            Some((*seam, result.findings().first()?))
+        })
+        .collect()
 }
 
 type GapMeasurements<'a> = crate::types::RenderMeasurement<'a>;

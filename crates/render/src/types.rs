@@ -135,12 +135,12 @@ impl<'a> RenderMeasurement<'a> {
             method,
         })
     }
-    pub fn seam<const N: usize>(
+    pub fn seam<'c>(
         &self,
         index: usize,
         check: &str,
         required: bool,
-        conditions: [(&str, &str); N],
+        conditions: impl IntoIterator<Item = (&'c str, &'c str)>,
     ) -> otohane_plan::Result<MeasurementContext> {
         self.context(
             RenderScope::Seam(index),
@@ -151,13 +151,13 @@ impl<'a> RenderMeasurement<'a> {
         )
     }
 
-    pub fn context<const N: usize>(
+    pub fn context<'c>(
         &self,
         scope: RenderScope,
         id: String,
         check: &str,
         required: bool,
-        conditions: [(&str, &str); N],
+        conditions: impl IntoIterator<Item = (&'c str, &'c str)>,
     ) -> otohane_plan::Result<MeasurementContext> {
         MeasurementContext::new(MeasurementContextInput {
             target: self.binding.target(self.pcm_hash, scope)?,

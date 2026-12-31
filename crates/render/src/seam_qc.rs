@@ -7,7 +7,7 @@ use otohane_dsp::seam_level::{
 };
 use otohane_plan::{
     decisions::Severity,
-    measurement::{FiniteValue, MeasurementResult, MeasurementState},
+    measurement::{Finding, FiniteValue, MeasurementResult, MeasurementState, RenderScope},
     snapshot::{ContentHash, InputSnapshot},
     timeline::{FadeChoice, TimelineIr},
     Result,
@@ -162,11 +162,16 @@ fn measure_at(pcm: StereoVoice<'_>, frame: usize) -> Result<Option<SeamLevels>> 
     Ok(seam_level::measure(before, after, f64::from(OUTPUT_RATE)))
 }
 
-pub fn check_fade_choices(
+pub const FADE_CHECK: &str = "voice.seam.fade-choice";
+pub const COVERED_BY: &str = "review_covered_by";
+pub const COVERED_BY_FINGERPRINT: &str = "review_covered_by_fingerprint";
+
+pub(crate) fn check_fade_choices(
     snapshot: &InputSnapshot,
     ir: &TimelineIr,
     ir_hash: ContentHash,
     voice: &IdentifiedPcm,
+    covers: &BTreeMap<usize, &Finding>,
 ) -> Result<Vec<MeasurementResult<FadeChoice>>> {
     let reviewed = ir
         .seams()
@@ -187,14 +192,33 @@ pub fn check_fade_choices(
         .into_iter()
         .map(|(seam, choice)| {
             let index = seam.boundary_index;
-            let context = report.seam(index, "fade-choice", false, [("contract", "CAL-10")])?;
+            let cover = covers
+                .get(&index)
+                .map(|cover| (cover.id().as_str(), cover.fingerprint().to_hex()));
+            let covered_by = cover.iter().flat_map(|(id, fingerprint)| {
+                [
+                    (COVERED_BY, *id),
+                    (COVERED_BY_FINGERPRINT, fingerprint.as_str()),
+                ]
+            });
+            let context = report.context(
+                RenderScope::Seam(index),
+                format!("voice.seam.{index}.fade-choice"),
+                FADE_CHECK,
+                false,
+                [("contract", "CAL-10")].into_iter().chain(covered_by),
+            )?;
             let fallback = choice
                 .fallback
                 .ok_or(otohane_plan::Error::Invalid("fade review has no reason"))?;
             let review = finding(
                 &context,
                 &index.to_string(),
-                Severity::Review,
+                if cover.is_some() {
+                    Severity::Report
+                } else {
+                    Severity::Review
+                },
                 format!("{} at program frame {}", fallback.reason(), seam.at.value()),
             )?;
             MeasurementResult::new(context, MeasurementState::Measured(choice), vec![review])
@@ -233,28 +257,4 @@ impl StepKind {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cached_measurements_keep_their_json_shape() {
-        let json = r#"{"seam":3,"program_frame":4800,"levels":{"level_before_db":-20.5,"level_after_db":null,"floor_before_db":-60.0,"floor_after_db":null}}"#;
-        let cached = CachedSeamMeasurement {
-            seam: 3,
-            program_frame: 4800,
-            levels: SeamLevels {
-                level_before_db: Some(-20.5),
-                level_after_db: None,
-                floor_before_db: Some(-60.0),
-                floor_after_db: None,
-            },
-        };
-        assert_eq!(serde_json::to_string(&cached).unwrap(), json);
-        assert_eq!(
-            serde_json::from_str::<CachedSeamMeasurement>(json).unwrap(),
-            cached
-        );
-        let unknown = json.replace("floor_after_db", "floor_db");
-        assert!(serde_json::from_str::<CachedSeamMeasurement>(&unknown).is_err());
-    }
-}
+mod tests;
