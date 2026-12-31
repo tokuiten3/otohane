@@ -384,9 +384,64 @@ fn blocks(
 pub(super) struct Rendered {
     pub frames: i64,
     pub gain_db: f64,
+}
+
+pub(super) struct ClipMeasures {
     pub low_band_ratio: Option<f64>,
     pub l_minus_r_db: f64,
     pub transients: Vec<Transient>,
+}
+
+pub(super) struct ClipMeter {
+    rate: u32,
+    channels: usize,
+    band: BandMeter,
+    energy: f64,
+    low_energy: f64,
+    stereo_energy: [f64; 2],
+    stereo: Vec<[f64; 2]>,
+}
+
+impl ClipMeter {
+    pub fn new(rate: u32, channels: usize) -> Self {
+        Self {
+            rate,
+            channels,
+            band: BandMeter::new(rate),
+            energy: 0.0,
+            low_energy: 0.0,
+            stereo_energy: [0.0; 2],
+            stereo: Vec::new(),
+        }
+    }
+
+    pub fn push(&mut self, samples: &[f64]) {
+        let channels = self.channels;
+        self.stereo.extend(
+            samples
+                .chunks_exact(channels)
+                .map(|f| [f[0], f[channels - 1]]),
+        );
+        for slice in samples.chunks(window_frames(self.rate) * channels) {
+            let count = (slice.len() / channels) as f64;
+            let measured = self.band.measure(slice, channels);
+            self.energy += measured.energy;
+            self.low_energy += measured.low_energy;
+            self.stereo_energy[0] += measured.mean_square[0] * count;
+            self.stereo_energy[1] += measured.mean_square[channels - 1] * count;
+        }
+    }
+
+    pub fn finish(self, start: i64) -> ClipMeasures {
+        let frames = self.stereo.len() as f64;
+        ClipMeasures {
+            low_band_ratio: (self.energy > 0.0)
+                .then(|| (self.low_energy / self.energy).clamp(0.0, 1.0)),
+            l_minus_r_db: dbfs(self.stereo_energy[0] / frames)
+                - dbfs(self.stereo_energy[1] / frames),
+            transients: transients(&self.stereo, self.channels, self.rate as usize, start),
+        }
+    }
 }
 
 const IMPULSE_RMS_DBFS: f64 = -6.0;
@@ -420,7 +475,7 @@ pub(super) struct Transient {
     pub samples: Option<usize>,
 }
 
-fn transients(frames: &[[f64; 2]], channels: u32, rate: usize, start: i64) -> Vec<Transient> {
+fn transients(frames: &[[f64; 2]], channels: usize, rate: usize, start: i64) -> Vec<Transient> {
     let limit = 10_f64.powf(OVERLOAD_DBFS / 20.0);
     let window = (rate / 100).max(1);
     let mut found = Vec::new();
@@ -504,7 +559,7 @@ pub(super) fn render(
     path: &Path,
     ranges: &[Span],
     padding: i64,
-    measure_band: bool,
+    mut observe: impl FnMut(&[f64]),
 ) -> io::Result<Rendered> {
     let rate = reader.info().sample_rate;
     let window = window_frames(rate);
@@ -514,33 +569,12 @@ pub(super) fn render(
     })? - padding;
     let header = pcm24_wave_header(frames as u64, rate, 2)?;
     let mut peak = 0.0_f64;
-    let mut energy = 0.0;
-    let mut low_energy = 0.0;
-    let mut stereo_energy = [0.0; 2];
-    let mut meter = measure_band.then(|| BandMeter::new(rate));
-    let mut stereo = Vec::new();
     for &range in ranges {
-        blocks(reader, range, window, |samples, channels| {
+        blocks(reader, range, window, |samples, _| {
             peak = samples
                 .iter()
                 .fold(peak, |peak, sample| peak.max(sample.abs()));
-            if measure_band {
-                stereo.extend(
-                    samples
-                        .chunks_exact(channels)
-                        .map(|f| [f[0], f[channels - 1]]),
-                );
-            }
-            if let Some(meter) = &mut meter {
-                for slice in samples.chunks(window * channels) {
-                    let count = (slice.len() / channels) as f64;
-                    let measured = meter.measure(slice, channels);
-                    energy += measured.energy;
-                    low_energy += measured.low_energy;
-                    stereo_energy[0] += measured.mean_square[0] * count;
-                    stereo_energy[1] += measured.mean_square[channels - 1] * count;
-                }
-            }
+            observe(samples);
             Ok(())
         })?;
     }
@@ -569,19 +603,7 @@ pub(super) fn render(
             file.write_all(&pcm)
         })?;
     }
-    Ok(Rendered {
-        frames,
-        gain_db,
-        low_band_ratio: (energy > 0.0).then(|| (low_energy / energy).clamp(0.0, 1.0)),
-        l_minus_r_db: dbfs(stereo_energy[0] / frames as f64)
-            - dbfs(stereo_energy[1] / frames as f64),
-        transients: match ranges {
-            [[start, _]] if measure_band => {
-                transients(&stereo, reader.info().channels, rate as usize, *start)
-            }
-            _ => Vec::new(),
-        },
-    })
+    Ok(Rendered { frames, gain_db })
 }
 
 #[cfg(test)]

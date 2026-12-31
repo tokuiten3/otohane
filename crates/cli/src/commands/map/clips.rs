@@ -6,19 +6,18 @@ use otohane_plan::decisions::SourceBinding;
 use otohane_plan::interval::SourceRange;
 
 use super::planning::{Boundary, Plan};
-use super::{audio, planning, Chapter, ShortClip, Span, Take, TakeBoundaries};
+use super::{
+    audio::{self, ClipMeter},
+    planning, Chapter, ShortClip, Span, Take, TakeBoundaries,
+};
 use crate::pass::ClipFrameRanges;
 use crate::util::{invalid, InvalidResultExt};
 
 pub(super) fn planned_clip_ranges(plan: &Plan, source: &SourceBinding) -> ClipFrameRanges {
-    let frames = source.frame_count();
-    let rate = i64::from(source.clock().rate().hz());
-    let takes = plan.takes.iter().enumerate().map(|(index, (_, ranges))| {
-        (
-            clip_id("take", index),
-            padded_take_ranges(ranges, frames, rate),
-        )
-    });
+    let takes =
+        plan.takes.iter().enumerate().map(|(index, (_, ranges))| {
+            (clip_id("take", index), padded_take_ranges(ranges, source))
+        });
     let short = plan.short.iter().enumerate().map(|(index, clip)| {
         (
             source.clip_id("short", index),
@@ -63,7 +62,9 @@ fn clip_id(kind: &str, index: usize) -> String {
     format!("{kind}-{:03}", index + 1)
 }
 
-fn padded_take_ranges(ranges: &[SourceRange], frames: i64, rate: i64) -> Vec<Span> {
+fn padded_take_ranges(ranges: &[SourceRange], source: &SourceBinding) -> Vec<Span> {
+    let frames = source.frame_count();
+    let rate = i64::from(source.clock().rate().hz());
     ranges
         .iter()
         .map(|range| {
@@ -97,18 +98,17 @@ fn clip_files<T, R>(
 pub(super) fn render_takes(
     reader: &mut otohane_io::audio::AudioReader,
     out: &Path,
-    frames: i64,
-    rate: i64,
     groups: Vec<(String, Vec<SourceRange>)>,
     boundaries: &[Boundary],
+    source: &SourceBinding,
 ) -> io::Result<Vec<Take>> {
+    let padding = i64::from(source.clock().rate().hz()) / 4;
     clip_files(
         out,
         "takes",
         |index| clip_id("take", index),
         groups,
         |(dialogue_id, ranges), id, wav| {
-            let padding = rate / 4;
             let at = |frame| {
                 boundaries_in(boundaries, [frame, frame])
                     .last()
@@ -124,8 +124,8 @@ pub(super) fn render_takes(
                     })
                 })
                 .collect::<io::Result<_>>()?;
-            let source_ranges = padded_take_ranges(&ranges, frames, rate);
-            let rendered = audio::render(reader, &out.join(&wav), &source_ranges, padding, false)?;
+            let source_ranges = padded_take_ranges(&ranges, source);
+            let rendered = audio::render(reader, &out.join(&wav), &source_ranges, padding, |_| ())?;
             let mut cursor = 0;
             let clip_ranges = source_ranges
                 .iter()
@@ -163,7 +163,12 @@ pub(super) fn render_short(
         requests,
         |request, id, wav| {
             let range = planning::frames(request.range);
-            let rendered = audio::render(reader, &out.join(&wav), &[range], 0, true)?;
+            let info = reader.info();
+            let mut meter = ClipMeter::new(info.sample_rate, info.channels as usize);
+            let rendered = audio::render(reader, &out.join(&wav), &[range], 0, |samples| {
+                meter.push(samples);
+            })?;
+            let measures = meter.finish(range[0]);
             Ok(ShortClip {
                 id,
                 wav,
@@ -171,9 +176,9 @@ pub(super) fn render_short(
                 boundary_ids: boundary_ids(boundaries, range),
                 reasons: request.reasons,
                 gain_db: rendered.gain_db,
-                low_band_ratio: rendered.low_band_ratio,
-                l_minus_r_db: rendered.l_minus_r_db,
-                transients: rendered.transients,
+                low_band_ratio: measures.low_band_ratio,
+                l_minus_r_db: measures.l_minus_r_db,
+                transients: measures.transients,
             })
         },
     )
@@ -182,17 +187,16 @@ pub(super) fn render_short(
 pub(super) fn render_chapters(
     reader: &mut otohane_io::audio::AudioReader,
     out: &Path,
-    frames: i64,
-    rate: i64,
     boundaries: &[Boundary],
+    source: &SourceBinding,
 ) -> io::Result<Vec<Chapter>> {
     clip_files(
         out,
         "chapters",
         |index| clip_id("chapter", index),
-        chapter_ranges(frames, rate),
+        chapter_ranges(source.frame_count(), i64::from(source.clock().rate().hz())),
         |range, id, wav| {
-            let rendered = audio::render(reader, &out.join(&wav), &[range], 0, false)?;
+            let rendered = audio::render(reader, &out.join(&wav), &[range], 0, |_| ())?;
             Ok(Chapter {
                 id,
                 wav,

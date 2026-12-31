@@ -267,17 +267,9 @@ fn render_lane_into(
         )?;
         let draft = encode_edit_v3(&plan.draft)?;
         decode_edit_v3(&draft)?;
-        let rate_i64 = i64::from(rate);
-        let takes = render_takes(
-            reader,
-            stage,
-            frames,
-            rate_i64,
-            plan.takes,
-            &plan.boundaries,
-        )?;
+        let takes = render_takes(reader, stage, plan.takes, &plan.boundaries, source)?;
         let short_clips = render_short(reader, stage, plan.short, &plan.boundaries, source)?;
-        let chapters = render_chapters(reader, stage, frames, rate_i64, &plan.boundaries)?;
+        let chapters = render_chapters(reader, stage, &plan.boundaries, source)?;
         let lines = |ids: &[Id]| ids.iter().map(|id| id.as_str().to_owned()).collect();
         let map = Map {
             schema: SCHEMA.into(),
