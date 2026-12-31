@@ -1,6 +1,5 @@
 use super::digest;
 use crate::{Error, ErrorKind, Result};
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -152,35 +151,24 @@ fn download_to_writer(mut response: impl Read, mut output: impl Write) -> Result
     Ok(format!("{:x}", hash.finalize()))
 }
 
-pub(super) fn contained_name(value: &str) -> bool {
-    use std::path::Component;
-    matches!(
-        Path::new(value).components().collect::<Vec<_>>().as_slice(),
-        [Component::Normal(name)] if *name == value
-    )
+#[derive(Clone, Copy)]
+pub(super) struct Artifact<'a> {
+    pub filename: &'a str,
+    pub url: &'a str,
+    pub sha256: &'a str,
 }
 
-#[derive(serde::Deserialize)]
-struct Artifact<'a> {
-    filename: &'a str,
-    sha256: &'a str,
-    url: Option<&'a str>,
-}
-
-pub fn fetch_artifact(artifact: &Value, directory: &Path, offline: bool) -> Result<PathBuf> {
-    let artifact = <Artifact as serde::Deserialize>::deserialize(artifact)?;
-    let name = artifact.filename;
-    if !contained_name(name) {
-        return Err(Error::value(
-            "artifact filename must be a single contained name",
-        ));
-    }
-    let expected = artifact.sha256;
-    if expected.len() != 64
-        || !expected
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
+pub(super) fn fetch_artifact(
+    artifact: Artifact<'_>,
+    directory: &Path,
+    offline: bool,
+) -> Result<PathBuf> {
+    let Artifact {
+        filename: name,
+        url,
+        sha256: expected,
+    } = artifact;
+    if !crate::digest::is_sha256_hex(expected) {
         return Err(Error::value(
             "artifact SHA-256 must be lowercase hexadecimal",
         ));
@@ -197,9 +185,6 @@ pub fn fetch_artifact(artifact: &Value, directory: &Path, offline: bool) -> Resu
     if offline {
         return Err(Error::value(format!("offline artifact missing: {name}")));
     }
-    let url = artifact
-        .url
-        .ok_or_else(|| Error::value("missing artifact url"))?;
     eprintln!("downloading {name}");
     download(url, &target, expected, replace)?;
     Ok(target)
@@ -336,10 +321,31 @@ mod tests {
     #[test]
     fn offline_cache() {
         let d = tempfile::tempdir().unwrap();
-        let a = serde_json::json!({"filename":"x", "sha256":"bad"});
-        assert!(fetch_artifact(&a, d.path(), true).is_err());
-        fs::write(d.path().join("x"), b"x").unwrap();
-        assert!(fetch_artifact(&a, d.path(), true).is_err());
+        let sha256 = format!("{:x}", Sha256::digest(b"x"));
+        let artifact = Artifact {
+            filename: "x",
+            url: "https://github.com/x",
+            sha256: &sha256,
+        };
+        let message = |artifact| {
+            fetch_artifact(artifact, d.path(), true)
+                .unwrap_err()
+                .message
+        };
+        assert_eq!(
+            message(Artifact {
+                sha256: "BAD",
+                ..artifact
+            }),
+            "artifact SHA-256 must be lowercase hexadecimal"
+        );
+        assert_eq!(message(artifact), "offline artifact missing: x");
+        let target = d.path().join(&sha256).join("x");
+        fs::create_dir(d.path().join(&sha256)).unwrap();
+        fs::write(&target, b"other").unwrap();
+        assert_eq!(message(artifact), "cached artifact digest mismatch: x");
+        fs::write(&target, b"x").unwrap();
+        assert_eq!(fetch_artifact(artifact, d.path(), true).unwrap(), target);
     }
     #[test]
     fn failed_download_can_retry_without_publishing_partial_assets() {
@@ -365,8 +371,7 @@ mod tests {
         assert_eq!(error, Error::new(ErrorKind::Os, "broken response body"));
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
         publish_download(contents.as_slice(), &target, &expected, false).unwrap();
-        let artifact = serde_json::json!({"filename":"x", "sha256":expected});
-        assert_eq!(fetch_artifact(&artifact, d.path(), true).unwrap(), target);
+        assert_eq!(digest(&target).unwrap(), expected);
     }
 
     #[cfg(unix)]

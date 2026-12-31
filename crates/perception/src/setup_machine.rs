@@ -1,5 +1,8 @@
-use crate::local::{active_runtime_root, ACTIVE_RUNTIME, RUNTIME_DIRECTORY_NAME};
-use crate::setup::{machine_home_candidate, require_private_directory, RuntimeSourceOverrides};
+use crate::setup::{
+    active_runtime_root, default_model_source_exists, install_with_sources, machine_home_candidate,
+    preflight, require_private_directory, runtime_base, verify_runtime_receipt,
+    RuntimeSourceOverrides, ACTIVE_RUNTIME, DOWNLOAD_CACHE, RECEIPT, RUNTIME_DIRECTORY_NAME,
+};
 use crate::{Error, ErrorKind, Result};
 use otohane_foundation::config::{MachineConfig, MACHINE_CONFIG_FILE};
 use serde_json::{json, Value};
@@ -97,6 +100,13 @@ fn directory_exists(path: &Path) -> Result<bool> {
     }
 }
 
+fn checked_runtime_base(home: &Path) -> Result<PathBuf> {
+    let base = runtime_base(home);
+    directory_exists(&home.join("runtime"))?;
+    directory_exists(&base)?;
+    Ok(base)
+}
+
 fn check_configuration(home: &Path) -> Result<()> {
     if regular_file(&home.join(MACHINE_CONFIG_FILE))? {
         MachineConfig::load_from_home(home).map_err(|e| Error::value(e.to_string()))?;
@@ -179,13 +189,10 @@ fn verify_runtime(home: &Path) -> Result<(PathBuf, String)> {
         }
     }
     check_configuration(home)?;
-    let runtime = home.join("runtime");
-    let base = runtime.join(RUNTIME_DIRECTORY_NAME);
-    directory_exists(&runtime)?;
-    directory_exists(&base)?;
+    let base = checked_runtime_base(home)?;
     let root = active_runtime_root(&base)?;
     directory_exists(&root)?;
-    let digest = crate::setup::verify_runtime_receipt(&root)?;
+    let digest = verify_runtime_receipt(&root)?;
     Ok((root, digest))
 }
 
@@ -199,10 +206,7 @@ fn install_runtime(
     require_private_directory(home, "OTOHANE_HOME")?;
     let _lock = otohane_persistence::try_exclusive_lock(home.join("setup.lock"))?
         .ok_or_else(|| Error::new(ErrorKind::SetupBusy, "machine setup is already running"))?;
-    let runtime = home.join("runtime");
-    let base = runtime.join(RUNTIME_DIRECTORY_NAME);
-    directory_exists(&runtime)?;
-    directory_exists(&base)?;
+    let base = checked_runtime_base(home)?;
     let installed = if sources.has_overrides() {
         None
     } else {
@@ -215,12 +219,12 @@ fn install_runtime(
     if let Some(installed) = installed {
         return Ok(installed);
     }
-    crate::setup::preflight(home)?;
+    preflight(home)?;
     let name = format!("{RUNTIME_DIRECTORY_NAME}-{attempt_id}");
-    let generation = runtime.join(&name);
-    let cache = runtime.join(crate::setup::DOWNLOAD_CACHE);
+    let generation = base.with_file_name(&name);
+    let cache = base.with_file_name(DOWNLOAD_CACHE);
     let digest = build_and_activate_runtime(&base, &generation, &name, || {
-        crate::setup::install_with_sources(&generation, &cache, offline, sources)
+        install_with_sources(&generation, &cache, offline, sources)
     })?;
     match std::fs::remove_dir_all(&cache) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
@@ -235,12 +239,12 @@ fn reusable_runtime(base: &Path, offline: bool) -> Result<Option<(PathBuf, Strin
     let Ok(root) = active_runtime_root(base) else {
         return Ok(None);
     };
-    if !directory_exists(&root)? || !root.join(crate::setup::RECEIPT).try_exists()? {
+    if !directory_exists(&root)? || !root.join(RECEIPT).try_exists()? {
         return Ok(None);
     }
-    match crate::setup::verify_runtime_receipt(&root) {
+    match verify_runtime_receipt(&root) {
         Ok(digest) => Ok(Some((root, digest))),
-        Err(error) if !offline && !crate::setup::default_model_source_exists() => Err(error),
+        Err(error) if !offline && !default_model_source_exists() => Err(error),
         Err(_) => Ok(None),
     }
 }
@@ -261,7 +265,7 @@ fn build_and_activate_runtime(
     }
     let prepared = (|| -> Result<_> {
         prepare()?;
-        let digest = crate::setup::verify_runtime_receipt(generation)?;
+        let digest = verify_runtime_receipt(generation)?;
         otohane_persistence::durable_mkdirs(base, 0o700)?;
         Ok(digest)
     })();
@@ -366,10 +370,7 @@ mod tests {
         );
         chmod(home, 0o700);
 
-        let active_ptr = home
-            .join("runtime")
-            .join(RUNTIME_DIRECTORY_NAME)
-            .join(ACTIVE_RUNTIME);
+        let active_ptr = runtime_base(home).join(ACTIVE_RUNTIME);
         std::fs::write(&active_ptr, "corrupt-generation-pointer").expect("corrupt pointer");
         assert!(setup_machine(SetupMode::Verify, Some(home), Some(temp)).is_err());
 

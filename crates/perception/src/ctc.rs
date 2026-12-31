@@ -1,4 +1,7 @@
-use crate::digest::path_sha256;
+use crate::{
+    digest::path_sha256,
+    setup::{manifest_matches, CTC_STRIDE as STRIDE, MANIFEST_FILE, MODEL_FILE, ORT_LIBRARY},
+};
 use ort::{session::Session, value::TensorRef};
 use serde_json::{json, Value};
 use std::{
@@ -17,7 +20,6 @@ mod tests;
 
 const CORE: usize = 480000;
 const CONTEXT: usize = 80000;
-const STRIDE: usize = 320;
 const CLASSES: usize = 48;
 const VOCAB: &str = "PAD UNK SOS EOS a i u e o I U k g s z t d n h b p m y r w f j v N cl sh ch ts ky gy hy by py my ny ry fy ty dy kw gw pau sil";
 
@@ -33,15 +35,11 @@ pub struct Model {
 
 impl Model {
     pub fn load(root: PathBuf) -> io::Result<Self> {
-        let manifest: Value = serde_json::from_slice(&fs::read(root.join("model-manifest.json"))?)?;
-        let sha = path_sha256(&root.join("model.onnx"))?;
-        let library = root.join(crate::setup::ORT_LIBRARY).canonicalize()?;
+        let manifest: Value = serde_json::from_slice(&fs::read(root.join(MANIFEST_FILE))?)?;
+        let sha = path_sha256(&root.join(MODEL_FILE))?;
+        let library = root.join(ORT_LIBRARY).canonicalize()?;
         let runtime = path_sha256(&library)?;
-        if manifest["revision"] != crate::setup::CTC_MODEL_REVISION
-            || manifest["precision"] != "fp32"
-            || manifest["output"] != "logits"
-            || manifest["stride"] != STRIDE
-            || manifest["sha256"] != sha
+        if !manifest_matches(&manifest, &sha)
             || manifest["vocab"].as_object().map(|v| v.len()) != Some(CLASSES)
             || VOCAB
                 .split_whitespace()
@@ -116,7 +114,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
         .map_err(invalid)?
         .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])
         .map_err(invalid)?
-        .commit_from_file(model.root.join("model.onnx"))
+        .commit_from_file(model.root.join(MODEL_FILE))
         .map_err(invalid)?;
     let mut output = BufWriter::new(File::create_new(out)?);
     let mut labels: Vec<_> = VOCAB.split_whitespace().collect();

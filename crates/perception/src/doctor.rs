@@ -1,4 +1,7 @@
-use crate::setup::{find_executable, require_executable, require_private_directory};
+use crate::setup::{
+    active_runtime_root, find_executable, require_executable, require_private_directory,
+    runtime_base, verify_runtime_receipt, RECEIPT,
+};
 use otohane_foundation::config::{
     AsrProviderEntry, FallbackPolicy, MachineConfig, MACHINE_CONFIG_FILE,
 };
@@ -81,10 +84,8 @@ impl DiagnosticCheck {
 
 fn check_onnx_runtime(home: &Path) -> DiagnosticCheck {
     let check = |status, message: String| DiagnosticCheck::new("onnx_runtime", status, message);
-    let base = home
-        .join("runtime")
-        .join(crate::local::RUNTIME_DIRECTORY_NAME);
-    let root = match crate::local::active_runtime_root(&base) {
+    let base = runtime_base(home);
+    let root = match active_runtime_root(&base) {
         Ok(root) => root,
         Err(error) => {
             return check(CheckStatus::Error, error.message)
@@ -92,7 +93,7 @@ fn check_onnx_runtime(home: &Path) -> DiagnosticCheck {
                 .hint("reinstall ONNX runtime with: otohane install --onnx-dir DIR --ort-lib LIB");
         }
     };
-    if !root.join(crate::setup::RECEIPT).exists() {
+    if !root.join(RECEIPT).exists() {
         return check(
             CheckStatus::Missing,
             "ONNX alignment runtime is not installed".into(),
@@ -100,7 +101,7 @@ fn check_onnx_runtime(home: &Path) -> DiagnosticCheck {
         .at(root)
         .hint("run otohane install --onnx-dir DIR --ort-lib LIB");
     }
-    match crate::setup::verify_runtime_receipt(&root) {
+    match verify_runtime_receipt(&root) {
         Ok(digest) => check(
             CheckStatus::Ok,
             format!("ONNX alignment runtime verified ({digest})"),

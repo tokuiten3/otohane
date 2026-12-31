@@ -38,7 +38,7 @@ fn is_library(path: &Path) -> bool {
             .any(|part| Path::new(part).extension() == Some("dSYM".as_ref()))
 }
 
-pub(super) fn extract(source: &Path, target: &Path, pin: Option<&str>) -> Result<bool> {
+pub(super) fn extract(source: &Path, target: &Path, pin: &str) -> Result<bool> {
     let mut file = File::open(source)?;
     let mut magic = [0; 4];
     if file.read(&mut magic)? != 4 {
@@ -56,7 +56,7 @@ pub(super) fn extract(source: &Path, target: &Path, pin: Option<&str>) -> Result
     }
     file.rewind()?;
     let digest = crate::digest::file_sha256(&mut file)?;
-    if Some(digest.as_str()) != pin {
+    if digest != pin {
         return Err(Error::value("ORT archive SHA-256 mismatch"));
     }
     file.rewind()?;
@@ -114,10 +114,10 @@ mod tests {
         .unwrap();
         tar.finish().unwrap();
         drop(tar);
-        assert!(extract(&source, &target, Some("wrong")).is_err());
+        assert!(extract(&source, &target, "wrong").is_err());
         assert!(!target.exists());
         let pin = crate::setup::digest(&source).unwrap();
-        assert!(extract(&source, &target, Some(&pin)).unwrap());
+        assert!(extract(&source, &target, &pin).unwrap());
         assert_eq!(std::fs::read(target).unwrap(), b"ort");
     }
 

@@ -1,4 +1,4 @@
-use super::{local_ffmpeg_for_home, PLATFORM};
+use super::{local_ffmpeg_for_home, PINNED_ORT};
 use crate::{Error, Result};
 use std::path::Path;
 
@@ -7,7 +7,7 @@ const RUNTIME_BYTES: u128 = 512 << 20;
 
 pub(crate) fn preflight(home: &Path) -> Result<()> {
     let mut problems = Vec::new();
-    if PLATFORM.is_none() || !supported_system_version() {
+    if PINNED_ORT.is_none() || !supported_system_version() {
         problems.push(UNSUPPORTED_PLATFORM.to_owned());
     }
     if let Err(error) = local_ffmpeg_for_home(home) {

@@ -4,9 +4,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const RUNTIME_DIRECTORY_NAME: &str = "otohane-alignment";
+pub(crate) const RUNTIME_DIRECTORY_NAME: &str = "otohane-alignment";
 
 pub(crate) const ACTIVE_RUNTIME: &str = "current-generation";
+
+pub(crate) fn runtime_base(home: &Path) -> PathBuf {
+    home.join("runtime").join(RUNTIME_DIRECTORY_NAME)
+}
 
 pub(crate) fn active_runtime_root(base: &Path) -> Result<PathBuf> {
     let active = base.join(ACTIVE_RUNTIME);
