@@ -10,7 +10,7 @@ use otohane_io::{
     envelope_levels::{read_verified_levels_with_registry, read_verified_levels_with_window},
     observation_cache::ObservationCache,
     observations::{pause_quiet_from_levels, pause_window_frames},
-    work::{PreparationContext, PreparedTrack, Work},
+    work::{PreparationContext, PreparedTrack},
 };
 use otohane_plan::{
     edit_v3::{ReadyEditLedgerV3, SegmentKindV3},
@@ -100,7 +100,6 @@ fn observe_edit_timing(
 
 pub(in crate::pass) fn prepare_track_timing(
     track: &PreparedTrack,
-    _work: &Work,
     archive: &LoadedAnalysis,
     ready: &ReadyEditLedgerV3,
     cache: &PassCache,

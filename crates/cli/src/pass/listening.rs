@@ -38,13 +38,13 @@ pub(super) fn enum_value<'a, T: Deserialize<'a>>(text: &'a str) -> Option<T> {
 }
 
 pub(super) fn scratch_dir() -> io::Result<tempfile::TempDir> {
-    let root = otohane_foundation::tempspace::resolve_temp_root(None)?;
+    let root = otohane_foundation::tempspace::resolve_temp_root()?;
     otohane_foundation::platform::create_private_dir_all(&root)?;
     tempfile::tempdir_in(&root)
 }
 
 pub(super) fn scratch_file() -> io::Result<fs::File> {
-    let root = otohane_foundation::tempspace::resolve_temp_root(None)?;
+    let root = otohane_foundation::tempspace::resolve_temp_root()?;
     otohane_foundation::platform::create_private_dir_all(&root)?;
     tempfile::tempfile_in(&root)
 }

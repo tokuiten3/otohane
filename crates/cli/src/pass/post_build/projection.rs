@@ -102,9 +102,8 @@ fn row_verdict(
     coverage: &CoverageRow,
     projections: &[Vec<ProjectedSpan>],
     trusted: bool,
-    mapped: bool,
 ) -> (RowVoice, Option<RowFinding>) {
-    if !trusted || !mapped {
+    if !trusted {
         return (RowVoice::Unmeasured, None);
     }
     let finding = |status, reason, action, alternatives: &'static [&'static str]| {
@@ -281,7 +280,7 @@ pub(super) fn build_rows(
                     .unwrap_or_default()
             })
             .collect();
-        let (status, verdict) = row_verdict(coverage, &projections, trusted && ir.is_some(), true);
+        let (status, verdict) = row_verdict(coverage, &projections, trusted && ir.is_some());
         let takes = coverage
             .takes
             .iter()
@@ -357,7 +356,7 @@ mod tests {
     fn source_present_but_dropped_by_final_ir_is_editor_fix() {
         let mut row = coverage_row(1, "dialogue", "収録済み", 1);
         row.takes = vec![take([100, 200], CoverageStatus::Covered)];
-        let (status, verdict) = row_verdict(&row, &[vec![]], true, true);
+        let (status, verdict) = row_verdict(&row, &[vec![]], true);
         assert_eq!(status, RowVoice::Missing);
         let (_, reason, recommendation, alternatives) = verdict.unwrap();
         assert_eq!(reason, "matching_take_not_adopted");
@@ -369,11 +368,11 @@ mod tests {
         );
         assert_ne!(recommendation, Recommendation::Rerecord);
 
-        let partial = row_verdict(&row, &[vec![span([100, 150], [0, 50])]], true, true);
+        let partial = row_verdict(&row, &[vec![span([100, 150], [0, 50])]], true);
         assert_eq!(partial.0, RowVoice::Partial);
         assert_eq!(partial.1.unwrap().2, Recommendation::EditorFix);
 
-        let adopted = row_verdict(&row, &[vec![span([100, 200], [0, 100])]], true, true);
+        let adopted = row_verdict(&row, &[vec![span([100, 200], [0, 100])]], true);
         assert_eq!(adopted, (RowVoice::Covered, None));
     }
 
@@ -385,7 +384,7 @@ mod tests {
             take([100, 200], CoverageStatus::Covered),
         ];
         let projections = vec![vec![span([0, 50], [0, 50])], vec![]];
-        let (status, verdict) = row_verdict(&row, &projections, true, true);
+        let (status, verdict) = row_verdict(&row, &projections, true);
         assert_eq!(status, RowVoice::Mismatch);
         let (_, reason, recommendation, _) = verdict.unwrap();
         assert_eq!(reason, "matching_take_not_adopted");
@@ -410,12 +409,12 @@ mod tests {
     fn rerecord_requires_raw_missing_evidence_not_edit_loss() {
         let mut row = coverage_row(1, "dialogue", "未収録", 1);
         missing_reading(&mut row, None);
-        let (status, verdict) = row_verdict(&row, &[], true, true);
+        let (status, verdict) = row_verdict(&row, &[], true);
         assert_eq!(status, RowVoice::Missing);
         assert_eq!(verdict.unwrap().2, Recommendation::Rerecord);
 
         row.ctc = None;
-        let (_, verdict) = row_verdict(&row, &[], true, true);
+        let (_, verdict) = row_verdict(&row, &[], true);
         assert_ne!(
             verdict.map(|(_, _, recommendation, _)| recommendation),
             Some(Recommendation::Rerecord),
@@ -424,7 +423,7 @@ mod tests {
 
         row.takes = vec![take([100, 200], CoverageStatus::Covered)];
         row.reason = "matching_take".into();
-        let (_, verdict) = row_verdict(&row, &[vec![]], true, true);
+        let (_, verdict) = row_verdict(&row, &[vec![]], true);
         assert_eq!(verdict.unwrap().2, Recommendation::EditorFix);
     }
 
@@ -453,7 +452,7 @@ mod tests {
     fn ctc_matched_range_does_not_yield_rerecord() {
         let mut ctc_row = coverage_row(1, "dialogue", "未収録", 1);
         missing_reading(&mut ctc_row, Some([10, 90]));
-        let (status, verdict) = row_verdict(&ctc_row, &[], true, true);
+        let (status, verdict) = row_verdict(&ctc_row, &[], true);
         assert_ne!(
             verdict.map(|(_, _, recommendation, _)| recommendation),
             Some(Recommendation::Rerecord)

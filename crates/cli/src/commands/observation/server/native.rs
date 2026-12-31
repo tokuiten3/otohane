@@ -186,7 +186,7 @@ fn final_runtime(routes: Routes) -> CloudScriptMatch {
     CloudScriptMatch {
         provider,
         transcribe: Box::new(move |path, hash, rate, frames, saved| {
-            let scratch = resolve_temp_root(None)?;
+            let scratch = resolve_temp_root()?;
             fs::create_dir_all(&scratch)?;
             let dir = tempfile::tempdir_in(scratch)?;
             let source = isolate_source(dir.path(), path, hash)?;
@@ -248,7 +248,7 @@ pub(in crate::commands::observation) fn acquire(
     edit: &Path,
     external: Option<&crate::pass::pack::asr::Response>,
 ) -> io::Result<(Observation, RecordedDialogue)> {
-    let scratch = resolve_temp_root(None)?;
+    let scratch = resolve_temp_root()?;
     fs::create_dir_all(&scratch)?;
     let directory = tempfile::tempdir_in(scratch)?;
     let path = directory.path();
@@ -319,7 +319,7 @@ fn acquire_route(
             (descriptor, Some(raw))
         }
     };
-    let root = setup::model_root(None).or_invalid()?;
+    let root = setup::model_root().or_invalid()?;
     let model = Model::load(root)?;
     let ctc = &model.identity;
     let g2p = g2p::identity();

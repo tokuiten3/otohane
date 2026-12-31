@@ -34,7 +34,7 @@ use crate::{
     commands::cli_args::extract_json_flag,
     pass::{
         build_report,
-        destinations::{pack_destination, pack_destination_outside, WorkPaths},
+        destinations::{pack_destination_outside, WorkPaths},
         digest, read,
     },
 };
@@ -641,7 +641,7 @@ fn run_drop(args: &[String]) -> io::Result<Value> {
         _ => BTreeMap::new(),
     };
 
-    let out = pack_destination(&out_dir, None)?;
+    let out = pack_destination_outside(&out_dir, &[])?;
     if out.try_exists()? {
         return Err(invalid("pack output directory must be new"));
     }

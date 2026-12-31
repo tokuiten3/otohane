@@ -275,9 +275,8 @@ fn ensure_private_temp_dir(path: PathBuf) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-pub fn resolve_temp_root(configured_root: Option<&str>) -> io::Result<PathBuf> {
-    let env = std::env::var_os("OTOHANE_TEMP_ROOT");
-    let Some(root) = configured_root.map(OsStr::new).or(env.as_deref()) else {
+pub fn resolve_temp_root() -> io::Result<PathBuf> {
+    let Some(root) = std::env::var_os("OTOHANE_TEMP_ROOT") else {
         #[cfg(windows)]
         return Ok(std::env::temp_dir().join("otohane"));
         #[cfg(unix)]
@@ -289,6 +288,10 @@ pub fn resolve_temp_root(configured_root: Option<&str>) -> io::Result<PathBuf> {
         #[cfg(unix)]
         return ensure_private_temp_dir(parent.join("otohane"));
     };
+    temp_root_from(&root)
+}
+
+fn temp_root_from(root: &OsStr) -> io::Result<PathBuf> {
     if root.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -373,7 +376,7 @@ mod tests {
             ("~other/cache", Err(io::ErrorKind::InvalidInput)),
         ] {
             assert_eq!(
-                resolve_temp_root(Some(input)).map_err(|e| e.kind()),
+                temp_root_from(OsStr::new(input)).map_err(|e| e.kind()),
                 expected,
                 "{input}"
             );

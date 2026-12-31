@@ -269,7 +269,7 @@ pub fn temp_root_candidate(value: Option<&Path>) -> Result<PathBuf> {
     let raw = match value {
         Some(value) => otohane_foundation::tempspace::expand_current_user(value)
             .map_err(|e| Error::new("unsafe_temp_root", e.to_string()))?,
-        None => otohane_foundation::tempspace::resolve_temp_root(None)
+        None => otohane_foundation::tempspace::resolve_temp_root()
             .map_err(|e| Error::new("unsafe_temp_root", e.to_string()))?,
     };
     if !raw.is_absolute() {

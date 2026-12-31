@@ -444,7 +444,7 @@ pub(crate) fn validate_edit_plan_cached(
         plan.clean = acoustics.confirmed_clean.clone();
     }
     let timing =
-        work_gain::prepare_track_timing(track, work, &archived, edit, cache, Some(context), false)?;
+        work_gain::prepare_track_timing(track, &archived, edit, cache, Some(context), false)?;
     let evidence = timing.evidence(&archived);
     let ir = plan_voice_v3(&track.snapshot, edit, plan.clone()).map_err(invalid)?;
     let splits = se_program::se_split_points(

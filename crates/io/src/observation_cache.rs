@@ -324,7 +324,7 @@ fn sync_key_digest(key: &SyncCacheKey) -> [u8; 32] {
 }
 
 fn observation_root() -> io::Result<PathBuf> {
-    let base = otohane_foundation::tempspace::resolve_temp_root(None)?;
+    let base = otohane_foundation::tempspace::resolve_temp_root()?;
     normalize_cache_path(&base.join("cache/audio-observations/v1"))
 }
 

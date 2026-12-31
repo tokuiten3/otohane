@@ -90,7 +90,7 @@ pub(crate) fn lane_plan(
     let (plan, overlap) = plan_track(track, work, &archive, ready, input, cache, None)?;
     let mut quiet = Vec::new();
     if let Some(a) = &archive.acoustics {
-        let timing = prepare_track_timing(track, work, &archive, ready, cache, None, true)?;
+        let timing = prepare_track_timing(track, &archive, ready, cache, None, true)?;
         let observed = timing
             .raw_pause_quiet
             .ok_or_else(|| invalid("missing lane quiet evidence"))?;
@@ -175,7 +175,7 @@ pub(super) fn plan_track(
             BTreeSet::new(),
         ));
     };
-    let timing = prepare_track_timing(track, work, archive, ready, pause_cache, context, true)?;
+    let timing = prepare_track_timing(track, archive, ready, pause_cache, context, true)?;
     let (mut split_points, source_targets, overlap_starts) =
         collect_pause_targets(&targets, ready, &archive.analysis.dialogue_positions)?;
     input.split_points.append(&mut split_points);
@@ -258,7 +258,7 @@ pub(super) fn add_program_splits(
     {
         return Ok(false);
     }
-    let timing = prepare_track_timing(track, work, archive, ready, cache, context, false)?;
+    let timing = prepare_track_timing(track, archive, ready, cache, context, false)?;
     let splits = se_program::se_split_points(
         track,
         ready,
@@ -288,7 +288,7 @@ pub(in crate::pass) fn validate_crossfade_geometry_cached(
     } else {
         base
     };
-    let timing = prepare_track_timing(track, work, archive, ready, cache, context, false)?;
+    let timing = prepare_track_timing(track, archive, ready, cache, context, false)?;
     let program = se_program::plan(
         track,
         ready,

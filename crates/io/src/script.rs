@@ -237,7 +237,7 @@ impl Script {
         open_source(path)?.read_to_string(&mut text)?;
         if Self::is_compiled(path) {
             let sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
-            let script = compiled::load(path, &text, sha256, true)?;
+            let script = compiled::load(&text, sha256, true)?;
             let doc_val = script
                 .compiled
                 .as_ref()
@@ -313,7 +313,7 @@ impl Script {
         open_source(path)?.read_to_string(&mut text)?;
         let sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
         if Self::is_compiled(path) {
-            return compiled::load(path, &text, sha256, interpret_cues);
+            return compiled::load(&text, sha256, interpret_cues);
         }
         let txt::CastMaps {
             cast: inspect_cast,

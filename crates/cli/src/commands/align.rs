@@ -664,13 +664,13 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
     let script_lines = parse_script_lines(&script_text);
 
     let source_sha = hash_path(&parsed.audio)?;
-    let scratch_root = resolve_temp_root(None)?;
+    let scratch_root = resolve_temp_root()?;
     fs::create_dir_all(&scratch_root)?;
     let scratch = tempfile::tempdir_in(&scratch_root)?;
     let (prepared_wav, sample_rate, channels, source_frames) =
         prepare_48k_audio(&parsed.audio, scratch.path())?;
 
-    let root = setup::model_root(None).or_invalid()?;
+    let root = setup::model_root().or_invalid()?;
     let model = Model::load(root)?;
     let duration_secs = u64::try_from(source_frames).unwrap_or(0) / u64::from(sample_rate).max(1);
     let deadline = Instant::now() + Duration::from_secs(900 + duration_secs);

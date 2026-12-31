@@ -231,14 +231,6 @@ pub struct SeResolveReport {
     pub unheard: Vec<UnheardSeResolution>,
 }
 
-pub fn resolve_gain_reference_lufs(
-    label_ref: Option<f64>,
-    sound_ref: Option<f64>,
-    library_ref: Option<f64>,
-) -> Option<f64> {
-    label_ref.or(sound_ref).or(library_ref)
-}
-
 impl LoadedSeLibrary {
     pub fn load_for_work(manifest_path: &Path) -> io::Result<Self> {
         let outcome = inspect_library(manifest_path, false)?;
@@ -558,11 +550,9 @@ pub fn resolve_labels(
         }
 
         let gain_reference_lufs = if sound.gain_db.is_some() {
-            resolve_gain_reference_lufs(
-                None,
-                sound.gain_reference_lufs,
-                library.manifest.loudness_reference_lufs,
-            )
+            sound
+                .gain_reference_lufs
+                .or(library.manifest.loudness_reference_lufs)
         } else {
             sound.gain_reference_lufs
         };

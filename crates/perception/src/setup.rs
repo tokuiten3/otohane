@@ -141,25 +141,20 @@ pub(crate) fn model_source_configured_with(
         || (!offline && text_var("OTOHANE_CTC_ONNX_URL").is_some())
         || (!offline && pinned_runtime_release(PLATFORM).is_complete())
 }
-pub fn model_root(configured: Option<&Path>) -> Result<PathBuf> {
+pub fn model_root() -> Result<PathBuf> {
     #[cfg(debug_assertions)]
-    if configured.is_none() {
-        if let Some(dir) = path_var("OTOHANE_CTC_ONNX_DIR") {
-            if !dir.join(FILES[2]).is_file() {
-                return Err(Error::value(format!(
-                    "OTOHANE_CTC_ONNX_DIR must contain {}",
-                    FILES[2]
-                )));
-            }
-            return Ok(dir);
+    if let Some(dir) = path_var("OTOHANE_CTC_ONNX_DIR") {
+        if !dir.join(FILES[2]).is_file() {
+            return Err(Error::value(format!(
+                "OTOHANE_CTC_ONNX_DIR must contain {}",
+                FILES[2]
+            )));
         }
+        return Ok(dir);
     }
-    let base = match configured {
-        Some(path) => path.to_owned(),
-        None => crate::setup_machine::machine_home_candidate(None)?
-            .join("runtime")
-            .join(crate::local::RUNTIME_DIRECTORY_NAME),
-    };
+    let base = crate::setup_machine::machine_home_candidate(None)?
+        .join("runtime")
+        .join(crate::local::RUNTIME_DIRECTORY_NAME);
     let root = crate::local::active_runtime_root(&base)?;
     verify_runtime_receipt(&root)?;
     Ok(root)

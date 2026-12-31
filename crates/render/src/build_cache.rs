@@ -355,7 +355,7 @@ impl BuildCache {
                 }
             };
         }
-        let temp_root = otohane_foundation::tempspace::resolve_temp_root(None).ok()?;
+        let temp_root = otohane_foundation::tempspace::resolve_temp_root().ok()?;
         let validated =
             validate_cache_root_against_home(&temp_root.join("build-cache"), &home).ok()?;
         Some(Self::new(validated.join("v1")))

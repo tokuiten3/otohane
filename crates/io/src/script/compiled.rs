@@ -645,22 +645,13 @@ fn id(
     Ok(value.into())
 }
 
-pub(super) fn load(
-    _path: &Path,
-    text: &str,
-    sha256: String,
-    interpret: bool,
-) -> io::Result<Script> {
-    let text = crate::yaml::strip_bom(text);
+pub(super) fn load(text: &str, sha256: String, interpret: bool) -> io::Result<Script> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let raw: Value = serde_yaml::from_str(text).map_err(invalid)?;
-    load_parsed(raw, sha256, interpret)
+    load_value(raw, sha256, interpret)
 }
 
 pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Result<Script> {
-    load_parsed(raw, sha256, interpret)
-}
-
-fn load_parsed(raw: Value, sha256: String, interpret: bool) -> io::Result<Script> {
     let doc = Document::deserialize(&raw).map_err(invalid)?;
     if doc.schema != txt::SCRIPT_SCHEMA_VERSION {
         return Err(invalid("unsupported compiled script schema"));

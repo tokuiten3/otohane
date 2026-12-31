@@ -368,8 +368,8 @@ pub(super) fn resolve(
     } else {
         base
     };
-    let timing = prepare_track_timing(track, work, archived, ready, cache, context, false)
-        .map_err(not_run)?;
+    let timing =
+        prepare_track_timing(track, archived, ready, cache, context, false).map_err(not_run)?;
     let mut program = se_program::plan(
         track,
         ready,

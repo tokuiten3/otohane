@@ -48,17 +48,13 @@ pub fn float_wave_header(channels: u32, sample_rate: u32, frames: i64) -> io::Re
 }
 
 pub fn pcm24_wave_header(frames: u64, rate: u32, channels: u16) -> io::Result<Vec<u8>> {
-    pcm_wave_header(frames, rate, channels, 24)
-}
-
-pub fn pcm_wave_header(frames: u64, rate: u32, channels: u16, depth: u16) -> io::Result<Vec<u8>> {
-    if channels == 0 || rate == 0 || !matches!(depth, 16 | 24) {
+    if channels == 0 || rate == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid PCM WAV geometry",
         ));
     }
-    let block = u32::from(channels) * u32::from(depth / 8);
+    let block = u32::from(channels) * 3;
     let too_long = || {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -84,7 +80,7 @@ pub fn pcm_wave_header(frames: u64, rate: u32, channels: u16, depth: u16) -> io:
     h.extend_from_slice(&rate.to_le_bytes());
     h.extend_from_slice(&bytes_per_second.to_le_bytes());
     h.extend_from_slice(&block.to_le_bytes());
-    h.extend_from_slice(&depth.to_le_bytes());
+    h.extend_from_slice(&24u16.to_le_bytes());
     h.extend_from_slice(b"data");
     h.extend_from_slice(&data.to_le_bytes());
     Ok(h)

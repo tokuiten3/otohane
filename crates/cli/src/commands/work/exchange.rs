@@ -91,7 +91,6 @@ impl Runner<'_> {
             };
             let range = self.args.lines.as_deref().and_then(Path::to_str).ok_or_else(|| invalid("multi-speaker excerpt requires --lines bXXXX-bYYYY or projected line numbers"))?;
             return Ok(excerpt::blocks(
-                track,
                 &report,
                 range,
                 self.args.out.as_deref().expect("validated --out"),

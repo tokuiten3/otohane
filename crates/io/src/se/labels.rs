@@ -4,8 +4,8 @@ use super::{
     cache::asset,
     label,
     library::{
-        collect_library_catalog_entries, portable_path, probe_wav, resolve_gain_reference_lufs,
-        resolve_relative_no_symlink, LoadedSeLibrary, SeReviewState, SE_LABELS_SCHEMA_VERSION,
+        collect_library_catalog_entries, portable_path, probe_wav, resolve_relative_no_symlink,
+        LoadedSeLibrary, SeReviewState, SE_LABELS_SCHEMA_VERSION,
     },
     time::interval,
     Asset, Binding, Labels, Layer, Material, SePreparationCache, Seconds, SpatialRole,
@@ -571,7 +571,7 @@ impl Labels {
             let sound_ref = non_rejected_sound_ref(owner, label_name).flatten();
             let library_ref = owner.manifest.loudness_reference_lufs;
 
-            let inherited = resolve_gain_reference_lufs(None, sound_ref, library_ref);
+            let inherited = sound_ref.or(library_ref);
             let Some(ref_lufs) = finite(inherited)? else {
                 continue;
             };

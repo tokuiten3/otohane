@@ -188,11 +188,11 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
         info.samplerate as u64,
         info.frames as u64,
         &encoder,
-        &resolve_temp_root(None)?,
+        &resolve_temp_root()?,
     )
     .map_err(invalid)?;
     let (mut pack, template) = response.documents(&prepared.input)?;
-    let out = pack_destination(&out_path, None)?;
+    let out = pack_destination_outside(&out_path, &[])?;
     let template = serde_json::to_vec_pretty(&template)?;
     let movie = "audio_16k.mp4";
     let delivery = |pack: &mut Value, path: &Path, seconds: f64| -> io::Result<()> {

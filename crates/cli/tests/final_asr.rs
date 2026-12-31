@@ -3,7 +3,7 @@ use std::{fs, process::Command};
 
 #[test]
 fn final_response_aligns_without_cloud_credentials() {
-    let Ok(model) = otohane_perception::setup::model_root(None) else {
+    let Ok(model) = otohane_perception::setup::model_root() else {
         return;
     };
     let temp = tempfile::tempdir().unwrap();

@@ -166,13 +166,6 @@ pub(crate) fn resolve_path_lexically(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
-pub fn pack_destination(out: &Path, build_root: Option<&Path>) -> io::Result<PathBuf> {
-    match build_root {
-        Some(root) => pack_destination_outside(out, &[root]),
-        None => pack_destination_outside(out, &[]),
-    }
-}
-
 pub fn pack_destination_outside(out: &Path, protected_roots: &[&Path]) -> io::Result<PathBuf> {
     let resolved = resolve_path_lexically(out)?;
     let name = resolved
@@ -280,7 +273,8 @@ mod tests {
         fs::create_dir(&prev_root).expect("create prev_root");
 
         let outside = root.path().join("nested").join("pack-out");
-        let resolved = pack_destination(&outside, Some(&build_root)).expect("pack_destination");
+        let resolved =
+            pack_destination_outside(&outside, &[&build_root]).expect("pack_destination");
         assert_eq!(
             resolved,
             fs::canonicalize(root.path())
@@ -291,7 +285,7 @@ mod tests {
         assert!(root.path().join("nested").is_dir());
 
         let inside = build_root.join("sub").join("pack");
-        assert!(pack_destination(&inside, Some(&build_root)).is_err());
+        assert!(pack_destination_outside(&inside, &[&build_root]).is_err());
         assert!(!build_root.join("sub").exists());
 
         // Traversal through a nonexistent sibling must be rejected before creating any directory.
@@ -302,7 +296,7 @@ mod tests {
             .join("published-build")
             .join("sub")
             .join("pack");
-        assert!(pack_destination(&traversal, Some(&build_root)).is_err());
+        assert!(pack_destination_outside(&traversal, &[&build_root]).is_err());
         assert!(!root.path().join("ghost").exists());
         assert!(!build_root.join("sub").exists());
 

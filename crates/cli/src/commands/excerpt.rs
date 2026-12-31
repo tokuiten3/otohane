@@ -553,12 +553,7 @@ pub(super) fn with_excerpt_audio<T>(
     })
 }
 
-pub(super) fn blocks(
-    _track: &otohane_io::work::Track,
-    report_path: &Path,
-    range: &str,
-    out: &Path,
-) -> io::Result<Outcome> {
+pub(super) fn blocks(report_path: &Path, range: &str, out: &Path) -> io::Result<Outcome> {
     let report = crate::pass::probe_build(report_path)?;
     let bytes = crate::pass::read(&report_path.with_file_name("timeline.json"))?;
     if crate::pass::digest(&bytes)? != report.timeline_sha256 {
