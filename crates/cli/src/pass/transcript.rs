@@ -14,7 +14,7 @@ use otohane_plan::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    analysis::finished_dialogue_evidence,
+    analysis::{finished_dialogue, FinishedDialogue},
     dialogue::RecordedDialogue,
     dialogue_gaps::{collect_readings, frame_list, ReadingBasis},
     source_frames as frames,
@@ -185,11 +185,12 @@ pub(crate) fn build(
             "finished transcript needs ASR and script from the same snapshot",
         ));
     }
-    let evidence = finished_dialogue_evidence(track, audio, asr, local)?;
-    let Some(transcript) = asr.asr() else {
-        return Err(invalid("finished transcript needs an ASR observation"));
-    };
-    let refined = verified_reads(transcript, evidence.refined);
+    let FinishedDialogue {
+        transcript,
+        coarse,
+        refined,
+    } = finished_dialogue(track, audio, asr, local)?;
+    let refined = verified_reads(transcript, refined);
 
     let mut confirmed: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
     let mut candidates: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
@@ -199,13 +200,13 @@ pub(crate) fn build(
             confirmed.entry(index).or_default().insert(line.to_owned());
         }
     };
-    for (&index, line) in &evidence.coarse.positions {
+    for (&index, line) in &coarse.positions {
         claim(index, line, true);
     }
-    for (&index, line) in &evidence.coarse.lines {
+    for (&index, line) in &coarse.lines {
         claim(index, line, false);
     }
-    for (line, groups) in &evidence.coarse.occurrences {
+    for (line, groups) in &coarse.occurrences {
         for group in groups {
             for &index in group {
                 claim(index, line, false);
@@ -269,7 +270,7 @@ pub(crate) fn build(
     unplaced.sort_by_key(|item| (item.window_frames[0], item.window_frames[1], item.asr_index));
 
     let mut readings = BTreeMap::<String, Vec<PositionedReading>>::new();
-    for read in collect_readings(transcript, &evidence.coarse.positions, &refined) {
+    for read in collect_readings(transcript, &coarse.positions, &refined) {
         readings
             .entry(read.dialogue_id)
             .or_default()
@@ -318,7 +319,7 @@ pub(crate) fn build(
             method: METHOD.into(),
             snapshot_sha256: track.snapshot.identity().to_hex(),
             asr_observation_id: asr.id().as_str().to_owned(),
-            alignment_mode: if evidence.local_available {
+            alignment_mode: if local.is_some() {
                 AlignmentMode::CoarseAndLocal
             } else {
                 AlignmentMode::CoarseOnly

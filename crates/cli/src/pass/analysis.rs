@@ -18,7 +18,7 @@ use otohane_perception::observation::dialogue::{DialogueRead, MarkerRecoveryKind
 use otohane_plan::{
     gap_discovery::IndependentGapEvidence,
     interval::DisjointSpans,
-    observation::Observation,
+    observation::{AsrTranscript, Observation},
     snapshot::{AudioRole, ContentHash, InputSnapshot},
     time::Source,
 };
@@ -46,19 +46,18 @@ struct AnalysisReceipt {
     line_coverage_sha256: Option<String>,
 }
 
-pub(super) struct FinishedDialogueEvidence {
+pub(super) struct FinishedDialogue<'a> {
+    pub(super) transcript: &'a AsrTranscript,
     pub(super) coarse: dialogue::CoarseAlignment,
-    pub(super) refined: Vec<otohane_perception::observation::dialogue::DialogueRead>,
-    pub(super) gaps: GapInputs,
-    pub(super) local_available: bool,
+    pub(super) refined: Vec<DialogueRead>,
 }
 
-pub(super) fn finished_dialogue_evidence(
+pub(super) fn finished_dialogue<'a>(
     track: &PreparedTrack,
     edit: &Path,
-    asr: &Observation,
+    asr: &'a Observation,
     local: Option<&dialogue::RecordedDialogue>,
-) -> io::Result<FinishedDialogueEvidence> {
+) -> io::Result<FinishedDialogue<'a>> {
     let Some(transcript) = asr.asr() else {
         return Err(invalid("finished dialogue needs an ASR observation"));
     };
@@ -67,12 +66,10 @@ pub(super) fn finished_dialogue_evidence(
         .map(|local| dialogue::excerpt_reads(track, asr, edit, &coarse, local))
         .transpose()?
         .unwrap_or_default();
-    let gaps = GapInputs::from_asr(track, transcript, &coarse.positions, &refined)?;
-    Ok(FinishedDialogueEvidence {
+    Ok(FinishedDialogue {
+        transcript,
         coarse,
         refined,
-        gaps,
-        local_available: local.is_some(),
     })
 }
 
@@ -82,7 +79,13 @@ pub(crate) fn excerpt_observations(
     asr: &Observation,
     local: Option<&dialogue::RecordedDialogue>,
 ) -> io::Result<GapInputs> {
-    Ok(finished_dialogue_evidence(track, edit, asr, local)?.gaps)
+    let finished = finished_dialogue(track, edit, asr, local)?;
+    GapInputs::from_asr(
+        track,
+        finished.transcript,
+        &finished.coarse.positions,
+        &finished.refined,
+    )
 }
 
 pub struct AnalysisInputs<'a> {
