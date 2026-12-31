@@ -74,33 +74,22 @@ pub(super) struct InputAudio {
 }
 
 impl InputAudio {
-    pub(super) fn read_with_frames(
-        id: &str,
-        path: &std::path::Path,
-        note: Option<String>,
-    ) -> std::io::Result<(Self, u64)> {
-        let info = otohane_io::audio::AudioReader::open(path)?.info();
-        Ok((
-            Self {
-                id: id.to_owned(),
-                path: path.to_owned(),
-                duration_s: info.frames as f64 / f64::from(info.sample_rate),
-                channels: info.channels,
-                sample_rate: info.sample_rate,
-                note,
-                kind: None,
-                track: None,
-            },
-            info.frames,
-        ))
-    }
-
     pub(super) fn read(
         id: &str,
         path: &std::path::Path,
         note: Option<String>,
     ) -> std::io::Result<Self> {
-        Self::read_with_frames(id, path, note).map(|(audio, _)| audio)
+        let info = otohane_io::audio::AudioReader::open(path)?.info();
+        Ok(Self {
+            id: id.to_owned(),
+            path: path.to_owned(),
+            duration_s: info.frames as f64 / f64::from(info.sample_rate),
+            channels: info.channels,
+            sample_rate: info.sample_rate,
+            note,
+            kind: None,
+            track: None,
+        })
     }
 
     pub(super) fn reference(reference: &ReferenceAudio) -> std::io::Result<Self> {
