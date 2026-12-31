@@ -146,12 +146,12 @@ fn coverage(media: &MediaSpec, heard: &[(f64, f64)]) -> MediaCoverage {
     let merged = merge_ranges(
         heard
             .iter()
-            .map(|&(start, end)| (ns(start), ns(end).min(total)))
+            .map(|&(start, end)| [ns(start), ns(end).min(total)])
             .collect(),
     );
     let mut cursor = 0;
     let mut missing = Vec::new();
-    for (start, end) in merged {
+    for [start, end] in merged {
         if start - cursor > LABEL_TOLERANCE_NS {
             missing.push((cursor, start));
         }

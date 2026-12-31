@@ -18,6 +18,7 @@ use super::{
     receipt::{self, Kind},
     reject_input_output_collision,
     waveform::LOG_VERIFIED_NCC_MIN,
+    Frames,
 };
 use crate::commands::cli_args::ArgCursor;
 use crate::pass::{destinations::resolve_path_lexically, read};
@@ -71,7 +72,7 @@ pub(super) struct DropAnswer {
 pub(super) struct DropVerdict {
     item_id: String,
     segment_id: String,
-    source_range: [i64; 2],
+    source_range: Frames,
     clip_wav_sha256: String,
     class: FactClass,
     #[serde(default, skip_serializing_if = "Option::is_none")]

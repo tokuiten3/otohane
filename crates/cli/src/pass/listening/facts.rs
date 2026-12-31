@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use super::{
     hash_audio_range, normalized_hash,
     receipt::{self, verified_drop_facts},
+    Frames,
 };
 use crate::pass::read;
 use crate::util::invalid;
@@ -70,8 +71,8 @@ impl Authority {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct FactKey {
     pub source_sha256: String,
-    pub source_range: [i64; 2],
-    pub context_range: [i64; 2],
+    pub source_range: Frames,
+    pub context_range: Frames,
     pub clip_wav_sha256: String,
 }
 
@@ -102,8 +103,8 @@ pub(crate) struct PastFact {
 #[serde(deny_unknown_fields)]
 pub(crate) struct DropFact {
     pub source_sha256: String,
-    pub source_range: [i64; 2],
-    pub context_range: [i64; 2],
+    pub source_range: Frames,
+    pub context_range: Frames,
     pub clip_wav_sha256: String,
     pub class: FactClass,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -316,11 +317,11 @@ pub(crate) fn apply_to_ledger(
     let receipts = receipt::root_for(facts_path);
     let expected_hash = ledger.binding().sha256();
     let source_sha = expected_hash.to_hex();
-    let mut by_range: BTreeMap<[i64; 2], Vec<&DropFact>> = BTreeMap::new();
+    let mut by_range: BTreeMap<Frames, Vec<&DropFact>> = BTreeMap::new();
     for fact in store.facts.iter().filter(|f| f.source_sha256 == source_sha) {
         by_range.entry(fact.source_range).or_default().push(fact);
     }
-    let candidates: Vec<(usize, [i64; 2])> = ledger
+    let candidates: Vec<(usize, Frames)> = ledger
         .resolved_segments()
         .enumerate()
         .filter(|(_, (segment, _))| matches!(segment.kind, SegmentKindV3::Drop { .. }))
@@ -339,7 +340,7 @@ pub(crate) fn apply_to_ledger(
         }
         candidates
             .iter()
-            .map(|&(_, [start, end])| hash_audio_range(reader, (start, end)))
+            .map(|&(_, span)| hash_audio_range(reader, span))
             .collect::<io::Result<Vec<_>>>()
     })?;
 
@@ -404,7 +405,7 @@ pub(crate) fn apply_to_ledger(
     Ok((decode_edit_v3(&raw.to_string())?, proofs, heard_texts))
 }
 
-type ClipFacts<'a> = BTreeMap<([i64; 2], &'a str), Vec<&'a DropFact>>;
+type ClipFacts<'a> = BTreeMap<(Frames, &'a str), Vec<&'a DropFact>>;
 
 fn by_clip<'a>(store: &'a FactStore, source_sha256: &str) -> ClipFacts<'a> {
     let mut clips = ClipFacts::new();

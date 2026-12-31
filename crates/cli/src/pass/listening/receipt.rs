@@ -214,7 +214,7 @@ pub(super) fn carry(from: &Path, to: &Path, ids: &BTreeSet<String>) -> io::Resul
     Ok(())
 }
 
-type Rendered<'a> = (&'a str, &'a str, Vec<Frames>, i64);
+type Rendered<'a> = (&'a str, &'a str, &'a [Frames], i64);
 
 fn render(
     audio: &Path,
@@ -264,7 +264,7 @@ fn verify_drop(root: &Path, id: &str, source: &Path, sha256: &str) -> io::Result
                     (
                         reel.reel_id.as_str(),
                         reel.wav_sha256.as_str(),
-                        ranges.clone(),
+                        ranges.as_slice(),
                         pack.gap_frames(),
                     )
                 })
@@ -337,11 +337,10 @@ pub(super) fn verify_mix(
         .sections
         .iter()
         .map(|section| {
-            let [start, end] = section.program_range;
             (
                 section.section_id.as_str(),
                 section.wav_sha256.as_str(),
-                vec![(start, end)],
+                std::slice::from_ref(&section.program_range),
                 0,
             )
         })
@@ -379,10 +378,7 @@ pub(super) fn verify_mix(
         sections: pack
             .sections
             .iter()
-            .map(|section| {
-                let [start, end] = section.program_range;
-                (section.section_id.clone(), (start, end))
-            })
+            .map(|section| (section.section_id.clone(), section.program_range))
             .collect(),
     })
 }

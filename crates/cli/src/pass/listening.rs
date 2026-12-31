@@ -16,7 +16,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{digest, read};
-use crate::util::invalid;
+use crate::util::{invalid, merge_intervals};
 
 pub(crate) mod attest;
 pub(crate) mod facts;
@@ -28,7 +28,7 @@ mod rollout;
 mod se_reconcile;
 mod waveform;
 
-pub(crate) type Frames = (i64, i64);
+pub(crate) type Frames = [i64; 2];
 
 const FFPROBE_TIMEOUT: Duration = Duration::from_secs(60);
 const FFMPEG_MP4_TIMEOUT: Duration = Duration::from_secs(900);
@@ -160,20 +160,33 @@ fn check_duration(encoder: &Path, mp4: &Path, seconds: u64) -> io::Result<f64> {
     Ok(measured)
 }
 
-pub(super) fn merge_ranges(mut ranges: Vec<Frames>) -> Vec<Frames> {
-    ranges.sort_unstable();
-    let mut merged: Vec<Frames> = Vec::new();
-    for (start, end) in ranges {
-        if end <= start {
-            continue;
+pub(super) fn merge_ranges(ranges: Vec<Frames>) -> Vec<Frames> {
+    merge_intervals(
+        ranges
+            .into_iter()
+            .filter(|[start, end]| start < end)
+            .collect(),
+    )
+}
+
+pub(super) fn subtract(target: Vec<Frames>, covered: Vec<Frames>) -> Vec<Frames> {
+    let covered = merge_ranges(covered);
+    let mut missing = Vec::new();
+    for [mut start, end] in merge_ranges(target) {
+        for &[from, to] in &covered {
+            if to <= start || from >= end {
+                continue;
+            }
+            if from > start {
+                missing.push([start, from]);
+            }
+            start = to;
         }
-        if let Some(last) = merged.last_mut().filter(|last| start <= last.1) {
-            last.1 = last.1.max(end);
-        } else {
-            merged.push((start, end));
+        if start < end {
+            missing.push([start, end]);
         }
     }
-    merged
+    missing
 }
 
 pub(super) fn write_audio_ranges(
@@ -184,7 +197,7 @@ pub(super) fn write_audio_ranges(
 ) -> io::Result<()> {
     let info = reader.info();
     let channels = info.channels as usize;
-    let audio: i64 = ranges.iter().map(|(a, b)| b - a).sum();
+    let audio: i64 = ranges.iter().map(|[a, b]| b - a).sum();
     let total = gap_frames
         .checked_mul(ranges.len().saturating_sub(1) as i64)
         .and_then(|gaps| gaps.checked_add(audio))
@@ -193,7 +206,7 @@ pub(super) fn write_audio_ranges(
     let mut buffer = vec![0.0; 4096 * channels];
     let mut pcm = Vec::with_capacity(buffer.len() * 4);
     let silence = vec![0u8; 4096 * channels * 4];
-    for (index, &(start, end)) in ranges.iter().enumerate() {
+    for (index, &[start, end]) in ranges.iter().enumerate() {
         let mut gap = if index > 0 { gap_frames } else { 0 };
         while gap > 0 {
             let count = gap.min(4096);
@@ -273,8 +286,8 @@ struct VoiceSpan {
     speaker: Option<String>,
     segment_id: Option<String>,
     utterance_id: Option<String>,
-    program: [i64; 2],
-    source: [i64; 2],
+    program: Frames,
+    source: Frames,
 }
 
 impl VoiceSpan {
@@ -468,6 +481,17 @@ mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subtract_keeps_only_the_uncovered_parts_of_a_target() {
+        let target = vec![[0, 10], [20, 30]];
+        assert_eq!(subtract(target.clone(), vec![]), target);
+        assert!(subtract(target.clone(), vec![[0, 12], [15, 30]]).is_empty());
+        assert_eq!(
+            subtract(target, vec![[2, 4], [3, 6], [8, 8], [25, 40]]),
+            [[0, 2], [6, 10], [20, 25]]
+        );
+    }
 
     #[test]
     fn sha256_rejects_invalid_values() {

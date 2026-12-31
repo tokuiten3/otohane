@@ -10,11 +10,11 @@ use serde_json::Value;
 
 use super::{
     attest::{MixAttestation, MixSectionStatus, MIX_ATTESTATION_SCHEMA},
-    enum_value, merge_ranges, normalized_hash,
+    enum_value, normalized_hash,
     pack::{load_sealed_mix, MixPack, SealedMix, MIX_PACK_SCHEMA},
     publish_json_exclusive, published_voice_spans, receipt, reject_input_output_collision,
     se_reconcile::{self, ReviewFindingId, SeFindingReconciliation},
-    Frames,
+    subtract, Frames,
 };
 use crate::commands::cli_args::ArgCursor;
 use crate::pass::{build_report, read};
@@ -94,8 +94,8 @@ struct TimelineHit {
     segment_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     utterance_id: Option<String>,
-    program_range: [i64; 2],
-    source_range: [i64; 2],
+    program_range: Frames,
+    source_range: Frames,
     source_frame: i64,
 }
 
@@ -138,7 +138,7 @@ struct PostMixAsrReport {
     sha256: String,
     segment_count: usize,
     complete: bool,
-    uncovered_ranges: Vec<[i64; 2]>,
+    uncovered_ranges: Vec<Frames>,
 }
 
 #[derive(Deserialize)]
@@ -173,8 +173,8 @@ struct PostMixTranscript {
     build_id: Option<String>,
     timeline_sha256: Option<String>,
     sample_rate: Option<u32>,
-    coverage: Option<Vec<[i64; 2]>>,
-    unplaced_ranges: Option<Vec<[i64; 2]>>,
+    coverage: Option<Vec<Frames>>,
+    unplaced_ranges: Option<Vec<Frames>>,
     segments: Vec<PostMixSegment>,
 }
 
@@ -183,7 +183,7 @@ struct PostMixTranscript {
 struct PostMixSegment {
     #[serde(rename = "text")]
     _text: String,
-    range: Option<[i64; 2]>,
+    range: Option<Frames>,
     #[serde(alias = "start")]
     program_start_frames: Option<i64>,
     #[serde(alias = "end")]
@@ -220,7 +220,7 @@ impl PostMixSegment {
     }
 }
 
-fn check_asr_range([start, end]: [i64; 2], length: i64) -> io::Result<()> {
+fn check_asr_range([start, end]: Frames, length: i64) -> io::Result<()> {
     if 0 <= start && start < end && end <= length {
         Ok(())
     } else {
@@ -277,7 +277,7 @@ fn evaluate_post_mix_asr(
                 };
                 check_asr_range([start, end], total_frames)?;
                 if window.text.is_some() {
-                    covered.push((start, end));
+                    covered.push([start, end]);
                     segments += 1;
                 }
             }
@@ -320,18 +320,12 @@ fn evaluate_post_mix_asr(
             for segment in &transcript.segments {
                 segment.validate(rate, total_frames)?;
             }
-            let covered = transcript
-                .coverage
-                .unwrap_or_default()
-                .into_iter()
-                .map(|[a, b]| (a, b))
-                .collect();
-            (covered, transcript.segments.len())
+            (
+                transcript.coverage.unwrap_or_default(),
+                transcript.segments.len(),
+            )
         };
-    let uncovered_ranges: Vec<[i64; 2]> = subtract(vec![(0, total_frames)], covered)
-        .into_iter()
-        .map(|(a, b)| [a, b])
-        .collect();
+    let uncovered_ranges = subtract(vec![[0, total_frames]], covered);
     let complete = uncovered_ranges.is_empty();
     let state = if complete {
         PostMixAsrState::Measured
@@ -378,7 +372,7 @@ struct Independence {
     evidence: BTreeSet<String>,
     models: BTreeSet<String>,
     covered: Vec<Frames>,
-    sections: BTreeMap<String, [u64; 2]>,
+    sections: BTreeMap<String, Frames>,
 }
 
 #[derive(Default)]
@@ -522,20 +516,13 @@ fn parse_attestation(
             .sections
             .iter()
             .filter(|section| section.status != MixSectionStatus::Unknown);
-        let sections = proof
-            .sections
-            .iter()
-            .filter_map(|(id, &(start, end))| {
-                (start >= 0 && start < end).then_some((id.clone(), [start as u64, end as u64]))
-            })
-            .collect();
         file.independent = Some(Independence {
             covered: heard
                 .filter_map(|section| proof.sections.get(&section.section_id).copied())
                 .collect(),
             evidence: proof.listeners,
             models: proof.models,
-            sections,
+            sections: proof.sections,
         });
     }
     for section in &att.sections {
@@ -679,7 +666,7 @@ fn section_ranges(
     offsets: &BTreeMap<usize, f64>,
     rate: f64,
     frames: u64,
-) -> io::Result<BTreeMap<String, [u64; 2]>> {
+) -> io::Result<BTreeMap<String, Frames>> {
     let mut ranges = BTreeMap::new();
     if let Some(pack) = pack {
         for (index, section) in pack.sections.iter().enumerate() {
@@ -687,26 +674,25 @@ fn section_ranges(
             if start < 0 || start >= end || end as u64 > frames {
                 return Err(invalid("pack section is outside the build mix"));
             }
-            let range = [start as u64, end as u64];
-            ranges.insert(section.section_id.clone(), range);
-            ranges.insert(format!("part{}", index + 1), range);
+            ranges.insert(section.section_id.clone(), section.program_range);
+            ranges.insert(format!("part{}", index + 1), section.program_range);
         }
     } else {
-        ranges.insert("part1".into(), [0, frames]);
+        ranges.insert("part1".into(), [0, frames as i64]);
     }
     for (part, seconds) in offsets {
         let start = (seconds * rate).round() as u64;
         if start >= frames {
             return Err(invalid("--part-offset is outside the build mix"));
         }
-        ranges.insert(format!("part{part}"), [start, frames]);
+        ranges.insert(format!("part{part}"), [start as i64, frames as i64]);
     }
     Ok(ranges)
 }
 
 fn locate(
     item: &ParsedFinding,
-    ranges: &BTreeMap<String, [u64; 2]>,
+    ranges: &BTreeMap<String, Frames>,
     rate: f64,
     frames: u64,
 ) -> (f64, Option<u64>, MappingStatus) {
@@ -723,7 +709,7 @@ fn locate(
         },
         None => None,
     };
-    let [start, end] = section.unwrap_or([0, frames]);
+    let [start, end] = section.unwrap_or([0, frames as i64]);
     let local_frame = match (item.section_seconds, section) {
         (Some(seconds), Some([sec_start, sec_end])) => {
             if !seconds.is_finite() || seconds < 0.0 {
@@ -818,26 +804,6 @@ impl Located {
             && self.item.category == other.item.category
             && (self.seconds - other.seconds).abs() <= CONSENSUS_TOLERANCE_SEC
     }
-}
-
-fn subtract(target: Vec<Frames>, covered: Vec<Frames>) -> Vec<Frames> {
-    let covered = merge_ranges(covered);
-    let mut missing = Vec::new();
-    for (mut start, end) in merge_ranges(target) {
-        for &(from, to) in &covered {
-            if to <= start || from >= end {
-                continue;
-            }
-            if from > start {
-                missing.push((start, from));
-            }
-            start = to;
-        }
-        if start < end {
-            missing.push((start, end));
-        }
-    }
-    missing
 }
 
 fn mechanical_ranges(receipt: &build_report::BuildReceipt) -> Vec<(u64, u64)> {
@@ -1025,7 +991,7 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
         .iter()
         .map(|path| parse_findings_file(path, &build))
         .collect::<io::Result<Vec<_>>>()?;
-    let mut verified_pack_sections: BTreeMap<String, BTreeMap<String, [u64; 2]>> = BTreeMap::new();
+    let mut verified_pack_sections: BTreeMap<String, BTreeMap<String, Frames>> = BTreeMap::new();
     for file in &files {
         if let (Some(pack_sha), Some(proof)) = (&file.pack_sha256, &file.independent) {
             verified_pack_sections
@@ -1124,9 +1090,9 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
         Some((_, pack)) => pack
             .sections
             .iter()
-            .map(|section| (section.program_range[0], section.program_range[1]))
+            .map(|section| section.program_range)
             .collect(),
-        None => vec![(0, info.frames as i64)],
+        None => vec![[0, info.frames as i64]],
     };
     let uncovered_ranges = subtract(target, covered);
     let complete = !independent_runs.is_empty()
@@ -1262,17 +1228,6 @@ mod tests {
         let keys = [&["a"][..], &["b"], &["a", "b"], &["c"], &[], &[]]
             .map(|keys| keys.iter().map(|key| (*key).to_owned()).collect());
         assert_eq!(group_listeners(&keys), [0, 0, 0, 3, 4, 5]);
-    }
-
-    #[test]
-    fn uncovered_ranges_are_what_no_review_heard() {
-        let target = vec![(0, 10), (20, 30)];
-        assert_eq!(subtract(target.clone(), vec![]), target);
-        assert_eq!(subtract(target.clone(), vec![(0, 12), (15, 30)]), []);
-        assert_eq!(
-            subtract(target, vec![(2, 4), (3, 6), (25, 40)]),
-            [(0, 2), (6, 10), (20, 25)]
-        );
     }
 
     #[test]

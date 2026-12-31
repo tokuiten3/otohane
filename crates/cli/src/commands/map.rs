@@ -197,9 +197,8 @@ pub(crate) fn propose_lane(
         }
         let mut cached = BTreeMap::new();
         for (fact, class) in recorded {
-            let [start, end] = fact.source_range;
-            if end <= frames
-                && crate::pass::hash_audio_range(reader, (start, end))? == fact.clip_wav_sha256
+            if fact.source_range[1] <= frames
+                && crate::pass::hash_audio_range(reader, fact.source_range)? == fact.clip_wav_sha256
             {
                 cached.insert(fact.source_range, class);
             }

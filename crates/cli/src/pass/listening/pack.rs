@@ -26,10 +26,10 @@ use super::{
     facts::{self, FactClass, FactKey},
     hash_audio_range, inventory,
     log_check::MediaSpec,
-    merge_ranges, published_voice_spans, write_audio_ranges, Frames, VoiceSpan,
+    merge_ranges, published_voice_spans, subtract, write_audio_ranges, Frames, VoiceSpan,
 };
 use crate::commands::cli_args::ArgCursor;
-use crate::util::{invalid, sha256_hex, write_json};
+use crate::util::{invalid, overlaps, sha256_hex, write_json};
 use crate::{
     commands::cli_args::extract_json_flag,
     pass::{
@@ -89,13 +89,13 @@ pub(crate) struct DropPackItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speaker: Option<String>,
     pub source_sha256: String,
-    pub source_range: [i64; 2],
-    pub context_range: [i64; 2],
+    pub source_range: Frames,
+    pub context_range: Frames,
     pub clip_wav_sha256: String,
     pub reel_id: String,
     pub reel_wav: String,
-    pub reel_context_range: [i64; 2],
-    pub reel_target_range: [i64; 2],
+    pub reel_context_range: Frames,
+    pub reel_target_range: Frames,
     pub reel_context_seconds: [f64; 2],
     pub reel_target_seconds: [f64; 2],
     pub protected: bool,
@@ -110,7 +110,7 @@ pub(crate) struct DropPackItem {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CachedDropItem {
     pub segment_id: String,
-    pub source_range: [i64; 2],
+    pub source_range: Frames,
     pub clip_wav_sha256: String,
     pub class: FactClass,
 }
@@ -149,7 +149,7 @@ pub(crate) struct MixSection {
     pub mp4_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mp4_duration_seconds: Option<f64>,
-    pub program_range: [i64; 2],
+    pub program_range: Frames,
     pub program_seconds: [f64; 2],
     pub duration_seconds: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -296,7 +296,7 @@ impl DropPack {
                 {
                     return Err(invalid(format!("pack item {id} has an invalid layout")));
                 }
-                ranges.push((from, to));
+                ranges.push([from, to]);
             }
             if cursor != reel.frames
                 || reel.duration_seconds != cursor as f64 / f64::from(self.sample_rate)
@@ -510,8 +510,8 @@ fn load_drop_ledger(
 struct PendingDrop {
     item_id: String,
     segment_id: String,
-    source_range: [i64; 2],
-    context_range: [i64; 2],
+    source_range: Frames,
+    context_range: Frames,
     clip_wav_sha256: String,
     protected: bool,
     reason: DropReasonV3,
@@ -521,7 +521,7 @@ struct PendingDrop {
 
 struct DropSegmentMeta {
     index: usize,
-    span: [i64; 2],
+    span: Frames,
     protected: bool,
     reason: DropReasonV3,
     lines: Vec<String>,
@@ -714,7 +714,7 @@ fn run_drop(args: &[String]) -> io::Result<Value> {
 
             for seg_id in &selected_ids {
                 let meta = &drop_segments[seg_id];
-                let clip_wav_sha256 = hash_audio_range(reader, (meta.span[0], meta.span[1]))?;
+                let clip_wav_sha256 = hash_audio_range(reader, meta.span)?;
                 let context_range = [
                     (meta.span[0] - pad_frames).max(0),
                     (meta.span[1] + pad_frames).min(total_frames),
@@ -780,10 +780,7 @@ fn run_drop(args: &[String]) -> io::Result<Value> {
                 let reel_id = format!("reel-{:03}", reel_idx + 1);
                 let wav_rel = format!("reels/{reel_id}.wav");
                 let wav_abs = stage.join(&wav_rel);
-                let ranges: Vec<Frames> = group
-                    .iter()
-                    .map(|item| (item.context_range[0], item.context_range[1]))
-                    .collect();
+                let ranges: Vec<Frames> = group.iter().map(|item| item.context_range).collect();
                 write_audio_ranges(
                     BufWriter::new(fs::File::create_new(&wav_abs)?),
                     reader,
@@ -991,14 +988,14 @@ fn split_with_overlap(
     }
     let len = end - start;
     if len <= section_frames {
-        return vec![(start, end)];
+        return vec![[start, end]];
     }
     let step = (section_frames - overlap_frames).max(1);
     let mut out = Vec::new();
     let mut cursor = start;
     while cursor < end {
         let seg_end = (cursor + section_frames).min(end);
-        out.push((cursor, seg_end));
+        out.push([cursor, seg_end]);
         if seg_end >= end {
             break;
         }
@@ -1041,7 +1038,7 @@ fn pcm_equal_range(
 
 #[derive(Clone, Debug)]
 struct TimelineSlice {
-    key: (String, i64, i64),
+    key: (String, Frames),
     program: Frames,
 }
 
@@ -1052,8 +1049,8 @@ fn timeline_slices(mix: &SealedMix) -> io::Result<Vec<TimelineSlice>> {
         .map(|span| {
             let speaker = span.speaker.unwrap_or_else(|| "voice".into());
             TimelineSlice {
-                key: (speaker, span.source[0], span.source[1]),
-                program: span.program.into(),
+                key: (speaker, span.source),
+                program: span.program,
             }
         })
         .collect())
@@ -1072,7 +1069,7 @@ fn diff_ranges(
     let cur_info = cur_reader.info();
     let cur_total = cur_info.frames as i64;
     if prev_info.sample_rate != cur_info.sample_rate || prev_info.channels != cur_info.channels {
-        return Ok(vec![(0, cur_total)]);
+        return Ok(vec![[0, cur_total]]);
     }
 
     let prev_slices = timeline_slices(prev)?;
@@ -1082,20 +1079,20 @@ fn diff_ranges(
 
     if !prev_slices.is_empty() && !cur_slices.is_empty() {
         let mut kept: Vec<(Frames, Frames)> = Vec::new();
-        let mut prev_by_key: BTreeMap<(String, i64, i64), Vec<Frames>> = BTreeMap::new();
+        let mut prev_by_key: BTreeMap<(String, Frames), Vec<Frames>> = BTreeMap::new();
         for s in prev_slices {
             prev_by_key.entry(s.key).or_default().push(s.program);
         }
         for s in cur_slices {
-            let cur_len = s.program.1 - s.program.0;
+            let cur_len = s.program[1] - s.program[0];
             if let Some(candidates) = prev_by_key.get(&s.key) {
                 for &prev_prog in candidates {
-                    if prev_prog.1 - prev_prog.0 == cur_len
+                    if prev_prog[1] - prev_prog[0] == cur_len
                         && pcm_equal_range(
                             prev_reader,
                             cur_reader,
-                            prev_prog.0,
-                            s.program.0,
+                            prev_prog[0],
+                            s.program[0],
                             cur_len,
                         )?
                     {
@@ -1109,7 +1106,7 @@ fn diff_ranges(
         let (moved, gaps) = compare_joins(kept, prev_info.frames as i64, cur_total);
         seams = moved;
         for (gap, prev_start) in gaps {
-            if pcm_equal_range(prev_reader, cur_reader, prev_start, gap.0, gap.1 - gap.0)? {
+            if pcm_equal_range(prev_reader, cur_reader, prev_start, gap[0], gap[1] - gap[0])? {
                 unchanged.push(gap);
             }
         }
@@ -1120,29 +1117,18 @@ fn diff_ranges(
         while pos < common {
             let len = block.min(common - pos);
             if pcm_equal_range(prev_reader, cur_reader, pos, pos, len)? {
-                unchanged.push((pos, pos + len));
+                unchanged.push([pos, pos + len]);
             }
             pos += len;
         }
     }
 
-    let unchanged = merge_ranges(unchanged);
-    let mut changed = Vec::new();
-    let mut cursor = 0i64;
-    for (u0, u1) in unchanged {
-        if u0 > cursor {
-            changed.push((cursor, u0));
-        }
-        cursor = cursor.max(u1);
-    }
-    if cursor < cur_total {
-        changed.push((cursor, cur_total));
-    }
+    let mut changed = subtract(vec![[0, cur_total]], unchanged);
     let margin = i64::from(cur_info.sample_rate) / 2;
     changed.extend(
         seams
             .into_iter()
-            .map(|at| ((at - margin).max(0), (at + margin).min(cur_total))),
+            .map(|at| [(at - margin).max(0), (at + margin).min(cur_total)]),
     );
     Ok(merge_ranges(changed))
 }
@@ -1153,18 +1139,18 @@ fn compare_joins(
     cur_total: i64,
 ) -> (Vec<i64>, Vec<(Frames, i64)>) {
     kept.sort_unstable();
-    kept.push(((cur_total, cur_total), (prev_total, prev_total)));
+    kept.push(([cur_total; 2], [prev_total; 2]));
     let mut seams = Vec::new();
     let mut gaps = Vec::new();
     let mut end = (0, 0);
     for (current, previous) in kept {
-        if previous.0 - current.0 != end.1 - end.0 {
-            seams.extend([end.0, current.0]);
-        } else if current.0 > end.0 {
-            gaps.push(((end.0, current.0), end.1));
+        if previous[0] - current[0] != end.1 - end.0 {
+            seams.extend([end.0, current[0]]);
+        } else if current[0] > end.0 {
+            gaps.push(([end.0, current[0]], end.1));
         }
-        if current.1 >= end.0 {
-            end = (current.1, previous.1);
+        if current[1] >= end.0 {
+            end = (current[1], previous[1]);
         }
     }
     (seams, gaps)
@@ -1182,7 +1168,7 @@ fn script_excerpt_for_range(
     }
     let hit_ids: BTreeSet<&str> = voice_spans
         .iter()
-        .filter(|span| span.program[0] < range.1 && span.program[1] > range.0)
+        .filter(|span| overlaps(span.program, range))
         .filter_map(|span| span.utterance_id.as_deref())
         .collect();
     let matched: Vec<&str> = lines
@@ -1196,8 +1182,8 @@ fn script_excerpt_for_range(
     if total_frames <= 0 {
         return Some(text.to_owned());
     }
-    let start_ratio = (range.0 as f64 / total_frames as f64).clamp(0.0, 1.0);
-    let end_ratio = (range.1 as f64 / total_frames as f64).clamp(0.0, 1.0);
+    let start_ratio = (range[0] as f64 / total_frames as f64).clamp(0.0, 1.0);
+    let end_ratio = (range[1] as f64 / total_frames as f64).clamp(0.0, 1.0);
     let n = lines.len();
     let first = ((start_ratio * n as f64).floor() as usize).saturating_sub(2);
     let last = (((end_ratio * n as f64).ceil() as usize) + 2).min(n);
@@ -1367,14 +1353,14 @@ fn run_mix(args: &[String]) -> io::Result<Value> {
                 } else {
                     let expanded: Vec<Frames> = raw_diff
                         .into_iter()
-                        .map(|(a, b)| {
-                            (
+                        .map(|[a, b]| {
+                            [
                                 (a - context_frames).max(0),
                                 (b + context_frames).min(total_frames),
-                            )
+                            ]
                         })
                         .collect();
-                    for (a, b) in merge_ranges(expanded) {
+                    for [a, b] in merge_ranges(expanded) {
                         ranges.extend(split_with_overlap(a, b, section_frames, overlap_frames));
                     }
                 }
@@ -1387,21 +1373,22 @@ fn run_mix(args: &[String]) -> io::Result<Value> {
                 fs::create_dir_all(stage.join("sections"))?;
             }
             let rate_f = f64::from(info.sample_rate);
-            for (index, &(start, end)) in ranges.iter().enumerate() {
+            for (index, &range) in ranges.iter().enumerate() {
+                let [start, end] = range;
                 let section_id = format!("section-{:03}", index + 1);
                 let wav_rel = format!("sections/{section_id}.wav");
                 let wav_abs = stage.join(&wav_rel);
                 write_audio_ranges(
                     BufWriter::new(fs::File::create_new(&wav_abs)?),
                     cur_reader,
-                    &[(start, end)],
+                    &[range],
                     0,
                 )?;
                 let wav_sha256 = hash_path(&wav_abs)?.to_hex();
                 let (mp4_rel, mp4_sha256, mp4_duration_seconds) =
                     encode_movie(stage, &wav_rel, mp4)?;
                 let excerpt = script.as_ref().and_then(|(text, voice_spans)| {
-                    script_excerpt_for_range(text, voice_spans, (start, end), total_frames)
+                    script_excerpt_for_range(text, voice_spans, range, total_frames)
                 });
                 let script_file = if let Some(ref body) = excerpt {
                     let rel = format!("sections/{section_id}.script.txt");
@@ -1417,7 +1404,7 @@ fn run_mix(args: &[String]) -> io::Result<Value> {
                     mp4: mp4_rel,
                     mp4_sha256,
                     mp4_duration_seconds,
-                    program_range: [start, end],
+                    program_range: range,
                     program_seconds: [start as f64 / rate_f, end as f64 / rate_f],
                     duration_seconds: (end - start) as f64 / rate_f,
                     script_file,
@@ -1490,29 +1477,29 @@ mod tests {
         let total = 25 * 60 * rate;
         let sections = split_with_overlap(0, total, 12 * 60 * rate, 30 * rate);
         assert_eq!(sections.len(), 3);
-        assert_eq!(sections[0], (0, 12 * 60 * rate));
+        assert_eq!(sections[0], [0, 12 * 60 * rate]);
         assert_eq!(
             sections[1],
-            (11 * 60 * rate + 30 * rate, 23 * 60 * rate + 30 * rate)
+            [11 * 60 * rate + 30 * rate, 23 * 60 * rate + 30 * rate]
         );
-        assert_eq!(sections[2], (23 * 60 * rate, total));
-        assert_eq!(sections[0].1 - sections[1].0, 30 * rate);
-        assert_eq!(sections[1].1 - sections[2].0, 30 * rate);
-        for (a, b) in &sections {
+        assert_eq!(sections[2], [23 * 60 * rate, total]);
+        assert_eq!(sections[0][1] - sections[1][0], 30 * rate);
+        assert_eq!(sections[1][1] - sections[2][0], 30 * rate);
+        for [a, b] in &sections {
             assert!(b - a <= 12 * 60 * rate);
         }
     }
 
     #[test]
     fn removing_audio_between_unchanged_clips_marks_the_new_join() {
-        let removed = vec![((0, 10), (0, 10)), ((10, 20), (20, 30))];
+        let removed = vec![([0, 10], [0, 10]), ([10, 20], [20, 30])];
         assert_eq!(compare_joins(removed, 30, 20), (vec![10, 10], vec![]));
-        let untouched = vec![((0, 10), (0, 10)), ((15, 20), (15, 20))];
+        let untouched = vec![([0, 10], [0, 10]), ([15, 20], [15, 20])];
         assert_eq!(
             compare_joins(untouched, 20, 20),
-            (vec![], vec![((10, 15), 10)])
+            (vec![], vec![([10, 15], 10)])
         );
-        let tail_removed = vec![((0, 10), (0, 10))];
+        let tail_removed = vec![([0, 10], [0, 10])];
         assert_eq!(compare_joins(tail_removed, 30, 10).0, vec![10, 10]);
     }
 
