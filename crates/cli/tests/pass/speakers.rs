@@ -1,5 +1,6 @@
 use super::support::{
-    binary, covering_clip, keep_edit, os_args, owner_confirm_drops, recorded_cli, write_frames,
+    artifact_path, binary, covering_clip, keep_edit, os_args, owner_confirm_drops, recorded_cli,
+    write_frames,
 };
 use serde_json::{json, Value};
 use std::{
@@ -205,7 +206,7 @@ impl Scene {
     }
     fn published_with(&self, expected: i32) -> (PathBuf, Value) {
         let build = self.run("build", expected);
-        let dir = Path::new(build["tracks"][0]["artifacts"][0].as_str().unwrap()).to_owned();
+        let dir = artifact_path(&build);
         let report =
             serde_json::from_slice(&fs::read(dir.join("build-report.json")).unwrap()).unwrap();
         (dir, report)
@@ -554,7 +555,7 @@ fn publication_checks_gain_inputs_from_other_tracks_and_explicit_analysis() {
     let mut config = fs::read_to_string(&work).unwrap();
     config.push_str("  - id: Tr2\n    voices:\n      a: {edit: Tr2-a.wav, reference_lufs: -24}\n      b: {edit: Tr2-b.wav, reference_lufs: -24}\n");
     fs::write(&work, config).unwrap();
-    let mut settings = super::support::load_json(root.join("recording.json"));
+    let mut settings = super::support::read_json(root.join("recording.json"));
     let maps = root.join("map-{track}-{speaker}/map.json");
     for speaker in ["a", "b"] {
         otohane_io::filesystem::clone_or_copy(
@@ -591,7 +592,7 @@ fn publication_checks_gain_inputs_from_other_tracks_and_explicit_analysis() {
                 ],
                 0,
             );
-            let map = super::support::load_json(out.join("map.json"));
+            let map = super::support::read_json(out.join("map.json"));
             ledger["voices"][speaker]["edit"] = keep_edit(&out, &map);
         }
         fs::write(root.join(format!("edit-{track}.json")), ledger.to_string()).unwrap();
@@ -608,11 +609,11 @@ fn publication_checks_gain_inputs_from_other_tracks_and_explicit_analysis() {
         scene.analysis.as_os_str(),
     ];
     let built = scene.call("build", &build_args, 2);
-    let dir = super::support::artifact_path(&built, 0);
-    let config = super::support::load_json(dir.join("analysis-config.json"));
+    let dir = super::support::artifact_path(&built);
+    let config = super::support::read_json(dir.join("analysis-config.json"));
     assert_eq!(config["work_gain"].as_object().unwrap().len(), 2);
     let current = scene.call("status", &["--track".as_ref(), "Tr1".as_ref()], 2);
-    assert_eq!(super::support::artifact_path(&current, 0), dir);
+    assert_eq!(super::support::artifact_path(&current), dir);
 
     let report = dir.join("build-report.json");
     let empty_analysis = root.join("empty-analysis");
@@ -635,7 +636,7 @@ fn publication_checks_gain_inputs_from_other_tracks_and_explicit_analysis() {
     let draft = scene.call("build", &draft_args, 0);
     assert!(draft["tracks"][0]["draft_mix_sha256"].is_string());
 
-    let mut second = super::support::load_json(root.join("edit-Tr2.json"));
+    let mut second = super::support::read_json(root.join("edit-Tr2.json"));
     second["voices"]["a"]["edit"]["segments"][0]["note"] = json!("companion ledger changed");
     fs::write(root.join("edit-Tr2.json"), second.to_string()).unwrap();
     let stale = scene.call("status", &["--track".as_ref(), "Tr1".as_ref()], 2);

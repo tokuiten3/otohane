@@ -25,9 +25,9 @@ fn unverified_asr_keeps_its_script_line_without_placing_it() {
         ]),
     );
     let out = root.join("analysis");
-    let report = recording_report(root, &work, "analyze", &cli_args!["--out", out], 0);
-    let file = artifact_path(&report, 0);
-    let document = load_json(file);
+    let report = recording_report(root, &work, "analyze", &os_args!["--out", out], 0);
+    let file = artifact_path(&report);
+    let document = read_json(&file);
     let shout = &document["dialogue"][1]["dialogue_id"];
     let segment = &document["observations"][0]["segments"][1];
     assert_fields(
@@ -56,8 +56,8 @@ fn analyze_reports_per_line_reading_coverage() {
     let text = fs::read_to_string(&script).unwrap();
     fs::write(&script, text.replace("[SE: ghost停止]\n", "")).unwrap();
     let out = root.join("analysis");
-    let report = recording_report(root, &work, "analyze", &cli_args!["--out", out], 0);
-    let document = load_json(reported_file(&report, "line-coverage.json"));
+    let report = recording_report(root, &work, "analyze", &os_args!["--out", out], 0);
+    let document = read_json(reported_file(&report, "line-coverage.json"));
     assert_eq!(document["schema"], "otohane.line-coverage.v1");
     for key in ["snapshot_sha256", "script_sha256", "source_sha256"] {
         assert_eq!(document[key].as_str().unwrap().len(), 64, "{key}");
@@ -68,7 +68,7 @@ fn analyze_reports_per_line_reading_coverage() {
     assert!(!rows
         .iter()
         .any(|row| row["expected_text"].as_str().unwrap().contains("SE")));
-    let row = |text| row_by(rows, "expected_text", text);
+    let row = |text: &str| document["rows"].row("expected_text", &json!(text));
     let unrecorded = row("長い一度だけの未収録行");
     assert_eq!(unrecorded["line_number"], json!(2));
     assert!(rows
@@ -91,13 +91,13 @@ fn analyze_reports_per_line_reading_coverage() {
     );
     let takes = array(&covered["takes"]);
     assert_eq!(takes.len(), 2, "{takes:?}");
-    let exact = row_by(takes, "observed_text", "こんばんは。");
+    let exact = covered["takes"].row("observed_text", &json!("こんばんは。"));
     assert_fields(
         exact,
         json!({"status": "covered", "expected_kana": "こんばんは", "observed_kana": "こんばんは"}),
     );
     assert!(exact["source_frames"].is_array());
-    let wrong = row_by(takes, "observed_text", "こんぱんは。");
+    let wrong = covered["takes"].row("observed_text", &json!("こんぱんは。"));
     assert_fields(
         wrong,
         json!({"status": "mismatch", "observed_kana": "こんぱんは"}),
@@ -113,7 +113,7 @@ fn analyze_reports_per_line_reading_coverage() {
         assert_eq!(item["takes"][0]["observed_kana"], observed);
     }
     assert_eq!(row("うん、えへへ。")["takes"][0]["expected_kana"], "うん");
-    let performance = row_by(rows, "kind", "performance");
+    let performance = document["rows"].row("kind", &json!("performance"));
     assert_fields(
         performance,
         json!({"expected_text": "叫び", "status": "uncertain", "reason": "performance_unmeasured"}),
@@ -179,7 +179,7 @@ fn retained_dialogue_gap_uses_nonlexical_observations() {
     ] {
         let id = fixture.analyze_asr(&make_asr(position), None).unwrap();
         let dir = fixture.analysis.join(id.to_hex());
-        let gap_inputs = load_json(dir.join("dialogue-gap-inputs.json"));
+        let gap_inputs = read_json(dir.join("dialogue-gap-inputs.json"));
         assert_eq!(gap_inputs["coverage"], json!([[0, FRAMES]]));
         let archive = fixture.archived(id);
         assert!(archive.input.candidate_groups.iter().all(|question| {
@@ -193,7 +193,7 @@ fn retained_dialogue_gap_uses_nonlexical_observations() {
         let artifact = build
             .artifact
             .unwrap_or_else(|| panic!("{:?}", build.reasons));
-        let report = load_json(artifact.join("build-report.json"));
+        let report = read_json(artifact.join("build-report.json"));
         let (check_id, gap) = report["checks"]
             .as_object()
             .unwrap()
@@ -323,7 +323,7 @@ fn gap_evidence_reaches_the_analysis_report_with_one_protected_edge() {
         let id = fixture
             .measure(asr, &left_only, evidence, &fixture.analysis)
             .unwrap();
-        load_json(fixture.analysis.join(id.to_hex()).join("analysis.json"))
+        read_json(fixture.analysis.join(id.to_hex()).join("analysis.json"))
     };
     let document = analyze(&fixture.asr, &[]);
     assert!(document.get("unprotected_gaps").is_none());
@@ -363,7 +363,7 @@ fn verified_wav_analysis_derives_envelope_and_stereo_marker_pulses() {
     let work = fixture.root.path();
     let config = work.join("otohane.yaml");
     let text = fs::read_to_string(&config).unwrap();
-    save_json(
+    write_json(
         work.join("recording.json"),
         &recording_inputs("unused", json!({})),
     );
@@ -440,7 +440,7 @@ fn verified_wav_analysis_derives_envelope_and_stereo_marker_pulses() {
     assert!(array(&document["candidate_groups"])
         .iter()
         .all(|question| question["evidence"]["marker"] == "unavailable"));
-    let acoustics = load_json(archive.join("acoustic-evidence.json"));
+    let acoustics = read_json(archive.join("acoustic-evidence.json"));
     assert_eq!(acoustics["quiet"][0], json!([48960, 144000]));
     write_marker(10_000);
     assert!(analyze()
@@ -490,7 +490,7 @@ fn replay_analysis_writes_identical_artifacts_twice_without_live_inference() {
         );
     }
     assert!(a.join("line-coverage.json").is_file());
-    let analysis = load_json(a.join("analysis.json"));
+    let analysis = read_json(a.join("analysis.json"));
     assert!(
         array(&analysis["observations"])
             .iter()
@@ -702,12 +702,12 @@ fn speaker_workflow(soundcraft: Option<std::path::PathBuf>) {
     if soundcraft.is_some() {
         args.push("--draft".as_ref());
         let report = call("build", &args, 0);
-        let mix = Path::new(report["tracks"][0]["artifacts"][0].as_str().unwrap());
+        let mix = artifact_path(&report);
         assert_eq!(
             report["tracks"][0]["draft_mix_sha256"],
-            otohane_io::snapshot::hash_path(mix).unwrap().to_hex()
+            otohane_io::snapshot::hash_path(&mix).unwrap().to_hex()
         );
-        let mut reader = otohane_io::audio::AudioReader::open(mix).unwrap();
+        let mut reader = otohane_io::audio::AudioReader::open(&mix).unwrap();
         let mut samples = vec![0.; 16384];
         let mut peak = 0_f64;
         loop {
@@ -741,11 +741,7 @@ fn speaker_workflow(soundcraft: Option<std::path::PathBuf>) {
         );
         args.pop();
         let production = call("build", &args, 0);
-        let published = Path::new(
-            production["tracks"][0]["artifacts"][0]
-                .as_str()
-                .expect("published speaker QA"),
-        );
+        let published = artifact_path(&production);
         let timeline: serde_json::Value =
             serde_json::from_slice(&fs::read(published.join("timeline.json")).unwrap()).unwrap();
         let onset = |s: &str| {
@@ -799,7 +795,7 @@ fn speaker_workflow(soundcraft: Option<std::path::PathBuf>) {
         }
         fs::write(&config, settings.to_string()).unwrap();
         let complete = call("build", &args, 0);
-        let published = Path::new(complete["tracks"][0]["artifacts"][0].as_str().unwrap());
+        let published = artifact_path(&complete);
         let sealed = published.join("build-report.json");
         call("status", &[], 0);
         call("check", &["--build-report".as_ref(), sealed.as_os_str()], 0);

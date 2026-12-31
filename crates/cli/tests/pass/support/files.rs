@@ -10,13 +10,9 @@ pub(crate) fn read_json(path: impl AsRef<Path>) -> Value {
         .unwrap()
 }
 
-pub(crate) use read_json as load_json;
-
 pub(crate) fn write_json(path: impl AsRef<Path>, value: &Value) {
     fs::write(path, serde_json::to_vec(value).unwrap()).unwrap();
 }
-
-pub(crate) use write_json as save_json;
 
 pub(crate) fn build_report(build: &Path) -> Value {
     read_json(build.join("build-report.json"))

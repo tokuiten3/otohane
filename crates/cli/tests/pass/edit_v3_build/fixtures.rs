@@ -1,8 +1,9 @@
 use crate::support::{
-    asset, binary, build_report, cli_report, covering_clip, mutate_json, owner_confirm_drops,
-    prepare_catalog, read_json as read, record_source_ctc, recorded_segments, recorded_tracks,
-    recording_command, replace_text, script_match_evidence, source_edge, two_readings,
-    write_frames, write_json as write, write_stereo_frames, JsonFields, LedgerMutator, RATE,
+    artifact_path, asset, binary, build_report, cli_report, covering_clip, mutate_json,
+    owner_confirm_drops, prepare_catalog, read_json as read, record_source_ctc, recorded_segments,
+    recorded_tracks, recording_command, replace_text, script_match_evidence, source_edge,
+    two_readings, write_frames, write_json as write, write_stereo_frames, JsonFields,
+    LedgerMutator, RATE,
 };
 use otohane_io::script::Script;
 use otohane_io::se::CatalogEntry;
@@ -205,7 +206,7 @@ impl Case {
     }
 
     pub(super) fn build_artifact(&self, expected: i32) -> PathBuf {
-        build_artifact(&self.cli("build", BUILD_EDIT_ARGS, expected))
+        artifact_path(&self.cli("build", BUILD_EDIT_ARGS, expected))
     }
 
     pub(super) fn with_review_levels() -> Self {
@@ -432,10 +433,6 @@ pub(super) const BUILD_EDIT_ARGS: &[&str] = &[
 
 pub(super) const HEARD_EDIT_ARGS: &[&str] =
     &["--edit", "edit-{n}.json", "--drop-heard", "facts-{n}.json"];
-
-pub(super) fn build_artifact(report: &Value) -> PathBuf {
-    PathBuf::from(report["tracks"][0]["artifacts"][0].text())
-}
 
 pub(super) fn build_with_se_review() -> (Case, PathBuf) {
     let case = Case::with_review_levels();

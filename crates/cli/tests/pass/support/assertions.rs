@@ -1,8 +1,7 @@
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(crate) trait JsonFields {
-    fn assert_fields(&self, expected: Value);
     fn has_row(&self, field: &str, value: &Value) -> bool;
     fn row(&self, field: &str, value: &Value) -> &Value;
     fn rows(&self) -> &Vec<Value>;
@@ -13,11 +12,6 @@ pub(crate) trait JsonFields {
 }
 
 impl JsonFields for Value {
-    fn assert_fields(&self, expected: Value) {
-        for (key, value) in expected.as_object().unwrap() {
-            assert_eq!(&self[key], value, "{key}: {self}");
-        }
-    }
     fn has_row(&self, field: &str, value: &Value) -> bool {
         self.rows().iter().any(|row| &row[field] == value)
     }
@@ -44,8 +38,8 @@ impl JsonFields for Value {
     }
 }
 
-pub(crate) fn artifact_path(report: &Value, index: usize) -> &Path {
-    Path::new(report["tracks"][0]["artifacts"][index].as_str().unwrap())
+pub(crate) fn artifact_path(report: &Value) -> PathBuf {
+    PathBuf::from(report["tracks"][0]["artifacts"][0].text())
 }
 
 #[track_caller]
@@ -69,10 +63,4 @@ pub(crate) fn reported_file<'a>(report: &'a Value, name: &str) -> &'a Path {
         .map(Path::new)
         .find(|path| path.ends_with(name))
         .unwrap_or_else(|| panic!("missing {name} in {report}"))
-}
-
-pub(crate) fn row_by<'a>(rows: &'a [Value], field: &str, expected: &str) -> &'a Value {
-    rows.iter()
-        .find(|row| row[field] == expected)
-        .unwrap_or_else(|| panic!("missing {field}={expected} in {rows:?}"))
 }

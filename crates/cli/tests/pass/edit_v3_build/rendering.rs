@@ -1,8 +1,7 @@
-use super::fixtures::{
-    build_artifact, finding, Case, Scenario, FIRST, FRAMES, NOT_RECORDED, SECOND,
-};
+use super::fixtures::{finding, Case, Scenario, FIRST, FRAMES, NOT_RECORDED, SECOND};
 use crate::support::{
-    build_report, read_json as read, verified_pcm, write_json as write, JsonFields, LedgerMutator,
+    artifact_path, assert_fields, build_report, read_json as read, verified_pcm,
+    write_json as write, JsonFields, LedgerMutator,
 };
 use otohane_io::audio::AudioReader;
 use otohane_io::snapshot::hash_path;
@@ -16,7 +15,7 @@ fn ordinary_mono_voice_passes_input_check_and_renders_a_stereo_mix() {
     let case = Case::render_case(Scenario::MonoVoice);
     case.cli("check", &["--track", "Tr1"], 0);
 
-    let artifact = build_artifact(&case.build_track(2));
+    let artifact = artifact_path(&case.build_track(2));
     let mix = verified_pcm(&artifact.join("mix.wav"));
     assert_eq!(mix.info.sample_rate, 48_000);
     assert_eq!(mix.info.channels, 2);
@@ -66,7 +65,7 @@ fn draft_build_replaces_only_the_working_mix() {
     ];
     let draft_args = [&unheard_draft[..], &["--drop-heard", "facts-{n}.json"]].concat();
     let published = case.build_track(2);
-    let build = Path::new(published["tracks"][0]["artifacts"][0].text());
+    let build = artifact_path(&published);
     let output = build.parent().unwrap().parent().unwrap();
     let state = output.join(".otohane");
     let pointer = state.join("synthetic_Tr1.json");
@@ -139,7 +138,7 @@ fn edit_build_publishes_reordered_voice_and_boundary_anchored_se() {
         "dialogue_line_outside_use",
     );
     write(case.ledger(1), &baseline);
-    let build = |code| build_artifact(&case.build_track(code));
+    let build = |code| artifact_path(&case.build_track(code));
     let first = build(2);
     let receipt = build_report(&first);
     case.record_script_match(&receipt, &[(2, FIRST), (5, SECOND), (8, NOT_RECORDED)], 5.5);
@@ -164,9 +163,12 @@ fn edit_build_publishes_reordered_voice_and_boundary_anchored_se() {
     assert_eq!(program["resolved_spans"][3]["borrowable_deletion"], false);
     let se = read(built.join("se-placements.json"));
     assert_eq!(se["placements"].rows().len(), 3);
-    se["stops"][0].assert_fields(json!({
-        "source_frame": 249_600, "program_stop_frame": 105_600,
-    }));
+    assert_fields(
+        &se["stops"][0],
+        json!({
+            "source_frame": 249_600, "program_stop_frame": 105_600,
+        }),
+    );
     let report = built.join("build-report.json");
     let measured = read(&report);
     assert_eq!(measured["omitted_lines"], baseline["omitted_lines"]);
@@ -220,10 +222,13 @@ fn edit_build_publishes_reordered_voice_and_boundary_anchored_se() {
     let warning = finding(&checked["tracks"][0], "marker_inside_use");
     assert_eq!(warning["detail"]["blocking"], false);
     let promoted = read(&report);
-    promoted.assert_fields(json!({
-        "status": "complete", "build_id": measured["build_id"],
-        "decisions_sha256": measured["decisions_sha256"],
-    }));
+    assert_fields(
+        &promoted,
+        json!({
+            "status": "complete", "build_id": measured["build_id"],
+            "decisions_sha256": measured["decisions_sha256"],
+        }),
+    );
     assert_eq!(
         promoted["acceptance"]["verdict"]["answers"],
         accepted["accepted_findings"]
@@ -260,11 +265,14 @@ fn edit_build_publishes_reordered_voice_and_boundary_anchored_se() {
 #[ignore = "requires the real headless SoundCraft CLI"]
 fn edit_v3_build_and_verify_use_the_adopted_retake() {
     let case = Case::render_case(Scenario::RetakeWithUnboundSpeech);
-    let build = |code| build_artifact(&case.build_track(code));
+    let build = |code| artifact_path(&case.build_track(code));
     let first = build(0);
     let receipt = build_report(&first);
     let boundary = &receipt["checks"]["voice.cutcheck.source-ctc-boundary"];
-    boundary.assert_fields(json!({"state": "measured", "required": true, "findings": []}));
+    assert_fields(
+        boundary,
+        json!({"state": "measured", "required": true, "findings": []}),
+    );
     let edges = boundary["value"]["edges"].rows();
     assert_eq!(edges.len(), 4, "{boundary}");
     assert!(edges.iter().all(|edge| edge["crossing"].is_null()));
@@ -334,9 +342,12 @@ fn reviewed_noise_next_to_performance_builds_and_requires_listening_after_gain()
     let blocked = case.build_track(2);
     let track = &blocked["tracks"][0];
     let reason = finding(track, "non_lexical_line_adjacent_drop");
-    reason["detail"]["finding"].assert_fields(json!({
-        "segment_id": "wait", "post_gain_audible": true,
-    }));
+    assert_fields(
+        &reason["detail"]["finding"],
+        json!({
+            "segment_id": "wait", "post_gain_audible": true,
+        }),
+    );
     assert_eq!(reason["detail"]["blocking"], true);
     assert_eq!(track["artifacts"], json!([]));
 
@@ -347,7 +358,7 @@ fn reviewed_noise_next_to_performance_builds_and_requires_listening_after_gain()
     assert_eq!(info["detail"]["finding"]["verified_non_performance"], true);
 
     let initial = case.build_track(0);
-    let receipt = Path::new(initial["tracks"][0]["artifacts"][0].text()).join("build-report.json");
+    let receipt = artifact_path(&initial).join("build-report.json");
     case.record_script_match(&read(&receipt), &[(1, FIRST), (3, SECOND)], 5.5);
     let built = case.build_track(0);
     let track = &built["tracks"][0];
@@ -378,7 +389,7 @@ fn edit_v3_build_and_verify_accept_pause_trimming_and_wait_borrowing() {
     let case = Case::render_case(Scenario::PauseBounds);
     let original = read(case.ledger(1));
     case.check(&original, 0);
-    let build = |code| build_artifact(&case.build_track(code));
+    let build = |code| artifact_path(&case.build_track(code));
     let first = build(0);
     case.record_script_match(&build_report(&first), &[(1, FIRST), (3, SECOND)], 5.5);
     let built = build(0);
@@ -414,7 +425,7 @@ fn edit_v3_build_and_verify_accept_pause_trimming_and_wait_borrowing() {
 fn edit_build_cannot_accept_true_peak_stop() {
     let case = Case::render_case(Scenario::TruePeakStop);
     let build = case.build_track(2);
-    let path = Path::new(build["tracks"][0]["artifacts"][0].text()).join("build-report.json");
+    let path = artifact_path(&build).join("build-report.json");
     let report = read(&path);
     let stop = report["checks"]["mix.true_peak"]["findings"]
         .rows()
@@ -458,7 +469,7 @@ fn edit_ledger_distinguishes_time_deletion_mute_and_attenuation() {
             .unwrap();
         (timeline, end)
     };
-    let (_, cut_end) = program_end(&build_artifact(&case.build_track(2)));
+    let (_, cut_end) = program_end(&artifact_path(&case.build_track(2)));
     let mut edit = read(case.ledger(1));
     assert_eq!(edit["segments"][3]["id"], "retake");
     edit.segment(3, json!({"in_place": true}));
@@ -472,7 +483,7 @@ fn edit_ledger_distinguishes_time_deletion_mute_and_attenuation() {
         edit.segment(index, json!({"order": null}));
     }
     write(case.ledger(1), &edit);
-    let artifact = build_artifact(&case.build_track(2));
+    let artifact = artifact_path(&case.build_track(2));
     let (timeline, end) = program_end(&artifact);
     let items = timeline["items"].as_array().unwrap();
     let index = items
@@ -527,7 +538,7 @@ fn edit_ledger_distinguishes_time_deletion_mute_and_attenuation() {
 
     edit.segment(2, json!({"attenuation_db": 12.0}));
     write(case.ledger(1), &edit);
-    let attenuated_artifact = build_artifact(&case.build_track(2));
+    let attenuated_artifact = artifact_path(&case.build_track(2));
     assert_eq!(
         read(attenuated_artifact.join("edit.json"))["segments"][2]["attenuation_db"].as_f64(),
         Some(12.0)

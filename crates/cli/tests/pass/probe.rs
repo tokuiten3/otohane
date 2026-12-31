@@ -23,7 +23,7 @@ fn probe_rejects_build_report_without_parent() {
         root,
         root,
         "probe",
-        &cli_args![
+        &os_args![
             "--track",
             "Tr1",
             "--from",
@@ -174,7 +174,7 @@ fn probe_connects_pcm_and_sealed_timeline_in_both_directions() {
     };
     let run_build = |range: &str, exit| {
         probe(
-            &cli_args![
+            &os_args![
                 "--from",
                 "build",
                 "--build-report",
@@ -186,7 +186,7 @@ fn probe_connects_pcm_and_sealed_timeline_in_both_directions() {
         )
     };
     let run_source = |range: &str, extra: &[&OsStr], exit| {
-        let mut args = cli_args![
+        let mut args = os_args![
             "--from",
             "source",
             "--analysis",
@@ -201,7 +201,7 @@ fn probe_connects_pcm_and_sealed_timeline_in_both_directions() {
         probe(&args, exit)
     };
     let output = root.join("probe-output");
-    let result = run_source("7:2888", &cli_args!["--out", output], 0);
+    let result = run_source("7:2888", &os_args!["--out", output], 0);
     assert_fields(
         &result,
         json!({"schema": "otohane.probe.v1", "window_frames": 960}),
@@ -225,7 +225,7 @@ fn probe_connects_pcm_and_sealed_timeline_in_both_directions() {
             [f64::from(left) / 32768.0, f64::from(left / 2) / 32768.0]
         );
     }
-    let minted = run_source("7:4800", &cli_args!["--mint", "2880:4800"], 0);
+    let minted = run_source("7:4800", &os_args!["--mint", "2880:4800"], 0);
     let mint = &minted["mint"];
     assert_fields(mint, json!({"frame": 4320, "window": [3840, 4800]}));
     assert_eq!(
@@ -235,14 +235,14 @@ fn probe_connects_pcm_and_sealed_timeline_in_both_directions() {
             hash_path(&root.join("edit.wav")).unwrap().to_hex()
         )
     );
-    let loud = run_source("7:2888", &cli_args!["--mint", "1920:2880"], 4);
+    let loud = run_source("7:2888", &os_args!["--mint", "1920:2880"], 4);
     assert!(loud["error"].as_str().unwrap().contains("静かな 20 ms 窓"));
-    run_source("7:2888", &cli_args!["--mint", "1927:1928"], 4);
-    run_source("7:2888", &cli_args!["--mint", "0:7"], 4);
-    run_source("0:384001", &cli_args!["--mint"], 4);
+    run_source("7:2888", &os_args!["--mint", "1927:1928"], 4);
+    run_source("7:2888", &os_args!["--mint", "0:7"], 4);
+    run_source("0:384001", &os_args!["--mint"], 4);
     run_build("0:4151", 4);
     let source_only = probe(
-        &cli_args![
+        &os_args![
             "--from",
             "source",
             "--analysis",
@@ -456,7 +456,7 @@ fn probe_mint_accepts_pause_valley_up_to_spike_margin_and_rejects_speech() {
             root,
             root,
             "probe",
-            &cli_args![
+            &os_args![
                 "--track",
                 "Tr1",
                 "--from",

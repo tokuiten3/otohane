@@ -3,8 +3,8 @@ use super::fixtures::{
     SE_ANCHORS,
 };
 use crate::support::{
-    analyze_and_map, binary, os_args, read_json, recorded_cli, recorded_segments, replace_text,
-    verified_speech, write_json, JsonFields, FRAMES,
+    analyze_and_map, assert_fields, binary, os_args, read_json, recorded_cli, recorded_segments,
+    replace_text, verified_speech, write_json, JsonFields, FRAMES,
 };
 use otohane_cli::workflow::OutcomeReason;
 use serde_json::{json, Value};
@@ -78,9 +78,12 @@ fn selected_se_anchors_reach_both_outputs_and_review_check() {
     assert_eq!(placements["placements"].rows().len(), 2);
     assert_eq!(placements["stops"][0]["cue_id"], ids[&5]);
     assert_eq!(placements["stops"][0]["linked_start"], ids[&2]);
-    placements["stops"][0].assert_fields(json!({
-        "program_stop_frame": 42_000, "placements": [loop_id],
-    }));
+    assert_fields(
+        &placements["stops"][0],
+        json!({
+            "program_stop_frame": 42_000, "placements": [loop_id],
+        }),
+    );
     let report = read("build-report.json");
     assert_eq!(
         report["se_projection"]["placement_sources"][&loop_id]["program"],
@@ -99,9 +102,12 @@ fn selected_se_anchors_reach_both_outputs_and_review_check() {
         );
     }
     let diagnostics = &report["input_diagnostics"];
-    diagnostics[0].assert_fields(json!({
-        "code": "se_word_gain_default", "label": "accent",
-    }));
+    assert_fields(
+        &diagnostics[0],
+        json!({
+            "code": "se_word_gain_default", "label": "accent",
+        }),
+    );
     assert_eq!(read("context.json")["input_diagnostics"], *diagnostics);
     let checks = &report["checks"];
     assert!(checks.get(format!("se.plan.spacing.{}", ids[&2])).is_none());

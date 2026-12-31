@@ -1,8 +1,8 @@
 use super::support::{
-    analyze_and_map, binary, build_report, keep_edit, mutate_json, os_args, prepared, public_cli,
-    public_report, read_json, recorded_asr, recorded_script_match, recording_command,
-    recording_inputs, standard_script_match, voice_edit, write_continuous_wav, write_json,
-    write_stepped_wav, Fixture, FixtureSpec, JsonFields,
+    analyze_and_map, assert_fields, binary, build_report, keep_edit, mutate_json, os_args,
+    prepared, public_cli, public_report, read_json, recorded_asr, recorded_script_match,
+    recording_command, recording_inputs, standard_script_match, voice_edit, write_continuous_wav,
+    write_json, write_stepped_wav, Fixture, FixtureSpec, JsonFields,
 };
 use std::{fs, path::Path};
 
@@ -55,32 +55,47 @@ fn recorded_voice_pass_runs_analyze_build_and_checks_publication() {
     let json_at = |name| read_json(path.join(name));
     let report = json_at("build-report.json");
     let checks = json_at("output-check.json");
-    report.assert_fields(json!({
-        "checks": checks["checks"], "timeline_sha256": checks["timeline_sha256"],
-    }));
+    assert_fields(
+        &report,
+        json!({
+            "checks": checks["checks"], "timeline_sha256": checks["timeline_sha256"],
+        }),
+    );
     let geometry = &checks["checks"]["mix.geometry"];
-    geometry.assert_fields(json!({
-        "snapshot_sha256": report["snapshot_sha256"],
-        "timeline_sha256": report["timeline_sha256"], "target": "mix",
-        "required": true,
-    }));
+    assert_fields(
+        geometry,
+        json!({
+            "snapshot_sha256": report["snapshot_sha256"],
+            "timeline_sha256": report["timeline_sha256"], "target": "mix",
+            "required": true,
+        }),
+    );
     assert_eq!(geometry["conditions"]["contract"], "CAL-01");
-    geometry["method"]["implementation"].assert_fields(json!({
-        "id": "physical-qc", "version": "v1",
-    }));
+    assert_fields(
+        &geometry["method"]["implementation"],
+        json!({
+            "id": "physical-qc", "version": "v1",
+        }),
+    );
     let implementation = geometry["method"]["implementation"]["sha256"].text();
     ContentHash::parse_hex(implementation).unwrap();
-    geometry["value"].assert_fields(json!({
-        "sample_rate": 48_000, "channels": 2, "encoding": "pcm24",
-    }));
+    assert_fields(
+        &geometry["value"],
+        json!({
+            "sample_rate": 48_000, "channels": 2, "encoding": "pcm24",
+        }),
+    );
     let meter = &checks["checks"]["mix.true_peak"];
     assert_eq!(meter["pcm_sha256"], geometry["pcm_sha256"]);
     assert_eq!(meter["conditions"]["meter"], "otohane-dsp 8x FIR v1");
     assert_eq!(meter["value"]["linear_by_channel"].rows().len(), 2);
     let voice = &checks["checks"]["voice.geometry"];
-    voice.assert_fields(json!({
-        "target": "voice", "pcm_sha256": geometry["pcm_sha256"],
-    }));
+    assert_fields(
+        voice,
+        json!({
+            "target": "voice", "pcm_sha256": geometry["pcm_sha256"],
+        }),
+    );
     assert_eq!(
         checks["checks"]["voice.cutcheck.alignment"]["pcm_sha256"],
         voice["pcm_sha256"]
@@ -441,7 +456,7 @@ fn synthetic_recorded_work_completes_one_workflow_pass() {
         if verb == "map" {
             return report;
         }
-        report.assert_fields(json!({"exit_code":expected, "stage":verb}));
+        assert_fields(&report, json!({"exit_code":expected, "stage":verb}));
         assert_eq!(report["tracks"][0]["track"], "Tr1");
         report["tracks"][0].take()
     };

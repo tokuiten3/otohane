@@ -102,7 +102,7 @@ fn check_separates_edited_tracks_from_reference_audio_with_durations() {
         work,
         work,
         "check",
-        &cli_args!["--track", "Tr1"],
+        &os_args!["--track", "Tr1"],
         0,
     );
     assert_eq!(array(&selected["inputs"]["edit"]).len(), 1);
@@ -159,7 +159,7 @@ fn retained_source_script_reviews_are_published_and_acceptance_clears_them() {
     let outcome = build(&voice_edit(&archive, &[], &[]));
     let build_id = outcome.build_id.unwrap();
     let artifact = outcome.artifact.unwrap();
-    let read_json = |name| -> serde_json::Value { load_json(artifact.join(name)) };
+    let read_json = |name| -> serde_json::Value { read_json(artifact.join(name)) };
     let report = read_json("build-report.json");
     let check = &report["checks"]["voice.script_check"];
     assert_eq!(
@@ -207,7 +207,7 @@ fn retained_source_script_reviews_are_published_and_acceptance_clears_them() {
             }));
     }
     let active = fixture.root.path().join("accept-script.json");
-    save_json(&active, &decisions);
+    write_json(&active, &decisions);
     let checked = fixture
         .pass(&binary)
         .analysis(analysis_id)
@@ -230,7 +230,7 @@ fn retained_source_script_reviews_are_published_and_acceptance_clears_them() {
         .as_object_mut()
         .unwrap()
         .remove("accepted_findings");
-    save_json(&active, &decisions);
+    write_json(&active, &decisions);
     let reopened = build(&load_edit(&active));
     assert_eq!(reopened.build_id, Some(build_id));
     assert_eq!(reopened.status.exit_code(), 2);
@@ -257,7 +257,7 @@ fn cutcheck_m1_binds_recorded_transcripts_to_the_rendered_pcm() {
     let fixture = Fixture::new();
     let original = fixture.finish(&binary);
     let base = original.artifact.unwrap();
-    let report = load_json(base.join("build-report.json"));
+    let report = read_json(base.join("build-report.json"));
     let first = "せりふです";
     let second = "べつのせりふです";
     let first_times: Vec<_> = (1..=first.chars().count())
@@ -294,7 +294,7 @@ fn cutcheck_m1_binds_recorded_transcripts_to_the_rendered_pcm() {
             .unwrap()
     };
     let m1 = |path: &Path| -> serde_json::Value {
-        let checks = load_json(path.join("cutcheck-result.json"));
+        let checks = read_json(path.join("cutcheck-result.json"));
         checks["metrics"]["m1"].clone()
     };
     let measured = run(&recorded);
@@ -343,7 +343,7 @@ fn cutcheck_m1_binds_recorded_transcripts_to_the_rendered_pcm() {
         "fingerprint": "f".repeat(64),
     }]);
     let check = || check_file(&active, true);
-    save_json(&active, &accepted);
+    write_json(&active, &accepted);
     assert_eq!(check().unwrap_err().status().exit_code(), 4);
     assert_eq!(fs::read(&report_file).unwrap(), initial_report);
 
@@ -352,7 +352,7 @@ fn cutcheck_m1_binds_recorded_transcripts_to_the_rendered_pcm() {
         .unwrap()
         .last_mut()
         .unwrap()["fingerprint"] = finding["fingerprint"].clone();
-    save_json(&active, &accepted);
+    write_json(&active, &accepted);
     let updated = check().unwrap();
     assert_eq!(updated.build_id, Some(id));
     let other_reasons: Vec<_> = measured
@@ -404,7 +404,7 @@ fn cutcheck_m1_binds_recorded_transcripts_to_the_rendered_pcm() {
     assert_eq!(withdrawn.reasons, measured.reasons);
     assert_eq!(fs::read(&report_file).unwrap(), initial_report);
 
-    save_json(&active, &accepted);
+    write_json(&active, &accepted);
     assert_eq!(check().unwrap().reasons, updated.reasons);
     for (change_authority, reseal) in [(false, false), (true, false), (false, true)] {
         let mut tampered: serde_json::Value = serde_json::from_slice(&published).unwrap();
@@ -528,14 +528,14 @@ fn published_true_peak_stop_rejects_acceptance() {
     assert!(built
         .reasons
         .contains(&OutcomeReason::Stop(stop["id"].as_str().unwrap().into())));
-    let mut decisions = load_json(path.join("edit.json"));
+    let mut decisions = read_json(path.join("edit.json"));
     decisions["accepted_findings"] = json!([{
         "reason": "停止指摘への受領を試す",
         "finding_id": stop["id"],
         "fingerprint": stop["fingerprint"],
     }]);
     let active = fixture.root.path().join("accept-stop.json");
-    save_json(&active, &decisions);
+    write_json(&active, &decisions);
     let error = fixture.pass(&binary).check(&active, id, true).unwrap_err();
     assert_eq!(error.status().exit_code(), 4);
     assert!(error

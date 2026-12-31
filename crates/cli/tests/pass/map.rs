@@ -31,14 +31,14 @@ fn map_preserves_quiet_valley_inside_an_archived_se_observation_range() {
     });
     let work = fixture.root.path();
     let analysis_file = fixture.analysis_path();
-    let archive = load_json(&analysis_file);
+    let archive = read_json(&analysis_file);
     assert!(array(&archive["candidate_ranges"]).contains(&json!([0, 48_000])));
     let map = cli_report(
         cli_command(),
         work,
         work,
         "map",
-        &cli_args![
+        &os_args![
             "--track",
             "Tr1",
             "--analysis",
@@ -133,11 +133,11 @@ fn map_connects_archived_observations_to_listening_wavs_and_a_full_draft() {
         (LAST, 114, 116, true),
     ]
     .map(|(text, start, end, verified)| (text, seconds(start), seconds(end), verified));
-    save_json(
+    write_json(
         root.join("asr.json"),
         &recorded_asr_frames(file_sha(&raw), frames, recorded_segments(&segments)),
     );
-    save_json(
+    write_json(
         root.join("recording.json"),
         &replay_recording(json!({"Tr1":{"asr":"asr.json"}})),
     );
@@ -148,25 +148,25 @@ fn map_connects_archived_observations_to_listening_wavs_and_a_full_draft() {
         root,
         &work,
         "analyze",
-        &cli_args!["--track", "Tr1", "--out", analysis],
+        &os_args!["--track", "Tr1", "--out", analysis],
         0,
     );
     let project = analysis.join("synthetic_Tr1");
-    let revision = project.join(load_json(project.join("latest.json")).as_str().unwrap());
-    let receipt = load_json(revision.join("analysis-receipt.json"));
+    let revision = project.join(read_json(project.join("latest.json")).as_str().unwrap());
+    let receipt = read_json(revision.join("analysis-receipt.json"));
     let run = |analysis: &Path, out: &Path, code| {
         cli_report(
             cli_command(),
             root,
             &work,
             "map",
-            &cli_args!["--track", "Tr1", "--analysis", analysis, "--out", out],
+            &os_args!["--track", "Tr1", "--analysis", analysis, "--out", out],
             code,
         )
     };
     let out = root.join("map");
     let map = run(&analysis, &out, 0);
-    assert_eq!(map, load_json(out.join("map.json")));
+    assert_eq!(map, read_json(out.join("map.json")));
     assert_fields(
         &map,
         json!({"schema": "otohane.map.v1", "valley_method": "local_v2", "work_id": "synthetic", "track_id": "Tr1"}),
@@ -182,7 +182,7 @@ fn map_connects_archived_observations_to_listening_wavs_and_a_full_draft() {
     assert_eq!(map["marker_points"], json!([seconds(9)]));
     assert_eq!(array(&map["performance_lines"]).len(), 1);
     assert_eq!(array(&map["dialogue_lines"]).len(), 4);
-    let coverage = load_json(revision.join("line-coverage.json"));
+    let coverage = read_json(revision.join("line-coverage.json"));
     let first_row = array(&coverage["rows"])
         .iter()
         .find(|row| row["line_id"] == map["dialogue_lines"][0])
@@ -408,7 +408,7 @@ fn map_connects_archived_observations_to_listening_wavs_and_a_full_draft() {
             root,
             &work,
             "check",
-            &cli_args![
+            &os_args![
                 "--analysis",
                 analysis,
                 "--edit",
@@ -433,9 +433,9 @@ fn map_connects_archived_observations_to_listening_wavs_and_a_full_draft() {
     let candidates = array(&questions[0]["candidates"]);
     assert!(candidates.contains(retaken));
     assert!(array(&questions[0]["choices"]).contains(&json!("保留")));
-    let mut edited = load_json(out.join("edit.draft.json"));
+    let mut edited = read_json(out.join("edit.draft.json"));
     edited["omitted_lines"] = json!([{"line_id": map["dialogue_lines"][2], "reason": "director_cut", "note": "監督指示"}]);
-    save_json(root.join("edited.json"), &edited);
+    write_json(root.join("edited.json"), &edited);
     let checked = check(&root.join("edited.json"));
     let questions = array(&checked["tracks"][0]["questions"]);
     assert_eq!(questions.len(), 2);
@@ -475,7 +475,7 @@ fn scriptless_map_and_check_offer_asr_and_untranscribed_activity_separately() {
             0
         }
     });
-    save_json(
+    write_json(
         root.join("asr.json"),
         &recorded_verified(
             file_sha(&raw),
@@ -483,19 +483,19 @@ fn scriptless_map_and_check_offer_asr_and_untranscribed_activity_separately() {
             &[("聞こえることば", seconds(1), seconds(2))],
         ),
     );
-    save_json(
+    write_json(
         root.join("recording.json"),
         &replay_recording(json!({"Tr1":{"asr":"asr.json"}})),
     );
     let analysis = root.join("analysis");
-    recording_report(root, root, "analyze", &cli_args!["--out", analysis], 0);
+    recording_report(root, root, "analyze", &os_args!["--out", analysis], 0);
     let out = root.join("map");
     let map = cli_report(
         cli_command(),
         root,
         root,
         "map",
-        &cli_args!["--track", "Tr1", "--analysis", analysis, "--out", out],
+        &os_args!["--track", "Tr1", "--analysis", analysis, "--out", out],
         0,
     );
     let check = |edit: &Path| {
@@ -503,7 +503,7 @@ fn scriptless_map_and_check_offer_asr_and_untranscribed_activity_separately() {
             root,
             root,
             "check",
-            &cli_args![
+            &os_args![
                 "--analysis",
                 analysis,
                 "--edit",
@@ -528,7 +528,7 @@ fn scriptless_map_and_check_offer_asr_and_untranscribed_activity_separately() {
                 |clip| clip["id"] == *id && out.join(clip["wav"].as_str().unwrap()).is_file()
             )));
     }
-    let mut edited = load_json(out.join("edit.draft.json"));
+    let mut edited = read_json(out.join("edit.draft.json"));
     let id = &questions[1]["candidates"][0]["segment_id"];
     let adopted = edited["segments"]
         .as_array_mut()
@@ -539,7 +539,7 @@ fn scriptless_map_and_check_offer_asr_and_untranscribed_activity_separately() {
     adopted["kind"] = json!("use");
     adopted["lines"] = json!([]);
     adopted["performance_lines"] = json!([]);
-    save_json(root.join("edited.json"), &edited);
+    write_json(root.join("edited.json"), &edited);
     let checked = check(&root.join("edited.json"));
     assert_eq!(
         checked["tracks"][0]["questions"],

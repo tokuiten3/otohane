@@ -15,7 +15,7 @@ mod edit_fixture;
 fn public_replay_places_selected_tail_pickups_at_body_positions() {
     let case = ReplayCase::new(ObservationScenario::TailPickups);
     let report = case.analyze();
-    let discovery = tail_pickup_path(artifact_path(&report, 0));
+    let discovery = tail_pickup_path(&artifact_path(&report));
     fs::remove_file(&discovery).unwrap();
     assert_eq!(report, case.analyze());
     assert!(discovery.is_file());
@@ -38,11 +38,11 @@ fn assert_tail_pickups(case: &ReplayCase, report: &serde_json::Value) {
         track, asr, local, ..
     } = &case.data;
     let snapshot = &track.snapshot;
-    let analysis_path = artifact_path(report, 0).to_path_buf();
-    let document = load_json(&analysis_path);
+    let analysis_path = artifact_path(report);
+    let document = read_json(&analysis_path);
     let pickup_path = tail_pickup_path(&analysis_path);
     assert!(array(&report["tracks"][0]["artifacts"]).contains(&json!(pickup_path)));
-    let discovered = load_json(pickup_path);
+    let discovered = read_json(pickup_path);
     assert_eq!(
         discovered,
         json!({
@@ -227,11 +227,11 @@ fn assert_tail_pickups(case: &ReplayCase, report: &serde_json::Value) {
     let mut local = local.clone();
     local["asr_sha256"] = json!(hash(&recorded_asr).to_hex());
     fs::write(root.join("asr.json"), recorded_asr).unwrap();
-    save_json(root.join("local.json"), &local);
+    write_json(root.join("local.json"), &local);
     let report = case.analyze();
-    let analysis_path = artifact_path(&report, 0);
-    let document = load_json(analysis_path);
-    let discovered = load_json(tail_pickup_path(analysis_path));
+    let analysis_path = artifact_path(&report);
+    let document = read_json(&analysis_path);
+    let discovered = read_json(tail_pickup_path(&analysis_path));
     assert_eq!(array(&discovered["matches"]).len(), 1);
     assert_fields(
         &discovered["matches"][0],

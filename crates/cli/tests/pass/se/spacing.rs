@@ -1,9 +1,9 @@
 use super::fixtures::{write_se_config, write_se_recording};
 use crate::support::{
-    analysis_at, analyze_and_map, asset, binary, os_args, prepare_catalog, read_json, recorded_cli,
-    recorded_segments, script_line, script_match_evidence, test_envelope, two_readings,
-    verified_pcm, verified_speech, voice_edit, voice_pass_options, write_json, write_wav,
-    JsonFields, FRAMES,
+    analysis_at, analyze_and_map, artifact_path, assert_fields, asset, binary, os_args,
+    prepare_catalog, read_json, recorded_cli, recorded_segments, script_line,
+    script_match_evidence, test_envelope, two_readings, verified_pcm, verified_speech, voice_edit,
+    voice_pass_options, write_json, write_wav, JsonFields, FRAMES,
 };
 use otohane_cli::pass::{self, ScriptMatchSource};
 use otohane_io::work::PreparedTrack;
@@ -170,9 +170,12 @@ fn after_se_gap_requires_a_safe_boundary_and_renders_both_one_sided_fades() {
     assert_eq!(placement_program(&path_a), (50_400, 98_400));
     let silence = timeline_items(&path_a, "silence");
     assert_eq!(silence.len(), 1, "{silence:?}");
-    silence[0].assert_fields(json!({
-        "program": [48_000, 103_200], "purpose": "se_spacing",
-    }));
+    assert_fields(
+        &silence[0],
+        json!({
+            "program": [48_000, 103_200], "purpose": "se_spacing",
+        }),
+    );
     let (_, cut) = analyze(
         &audible,
         &protected,
@@ -211,16 +214,22 @@ fn after_se_gap_requires_a_safe_boundary_and_renders_both_one_sided_fades() {
         .iter()
         .find(|item| item["source"][0] == 0)
         .expect("left voice half");
-    left.assert_fields(json!({
-        "source": [0, 48_000], "program": [0, 48_000],
-    }));
+    assert_fields(
+        left,
+        json!({
+            "source": [0, 48_000], "program": [0, 48_000],
+        }),
+    );
     let right = voice
         .iter()
         .find(|item| item["source"][0] == 48_000)
         .expect("split voice clip at the shared boundary");
-    right.assert_fields(json!({
-        "source": [48_000, 384_000], "program": [103_200, 439_200],
-    }));
+    assert_fields(
+        right,
+        json!({
+            "source": [48_000, 384_000], "program": [103_200, 439_200],
+        }),
+    );
     assert!(mix_window_zero(&path_a, 48_500, 50_300));
     assert!(mix_window_zero(&path_a, 98_500, 103_000));
     assert!(
@@ -277,9 +286,12 @@ fn after_se_gap_requires_a_safe_boundary_and_renders_both_one_sided_fades() {
         .iter()
         .find(|item| item["source"][0] == 48_000)
         .expect("split voice clip at the shared boundary");
-    right.assert_fields(json!({
-        "source": [48_000, 384_000], "program": [50_400, 386_400],
-    }));
+    assert_fields(
+        right,
+        json!({
+            "source": [48_000, 384_000], "program": [50_400, 386_400],
+        }),
+    );
     assert!(mix_window_zero(&path_b, 48_500, 50_300));
     assert!(
         !mix_window_zero(&path_b, 97_000, 100_500),
@@ -401,7 +413,7 @@ fn post_gap_requires_verified_following_but_not_for_terminal_cue() {
             .any(|r| { r["kind"] == "review" && r["detail"] == review_id }),
         "{build}"
     );
-    let artifact = std::path::Path::new(build["tracks"][0]["artifacts"][0].text());
+    let artifact = artifact_path(&build);
     let output_check = read_json(artifact.join("output-check.json"));
     assert_eq!(
         output_check["checks"][&review_id]["findings"][0]["reason"], reason,

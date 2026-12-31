@@ -1,7 +1,7 @@
 use super::fixtures::{mint_source_edge, write_se_config, write_track_se_overrides};
 use crate::support::{
-    append_text, binary, build_report, os_args, recorded_asset, recorded_cli, recorded_segments,
-    recorded_tracks, write_json, write_wav, JsonFields, FRAMES,
+    append_text, artifact_path, binary, build_report, os_args, recorded_asset, recorded_cli,
+    recorded_segments, recorded_tracks, write_json, write_wav, JsonFields, FRAMES,
 };
 use serde_json::{json, Value};
 use std::ffi::OsStr;
@@ -290,7 +290,7 @@ fn check_track_gain_reuse(label_gain: bool) {
     let build = |track: &str| {
         let before = calls();
         let result = fixture.build(&os_args!["--track", track], 0);
-        let artifact = std::path::PathBuf::from(result["tracks"][0]["artifacts"][0].text());
+        let artifact = artifact_path(&result);
         TrackBuild {
             report: build_report(&artifact),
             artifact,
@@ -372,7 +372,7 @@ fn cli_build_stops_on_unknown_label_gain() {
     let fixture = MultiTrackWork::new(&binary());
     fixture.save_label_config(None, None);
     let built = fixture.build(&os_args!["--track", "Tr1"], 0);
-    let artifact = std::path::PathBuf::from(built["tracks"][0]["artifacts"][0].text());
+    let artifact = artifact_path(&built);
     let mix = artifact.join("mix.wav");
     let report = artifact.join("build-report.json");
     let contents = || (fs::read(&mix).unwrap(), fs::read(&report).unwrap());

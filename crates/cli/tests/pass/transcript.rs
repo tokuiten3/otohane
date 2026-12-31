@@ -18,11 +18,11 @@ fn setup(root: &Path, script: &str, segments: &[(&str, i64, i64, bool)]) -> std:
         }
     });
     let sha = file_sha(&work.join("finished.wav"));
-    save_json(
+    write_json(
         root.join("asr.json"),
         &recorded_asr_frames(sha, FRAMES, recorded_segments(segments)),
     );
-    save_json(
+    write_json(
         root.join("recording.json"),
         &replay_recording(json!({"Tr1": {"asr": "asr.json"}})),
     );
@@ -37,7 +37,7 @@ fn run_audio(root: &Path, work: &Path, audio: &Path, out: &Path, code: i32) -> V
     let home = root.join("home");
     fs::create_dir_all(&home).unwrap();
     let command = recording_env_command(root.join("recording.json"));
-    let args: &[&OsStr] = &cli_args!["--track", "Tr1", "--audio", audio, "--out", out];
+    let args: &[&OsStr] = &os_args!["--track", "Tr1", "--audio", audio, "--out", out];
     cli_report(command, &home, work, "transcript", args, code)
 }
 
@@ -72,7 +72,7 @@ fn transcript_reads_only_the_given_audio_and_the_script() {
     let out = root.join("transcript");
     let report = run_audio(root, &work, &delivered, &out, 0);
     assert_eq!(report["status"], "complete");
-    let document = load_json(out.join("transcript.json"));
+    let document = read_json(out.join("transcript.json"));
     assert_eq!(
         document["source"]["sha256"],
         otohane_io::snapshot::hash_path(&delivered)
@@ -96,7 +96,7 @@ fn transcript_without_any_timed_dialogue_is_incomplete() {
     let out = root.join("transcript");
     let report = run_audio(root, &work, &work.join("finished.wav"), &out, 2);
     assert_eq!(report["status"], "incomplete");
-    let document = load_json(out.join("transcript.json"));
+    let document = read_json(out.join("transcript.json"));
     assert_eq!(document["summary"]["timed_rows"], 0);
     assert_eq!(
         document["script_lines"][0]["position_status"],
@@ -126,7 +126,7 @@ fn transcript_keeps_asr_text_bindings_and_unverified_windows() {
     );
     let path = out.join("transcript.json");
     assert_eq!(report["tracks"][0]["artifacts"][0], path.to_str().unwrap());
-    let document = load_json(&path);
+    let document = read_json(&path);
     assert_eq!(document["schema"], "otohane.transcript.v1");
     assert_eq!(document["source"]["sample_rate"], i64::from(RATE));
     assert_eq!(document["source"]["frames"], FRAMES);
@@ -191,7 +191,7 @@ fn split_read_keeps_the_pause_inside_one_script_line() {
     );
     let out = root.join("transcript");
     run(root, &work, &out);
-    let document = load_json(out.join("transcript.json"));
+    let document = read_json(out.join("transcript.json"));
     let rows = array(&document["rows"]);
     assert_eq!(rows.len(), 2);
     assert_fields(
@@ -221,7 +221,7 @@ fn repeated_script_text_keeps_distinct_line_ids() {
     );
     let out = root.join("transcript");
     run(root, &work, &out);
-    let document = load_json(out.join("transcript.json"));
+    let document = read_json(out.join("transcript.json"));
     let lines = array(&document["script_lines"]);
     assert_eq!(lines.len(), 2);
     let ids = lines

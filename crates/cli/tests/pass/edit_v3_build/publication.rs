@@ -1,9 +1,10 @@
 use super::fixtures::{
-    accept_se_reviews, build_artifact, build_with_se_review, Case, Scenario, BUILD_EDIT_ARGS,
-    FIRST, HEARD_EDIT_ARGS, SECOND,
+    accept_se_reviews, build_with_se_review, Case, Scenario, BUILD_EDIT_ARGS, FIRST,
+    HEARD_EDIT_ARGS, SECOND,
 };
 use crate::support::{
-    build_report, os_args, public_cli, read_json as read, write_json as write, JsonFields,
+    artifact_path, assert_fields, build_report, os_args, public_cli, read_json as read,
+    write_json as write, JsonFields,
 };
 use otohane_io::filesystem::{clone_or_copy, CopyStrategy};
 use otohane_io::snapshot::hash_path;
@@ -66,7 +67,7 @@ fn copied_build_verifies_with_external_publication_references() {
             ],
             code,
         );
-        PathBuf::from(result["tracks"][0]["artifacts"][0].text())
+        artifact_path(&result)
     };
     let first = build(0);
     case.record_script_match(&build_report(&first), &[(1, FIRST), (3, SECOND)], 5.5);
@@ -144,14 +145,14 @@ fn accepted_se_levels_survive_work_relocation() {
     let root = moved.path().join("relocated");
     fs::rename(case.root.path(), &root).unwrap();
     Case::cli_at(&root, "status", &["--track", "Tr1"], 0);
-    let reused = build_artifact(&Case::cli_at(&root, "build", BUILD_EDIT_ARGS, 0));
+    let reused = artifact_path(&Case::cli_at(&root, "build", BUILD_EDIT_ARGS, 0));
     assert_eq!(reused.file_name(), built.file_name());
     assert_eq!(session(&reused), original_session);
     fs::rename(root.join("output"), moved.path().join("original-output")).unwrap();
 
     let draft = [BUILD_EDIT_ARGS, &["--draft"]].concat();
     assert!(Case::cli_at(&root, "build", &draft, 0)["tracks"][0]["draft_mix_sha256"].is_string());
-    let rebuilt = build_artifact(&Case::cli_at(&root, "build", BUILD_EDIT_ARGS, 0));
+    let rebuilt = artifact_path(&Case::cli_at(&root, "build", BUILD_EDIT_ARGS, 0));
     assert_eq!(rebuilt.file_name(), built.file_name());
     assert_ne!(session(&rebuilt), original_session);
     let report_path = rebuilt.join("build-report.json");
@@ -282,7 +283,7 @@ fn rebuild_restores_missing_report_from_another_executable() {
     }
     let publisher_sha = hash_path(&alternate).unwrap();
     assert_ne!(publisher_sha, hash_path(current).unwrap());
-    let built = build_artifact(&Case::cli_with(
+    let built = artifact_path(&Case::cli_with(
         &alternate,
         case.root.path(),
         "build",
@@ -412,7 +413,7 @@ fn installed_release_reuses_qc_but_a_different_binary_remeasures() {
     let attested = PathBuf::from(attested);
     let case = Case::with_review_levels();
     let build = || {
-        build_artifact(&Case::cli_with(
+        artifact_path(&Case::cli_with(
             &attested,
             case.root.path(),
             "build",
@@ -447,10 +448,13 @@ fn installed_release_reuses_qc_but_a_different_binary_remeasures() {
         }
     }
     let final_receipt = read(&report);
-    final_receipt.assert_fields(json!({
-        "executable": receipt["executable"], "checks": receipt["checks"],
-        "output_wav_sha256": receipt["output_wav_sha256"],
-    }));
+    assert_fields(
+        &final_receipt,
+        json!({
+            "executable": receipt["executable"], "checks": receipt["checks"],
+            "output_wav_sha256": receipt["output_wav_sha256"],
+        }),
+    );
     assert_eq!(
         fs::read(built.join("build-report.sha256")).unwrap(),
         original_seal

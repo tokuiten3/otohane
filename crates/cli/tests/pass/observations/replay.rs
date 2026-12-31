@@ -3,7 +3,6 @@ use crate::support::*;
 use otohane_plan::snapshot::ContentHash;
 use serde_json::json;
 use std::fs;
-use std::path::Path;
 
 #[test]
 fn public_replay_links_local_ctc_marker_protection_and_take_groups() {
@@ -41,7 +40,7 @@ fn public_replay_links_local_ctc_marker_protection_and_take_groups() {
         .iter()
         .any(|item| item["range"] == json!({"start":144000,"end":144960})));
     for relation in ["possible_slate", "uncorroborated", "corroborated_restart"] {
-        row_by(array(&evidence["marker"]), "relation", relation);
+        evidence["marker"].row("relation", &json!(relation));
     }
     assert!(
         array(&evidence["protected"])
@@ -57,17 +56,17 @@ fn public_replay_links_local_ctc_marker_protection_and_take_groups() {
     let map_dir = root.join("map");
     case.run(
         "map",
-        &cli_args!["--track", "Tr1", "--analysis", analysis, "--out", map_dir],
+        &os_args!["--track", "Tr1", "--analysis", analysis, "--out", map_dir],
         0,
     );
     let ledger = map_dir.join("edit.draft.json");
     let catalog = map_dir.join("map.json");
-    let edit_args = cli_args!["--edit", ledger, "--map", catalog];
+    let edit_args = os_args!["--edit", ledger, "--map", catalog];
     case.run("check", &edit_args, 2);
     case.run("build", &edit_args, 2);
     assert!(!root.join("output/local_Tr1").exists());
 
-    let dialogue_path = artifact_path(&initial, 1);
+    let dialogue_path = reported_file(&initial, "dialogue-analysis.json");
     let sealed = fs::read(dialogue_path).unwrap();
     fs::write(dialogue_path, b"{}").unwrap();
     let invalid = case.run("check", &edit_args, 4);
@@ -93,7 +92,7 @@ fn public_replay_links_local_ctc_marker_protection_and_take_groups() {
         .iter()
         .any(|read| read["dialogue_id"] == *line && read["retained"].is_null()));
     assert_eq!(evidence["restarts"], json!([]));
-    let analyze_args = cli_args!["--out", analysis];
+    let analyze_args = os_args!["--out", analysis];
     case.settings["tracks"]["Tr1"]["protected"] = json!([]);
     case.settings["g2p_dictionary_sha256"] = json!(hash(b"another dictionary").to_hex());
     case.save();
@@ -116,7 +115,7 @@ fn public_replay_links_local_ctc_marker_protection_and_take_groups() {
     consecutive_local["asr_sha256"] = json!(hash(&consecutive).to_hex());
     consecutive_local["line_romanizations"][other_line] = json!("anokoto");
     consecutive_local["segment_words"] = json!({});
-    save_json(root.join("local.json"), &consecutive_local);
+    write_json(root.join("local.json"), &consecutive_local);
     let (consecutive_archive, consecutive_evidence) = read_report(&case.analyze());
     let (recovered, reads): (Vec<_>, Vec<_>) = array(&consecutive_evidence["reads"])
         .iter()
@@ -139,7 +138,7 @@ fn public_replay_links_local_ctc_marker_protection_and_take_groups() {
 
     let mut missing_reading = local.clone();
     missing_reading["line_romanizations"] = json!({});
-    save_json(root.join("local.json"), &missing_reading);
+    write_json(root.join("local.json"), &missing_reading);
     let (no_reading, evidence) = read_report(&case.analyze());
     assert!(array(&no_reading["candidate_groups"])
         .iter()
@@ -160,7 +159,7 @@ fn public_replay_links_local_ctc_marker_protection_and_take_groups() {
         let recorded_asr = serde_json::to_vec(&recorded_asr).unwrap();
         matching_local["asr_sha256"] = json!(hash(&recorded_asr).to_hex());
         fs::write(root.join("asr.json"), recorded_asr).unwrap();
-        save_json(root.join("local.json"), &matching_local);
+        write_json(root.join("local.json"), &matching_local);
         let (with_unverified, evidence) = read_report(&case.analyze());
         assert!(evidence.get("unmeasured").is_none());
         let takes = array(&evidence["reads"])
@@ -206,8 +205,8 @@ fn retained_ctc_kana_cue_reaches_probe_and_build() {
     let probe = case.run("probe", &args.map(OsStr::new), 0);
     let frames = &probe["cue_anchors"]["b0001:cue:q"]["source_frames"];
     assert_eq!(frames.as_array().unwrap().len(), 2, "{probe}");
-    let path = Path::new(initial["tracks"][0]["artifacts"][0].as_str().unwrap());
-    let archive = otohane_io::analysis::decode(fs::read(path).unwrap(), snapshot).unwrap();
+    let path = artifact_path(&initial);
+    let archive = otohane_io::analysis::decode(fs::read(&path).unwrap(), snapshot).unwrap();
     let clock = snapshot.bundle().clock();
     let ledger = crate::support::voice_edit(
         &archive,

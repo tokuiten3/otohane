@@ -1,7 +1,7 @@
 use super::fixtures::{analyze_selected_se, se_fixture, se_prepared, selected_edit, SeSpec};
 use crate::support::{
-    append_text, binary, build_report, recorded, script_line, verified_pcm, verified_speech,
-    write_wav, JsonFields, FRAMES,
+    append_text, assert_fields, binary, build_report, recorded, script_line, verified_pcm,
+    verified_speech, write_wav, JsonFields, FRAMES,
 };
 use otohane_cli::workflow::OutcomeReason;
 use otohane_plan::interval::{DisjointSpans, SourceRange};
@@ -130,9 +130,12 @@ accent:
         .iter()
         .find(|stop| stop["cue_id"] == cue_id(6))
         .unwrap();
-    outgoing_stop.assert_fields(json!({
-        "program_stop_anchor_frame": STOP_ANCHOR, "program_stop_frame": OUT_END,
-    }));
+    assert_fields(
+        outgoing_stop,
+        json!({
+            "program_stop_anchor_frame": STOP_ANCHOR, "program_stop_frame": OUT_END,
+        }),
+    );
     assert_eq!(effects.len(), 5);
 
     let engine = read(artifact.join("soundcraft/render-manifest.json"));

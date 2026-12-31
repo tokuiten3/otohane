@@ -1,9 +1,7 @@
-use super::fixtures::{
-    build_artifact, finding, Case, Scenario, BUILD_EDIT_ARGS, FRAMES, TRACK_MAP,
-};
+use super::fixtures::{finding, Case, Scenario, BUILD_EDIT_ARGS, FRAMES, TRACK_MAP};
 use crate::support::{
-    hash, read_json as read, source_edge, write_json as write, JsonFields, LedgerMutator, Rollout,
-    RATE,
+    artifact_path, assert_fields, hash, read_json as read, source_edge, write_json as write,
+    JsonFields, LedgerMutator, Rollout, RATE,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -30,9 +28,12 @@ fn check_blocks_non_lexical_wait_and_reports_the_shifted_oneshot_anchor() {
     assert_eq!(gate["detail"]["blocking"], true);
     let detail = &gate["detail"]["finding"];
     assert_eq!(detail["line_id"], performance);
-    detail.assert_fields(json!({
-        "segment_id": "gap", "se_anchor_ids": [anchor],
-    }));
+    assert_fields(
+        detail,
+        json!({
+            "segment_id": "gap", "se_anchor_ids": [anchor],
+        }),
+    );
 
     let mut unassigned = edit.clone();
     unassigned["segments"][2]["lines"] = json!([next]);
@@ -57,17 +58,22 @@ fn check_blocks_non_lexical_wait_and_reports_the_shifted_oneshot_anchor() {
         finding(&handwritten, "unverified_heard")["detail"]["finding"]["heard"],
         short
     );
-    finding(&handwritten, "non_lexical_line_adjacent_drop")["detail"]["finding"]
-        .assert_fields(json!({"verified_non_performance": false}));
+    assert_fields(
+        &finding(&handwritten, "non_lexical_line_adjacent_drop")["detail"]["finding"],
+        json!({"verified_non_performance": false}),
+    );
     assert_eq!(case.check_heard(&edit, 0)["status"], "complete");
 
     edit.segment(1, json!({"end": audible_end}))
         .segment(2, json!({"start": audible_end}));
     let blocked = case.check_heard(&edit, 2);
     let gate = finding(&blocked, "non_lexical_line_adjacent_drop");
-    gate["detail"]["finding"].assert_fields(json!({
-        "source_audible": true, "verified_non_performance": true,
-    }));
+    assert_fields(
+        &gate["detail"]["finding"],
+        json!({
+            "source_audible": true, "verified_non_performance": true,
+        }),
+    );
     assert_eq!(gate["detail"]["blocking"], true);
     let built = case.build_track(2);
     assert_eq!(
@@ -727,7 +733,10 @@ fn a_later_report_never_loses_the_evidence_it_replaces() {
     answer("performance");
     let reported = merge("first.json", &[], "reported.json");
     for (fact, before) in reported["facts"].rows().iter().zip(first["facts"].rows()) {
-        fact.assert_fields(json!({"class": "performance", "authority": "attested"}));
+        assert_fields(
+            fact,
+            json!({"class": "performance", "authority": "attested"}),
+        );
         let [past] = fact["history"].rows().as_slice() else {
             panic!("{fact}");
         };
@@ -753,7 +762,10 @@ fn a_later_report_never_loses_the_evidence_it_replaces() {
     let again = merge("settled.json", &["--owner-confirm"], "again.json");
     assert_eq!(settled["facts"], again["facts"]);
     for fact in settled["facts"].rows() {
-        fact.assert_fields(json!({"class": "noise", "authority": "owner_confirmed"}));
+        assert_fields(
+            fact,
+            json!({"class": "noise", "authority": "owner_confirmed"}),
+        );
         let history = fact["history"].rows();
         assert_eq!(history.len(), 2);
         for past in history.iter().chain([fact]) {
@@ -780,7 +792,7 @@ fn a_build_from_receipted_facts_stays_verifiable() {
     let without_facts = &BUILD_EDIT_ARGS[..BUILD_EDIT_ARGS.len() - 2];
     let unheard = case.cli("build", without_facts, 2);
     finding(&unheard["tracks"][0], "missing_heard");
-    let report = build_artifact(&case.cli("build", BUILD_EDIT_ARGS, 2)).join("build-report.json");
+    let report = artifact_path(&case.cli("build", BUILD_EDIT_ARGS, 2)).join("build-report.json");
     let edit = read(report.with_file_name("edit.json"));
     assert_eq!(edit["segments"][1]["heard"], "drop-002");
     let proofs = read(&report)["drop_proofs"].clone();

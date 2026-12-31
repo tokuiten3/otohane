@@ -79,9 +79,9 @@ fn configure_audition(root: &Path, labels: &str, assets: &[&str]) {
 
 fn cached_audition(root: &Path, out: &Path, cache: &Path, record: bool, expected: i32) -> Value {
     let verdict = root.join("verdict.json");
-    let mut args = cli_args!["--out", out, "--cache", cache].to_vec();
+    let mut args = os_args!["--out", out, "--cache", cache].to_vec();
     if record {
-        args.extend(cli_args!["--record-verdict", verdict]);
+        args.extend(os_args!["--record-verdict", verdict]);
     }
     se_audition_report(root, &root.join("work"), &args, expected)
 }
@@ -91,7 +91,7 @@ fn audition_pattern(root: &Path, labels: &str, assets: &[&str]) -> Value {
     let manifest = se_audition_report(
         root,
         &root.join("work"),
-        &cli_args!["--out", root.join("preview")],
+        &os_args!["--out", root.join("preview")],
         0,
     );
     assert!(!fs::read_dir(root.join("preview")).unwrap().any(|entry| {
@@ -237,7 +237,7 @@ pattern:
         se_audition_report(root, &work, &args, 0)
     };
     let manifest = audition(Some("-6,0,6,12"));
-    assert_eq!(manifest, load_json(out.join("audition-manifest.json")));
+    assert_eq!(manifest, read_json(out.join("audition-manifest.json")));
     let audible = entry(&manifest, "audible", None);
     let silent = entry(&manifest, "silent", None);
     let quiet = entry(&manifest, "quiet", None);
@@ -349,7 +349,7 @@ pattern:
             }
         }])
     };
-    let cache_args = cli_args!["--audition-cache", cache];
+    let cache_args = os_args!["--audition-cache", cache];
     let gate_args = [
         cache_args[0],
         cache_args[1],
@@ -374,7 +374,7 @@ pattern:
                 })
             })
             .collect();
-        save_json(
+        write_json(
             &verdict,
             &json!({"schema":"otohane.se-audition-verdicts.v1","verdicts":verdicts}),
         );
@@ -418,7 +418,7 @@ fn audition_pack_pcm_and_cache_follow_the_current_ranges_and_roles() {
         cached_audition(root, out, cache, record, expected)
     };
     let manifest = cli(&out, &cache, false, 0);
-    assert_eq!(manifest, load_json(out.join("audition-manifest.json")));
+    assert_eq!(manifest, read_json(out.join("audition-manifest.json")));
     assert_eq!(array(&manifest["entries"]).len(), 5);
     assert_eq!(manifest["mix_reference"]["kind"], "standard_voice");
     assert!(!cache.exists());
@@ -654,7 +654,7 @@ fn generated_take_stays_separate_until_adoption_and_requires_fresh_audition() {
         serde_json::from_slice::<Value>(&result.stdout).unwrap()
     };
     let crop = root.join("crop.wav");
-    let trim = cli_args![
+    let trim = os_args![
         "audio",
         "trim",
         source,
@@ -670,19 +670,19 @@ fn generated_take_stays_separate_until_adoption_and_requires_fresh_audition() {
     assert_eq!(call(&trim, 0)["frames"], 19200);
     call(&trim, 4);
     call(
-        &cli_args!["audio", "trim", source, "--start", "0", "--end", "1", "--out", "bad.wav"],
+        &os_args!["audio", "trim", source, "--start", "0", "--end", "1", "--out", "bad.wav"],
         4,
     );
     assert!(!root.join("bad.wav").exists());
-    assert_eq!(call(&cli_args!["audio", "inspect", crop], 0)["channels"], 2);
+    assert_eq!(call(&os_args!["audio", "inspect", crop], 0)["channels"], 2);
     assert_eq!(
         call(
-            &cli_args!["audio", "compare", "--reference", crop, "--candidate", crop],
+            &os_args!["audio", "compare", "--reference", crop, "--candidate", crop],
             0
         )["candidate_minus_reference"]["peak_dbfs"],
         0.0
     );
-    assert!(call(&cli_args!["audio", "loop-check", crop], 0)["findings"].is_array());
+    assert!(call(&os_args!["audio", "loop-check", crop], 0)["findings"].is_array());
     let cache = root.join("cache.json");
     let check = |exit| {
         cli_report(
@@ -690,14 +690,14 @@ fn generated_take_stays_separate_until_adoption_and_requires_fresh_audition() {
             root,
             &work,
             "check",
-            &cli_args!["--audition-cache", cache, "--require-se-audition"],
+            &os_args!["--audition-cache", cache, "--require-se-audition"],
             exit,
         )["reasons"]
             .clone()
     };
     let before = check(0);
     let take = work.join("selected");
-    let import = cli_args!["se", "import", crop, "--label", "door", "--out", take];
+    let import = os_args!["se", "import", crop, "--label", "door", "--out", take];
     assert_eq!(call(&import, 0)["adopted"], false);
     call(&import, 4);
     assert_eq!(check(0), before);
@@ -706,7 +706,7 @@ fn generated_take_stays_separate_until_adoption_and_requires_fresh_audition() {
         "[SE: door]\nはじめのことばです\n[SE: door]\n",
     )
     .unwrap();
-    let brief = cli_args!["se", "brief", work];
+    let brief = os_args!["se", "brief", work];
     let cues = call(&brief, 0);
     assert_eq!(cues["cues"].as_array().unwrap().len(), 2);
     assert_eq!(cues["cues"][0]["state"], "unresolved");
@@ -720,7 +720,7 @@ fn generated_take_stays_separate_until_adoption_and_requires_fresh_audition() {
     let out = root.join("preview");
     let manifest = cached_audition(root, &out, &cache, false, 0);
     let key = entry(&manifest, "door", None)["cache_key"].clone();
-    save_json(
+    write_json(
         root.join("verdict.json"),
         &json!({"schema":"otohane.se-audition-verdicts.v1","verdicts":[{"cache_key":key,"authority":"owner","verdict":"verified"}]}),
     );

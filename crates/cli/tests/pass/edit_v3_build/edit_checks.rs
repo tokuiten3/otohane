@@ -3,7 +3,8 @@ use super::fixtures::{
     TRACK_MAP, UNRELATED,
 };
 use crate::support::{
-    cli_report, read_json as read, write_frames, write_json as write, JsonFields, LedgerMutator,
+    assert_fields, cli_report, read_json as read, write_frames, write_json as write, JsonFields,
+    LedgerMutator,
 };
 use serde_json::{json, Value};
 use std::ffi::OsStr;
@@ -168,7 +169,7 @@ fn retake_validation_requires_grounded_speech() {
         let ledger = read(case.ledger(1));
         let line = &ledger["segments"][4]["lines"][0];
         let segments = case.source_asr();
-        segments[1].assert_fields(json!({"text":first,"dialogue_id":line}));
+        assert_fields(&segments[1], json!({"text":first,"dialogue_id":line}));
         assert_eq!(segments[2]["text"], second);
         assert!(segments[2]["dialogue_id"].is_null());
         let checked = case.check(&ledger, expected);

@@ -26,7 +26,7 @@ fn measured_analysis(fixture: &Fixture) -> (ContentHash, serde_json::Value) {
     let analysis_id = fixture
         .measure(&asr, &empty, &[], &fixture.analysis)
         .unwrap();
-    let receipt = load_json(
+    let receipt = read_json(
         fixture
             .analysis
             .join(analysis_id.to_hex())
@@ -36,7 +36,7 @@ fn measured_analysis(fixture: &Fixture) -> (ContentHash, serde_json::Value) {
 }
 
 fn voice_sources(artifact: &std::path::Path) -> Vec<serde_json::Value> {
-    let timeline = load_json(artifact.join("timeline.json"));
+    let timeline = read_json(artifact.join("timeline.json"));
     array(&timeline["items"])
         .iter()
         .filter(|item| item["kind"] == "voice")
@@ -130,7 +130,7 @@ fn digital_zeros_are_retained_and_build_completes() {
 }
 
 fn gap_checks(artifact: &std::path::Path, check_id: &str) -> Vec<serde_json::Value> {
-    let report = load_json(artifact.join("build-report.json"));
+    let report = read_json(artifact.join("build-report.json"));
     report["checks"]
         .as_object()
         .unwrap()
@@ -333,7 +333,7 @@ fn rendered_pause_noise_is_found_inside_a_vocal_span_without_a_reading() {
         ("別の台詞です", 336_000, FRAMES),
     ]);
     let analysis = fixture.analysis.join(analysis_id.to_hex());
-    let receipt = load_json(analysis.join("dialogue-gap-inputs.json"));
+    let receipt = read_json(analysis.join("dialogue-gap-inputs.json"));
     assert_eq!(receipt["vocal"], json!([[0, FRAMES]]));
     let readings: Vec<_> = array(&receipt["readings"])
         .iter()

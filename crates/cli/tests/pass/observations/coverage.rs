@@ -14,7 +14,7 @@ fn unbound_verified_speech_can_be_kept_or_deleted_from_the_ir() {
     let analyze = |case: &ReplayCase| {
         let result = case.analyze();
         otohane_io::analysis::decode(
-            fs::read(artifact_path(&result, 0)).unwrap(),
+            fs::read(artifact_path(&result)).unwrap(),
             &case.data.track.snapshot,
         )
         .unwrap()
@@ -33,10 +33,10 @@ fn coverage_checks_unbound_readings_with_replayed_ctc() {
         .0
         .get("independent_gap_evidence")
         .is_none());
-    let document = load_json(reported_file(&report, "line-coverage.json"));
+    let document = read_json(reported_file(&report, "line-coverage.json"));
     let rows = array(&document["rows"]);
     assert_eq!(rows.len(), 9);
-    let row = |text: &str| row_by(rows, "expected_text", text);
+    let row = |text: &str| document["rows"].row("expected_text", &json!(text));
     let found = row("さしすせそ");
     assert_eq!(found["status"], "uncertain");
     assert_fields(found, json!({"reason": "ctc_reading_found", "takes": []}));
@@ -85,10 +85,10 @@ fn coverage_checks_unbound_readings_with_replayed_ctc() {
 fn coverage_checks_between_neighboring_retakes() {
     let case = ReplayCase::new(ObservationScenario::CoverageRetake);
     let report = case.analyze();
-    let document = load_json(reported_file(&report, "line-coverage.json"));
+    let document = read_json(reported_file(&report, "line-coverage.json"));
     let rows = array(&document["rows"]);
     assert_eq!(rows.len(), 3);
-    let row = |text: &str| row_by(rows, "expected_text", text);
+    let row = |text: &str| document["rows"].row("expected_text", &json!(text));
     let found = row("さしすせそ");
     assert_eq!(found["status"], "uncertain");
     assert_eq!(found["reason"], "marker_ctc_recovered", "{found}");

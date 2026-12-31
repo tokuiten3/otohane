@@ -72,14 +72,14 @@ fn selected_track_build_uses_all_tracks_and_binds_their_edits() {
     let path = built.artifact.unwrap();
     let cache = fixture.output.join(".otohane").join("retained-gain");
     assert_eq!(fs::read_dir(&cache).unwrap().count(), 2);
-    let report = load_json(path.join("build-report.json"));
+    let report = read_json(path.join("build-report.json"));
     let expected = report["gain"]["tracks"]["Tr1"]["applied_gain_db"]
         .as_f64()
         .unwrap();
     assert_eq!(report["gain"]["tracks"].as_object().unwrap().len(), 2);
     assert_eq!(report["gain"]["common_gain_db"], 20.2);
     assert_eq!(expected, 23.2);
-    let timeline = load_json(path.join("timeline.json"));
+    let timeline = read_json(path.join("timeline.json"));
     assert!(array(&timeline["items"])
         .iter()
         .all(|item| item["gain_db"] == expected));
@@ -113,7 +113,7 @@ fn selected_track_build_uses_all_tracks_and_binds_their_edits() {
         })
         .build(&wait)
         .unwrap();
-    let companion_report = load_json(both_tracks.artifact.unwrap().join("build-report.json"));
+    let companion_report = read_json(both_tracks.artifact.unwrap().join("build-report.json"));
     for id in ["Tr1", "Tr2"] {
         for field in [
             "applied_gain_db",
@@ -149,7 +149,7 @@ fn selected_track_build_uses_all_tracks_and_binds_their_edits() {
         fs::read(selected_path.join("mix.wav")).unwrap(),
         fs::read(path.join("mix.wav")).unwrap()
     );
-    let selected_report = load_json(selected_path.join("build-report.json"));
+    let selected_report = read_json(selected_path.join("build-report.json"));
     assert_eq!(selected_report["gain"], report["gain"]);
 
     let cache = selected_output.join(".otohane").join("retained-gain");
@@ -157,7 +157,7 @@ fn selected_track_build_uses_all_tracks_and_binds_their_edits() {
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .find(|path| {
-            let stored = load_json(path);
+            let stored = read_json(path);
             stored["summary"]["pcm_sha256"]
                 == report["gain"]["tracks"]["Tr2"]["retained_pcm_sha256"]
         })
@@ -203,7 +203,7 @@ fn selected_track_build_uses_all_tracks_and_binds_their_edits() {
 
     let mut altered: serde_json::Value = serde_json::from_slice(&cache_bytes).unwrap();
     altered["summary"]["integrated_lufs_bits"] = json!(0);
-    save_json(&cache_file, &altered);
+    write_json(&cache_file, &altered);
     assert_eq!(current(&additional).unwrap().build_id, Some(build_id));
     fs::remove_file(&cache_file).unwrap();
     assert_eq!(current(&additional).unwrap().build_id, Some(build_id));
@@ -238,7 +238,7 @@ fn selected_track_build_uses_all_tracks_and_binds_their_edits() {
     })
     .unwrap();
     assert_ne!(updated.build_id, Some(build_id));
-    let adopted = load_json(updated.artifact.unwrap().join("build-report.json"));
+    let adopted = read_json(updated.artifact.unwrap().join("build-report.json"));
     assert_ne!(
         adopted["gain"]["tracks"]["Tr2"]["retained_ir_sha256"],
         report["gain"]["tracks"]["Tr2"]["retained_ir_sha256"]
@@ -289,40 +289,40 @@ fn public_build_binds_companion_edits_and_measures_all_tracks() {
             .unwrap()
             .sha256()
             .to_hex();
-        save_json(work.join(&path), &recorded_verified(sha, FRAMES, &lines));
+        write_json(work.join(&path), &recorded_verified(sha, FRAMES, &lines));
         settings["tracks"][name] = json!({
             "asr": path,
             "protected": fixture.protected.spans().iter().copied().map(bounds).collect::<Vec<_>>(),
         });
     }
-    save_json(&settings_file, &settings);
+    write_json(&settings_file, &settings);
     let run = |verb, args: &[&std::ffi::OsStr], expected| {
         let command = recording_env_command(&settings_file);
         cli_report(command, &home, work, verb, args, expected)
     };
 
-    run("analyze", &cli_args!["--out", analysis], 0);
+    run("analyze", &os_args!["--out", analysis], 0);
     let mut edits = Vec::new();
     for name in ["Tr1", "Tr2"] {
         let project = format!("synthetic_{name}");
         let map_dir = maps.join(&project);
         let map = run(
             "map",
-            &cli_args!["--track", name, "--analysis", analysis, "--out", map_dir],
+            &os_args!["--track", name, "--analysis", analysis, "--out", map_dir],
             0,
         );
         let dir = ledgers.join(project);
         fs::create_dir(&dir).unwrap();
         let path = dir.join("edit.json");
         let ready = keep_edit(&map_dir, &map);
-        save_json(&path, &ready);
-        let draft = load_json(map_dir.join("edit.draft.json"));
+        write_json(&path, &ready);
+        let draft = read_json(map_dir.join("edit.draft.json"));
         edits.push((path, ready, draft));
     }
 
-    let args = cli_args!["--track", "Tr1", "--edit", ledgers, "--map", maps];
+    let args = os_args!["--track", "Tr1", "--edit", ledgers, "--map", maps];
     run("check", &args, 0);
-    save_json(&edits[1].0, &edits[1].2);
+    write_json(&edits[1].0, &edits[1].2);
     let blocked = run("build", &args, 2);
     let assert_unresolved = |report: &serde_json::Value| {
         assert_eq!(report["tracks"][0]["artifacts"], json!([]));
@@ -336,13 +336,13 @@ fn public_build_binds_companion_edits_and_measures_all_tracks() {
         );
     };
     assert_unresolved(&blocked);
-    save_json(&edits[1].0, &edits[1].1);
+    write_json(&edits[1].0, &edits[1].1);
     let built = run("build", &args, 0);
-    let artifact = artifact_path(&built, 0);
+    let artifact = artifact_path(&built);
     assert!(artifact.join("mix.wav").is_file());
     assert!(!fixture.output.join("synthetic_Tr2").exists());
     let report = artifact.join("build-report.json");
-    let receipt = load_json(&report);
+    let receipt = read_json(&report);
     for track in ["Tr1", "Tr2"] {
         let gain = &receipt["gain"]["tracks"][track];
         assert!(gain["integrated_lufs"].is_number());
@@ -352,15 +352,15 @@ fn public_build_binds_companion_edits_and_measures_all_tracks() {
                 + gain["offset_db"].as_f64().unwrap()
         );
     }
-    let status_args = cli_args!["--track", "Tr1"];
+    let status_args = os_args!["--track", "Tr1"];
     let status = run("status", &status_args, 0);
     assert_eq!(
         status["tracks"][0]["artifacts"],
         built["tracks"][0]["artifacts"]
     );
-    save_json(&edits[1].0, &edits[1].2);
+    write_json(&edits[1].0, &edits[1].2);
     assert_unresolved(&run("status", &status_args, 2));
-    let check_args = cli_args![
+    let check_args = os_args![
         "--track",
         "Tr1",
         "--build-report",

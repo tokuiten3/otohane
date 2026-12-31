@@ -7,7 +7,7 @@ fn build_input_failure_reports_unmeasured_acceptance_inspection() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let work = coverage_work(root, "", "おはよう。");
-    save_json(
+    write_json(
         root.join("recording.json"),
         &json!({
             "schema": "otohane.v2-recorded-inputs.v1",
@@ -20,7 +20,7 @@ fn build_input_failure_reports_unmeasured_acceptance_inspection() {
         root,
         &work,
         "build",
-        &cli_args!["--edit", "edit.json", "--map", "map.json"],
+        &os_args!["--edit", "edit.json", "--map", "map.json"],
         4,
     );
     let track = &report["tracks"][0];
@@ -122,7 +122,7 @@ fn build_renders_processed_repair_without_rerecord() {
     let processed_dir = processed_out
         .artifact
         .expect("processed build must publish");
-    let report = |dir: &Path| load_json(dir.join("build-report.json"));
+    let report = |dir: &Path| read_json(dir.join("build-report.json"));
     let (raw_report, processed_report) = (report(&raw_dir), report(&processed_dir));
 
     let raw_inspection = &raw_report["acceptance_inspection"];

@@ -135,14 +135,14 @@ impl Case {
         )
         .unwrap();
         fs::write(work.join("script.txt"), format!("{LINE}\n")).unwrap();
-        save_json(
+        write_json(
             work.join("recording.json"),
             &replay_recording(json!({"Tr1": {"asr": "asr.json"}})),
         );
         let (asr_start, asr_end) = sound.asr_range();
         write_pcm24(&work.join("edit.wav"), sound);
         let lines = [(LINE, asr_start, asr_end)];
-        save_json(
+        write_json(
             work.join("asr.json"),
             &recorded_verified(file_sha(&work.join("edit.wav")), FRAMES, &lines),
         );
@@ -207,11 +207,11 @@ impl Case {
             work,
             work,
             "map",
-            &cli_args!["--track", "Tr1", "--analysis", analysis, "--out", map],
+            &os_args!["--track", "Tr1", "--analysis", analysis, "--out", map],
             0,
         );
-        assert_eq!(report, load_json(map.join("map.json")));
-        let draft = load_json(map.join("edit.draft.json"));
+        assert_eq!(report, read_json(map.join("map.json")));
+        let draft = read_json(map.join("edit.draft.json"));
         let boundaries = array(&draft["boundaries"]);
         let boundary = |frame, origin: &str| {
             boundaries
@@ -245,7 +245,7 @@ impl Case {
         ledger["segments"] = json!(segments);
         ledger["se_anchors"] = json!([]);
         let ledger_path = work.join("edit.json");
-        save_json(&ledger_path, &ledger);
+        write_json(&ledger_path, &ledger);
         Self {
             root,
             analysis,
@@ -263,7 +263,7 @@ impl Case {
             self.root.path(),
             self.root.path(),
             "check",
-            &cli_args![
+            &os_args![
                 "--track",
                 "Tr1",
                 "--analysis",
@@ -292,7 +292,7 @@ fn loud_findings(report: &Value) -> Vec<Value> {
 #[test]
 fn synthetic_mid_word_splice_warns_without_blocking_and_quiet_mint_clears_it() {
     let case = Case::new(Sound::MidWord);
-    let hints = load_json(case.map.join("splice-edge-hints.json"));
+    let hints = read_json(case.map.join("splice-edge-hints.json"));
     assert_eq!(hints["schema"], "otohane.splice-edge-hints.v1");
     let hint = array(&hints["hints"])
         .iter()
@@ -303,10 +303,10 @@ fn synthetic_mid_word_splice_warns_without_blocking_and_quiet_mint_clears_it() {
     assert!(hint["after_rms_dbfs"].as_f64().unwrap() > -48.0);
     let valley = &hint["nearest_quiet_valley"];
     assert!(valley["source_frame"].as_i64().unwrap() >= 105_600);
-    assert!(load_json(case.map.join("map.json"))
+    assert!(read_json(case.map.join("map.json"))
         .get("splice_edge_hints")
         .is_none());
-    assert_eq!(load_json(&case.ledger)["schema"], "otohane.edit.v3");
+    assert_eq!(read_json(&case.ledger)["schema"], "otohane.edit.v3");
 
     let checked = case.check(0);
     let warnings = loud_findings(&checked);
@@ -328,7 +328,7 @@ fn synthetic_mid_word_splice_warns_without_blocking_and_quiet_mint_clears_it() {
     fs::write(case.map.join("splice-edge-hints.json"), "{}").unwrap();
     assert_eq!(loud_findings(&case.check(0)), warnings);
 
-    let original = load_json(&case.ledger);
+    let original = read_json(&case.ledger);
     let sha = original["source"]["sha256"].as_str().unwrap();
     let mut invalid_mint = original.clone();
     let invalid_id = format!("mint:{sha}:96000");
@@ -338,7 +338,7 @@ fn synthetic_mid_word_splice_warns_without_blocking_and_quiet_mint_clears_it() {
         .push(json!({"id": invalid_id, "frame": 96_000, "origin": "minted"}));
     invalid_mint["segments"][0]["end"] = json!(invalid_id);
     invalid_mint["segments"][1]["start"] = json!(invalid_id);
-    save_json(&case.ledger, &invalid_mint);
+    write_json(&case.ledger, &invalid_mint);
     let rejected = case.check(4);
     assert!(rejected["error"]
         .as_str()
@@ -354,7 +354,7 @@ fn synthetic_mid_word_splice_warns_without_blocking_and_quiet_mint_clears_it() {
         .push(json!({"id": minted_id, "frame": candidate, "origin": "minted"}));
     corrected["segments"][0]["end"] = json!(minted_id);
     corrected["segments"][1]["start"] = json!(minted_id);
-    save_json(&case.ledger, &corrected);
+    write_json(&case.ledger, &corrected);
     assert!(loud_findings(&case.check(0)).is_empty());
 }
 
@@ -391,7 +391,7 @@ fn synthetic_stereo_whisper_breath_and_word_edges_do_not_misfire() {
 fn map_short_clips_name_impacts_and_overloads_that_check_reads_back() {
     for (sound, channels) in [(Sound::Impact, 2), (Sound::ImpactMono, 1)] {
         let case = Case::new(sound);
-        let map = load_json(case.map.join("map.json"));
+        let map = read_json(case.map.join("map.json"));
         let transients: Vec<_> = array(&map["short_clips"])
             .iter()
             .flat_map(|clip| array(&clip["transients"]).iter().cloned())
@@ -426,7 +426,7 @@ fn map_short_clips_name_impacts_and_overloads_that_check_reads_back() {
         assert_eq!(case.check(0)["status"], "complete");
     }
 
-    let quiet = load_json(Case::new(Sound::MidWord).map.join("map.json"));
+    let quiet = read_json(Case::new(Sound::MidWord).map.join("map.json"));
     assert!(array(&quiet["short_clips"])
         .iter()
         .all(|clip| clip.get("transients").is_none()));

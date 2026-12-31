@@ -50,7 +50,7 @@ fn declared_post_edge_crossfade_replaces_protected_audio_fallback_and_renders() 
         "voice.seam.0.protected_short_fade".into()
     )));
     let artifact = result.artifact.unwrap();
-    let timeline = load_json(artifact.join("timeline.json"));
+    let timeline = read_json(artifact.join("timeline.json"));
     let transition = &timeline["seams"][0]["transition"];
     assert_eq!(transition["kind"], "ramps");
     let left = array(&transition["fade_out"]["program"]);
@@ -68,7 +68,7 @@ fn declared_post_edge_crossfade_replaces_protected_audio_fallback_and_renders() 
         &timeline["seams"][0]["fade_choice"],
         json!({"fallback": "protected_audio", "review_required": true}),
     );
-    let report = load_json(artifact.join("build-report.json"));
+    let report = read_json(artifact.join("build-report.json"));
     let check = &report["checks"]["voice.seam.0.fade-choice"];
     assert_eq!(check["findings"][0]["severity"], "report");
     assert!(check["findings"][0]["reason"]
@@ -95,7 +95,7 @@ fn declared_post_edge_crossfade_replaces_protected_audio_fallback_and_renders() 
     assert_eq!(short["value"]["fallback_fade_ms"], 3.0);
     assert!(short["value"]["adjacent_voice_db"].as_f64().unwrap() > -42.0);
     assert!(short["value"]["gap_ms"].is_number());
-    let context = load_json(artifact.join("context.json"));
+    let context = read_json(artifact.join("context.json"));
     assert_fields(
         &context,
         json!({"status": "draft", "workflow_status": "incomplete"}),
@@ -108,7 +108,7 @@ fn declared_post_edge_crossfade_replaces_protected_audio_fallback_and_renders() 
     assert!(reasons.contains(&json!({
         "kind": "review", "detail": "voice.seam.0.protected_short_fade"
     })));
-    let program = load_json(artifact.join("program-list.json"));
+    let program = read_json(artifact.join("program-list.json"));
     assert!(program.get("unresolved_edit_questions").is_none());
     assert!(program.get("applied_answers").is_none());
     assert_fields(
@@ -124,7 +124,7 @@ fn declared_post_edge_crossfade_replaces_protected_audio_fallback_and_renders() 
         ReadyEditLedgerV3::try_from(decode_edit_v3(&doc.to_string()).unwrap()).unwrap()
     };
     let read = |root: &std::path::Path, name| fs::read(root.join(name)).unwrap();
-    let read_json = |root: &std::path::Path, name| load_json(root.join(name));
+    let read_json = |root: &std::path::Path, name| read_json(root.join(name));
     edit["seam_crossfades"] = json!([]);
     let empty = build(&decode(&edit));
     let empty_root = empty.artifact.unwrap();
@@ -253,7 +253,7 @@ fn declared_post_edge_crossfade_replaces_protected_audio_fallback_and_renders() 
                 })
             })
             .collect();
-        save_json(&active, &edit);
+        write_json(&active, &edit);
         fixture
             .pass(&binary)
             .analysis(archive)
@@ -306,7 +306,7 @@ fn sealed_clean_observations_select_the_real_cal10_crossfade() {
     };
     let result = build().unwrap();
     let root = result.artifact.unwrap();
-    let timeline = load_json(root.join("timeline.json"));
+    let timeline = read_json(root.join("timeline.json"));
     assert_quiet_handles(&timeline);
     let current = fixture
         .pass(&binary)
@@ -360,7 +360,7 @@ fn generated_clean_handles_reach_cal10_and_render() {
             .build(&ready)
             .unwrap();
         let root = result.artifact.unwrap();
-        let json_at = |name| load_json(root.join(name));
+        let json_at = |name| read_json(root.join(name));
         (json_at("timeline.json"), json_at("build-report.json"))
     };
     let (timeline, report) = build(otohane_plan::edit_v3::DropReasonV3::Wait);

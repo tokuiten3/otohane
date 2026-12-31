@@ -336,7 +336,7 @@ second: {asset: accent, object: brush, source_start_s: 0, source_end_s: 0.4, gai
     if cue {
         local["line_words"] = json!({(&track.script.lines[0].id):[{"start":0,"end":PHRASE.chars().count(),"pronunciation":PHRASE,"romanization":romanization,"phones":romanization.chars().map(|c| c.to_string()).collect::<Vec<_>>()}]});
     }
-    save_json(root.join("local.json"), &local);
+    write_json(root.join("local.json"), &local);
     ReplayFixture {
         track,
         asr,
@@ -370,7 +370,7 @@ impl ReplayCase {
                 json!({"id":id,"rate":RATE,"channels":2,"frames":FRAMES,"sha256":otohane_io::snapshot::hash_path(&path).unwrap().to_hex(),"path":path})
             }));
         }
-        save_json(root.join("recording.json"), &settings);
+        write_json(root.join("recording.json"), &settings);
         Self {
             temporary,
             data,
@@ -381,7 +381,7 @@ impl ReplayCase {
         self.temporary.path()
     }
     pub(super) fn save(&self) {
-        save_json(self.root().join("recording.json"), &self.settings);
+        write_json(self.root().join("recording.json"), &self.settings);
     }
     pub(super) fn run(
         &self,
@@ -394,16 +394,16 @@ impl ReplayCase {
     pub(super) fn analyze(&self) -> serde_json::Value {
         self.run(
             "analyze",
-            &cli_args!["--out", self.root().join("analysis")],
+            &os_args!["--out", self.root().join("analysis")],
             0,
         )
     }
 }
 pub(super) fn read_report(report: &serde_json::Value) -> (serde_json::Value, serde_json::Value) {
-    let archive = artifact_path(report, 0);
+    let archive = artifact_path(report);
     (
-        load_json(archive),
-        load_json(archive.with_file_name("dialogue-analysis.json")),
+        read_json(&archive),
+        read_json(archive.with_file_name("dialogue-analysis.json")),
     )
 }
 

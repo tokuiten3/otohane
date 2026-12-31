@@ -154,11 +154,6 @@ pub(crate) fn cli_report(
     public_report(public_cli(command, home, work, verb, args), verb, expected)
 }
 
-macro_rules! cli_args {
-    ($($arg:expr),+ $(,)?) => { [$(AsRef::<std::ffi::OsStr>::as_ref(&$arg)),+] }
-}
-pub(crate) use cli_args;
-
 pub(crate) fn recording_report(
     root: &Path,
     work: &Path,

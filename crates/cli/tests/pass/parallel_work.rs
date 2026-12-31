@@ -61,7 +61,7 @@ impl ParallelFixture {
             FRAMES,
             &[("台詞です", 0, 48_000), ("別の台詞です", 336_000, FRAMES)],
         );
-        save_json(work.join("recorded-asr.json"), &asr);
+        write_json(work.join("recorded-asr.json"), &asr);
         let recording = work.join("recording.json");
         Self::write_recording(&recording, Path::new("/usr/bin/true"));
         Self {
@@ -89,7 +89,7 @@ impl ParallelFixture {
                 )
             })
             .collect();
-        save_json(path, &recording_inputs(soundcraft, json!(tracks)));
+        write_json(path, &recording_inputs(soundcraft, json!(tracks)));
     }
 
     fn enable_soundcraft(&self) {
@@ -133,14 +133,14 @@ impl ParallelFixture {
     }
 
     fn analyze(&self, jobs: usize) -> Output {
-        self.run("analyze", &cli_args!["--out", self.analysis], jobs)
+        self.run("analyze", &os_args!["--out", self.analysis], jobs)
     }
 
     fn prepare_build_inputs(&self) {
         for track in TRACKS {
             let project = format!("parallel-fixture_{track}");
             let map_root = self.maps.join(track);
-            let args = cli_args![
+            let args = os_args![
                 "--track",
                 track,
                 "--analysis",
@@ -154,11 +154,11 @@ impl ParallelFixture {
                 "{}",
                 String::from_utf8_lossy(&output.stderr)
             );
-            let map = load_json(map_root.join("map.json"));
+            let map = read_json(map_root.join("map.json"));
             let authored = keep_edit(&map_root, &map);
             fs::create_dir_all(self.edits.join(&project)).unwrap();
             fs::create_dir_all(self.maps.join(&project)).unwrap();
-            save_json(self.edits.join(&project).join("edit.json"), &authored);
+            write_json(self.edits.join(&project).join("edit.json"), &authored);
             otohane_foundation::clone_copy::clone_copy2(
                 map_root.join("map.json"),
                 self.maps.join(&project).join("map.json"),
@@ -181,7 +181,7 @@ impl ParallelFixture {
     }
 
     fn build(&self, jobs: usize) -> Output {
-        let args = cli_args![
+        let args = os_args![
             "--analysis",
             self.analysis,
             "--edit",
@@ -278,9 +278,9 @@ fn parallel_analyze_check_status_and_partial_failure_are_byte_identical() {
     fixture.compare_jobs("check", &[], 0);
     fixture.compare_jobs("status", &[], 2);
 
-    let mut recording = load_json(&fixture.recording);
+    let mut recording = read_json(&fixture.recording);
     recording["tracks"]["Tr1"]["asr"] = json!("missing-asr.json");
-    save_json(&fixture.recording, &recording);
+    write_json(&fixture.recording, &recording);
     fixture.reset_analysis();
     let failed1 = fixture.analyze(1);
     fixture.reset_analysis();
@@ -324,7 +324,7 @@ fn parallel_build_check_and_status_publish_identical_artifacts() {
     fixture.compare_jobs("status", &[], 0);
     fixture.compare_jobs("check", &[], 0);
 
-    let mut args = cli_args!["--edit", fixture.edits, "--map", fixture.maps].to_vec();
+    let mut args = os_args!["--edit", fixture.edits, "--map", fixture.maps].to_vec();
     for report in &reports {
         args.extend([OsStr::new("--build-report"), report.as_os_str()]);
     }
@@ -339,9 +339,9 @@ fn parallel_build_one_track_failure_matches_serial_attempts_and_artifacts() {
     fixture.analyze(1);
     fixture.prepare_build_inputs();
     fixture.enable_soundcraft();
-    let mut recording = load_json(&fixture.recording);
+    let mut recording = read_json(&fixture.recording);
     recording["tracks"]["Tr1"]["script_match"] = json!("missing-script-match.json");
-    save_json(&fixture.recording, &recording);
+    write_json(&fixture.recording, &recording);
 
     let built = fixture.compare_builds(4, || {
         let crashed = fixture
@@ -360,6 +360,6 @@ fn parallel_build_one_track_failure_matches_serial_attempts_and_artifacts() {
             assert!(!array(&track["artifacts"]).is_empty());
         }
         let attempt = format!("parallel-fixture_{}.json", TRACKS[index]);
-        load_json(fixture.output.join(".otohane/attempts").join(attempt));
+        read_json(fixture.output.join(".otohane/attempts").join(attempt));
     }
 }

@@ -1,7 +1,7 @@
 use super::audio::{write_wav, FRAMES, RATE};
 use super::cli::voice_pass_options;
 use super::edit::{checked_edit, gap_drops, voice_edit, voice_plan};
-use super::files::{file_sha, save_json};
+use super::files::{file_sha, write_json};
 use super::observations::{analysis_at, read_archive, test_envelope, verified_speech};
 use super::recordings::{recorded_asr_frames, replay_recording};
 use otohane_cli::pass;
@@ -376,11 +376,11 @@ pub(crate) fn recorded_work(root: &Path, script: &str, segments: Value) -> PathB
     fs::write(work.join("script.txt"), script).unwrap();
     let wav = work.join("raw.wav");
     write_wav(&wav, 2_000.0, 48_000);
-    save_json(
+    write_json(
         root.join("asr.json"),
         &recorded_asr_frames(file_sha(&wav), FRAMES, segments),
     );
-    save_json(
+    write_json(
         root.join("recording.json"),
         &replay_recording(json!({"Tr1":{"asr":"asr.json"}})),
     );

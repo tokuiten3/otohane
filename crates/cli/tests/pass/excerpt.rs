@@ -4,10 +4,7 @@ use otohane_plan::{
     snapshot::{AudioRole, ContentHash},
 };
 use serde_json::json;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
 #[test]
 fn excerpt_final_uses_original_script_and_only_the_master() {
@@ -25,7 +22,7 @@ fn excerpt_final_uses_original_script_and_only_the_master() {
     write_frames(&audio, 1, frames, |_| 2048);
     write_wav(&work.join("marker.wav"), 2_000.0, 48_000);
 
-    let save = |name: &str, value| save_json(root.join(name), &value);
+    let save = |name: &str, value| write_json(root.join(name), &value);
     save(
         "asr.json",
         json!({
@@ -48,7 +45,7 @@ fn excerpt_final_uses_original_script_and_only_the_master() {
     let out = root.join("clips");
     let selection = root.join("selection.json");
     let command = recording_env_command(root.join("recording.json"));
-    let args: &[&OsStr] = &cli_args![
+    let args: &[&OsStr] = &os_args![
         "--track",
         "Tr2",
         "--from",
@@ -61,7 +58,7 @@ fn excerpt_final_uses_original_script_and_only_the_master() {
         out
     ];
     cli_report(command, root, &work, "excerpt", args, 2);
-    let report = load_json(out.join("excerpt-report.json"));
+    let report = read_json(out.join("excerpt-report.json"));
     assert_eq!(report["script_sha256"], file_sha(&script));
     assert_eq!(report["audio"]["sha256"], file_sha(&audio));
     assert_fields(&report, json!({"status": "incomplete", "from": "final"}));
@@ -107,7 +104,7 @@ fn excerpt_final_uses_original_script_and_only_the_master() {
     let report_sha = file_sha(&report_path);
     fs::rename(&report_path, pending.join("excerpt-report.json")).unwrap();
     fs::rename(out.join("whole.wav"), pending.join("whole.wav")).unwrap();
-    save_json(
+    write_json(
         pending.join("publication.json"),
         &json!({
             "publish": [
@@ -119,26 +116,26 @@ fn excerpt_final_uses_original_script_and_only_the_master() {
         }),
     );
     run_again(2);
-    assert_eq!(load_json(&report_path), report);
+    assert_eq!(read_json(&report_path), report);
     assert_eq!(fs::read(out.join("whole.wav")).unwrap(), whole);
     assert!(!pending.exists());
 
     let foreign = out.join("cue.wav");
     fs::write(&foreign, b"unrelated output").unwrap();
     let original_selection = fs::read(&selection).unwrap();
-    let mut shorter = load_json(&selection);
+    let mut shorter = read_json(&selection);
     shorter["clips"].as_array_mut().unwrap().pop();
-    save_json(&selection, &shorter);
+    write_json(&selection, &shorter);
     run_again(4);
     assert_eq!(fs::read(&foreign).unwrap(), b"unrelated output");
     assert_eq!(fs::read(out.join("whole.wav")).unwrap(), whole);
-    assert_eq!(load_json(&report_path), report);
+    assert_eq!(read_json(&report_path), report);
     fs::remove_file(foreign).unwrap();
     fs::write(&selection, original_selection).unwrap();
     fs::write(out.join("whole.wav"), b"replacement").unwrap();
     run_again(4);
     assert_eq!(fs::read(out.join("whole.wav")).unwrap(), b"replacement");
-    assert_eq!(load_json(&report_path), report);
+    assert_eq!(read_json(&report_path), report);
     assert!(!work.join("build").exists());
 }
 
@@ -204,7 +201,7 @@ fn excerpt_build_report_does_not_accept_review() {
         &SCRIPT_READS,
     );
     asr["unplaced_ranges"] = json!([]);
-    save_json(root.join("recorded-asr.json"), &asr);
+    write_json(root.join("recorded-asr.json"), &asr);
     let settings_file = root.join("recording.json");
     let mut settings = recording_inputs(
         binary,
@@ -212,7 +209,7 @@ fn excerpt_build_report_does_not_accept_review() {
             "asr":"recorded-asr.json","protected":fixture.protected.spans().iter().copied().map(bounds).collect::<Vec<_>>()
         }}),
     );
-    let save = |settings: &serde_json::Value| save_json(&settings_file, settings);
+    let save = |settings: &serde_json::Value| write_json(&settings_file, settings);
     save(&settings);
     let home = root.join("temporary-home");
     fs::create_dir(&home).unwrap();
@@ -225,9 +222,9 @@ fn excerpt_build_report_does_not_accept_review() {
         report
     };
     let analysis_root = root.join("public-analysis");
-    run("analyze", &cli_args!["--out", analysis_root], 0);
+    run("analyze", &os_args!["--out", analysis_root], 0);
     let latest = |base: &Path| -> String {
-        load_json(base.join("synthetic_Tr1/latest.json"))
+        read_json(base.join("synthetic_Tr1/latest.json"))
             .as_str()
             .unwrap()
             .to_owned()
@@ -236,7 +233,7 @@ fn excerpt_build_report_does_not_accept_review() {
     let map_dir = root.join("map");
     let map = run(
         "map",
-        &cli_args![
+        &os_args![
             "--track",
             "Tr1",
             "--analysis",
@@ -248,11 +245,11 @@ fn excerpt_build_report_does_not_accept_review() {
     );
     let catalog = map_dir.join("map.json");
     let edit = root.join("edit.json");
-    save_json(&edit, &keep_edit(&map_dir, &map));
-    let build_args = cli_args!["--track", "Tr1", "--edit", edit, "--map", catalog];
+    write_json(&edit, &keep_edit(&map_dir, &map));
+    let build_args = os_args!["--track", "Tr1", "--edit", edit, "--map", catalog];
     run("check", &build_args, 0);
     let unmeasured = run("build", &build_args, 2);
-    let render = load_json(artifact_path(&unmeasured, 0).join("build-report.json"));
+    let render = read_json(artifact_path(&unmeasured).join("build-report.json"));
     let times: Vec<_> = (0..first.chars().count())
         .map(|i| 0.2 + i as f64 / 20.0)
         .chain((0..second.chars().count()).map(|i| 7.0 + i as f64 / 20.0))
@@ -273,10 +270,10 @@ fn excerpt_build_report_does_not_accept_review() {
     save(&settings);
 
     let built = run("build", &build_args, 2);
-    let artifact = PathBuf::from(built["tracks"][0]["artifacts"][0].as_str().unwrap());
+    let artifact = artifact_path(&built);
     let report_file = artifact.join("build-report.json");
     let seal_file = artifact.join("build-report.sha256");
-    let report = load_json(&report_file);
+    let report = read_json(&report_file);
     for (key, check) in report["checks"].as_object().unwrap() {
         if check["required"] == true {
             assert_eq!(check["state"], "measured", "{key}");
@@ -329,7 +326,7 @@ fn excerpt_build_report_does_not_accept_review() {
             &home,
             root,
             "excerpt",
-            &cli_args![
+            &os_args![
                 "--track",
                 "Tr1",
                 "--from",
@@ -356,7 +353,7 @@ fn excerpt_build_report_does_not_accept_review() {
         0
     );
 
-    let check_args = cli_args![
+    let check_args = os_args![
         "--track",
         "Tr1",
         "--build-report",
@@ -374,7 +371,7 @@ fn excerpt_build_report_does_not_accept_review() {
 
     let published = root.join("excerpt-after-check");
     excerpt(&published, 0);
-    let excerpt_report = load_json(published.join("excerpt-report.json"));
+    let excerpt_report = read_json(published.join("excerpt-report.json"));
     assert_eq!(excerpt_report["clips"][0]["status"], "published");
     let wave = published.join(excerpt_report["clips"][0]["file"].as_str().unwrap());
     let original_wave = fs::read(&wave).unwrap();
@@ -385,7 +382,7 @@ fn excerpt_build_report_does_not_accept_review() {
     excerpt(&published, 4);
     assert_eq!(fs::read(&wave).unwrap(), b"foreign replacement");
     assert_eq!(
-        load_json(published.join("excerpt-report.json")),
+        read_json(published.join("excerpt-report.json")),
         excerpt_report
     );
 
@@ -407,14 +404,14 @@ fn excerpt_build_report_does_not_accept_review() {
     fs::write(&edit, &accepted_bytes).unwrap();
     settings["tracks"]["Tr1"]["confirmed_clean"] = json!([[96_000, 96_960]]);
     save(&settings);
-    run("analyze", &cli_args!["--out", analysis_root], 0);
+    run("analyze", &os_args!["--out", analysis_root], 0);
     let advanced = latest(&analysis_root);
     assert_ne!(advanced, analysis_id);
 
     let historical = root.join("excerpt-historical-report");
     excerpt(&historical, 0);
     assert_eq!(
-        load_json(historical.join("excerpt-report.json"))["analysis_id"],
+        read_json(historical.join("excerpt-report.json"))["analysis_id"],
         analysis_id
     );
     assert_eq!(fs::read(&report_file).unwrap(), checked_bytes);
@@ -452,7 +449,7 @@ fn run_final_lines(
     fs::write(root.join("script.txt"), lines.join("\n")).unwrap();
     synthetic_work(root, "edit.wav");
     let recording = root.join("recording.json");
-    save_json(
+    write_json(
         &recording,
         &replay_recording(json!({"Tr1": {"asr": "asr.json"}})),
     );
@@ -464,17 +461,17 @@ fn run_final_lines(
             range.map(|range| json!({"text": text, "range": range, "position_verified": true}))
         })
         .collect();
-    save_json(
+    write_json(
         root.join("asr.json"),
         &recorded_asr_frames(file_sha(&audio), frames, json!(segments)),
     );
     let out = root.join("clips");
     let command = recording_env_command(&recording);
-    let args: &[&OsStr] = &cli_args![
+    let args: &[&OsStr] = &os_args![
         "--track", "Tr1", "--from", "final", "--audio", audio, "--lines", selected, "--out", out
     ];
     cli_report(command, root, root, "excerpt", args, expected);
-    load_json(out.join("excerpt-report.json"))
+    read_json(out.join("excerpt-report.json"))
 }
 
 fn tone(ranges: &[[i64; 2]]) -> impl Fn(i64) -> i16 + '_ {
