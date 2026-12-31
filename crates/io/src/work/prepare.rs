@@ -640,7 +640,7 @@ impl Work {
             processed_sync,
             script,
             labels,
-            continuous_se_onset: self.continuous_se_onset,
+            continuous_se_onset: self.resolved_settings.editing.se.continuous_onset,
             se_gain_adjustments: overrides.placement_gains,
             se_label_gain_adjustments: overrides.label_gains,
             se_pan_adjustments,

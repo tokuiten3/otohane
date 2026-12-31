@@ -11,7 +11,7 @@ pub use paths::expand_track_path;
 pub use prepare::{PreparationContext, PrepareOptions, PreparedTrack};
 
 use otohane_foundation::config::{
-    CastMember, ConfigProvenance, ContinuousSeOnset, ResolvedSettings, StageHashes, STATE_DIR,
+    CastMember, ConfigProvenance, ResolvedSettings, StageHashes, STATE_DIR,
 };
 use otohane_plan::{
     edit::{GainReference, SeOverride, TrackDecisions, DECISIONS_SCHEMA_VERSION},
@@ -25,8 +25,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PauseBoundsConfig {
     pub min_s: f64,
     pub max_s: f64,
@@ -129,7 +128,7 @@ pub struct Work {
     pub references: Vec<ReferenceAudio>,
     pub mute: Vec<Role>,
     pub se_labels: Option<PathBuf>,
-    pub continuous_se_onset: ContinuousSeOnset,
+
     pub(crate) marker_detection: Option<crate::observations::MarkerSettings>,
     pub resolved_settings: ResolvedSettings,
     pub provenance: ConfigProvenance,

@@ -357,7 +357,7 @@ impl Work {
             references,
             mute,
             se_labels,
-            continuous_se_onset: resolved_settings.editing.se.continuous_onset,
+
             marker_detection,
             resolved_settings,
             provenance,
