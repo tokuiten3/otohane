@@ -8,7 +8,7 @@ use std::net::IpAddr;
 
 mod client;
 mod key;
-pub use client::{Client, UNAVAILABLE};
+pub use client::Client;
 pub(crate) use key::read_key;
 
 pub const TRANSCRIPT_SCHEMA: &str = "otohane.cloud-asr-transcript.v1";

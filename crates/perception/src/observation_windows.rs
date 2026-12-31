@@ -459,7 +459,7 @@ mod tests {
             Duration::from_secs(2),
         )
         .unwrap_err();
-        assert_eq!(error.kind, "StageTimeout");
+        assert_eq!(error.kind, crate::ErrorKind::StageTimeout);
         let ffmpeg_pid: i32 = std::fs::read_to_string(&pidfile)
             .unwrap()
             .trim()

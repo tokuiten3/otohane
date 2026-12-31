@@ -1,10 +1,9 @@
 use crate::digest::is_sha256_hex;
-use crate::Error;
-use crate::Result;
+use crate::{Error, ErrorKind, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -41,14 +40,14 @@ impl ReplayStore {
         let path = self.path(key)?;
         let mut file = match open_replay(&path) {
             Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
         let mut data = Vec::new();
         file.read_to_end(&mut data)?;
         let corrupt = |reason: &str| {
             Error::new(
-                "InvalidPerceptionReplay",
+                ErrorKind::InvalidPerceptionReplay,
                 format!("invalid perception replay {}: {reason}", path.display()),
             )
         };
@@ -113,7 +112,7 @@ impl ReplayStore {
             "payload_base64":STANDARD.encode(payload),"provenance":provenance});
         match publish_replay(&dest, &serde_json::to_vec(&envelope)?) {
             Ok(()) => Ok(Publication::Inserted),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => self
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => self
                 .read_verified(key)?
                 .map(Publication::Existing)
                 .ok_or_else(|| Error::runtime("perception replay disappeared during publication")),
@@ -138,7 +137,7 @@ fn publish_replay(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 pub(crate) fn changed_result() -> Error {
     Error::new(
-        "ReplayResultChanged",
+        ErrorKind::ReplayResultChanged,
         "perception produced a different result under the same cache conditions",
     )
 }
@@ -168,7 +167,7 @@ mod tests {
                 .publish(&key, b"different", json!({"os":"Mac"}))
                 .unwrap_err()
                 .kind,
-            "ReplayResultChanged"
+            ErrorKind::ReplayResultChanged
         );
         assert_eq!(store.restore(&key).unwrap().unwrap().0, b"observation");
         let path = tmp.path().join(format!("{key}.json"));
@@ -198,7 +197,7 @@ mod tests {
         assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
         assert_eq!(
             results.into_iter().find_map(Result::err).unwrap().kind,
-            "ReplayResultChanged"
+            ErrorKind::ReplayResultChanged
         );
         let (payload, provenance) = store.restore(&key).unwrap().unwrap();
         assert!(payload == b"first" || payload == b"second");

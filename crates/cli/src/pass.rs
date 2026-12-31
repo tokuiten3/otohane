@@ -127,10 +127,10 @@ impl VoicePassError {
         }
 
         match self {
-            Self::Io(error) => workflow::observation_unavailable_reason(error).map_or(
-                OutcomeReason::InvalidInput,
-                OutcomeReason::ObservationUnavailable,
-            ),
+            Self::Io(error) => workflow::observation_unavailable_reason(error)
+                .map_or(OutcomeReason::InvalidInput, |code| {
+                    OutcomeReason::ObservationUnavailable(code.into())
+                }),
             Self::InvalidReport(_) => OutcomeReason::InvalidReport,
             Self::Publication(_) => OutcomeReason::Stop("publication".into()),
             Self::Workflow(WorkflowError::StaleSnapshot | WorkflowError::StaleBuildOutput) => {

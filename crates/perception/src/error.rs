@@ -1,27 +1,93 @@
 use std::fmt;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorKind {
+    Value,
+    Runtime,
+    Os,
+    Timeout,
+    TransportUnavailable,
+    Persistence,
+    ImmutablePath,
+    Url,
+    Http,
+    FileNotFound,
+    Signal,
+    BatchCancelled,
+    StageTimeout,
+    ChildReaped,
+    RuntimeUnavailable,
+    InvalidPerceptionReplay,
+    ReplayResultChanged,
+    CloudAsrUnavailable,
+    CloudAsrAuth,
+    CloudAsrConfig,
+    CloudAsrRejected,
+    CloudAsrRequest,
+    UnsafeHome,
+    UnsafeTempRoot,
+    UnsafeRootAlias,
+    UnsafeRootOverlap,
+    UnsafePermissions,
+    InvalidMachine,
+    SetupBusy,
+}
+impl ErrorKind {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Value => "ValueError",
+            Self::Runtime => "RuntimeError",
+            Self::Os => "OSError",
+            Self::Timeout => "TimeoutError",
+            Self::TransportUnavailable => "TransportUnavailable",
+            Self::Persistence => "PersistenceError",
+            Self::ImmutablePath => "ImmutablePathError",
+            Self::Url => "URLError",
+            Self::Http => "HTTPError",
+            Self::FileNotFound => "FileNotFoundError",
+            Self::Signal => "Signal",
+            Self::BatchCancelled => "BatchCancelled",
+            Self::StageTimeout => "StageTimeout",
+            Self::ChildReaped => "ChildReaped",
+            Self::RuntimeUnavailable => "RuntimeUnavailable",
+            Self::InvalidPerceptionReplay => "InvalidPerceptionReplay",
+            Self::ReplayResultChanged => "ReplayResultChanged",
+            Self::CloudAsrUnavailable => "cloud_asr_unavailable",
+            Self::CloudAsrAuth => "cloud_asr_auth_error",
+            Self::CloudAsrConfig => "cloud_asr_config_error",
+            Self::CloudAsrRejected => "cloud_asr_rejected",
+            Self::CloudAsrRequest => "cloud_asr_request_error",
+            Self::UnsafeHome => "unsafe_home",
+            Self::UnsafeTempRoot => "unsafe_temp_root",
+            Self::UnsafeRootAlias => "unsafe_root_alias",
+            Self::UnsafeRootOverlap => "unsafe_root_overlap",
+            Self::UnsafePermissions => "unsafe_permissions",
+            Self::InvalidMachine => "invalid_machine",
+            Self::SetupBusy => "setup_busy",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
-    pub kind: String,
+    pub kind: ErrorKind,
     pub message: String,
 }
 impl Error {
-    pub fn new(kind: impl Into<String>, message: impl Into<String>) -> Self {
+    pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
         Self {
-            kind: kind.into(),
+            kind,
             message: message.into(),
         }
     }
     pub fn signal(number: i32) -> Self {
-        Self {
-            kind: "Signal".into(),
-            message: format!("termination signal {number}"),
-        }
+        Self::new(ErrorKind::Signal, format!("termination signal {number}"))
     }
     pub fn value(message: impl Into<String>) -> Self {
-        Self::new("ValueError", message)
+        Self::new(ErrorKind::Value, message)
     }
     pub fn runtime(message: impl Into<String>) -> Self {
-        Self::new("RuntimeError", message)
+        Self::new(ErrorKind::Runtime, message)
     }
 }
 impl fmt::Display for Error {
@@ -34,13 +100,13 @@ impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
         Self::new(
             match e.kind() {
-                std::io::ErrorKind::TimedOut => "TimeoutError",
+                std::io::ErrorKind::TimedOut => ErrorKind::Timeout,
                 std::io::ErrorKind::ConnectionRefused
                 | std::io::ErrorKind::ConnectionReset
                 | std::io::ErrorKind::ConnectionAborted
                 | std::io::ErrorKind::NotConnected
-                | std::io::ErrorKind::AddrNotAvailable => "TransportUnavailable",
-                _ => "OSError",
+                | std::io::ErrorKind::AddrNotAvailable => ErrorKind::TransportUnavailable,
+                _ => ErrorKind::Os,
             },
             e.to_string(),
         )
@@ -62,11 +128,11 @@ impl From<otohane_persistence::Error> for Error {
     fn from(e: otohane_persistence::Error) -> Self {
         Self::new(
             match &e {
-                otohane_persistence::Error::Io(_) => "OSError",
-                otohane_persistence::Error::ImmutablePath(_) => "ImmutablePathError",
+                otohane_persistence::Error::Io(_) => ErrorKind::Os,
+                otohane_persistence::Error::ImmutablePath(_) => ErrorKind::ImmutablePath,
                 otohane_persistence::Error::Persistence(_)
-                | otohane_persistence::Error::SourceChanged { .. } => "PersistenceError",
-                _ => "ValueError",
+                | otohane_persistence::Error::SourceChanged { .. } => ErrorKind::Persistence,
+                _ => ErrorKind::Value,
             },
             e.to_string(),
         )

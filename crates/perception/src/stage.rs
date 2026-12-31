@@ -1,4 +1,4 @@
-use crate::{Error, Result};
+use crate::{Error, ErrorKind, Result};
 #[cfg(unix)]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::{
@@ -103,7 +103,7 @@ mod unix {
             command.process_group(0);
             let child = command.spawn().map_err(|e| {
                 if e.kind() == std::io::ErrorKind::NotFound {
-                    Error::new("RuntimeUnavailable", e.to_string())
+                    Error::new(ErrorKind::RuntimeUnavailable, e.to_string())
                 } else {
                     Error::from(e)
                 }
@@ -124,7 +124,7 @@ mod unix {
                 Exit::ReapedElsewhere => {
                     self.leader = Leader::ReapedElsewhere;
                     Err(Error::new(
-                        "ChildReaped",
+                        ErrorKind::ChildReaped,
                         "stage process was already reaped",
                     ))
                 }
@@ -342,7 +342,7 @@ impl Running {
         let process = otohane_foundation::windows::supervisor::ProcessSupervisor::spawn(&mut cmd)
             .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
-                Error::new("RuntimeUnavailable", e.to_string())
+                Error::new(ErrorKind::RuntimeUnavailable, e.to_string())
             } else {
                 e.into()
             }
@@ -385,9 +385,9 @@ pub fn run(
             UNREPORTED_SIGNAL.store(0, Ordering::SeqCst);
             Err(Error::signal(signal))
         } else if cancelled.load(Ordering::SeqCst) {
-            Err(Error::new("BatchCancelled", "batch cancelled"))
+            Err(Error::new(ErrorKind::BatchCancelled, "batch cancelled"))
         } else if Instant::now() >= deadline {
-            Err(Error::new("StageTimeout", "stage timed out"))
+            Err(Error::new(ErrorKind::StageTimeout, "stage timed out"))
         } else {
             Ok(())
         }

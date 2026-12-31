@@ -1,8 +1,8 @@
-use crate::{Error, Result};
+use crate::{Error, ErrorKind, Result};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 pub fn check_public_url(url: &str) -> Result<()> {
@@ -71,7 +71,7 @@ fn download(url: &str, target: &Path, expected: &str, replace: bool) -> Result<(
         .connect_timeout(std::time::Duration::from_secs(30))
         .timeout(std::time::Duration::from_secs(600))
         .build()
-        .map_err(|e| Error::new("URLError", sanitize_network_error(e)))?;
+        .map_err(|e| Error::new(ErrorKind::Url, sanitize_network_error(e)))?;
     let response = client
         .get(url)
         .send()
@@ -79,9 +79,9 @@ fn download(url: &str, target: &Path, expected: &str, replace: bool) -> Result<(
         .map_err(|e| {
             Error::new(
                 if e.is_status() {
-                    "HTTPError"
+                    ErrorKind::Http
                 } else {
-                    "URLError"
+                    ErrorKind::Url
                 },
                 sanitize_network_error(e),
             )
@@ -128,7 +128,7 @@ fn publish_download(
         Ok(()) => Ok(()),
         Err(error) => {
             let error = std::io::Error::from(error);
-            if error.kind() == ErrorKind::AlreadyExists && digest(target)? == expected {
+            if error.kind() == io::ErrorKind::AlreadyExists && digest(target)? == expected {
                 return Ok(());
             }
             Err(error.into())
@@ -194,7 +194,7 @@ pub fn fetch_artifact(artifact: &Value, directory: &Path, offline: bool) -> Resu
         Ok(metadata) if metadata.is_file() && digest(&target)? == expected => return Ok(target),
         Ok(metadata) if metadata.is_file() && !offline => true,
         Ok(_) => return Err(mismatch()),
-        Err(e) if e.kind() == ErrorKind::NotFound => false,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
         Err(e) => return Err(e.into()),
     };
     if offline {
@@ -217,7 +217,7 @@ fn resolve_ffmpeg_for_home(
     }
     if let Some(home) = home {
         if let Some(path) = otohane_foundation::config::configured_ffmpeg(home)
-            .map_err(|e| Error::new("invalid_machine", e.message))?
+            .map_err(|e| Error::new(ErrorKind::InvalidMachine, e.message))?
         {
             return find_executable(&path.to_string_lossy()).map_err(|_| {
                 Error::value(format!(
@@ -283,7 +283,12 @@ pub(crate) fn find_executable(name: &str) -> Result<PathBuf> {
     candidates
         .into_iter()
         .find(|p| p.is_file() && require_executable(p).is_ok())
-        .ok_or_else(|| Error::new("FileNotFoundError", format!("executable not found: {name}")))
+        .ok_or_else(|| {
+            Error::new(
+                ErrorKind::FileNotFound,
+                format!("executable not found: {name}"),
+            )
+        })
 }
 
 #[cfg(test)]
@@ -328,7 +333,7 @@ mod tests {
         ] {
             fs::write(&config, body).unwrap();
             let error = resolve_ffmpeg_for_home(Some(home.path()), None).unwrap_err();
-            assert_eq!(error.kind, "invalid_machine", "{error}");
+            assert_eq!(error.kind, ErrorKind::InvalidMachine, "{error}");
         }
     }
     #[test]
@@ -360,7 +365,7 @@ mod tests {
             false,
         )
         .unwrap_err();
-        assert_eq!(error, Error::new("OSError", "broken response body"));
+        assert_eq!(error, Error::new(ErrorKind::Os, "broken response body"));
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
         publish_download(contents.as_slice(), &target, &expected, false).unwrap();
         let artifact = serde_json::json!({"filename":"x", "sha256":expected});

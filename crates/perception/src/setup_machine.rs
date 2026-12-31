@@ -1,6 +1,5 @@
 pub use crate::setup::RuntimeSourceOverrides;
-use crate::Error;
-use crate::Result;
+use crate::{Error, ErrorKind, Result};
 use otohane_foundation::config::{
     AsrProviderEntry, FallbackPolicy, MachineConfig as MachineTomlConfig, MACHINE_CONFIG_FILE,
 };
@@ -131,16 +130,19 @@ impl From<std::io::Error> for SetupFailure {
 impl From<Error> for SetupFailure {
     fn from(e: Error) -> Self {
         if matches!(
-            e.kind.as_str(),
-            "unsafe_home"
-                | "unsafe_temp_root"
-                | "unsafe_root_alias"
-                | "unsafe_root_overlap"
-                | "unsafe_permissions"
-                | "invalid_machine"
+            e.kind,
+            ErrorKind::UnsafeHome
+                | ErrorKind::UnsafeTempRoot
+                | ErrorKind::UnsafeRootAlias
+                | ErrorKind::UnsafeRootOverlap
+                | ErrorKind::UnsafePermissions
+                | ErrorKind::InvalidMachine
         ) {
             Self::Usage(Box::new(SetupUsageError::new(
-                e.kind, e.message, None, None,
+                e.kind.code(),
+                e.message,
+                None,
+                None,
             )))
         } else {
             Self::Other(e)
@@ -184,14 +186,14 @@ pub fn require_safe_layout(home: &Path, temp_root: &Path) -> Result<(PathBuf, Pa
     let temp_root = std::path::PathBuf::from(temp_root);
     if std::fs::symlink_metadata(&home).is_ok_and(|m| otohane_foundation::platform::link(&m)) {
         return Err(Error::new(
-            "unsafe_home",
+            ErrorKind::UnsafeHome,
             "OTOHANE_HOME must not be a symlink",
         ));
     }
     use otohane_foundation::tempspace::machine_temp;
     machine_temp::require_disjoint_machine_temp_roots(&home, &temp_root).map_err(|e| match e {
-        machine_temp::Error::SymlinkPrefix => Error::new("unsafe_root_alias", e.to_string()),
-        machine_temp::Error::Overlap => Error::new("unsafe_root_overlap", e.to_string()),
+        machine_temp::Error::SymlinkPrefix => Error::new(ErrorKind::UnsafeRootAlias, e.to_string()),
+        machine_temp::Error::Overlap => Error::new(ErrorKind::UnsafeRootOverlap, e.to_string()),
         machine_temp::Error::Io(e) => e.into(),
     })
 }
@@ -200,7 +202,7 @@ pub fn require_private_directory(path: &Path, label: &str) -> Result<()> {
     let info = std::fs::symlink_metadata(std::path::PathBuf::from(path))?;
     if !info.is_dir() || otohane_foundation::platform::link(&info) {
         return Err(Error::new(
-            "unsafe_permissions",
+            ErrorKind::UnsafePermissions,
             format!("{label} must be a non-symlink directory"),
         ));
     }
@@ -209,13 +211,13 @@ pub fn require_private_directory(path: &Path, label: &str) -> Result<()> {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         if info.uid() != rustix::process::geteuid().as_raw() {
             return Err(Error::new(
-                "unsafe_permissions",
+                ErrorKind::UnsafePermissions,
                 format!("{label} must be owned by the current user"),
             ));
         }
         if info.permissions().mode() & 0o077 != 0 {
             return Err(Error::new(
-                "unsafe_permissions",
+                ErrorKind::UnsafePermissions,
                 format!(
                     "{label} must be private; run: chmod 700 '{}'",
                     path.display()
@@ -257,23 +259,26 @@ pub fn machine_home_candidate(value: Option<&Path>) -> Result<PathBuf> {
     let raw = match value {
         Some(value) => value.to_path_buf(),
         None => otohane_foundation::config::machine_home()
-            .map_err(|e| Error::new("unsafe_home", e.to_string()))?,
+            .map_err(|e| Error::new(ErrorKind::UnsafeHome, e.to_string()))?,
     };
     if !raw.is_absolute() {
-        return Err(Error::new("unsafe_home", "OTOHANE_HOME must be absolute"));
+        return Err(Error::new(
+            ErrorKind::UnsafeHome,
+            "OTOHANE_HOME must be absolute",
+        ));
     }
     Ok(raw)
 }
 pub fn temp_root_candidate(value: Option<&Path>) -> Result<PathBuf> {
     let raw = match value {
         Some(value) => otohane_foundation::tempspace::expand_current_user(value)
-            .map_err(|e| Error::new("unsafe_temp_root", e.to_string()))?,
+            .map_err(|e| Error::new(ErrorKind::UnsafeTempRoot, e.to_string()))?,
         None => otohane_foundation::tempspace::resolve_temp_root()
-            .map_err(|e| Error::new("unsafe_temp_root", e.to_string()))?,
+            .map_err(|e| Error::new(ErrorKind::UnsafeTempRoot, e.to_string()))?,
     };
     if !raw.is_absolute() {
         return Err(Error::new(
-            "unsafe_temp_root",
+            ErrorKind::UnsafeTempRoot,
             "OTOHANE_TEMP_ROOT must be absolute",
         ));
     }
@@ -319,8 +324,9 @@ pub fn setup_machine(
             otohane_persistence::durable_mkdirs(&home, 0o700)?;
             require_private_directory(&home, "OTOHANE_HOME")?;
             Some(
-                otohane_persistence::try_exclusive_lock(home.join("setup.lock"))?
-                    .ok_or_else(|| Error::new("setup_busy", "machine setup is already running"))?,
+                otohane_persistence::try_exclusive_lock(home.join("setup.lock"))?.ok_or_else(
+                    || Error::new(ErrorKind::SetupBusy, "machine setup is already running"),
+                )?,
             )
         };
         if verify {
@@ -389,22 +395,12 @@ pub fn setup_machine(
     };
     let (root, receipt) = operation().map_err(|e| {
         if matches!(
-            e.kind.as_str(),
-            "OSError"
-                | "URLError"
-                | "HTTPError"
-                | "FileNotFoundError"
-                | "FileExistsError"
-                | "PermissionError"
-                | "NotADirectoryError"
-                | "IsADirectoryError"
-                | "ValueError"
-                | "CalledProcessError"
-                | "OutsideDestinationError"
-                | "SpecialFileError"
-                | "AbsoluteLinkError"
-                | "LinkOutsideDestinationError"
-                | "LinkFallbackError"
+            e.kind,
+            ErrorKind::Os
+                | ErrorKind::Url
+                | ErrorKind::Http
+                | ErrorKind::FileNotFound
+                | ErrorKind::Value
         ) {
             SetupFailure::Machine(Box::new(SetupMachineError::new(
                 "alignment_setup_failed",
@@ -1115,7 +1111,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().canonicalize().unwrap().join("home");
         let error = require_safe_layout(&home, &home.join("temp")).unwrap_err();
-        assert_eq!(error.kind, "unsafe_root_overlap");
+        assert_eq!(error.kind, ErrorKind::UnsafeRootOverlap);
     }
 
     #[cfg(unix)]
@@ -1370,7 +1366,7 @@ api_key_file = "{}"
             .expect("acquired setup.lock");
         let busy = setup_machine(false, true, Some(&home), Some(&temp), &sources)
             .expect_err("concurrent setup must return setup_busy");
-        assert!(matches!(busy, SetupFailure::Other(ref e) if e.kind == "setup_busy"));
+        assert!(matches!(busy, SetupFailure::Other(ref e) if e.kind == ErrorKind::SetupBusy));
         drop(lock);
 
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755))

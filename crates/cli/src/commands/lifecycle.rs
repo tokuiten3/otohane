@@ -130,7 +130,7 @@ fn install_machine(
             }
             installed
         }
-        Err(SetupFailure::Other(e)) => error_envelope(operation, &e.kind, e.message, None),
+        Err(SetupFailure::Other(e)) => error_envelope(operation, e.kind.code(), e.message, None),
         Err(SetupFailure::Usage(e)) => {
             error_envelope(operation, &e.code, e.reason.clone(), e.attempt_id.clone())
         }

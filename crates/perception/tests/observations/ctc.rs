@@ -48,7 +48,7 @@ fn ctc_emission_replay_restores_exact_frames_and_first_provenance() {
         observation::publish_ctc_replay(&store, &snapshot, &binding, &different, &changed)
             .unwrap_err()
             .kind,
-        "ReplayResultChanged"
+        otohane_perception::ErrorKind::ReplayResultChanged
     );
 
     let restored = observation::load_ctc_replay(&store, &snapshot, &binding, &method)

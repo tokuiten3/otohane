@@ -4,7 +4,7 @@ pub mod ctc;
 mod digest;
 mod error;
 pub mod g2p;
-pub use error::{Error, Result};
+pub use error::{Error, ErrorKind, Result};
 pub mod conditions;
 pub mod dialogue;
 pub mod local;

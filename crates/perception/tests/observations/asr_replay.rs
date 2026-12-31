@@ -505,7 +505,7 @@ fn replay_key_excludes_environment_and_output_but_checks_response_conditions() {
         )
         .unwrap_err()
         .kind,
-        "ReplayResultChanged"
+        otohane_perception::ErrorKind::ReplayResultChanged
     );
     let evidence = observation::load_replay(&store, &snapshot, &binding, &method)
         .unwrap()

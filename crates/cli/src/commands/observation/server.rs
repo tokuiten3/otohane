@@ -1,6 +1,6 @@
 use super::{
-    dialogue, isolate_source, observation_binding, restore_ctc, unavailable, G2pInput,
-    LiveEmission, ObservationInputs, RawG2p,
+    dialogue, isolate_source, observation_binding, restore_ctc, G2pInput, LiveEmission,
+    ObservationInputs, RawG2p,
 };
 use crate::util::{invalid, InvalidResultExt};
 use crate::{
@@ -139,7 +139,7 @@ fn preparation_failed(ffmpeg: &Path, error: otohane_perception::Error) -> io::Er
 }
 
 fn server_error(error: otohane_perception::Error) -> io::Error {
-    observation_unavailable(&error.kind, &error)
+    observation_unavailable(error.kind.code(), &error)
 }
 #[cfg(test)]
 mod tests {
@@ -173,7 +173,7 @@ mod tests {
         let remaining = after_queue.expect("queue wait must not consume the job budget");
         assert!(remaining > timeout / 2, "{remaining:?}");
         assert_eq!(
-            worker.join().unwrap().unwrap_err().as_deref(),
+            worker.join().unwrap().unwrap_err(),
             Some("emission_job_timeout")
         );
     }

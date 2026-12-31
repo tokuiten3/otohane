@@ -75,7 +75,7 @@ pub enum OutcomeReason {
 }
 #[derive(Debug)]
 struct ObservationUnavailable {
-    code: String,
+    code: &'static str,
     detail: String,
 }
 
@@ -86,18 +86,18 @@ impl std::fmt::Display for ObservationUnavailable {
 }
 impl std::error::Error for ObservationUnavailable {}
 
-pub(crate) fn observation_unavailable(code: &str, detail: impl ToString) -> std::io::Error {
+pub(crate) fn observation_unavailable(code: &'static str, detail: impl ToString) -> std::io::Error {
     std::io::Error::other(ObservationUnavailable {
-        code: code.into(),
+        code,
         detail: detail.to_string(),
     })
 }
 
-pub(crate) fn observation_unavailable_reason(error: &std::io::Error) -> Option<String> {
+pub(crate) fn observation_unavailable_reason(error: &std::io::Error) -> Option<&'static str> {
     error
         .get_ref()?
         .downcast_ref::<ObservationUnavailable>()
-        .map(|reason| reason.code.clone())
+        .map(|reason| reason.code)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

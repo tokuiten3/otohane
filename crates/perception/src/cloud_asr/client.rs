@@ -1,5 +1,5 @@
 use super::read_key;
-use crate::{observation_windows::ObservationInput, replay::ReplayStore, Error, Result};
+use crate::{observation_windows::ObservationInput, replay::ReplayStore, Error, ErrorKind, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use otohane_foundation::config::{
     machine::gemini_accepts_thinking_level, AsrProviderEntry, AsrProviderKind,
@@ -25,29 +25,24 @@ use tokio::{
     time::{sleep, timeout_at, Instant},
 };
 
-pub const UNAVAILABLE: &str = "cloud_asr_unavailable";
-const AUTH_ERROR: &str = "cloud_asr_auth_error";
-const CONFIG_ERROR: &str = "cloud_asr_config_error";
-const REJECTED: &str = "cloud_asr_rejected";
-const REQUEST_ERROR: &str = "cloud_asr_request_error";
 const RESPONSE_SCHEMA: &str = "otohane.cloud-asr-response.v1";
 const LIMIT: usize = 1024 * 1024;
 const PROMPT:&str="この日本語音声を聞こえた通りに文字起こししてください。言い直し、合図、囁き、吐息や非語彙発声の間の言葉も含め、文の区切りに句読点（。？！…）を付けて、文字起こしテキストのみを出力してください。話者ラベル・タイムスタンプ・解説は一切不要です。発話が無い場合は空文字のみを返してください。";
 
 fn unavailable() -> Error {
-    Error::new(UNAVAILABLE, "cloud ASR unavailable")
+    Error::new(ErrorKind::CloudAsrUnavailable, "cloud ASR unavailable")
 }
 fn auth_error(message: impl Into<String>) -> Error {
-    Error::new(AUTH_ERROR, message)
+    Error::new(ErrorKind::CloudAsrAuth, message)
 }
 fn config_error(message: impl Into<String>) -> Error {
-    Error::new(CONFIG_ERROR, message)
+    Error::new(ErrorKind::CloudAsrConfig, message)
 }
 fn rejected(message: impl Into<String>) -> Error {
-    Error::new(REJECTED, message)
+    Error::new(ErrorKind::CloudAsrRejected, message)
 }
 fn request_error(message: impl Into<String>) -> Error {
-    Error::new(REQUEST_ERROR, message)
+    Error::new(ErrorKind::CloudAsrRequest, message)
 }
 fn invalid() -> Error {
     Error::value("invalid cloud ASR configuration")

@@ -1,6 +1,9 @@
 #![cfg(test)]
 #![cfg(unix)]
-use otohane_perception::stage::{run, StageCommand};
+use otohane_perception::{
+    stage::{run, StageCommand},
+    ErrorKind,
+};
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -114,7 +117,7 @@ fn synthetic_stage_success_failure_timeout_cancel_and_reaping() {
         )
         .unwrap_err()
         .kind,
-        "StageTimeout"
+        ErrorKind::StageTimeout
     );
     assert_reaped_if_recorded(root, "stimeout");
     let (cancel, canceller) = cancel_during_run();
@@ -127,7 +130,7 @@ fn synthetic_stage_success_failure_timeout_cancel_and_reaping() {
         )
         .unwrap_err()
         .kind,
-        "BatchCancelled"
+        ErrorKind::BatchCancelled
     );
     canceller.join().unwrap();
     assert_reaped_if_recorded(root, "scancel");
@@ -147,7 +150,7 @@ fn timeout_stops_descendant_group() {
         )
         .unwrap_err()
         .kind,
-        "StageTimeout"
+        ErrorKind::StageTimeout
     );
     thread::sleep(Duration::from_millis(600));
     assert!(
@@ -181,7 +184,7 @@ fn timeout_sends_term_then_kills_after_grace() {
         )
         .unwrap_err()
         .kind,
-        "StageTimeout"
+        ErrorKind::StageTimeout
     );
     assert!(started.elapsed() >= Duration::from_secs(5));
     assert!(root.join("term").exists());
@@ -232,7 +235,8 @@ fn signal_handler_is_restored() {
             &AtomicBool::new(false),
         )
         .unwrap_err();
-        assert_eq!(error.kind, "Signal");
+        assert_eq!(error.kind, ErrorKind::Signal);
+        assert_eq!(error.message, format!("termination signal {selected}"));
         assert_eq!(error.message, format!("termination signal {selected}"));
         sender.join().unwrap();
         assert!(!SEEN.load(Ordering::SeqCst));
@@ -288,7 +292,10 @@ fn concurrent_jobs_keep_cancellation_independent() {
         std::fs::read_to_string(root.join("second")).unwrap(),
         "success\n"
     );
-    assert_eq!(first.join().unwrap().unwrap_err().kind, "BatchCancelled");
+    assert_eq!(
+        first.join().unwrap().unwrap_err().kind,
+        ErrorKind::BatchCancelled
+    );
 }
 
 #[test]
@@ -325,7 +332,7 @@ fn concurrent_signal_scope_restores_only_after_last_job() {
         unsafe {
             libc::raise(libc::SIGTERM);
         }
-        assert_eq!(long.join().unwrap().unwrap_err().kind, "Signal");
+        assert_eq!(long.join().unwrap().unwrap_err().kind, ErrorKind::Signal);
         assert!(!SEEN.load(Ordering::SeqCst));
         // SAFETY: raise takes only an integer; this child process has a SIGTERM handler.
         unsafe {
@@ -359,7 +366,7 @@ fn terminated_worker_returns_without_full_grace_delay() {
         )
         .unwrap_err()
         .kind,
-        "StageTimeout"
+        ErrorKind::StageTimeout
     );
     assert!(start.elapsed() < Duration::from_secs(2));
 }
@@ -396,7 +403,7 @@ fn unreported_signal_during_cleanup_is_reraised() {
             &AtomicBool::new(false),
         )
         .unwrap_err();
-        assert_eq!(error.kind, "StageTimeout");
+        assert_eq!(error.kind, ErrorKind::StageTimeout);
         sender.join().unwrap();
         assert!(SEEN.load(Ordering::SeqCst));
     } else {
@@ -422,5 +429,5 @@ fn missing_runtime_is_unavailable() {
         &AtomicBool::new(false),
     )
     .unwrap_err();
-    assert_eq!(error.kind, "RuntimeUnavailable");
+    assert_eq!(error.kind, ErrorKind::RuntimeUnavailable);
 }

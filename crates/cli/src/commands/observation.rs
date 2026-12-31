@@ -28,10 +28,6 @@ pub(super) use server::native::final_asr;
 mod server;
 use g2p::{dialogue, validate_dictionary, G2p, G2pBinding, G2pInput, RawG2p};
 
-fn unavailable(reason: &str, error: otohane_perception::Error) -> io::Error {
-    observation_unavailable(reason, error)
-}
-
 #[derive(Deserialize)]
 #[serde(from = "Box<ConfiguredAcquisition>")]
 pub(super) enum Acquisition {
@@ -138,7 +134,7 @@ fn restore_ctc(
     method: &MethodIdentity,
 ) -> io::Result<Option<LiveEmission>> {
     let Some((observation, raw)) = RawEmissions::load_replay(store, snapshot, binding, method)
-        .map_err(|error| unavailable("emission_replay_invalid", error))?
+        .map_err(|error| observation_unavailable("emission_replay_invalid", error))?
     else {
         return Ok(None);
     };
@@ -212,7 +208,7 @@ impl<'a> ObservationInputs<'a> {
     fn replay_audio(&self, store: &ReplayStore) -> io::Result<Option<(Observation, Observation)>> {
         let snapshot = &self.track.snapshot;
         let Some(recorded) = load_replay(store, snapshot, &self.asr, self.asr_method)
-            .map_err(|error| unavailable("asr_replay_invalid", error))?
+            .map_err(|error| observation_unavailable("asr_replay_invalid", error))?
         else {
             return Ok(None);
         };
@@ -227,9 +223,9 @@ impl<'a> ObservationInputs<'a> {
                 payload: AsrResponse::Replay(&recorded),
             },
         )
-        .map_err(|error| unavailable("asr_replay_invalid", error))?;
+        .map_err(|error| observation_unavailable("asr_replay_invalid", error))?;
         let emissions = load_ctc_replay(store, snapshot, &self.ctc, self.emission_method)
-            .map_err(|error| unavailable("emission_replay_invalid", error))?
+            .map_err(|error| observation_unavailable("emission_replay_invalid", error))?
             .ok_or_else(|| {
                 observation_unavailable(
                     "emission_replay_missing",
@@ -265,19 +261,19 @@ impl<'a> ObservationInputs<'a> {
                     self.emission_method.clone(),
                     &raw,
                 )
-                .map_err(|e| unavailable("server_emission_identity_mismatch", e))?,
+                .map_err(|e| observation_unavailable("server_emission_identity_mismatch", e))?,
                 raw,
             ),
             LiveEmission::Restored(observation, raw) => (*observation, raw),
         };
         let units = split_transcript_windows(raw)
-            .map_err(|e| unavailable("server_observation_invalid", e))?;
+            .map_err(|e| observation_unavailable("server_observation_invalid", e))?;
         let input = G2pInput::new(self.track, &units);
         let g2p = readings(&input)?;
         let document = align_asr_windows(raw, &units, &raw_emission, &g2p.readings, &g2p.identity)
-            .map_err(|e| unavailable("server_observation_invalid", e))?;
+            .map_err(|e| observation_unavailable("server_observation_invalid", e))?;
         let voice = bind_native(snapshot, &self.asr, self.asr_method, &document)
-            .map_err(|e| unavailable("server_asr_identity_mismatch", e))?;
+            .map_err(|e| observation_unavailable("server_asr_identity_mismatch", e))?;
         if emitted_matrix(&voice)? != emitted_matrix(&emissions)? {
             return Err(observation_unavailable(
                 "emission_replay_invalid",

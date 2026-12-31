@@ -9,7 +9,7 @@ use otohane_perception::{
     cloud_asr::Client,
     g2p,
     observation::{live_ctc_emissions, publish_ctc_replay},
-    setup,
+    setup, ErrorKind,
 };
 use otohane_render::cutcheck::script::CloudScriptMatch;
 use std::{io::Seek, time::Instant};
@@ -136,8 +136,8 @@ impl Routes {
         for client in &self.entries {
             match run(client) {
                 Err(e)
-                    if crate::workflow::observation_unavailable_reason(&e).as_deref()
-                        == Some(cloud_asr::UNAVAILABLE) =>
+                    if crate::workflow::observation_unavailable_reason(&e)
+                        == Some(ErrorKind::CloudAsrUnavailable.code()) =>
                 {
                     last = e
                 }
@@ -186,7 +186,7 @@ fn final_runtime(routes: Routes) -> CloudScriptMatch {
                 let envelope = match saved {
                     Some(value) if value["document"]["cloud_asr"] != *client.descriptor() => {
                         return Err(observation_unavailable(
-                            cloud_asr::UNAVAILABLE,
+                            ErrorKind::CloudAsrUnavailable.code(),
                             "different saved provider",
                         ))
                     }
@@ -339,7 +339,7 @@ fn acquire_route(
             let raw = model.infer(isolated, path, source.sha256(), window.deadline)?;
             let observed =
                 live_ctc_emissions(snapshot, inputs.ctc.clone(), emission_method.clone(), &raw)
-                    .map_err(|e| unavailable("server_emission_identity_mismatch", e))?;
+                    .map_err(|e| observation_unavailable("server_emission_identity_mismatch", e))?;
             publish_ctc_replay(store, snapshot, &inputs.ctc, &observed, &raw)
                 .map_err(|e| observation_unavailable("emission_replay_invalid", e))?;
             LiveEmission::Computed(raw)

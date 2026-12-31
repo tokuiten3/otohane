@@ -287,7 +287,8 @@ fn paid_responses_are_sent_once_for_the_same_audio_and_request() {
     for (client, pcm) in [(compatible(&base).unwrap(), 'e'), (other_model, 'c')] {
         let error = transcribe_with(&client, &responses, pcm, BUDGET).unwrap_err();
         assert_eq!(
-            error.kind, UNAVAILABLE,
+            error.kind,
+            ErrorKind::CloudAsrUnavailable,
             "a new request must reach the provider"
         );
     }
@@ -376,42 +377,42 @@ fn gemini_replies_are_classified() {
         (
             200,
             r#"{"candidates":[{"finishReason":"STOP","content":"bad"}]}"#,
-            REQUEST_ERROR,
+            ErrorKind::CloudAsrRequest,
         ),
         (
             200,
             r#"{"candidates":[{"finishReason":"STOP","content":{"parts":"bad"}}]}"#,
-            REQUEST_ERROR,
+            ErrorKind::CloudAsrRequest,
         ),
         (
             200,
             r#"{"candidates":[{"finishReason":"STOP","content":{"parts":[{"inlineData":{}}]}}]}"#,
-            REQUEST_ERROR,
+            ErrorKind::CloudAsrRequest,
         ),
         (
             200,
             r#"{"candidates":[{"finishReason":"STOP","content":{"parts":[{"thought":false}]}}]}"#,
-            REQUEST_ERROR,
+            ErrorKind::CloudAsrRequest,
         ),
         (
             200,
             r#"{"candidates":[{"finishReason":"MAX_TOKENS"}]}"#,
-            REQUEST_ERROR,
+            ErrorKind::CloudAsrRequest,
         ),
         (
             200,
             r#"{"promptFeedback":{"blockReason":"SAFETY"}}"#,
-            REJECTED,
+            ErrorKind::CloudAsrRejected,
         ),
         (
             200,
             r#"{"candidates":[{"finishReason":"SAFETY"}]}"#,
-            REJECTED,
+            ErrorKind::CloudAsrRejected,
         ),
         (
             400,
             r#"{"error":{"code":400,"details":[{"reason":"API_KEY_INVALID"}]}}"#,
-            AUTH_ERROR,
+            ErrorKind::CloudAsrAuth,
         ),
     ] {
         assert_eq!(reply(status, body).unwrap_err().kind, kind, "{body}");
@@ -424,7 +425,7 @@ fn unusable_key_files_are_configuration_errors() {
     let missing = tempfile::tempdir().unwrap().path().join("missing.key");
     let client = Client::new(&entry, Some(missing), None).unwrap();
     let error = transcribe(&client, BUDGET).unwrap_err();
-    assert_eq!(error.kind, CONFIG_ERROR);
+    assert_eq!(error.kind, ErrorKind::CloudAsrConfig);
     assert_eq!(
         error.message,
         "cloud ASR API key file is missing or unreadable"
@@ -433,33 +434,38 @@ fn unusable_key_files_are_configuration_errors() {
 
 #[test]
 fn terminal_errors_timeout_and_retry_budget() {
-    for (status, body, wait, kind) in [
+    for (status, body, wait, code) in [
         (302, "{}", 0, "RuntimeError"),
-        (401, "{}", 0, AUTH_ERROR),
-        (403, "{}", 0, AUTH_ERROR),
-        (400, "{}", 0, REQUEST_ERROR),
-        (404, "{}", 0, REQUEST_ERROR),
-        (200, "{}", 0, REQUEST_ERROR),
-        (200, r#"{"refusal":"policy"}"#, 0, REJECTED),
+        (401, "{}", 0, "cloud_asr_auth_error"),
+        (403, "{}", 0, "cloud_asr_auth_error"),
+        (400, "{}", 0, "cloud_asr_request_error"),
+        (404, "{}", 0, "cloud_asr_request_error"),
+        (200, "{}", 0, "cloud_asr_request_error"),
+        (200, r#"{"refusal":"policy"}"#, 0, "cloud_asr_rejected"),
         (
             200,
             r#"{"error":{"code":"insufficient_quota"}}"#,
             0,
-            REJECTED,
+            "cloud_asr_rejected",
         ),
-        (200, r#"{"error":{"code":"other"}}"#, 0, REQUEST_ERROR),
+        (
+            200,
+            r#"{"error":{"code":"other"}}"#,
+            0,
+            "cloud_asr_request_error",
+        ),
         (
             429,
             r#"{"error":{"code":"insufficient_quota"}}"#,
             0,
-            REJECTED,
+            "cloud_asr_rejected",
         ),
-        (503, "{}", 0, UNAVAILABLE),
-        (200, r#"{"text":"late"}"#, 400, UNAVAILABLE),
+        (503, "{}", 0, "cloud_asr_unavailable"),
+        (200, r#"{"text":"late"}"#, 400, "cloud_asr_unavailable"),
     ] {
         let (base, handle) = mock(status, body, Duration::from_millis(wait));
         let err = transcribe(&compatible(&base).unwrap(), Duration::from_millis(200)).unwrap_err();
-        assert_eq!(err.kind, kind, "status={status} body={body}");
+        assert_eq!(err.kind.code(), code, "status={status} body={body}");
         handle.join().unwrap();
     }
 }
@@ -512,12 +518,12 @@ fn status_classification_survives_oversized_and_truncated_bodies() {
         .into_bytes()
     };
     for (raw_response, kind) in [
-        (response(401, "", &oversized), AUTH_ERROR),
-        (response(403, "", &oversized), AUTH_ERROR),
-        (truncated(401), AUTH_ERROR),
-        (truncated(403), AUTH_ERROR),
-        (response(200, "", &oversized), REQUEST_ERROR),
-        (truncated(200), UNAVAILABLE),
+        (response(401, "", &oversized), ErrorKind::CloudAsrAuth),
+        (response(403, "", &oversized), ErrorKind::CloudAsrAuth),
+        (truncated(401), ErrorKind::CloudAsrAuth),
+        (truncated(403), ErrorKind::CloudAsrAuth),
+        (response(200, "", &oversized), ErrorKind::CloudAsrRequest),
+        (truncated(200), ErrorKind::CloudAsrUnavailable),
     ] {
         let error = request_once(raw_response).err().unwrap();
         assert_eq!(error.kind, kind);
@@ -533,7 +539,7 @@ fn refused_connection_allows_fallback() {
         transcribe(&client, Duration::from_secs(2))
             .unwrap_err()
             .kind,
-        UNAVAILABLE
+        ErrorKind::CloudAsrUnavailable
     );
 }
 
@@ -552,7 +558,7 @@ fn tls_failure_does_not_allow_fallback() {
     });
     let error = transcribe(&compatible(&base).unwrap(), BUDGET).unwrap_err();
     assert_eq!(error.message, "ASR TLS validation failed");
-    assert_ne!(error.kind, UNAVAILABLE);
+    assert_ne!(error.kind, ErrorKind::CloudAsrUnavailable);
     server.join().unwrap();
 }
 
@@ -561,7 +567,7 @@ fn retry_after_beyond_budget_falls_back_without_waiting() {
     let (base, handle) = mock(503, "{}", Duration::ZERO);
     let started = std::time::Instant::now();
     let error = transcribe(&compatible(&base).unwrap(), Duration::from_secs(2)).unwrap_err();
-    assert_eq!(error.kind, UNAVAILABLE);
+    assert_eq!(error.kind, ErrorKind::CloudAsrUnavailable);
     assert!(started.elapsed() < Duration::from_millis(1500));
     handle.join().unwrap();
 }
