@@ -96,6 +96,10 @@ impl<'a> TimelineDocument<'a> {
 
 pub type Span = [i64; 2];
 
+pub(crate) fn within([start, end]: Span, limit: i64) -> bool {
+    0 <= start && start < end && end <= limit
+}
+
 pub fn intersection(a: Span, b: Span) -> Option<Span> {
     let [start, end] = [a[0].max(b[0]), a[1].min(b[1])];
     (start < end).then_some([start, end])
@@ -301,7 +305,6 @@ pub fn decode(bytes: &[u8]) -> io::Result<TimelineDocument<'static>> {
     let timeline: TimelineDocument<'static> =
         serde_json::from_slice(bytes).map_err(crate::invalid)?;
     let geometry = || crate::invalid("timeline のフレーム範囲が不正です");
-    let within = |[start, end]: Span, frames| 0 <= start && start < end && end <= frames;
     let len = |[start, end]: Span| end - start;
     let source = timeline.edit_audio()?;
     if timeline.schema != SCHEMA

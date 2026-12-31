@@ -28,8 +28,12 @@ fn fade_reads_contribute_both_sources_and_block_spacing_and_excerpt() {
     let mut timeline = two_voices();
     let hits = timeline.project([20, 21], None).unwrap();
     assert_eq!(
-        hits.iter().map(|v| v["source"].clone()).collect::<Vec<_>>(),
-        [json!([20, 21]), json!([50, 51]), json!([15, 16])]
+        hits.iter().map(|hit| hit.source).collect::<Vec<_>>(),
+        [[20, 21], [50, 51], [15, 16]]
+    );
+    assert_eq!(
+        serde_json::to_string(&hits[1]).unwrap(),
+        r#"{"speaker":"a","block_id":"b0002","utterance_id":"b0002","segment":"b0002","source":[50,51],"program":[20,21],"crossfades":[{"side":"right","program":[18,23],"left_read":[18,23],"right_read":[48,53]}]}"#
     );
     assert!(timeline.excerpt("b0001", "b0001").is_err());
     let lane = timeline.lanes.get_mut("a").unwrap();

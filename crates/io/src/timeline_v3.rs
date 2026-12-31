@@ -1,3 +1,4 @@
+mod decode;
 mod events;
 mod lane;
 mod plan;
@@ -13,13 +14,31 @@ use std::{collections::BTreeMap, io};
 
 pub const SCHEMA: &str = "otohane.timeline.v3";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipRole {
+    Lead,
+    Peer,
+    Overlay,
+}
+
+impl ClipRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Lead => "lead",
+            Self::Peer => "peer",
+            Self::Overlay => "overlay",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Clip {
     pub segment: String,
     pub utterance_id: String,
     pub block_id: String,
-    pub role: String,
+    pub role: ClipRole,
     #[serde(default)]
     pub fade_in: i64,
     /// Confirmed ASR speech positions on the source clock.

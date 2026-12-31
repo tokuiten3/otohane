@@ -544,8 +544,8 @@ fn unison_heads_share_program_frames_and_overlapping_source_probes_return_both_l
     let roundtrip = Timeline::decode(&serde_json::to_vec(&t).unwrap()).unwrap();
     assert_eq!(roundtrip.project([4, 5], None).unwrap().len(), 2);
     assert_eq!(
-        roundtrip.project([2, 3], Some("B")).unwrap()[0]["program"],
-        json!([4, 5])
+        roundtrip.project([2, 3], Some("B")).unwrap()[0].program,
+        [4, 5]
     );
     inputs
         .get_mut("B")

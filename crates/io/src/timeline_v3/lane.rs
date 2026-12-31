@@ -1,4 +1,4 @@
-use super::{add, frames, Clip, Crossfade, Lane, LaneInput, Span};
+use super::{add, frames, Clip, ClipRole, Crossfade, Lane, LaneInput, Span};
 use crate::invalid;
 use otohane_foundation::config::FadeParams;
 use std::io;
@@ -113,7 +113,7 @@ impl Lane {
         }
         for index in 0..self.clips.len() {
             let c = &self.clips[index];
-            if c.role != "overlay"
+            if c.role != ClipRole::Overlay
                 || c.block_id != c.utterance_id
                 || self
                     .clips

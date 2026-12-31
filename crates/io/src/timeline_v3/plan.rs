@@ -1,4 +1,4 @@
-use super::{add, frames, single_frame, Clip, Lane, LaneInput, Span, Timeline, SCHEMA};
+use super::{add, frames, single_frame, Clip, ClipRole, Lane, LaneInput, Span, Timeline, SCHEMA};
 use crate::{
     invalid,
     script::{BlockKind, Script},
@@ -15,16 +15,16 @@ use std::{
 struct Turn {
     speaker: String,
     utterance: String,
-    role: String,
+    role: ClipRole,
     relative_onset: i64,
 }
 
 impl Turn {
-    fn new(node: &Value, speaker: &str, role: &str, relative_onset: i64) -> io::Result<Self> {
+    fn new(node: &Value, speaker: &str, role: ClipRole, relative_onset: i64) -> io::Result<Self> {
         Ok(Self {
             speaker: speaker.into(),
             utterance: field(node, "id")?.into(),
-            role: role.into(),
+            role,
             relative_onset,
         })
     }
@@ -188,7 +188,7 @@ impl LaneInput<'_> {
                     segment: allocation.segment.as_str().into(),
                     utterance_id: id.into(),
                     block_id: String::new(),
-                    role: String::new(),
+                    role: ClipRole::Lead,
                     source: src,
                     program: [start, end],
                 });
@@ -220,7 +220,7 @@ fn unison_rows(block: &Value) -> io::Result<Vec<(&str, Vec<Turn>)>> {
                 .as_object()
                 .ok_or_else(|| invalid("invalid unison voices"))?
                 .iter()
-                .map(|(speaker, voice)| Turn::new(voice, speaker, "peer", 0))
+                .map(|(speaker, voice)| Turn::new(voice, speaker, ClipRole::Peer, 0))
                 .collect::<io::Result<_>>()?;
             Ok((field(line, "id")?, turns))
         })
@@ -234,7 +234,7 @@ fn parallel_turns(
     rate: u32,
 ) -> io::Result<Vec<Turn>> {
     let lead = &block["lead"];
-    let mut turns = vec![Turn::new(lead, field(lead, "speaker")?, "lead", 0)?];
+    let mut turns = vec![Turn::new(lead, field(lead, "speaker")?, ClipRole::Lead, 0)?];
     for child in block["concurrent"]
         .as_array()
         .ok_or_else(|| invalid("invalid parallel"))?
@@ -247,12 +247,12 @@ fn parallel_turns(
             anchor_offset,
             frames(child["offset_ms"].as_f64().unwrap_or(0.) / 1000., rate)?,
         )?;
-        turns.push(Turn::new(
-            child,
-            field(child, "speaker")?,
-            field(child, "role")?,
-            offset,
-        )?);
+        let role = match field(child, "role")? {
+            "peer" => ClipRole::Peer,
+            "overlay" => ClipRole::Overlay,
+            _ => return Err(invalid("invalid parallel role or anchor")),
+        };
+        turns.push(Turn::new(child, field(child, "speaker")?, role, offset)?);
     }
     Ok(turns)
 }
@@ -325,7 +325,7 @@ impl Lane {
                     .collect();
             }
             clip.block_id = id.into();
-            clip.role = "overlay".into();
+            clip.role = ClipRole::Overlay;
             self.clips.push(clip);
         }
         Ok(end)
@@ -439,7 +439,12 @@ impl Timeline {
                 }
                 BlockKind::Utterance => vec![(
                     block_id,
-                    vec![Turn::new(block, field(block, "speaker")?, "lead", 0)?],
+                    vec![Turn::new(
+                        block,
+                        field(block, "speaker")?,
+                        ClipRole::Lead,
+                        0,
+                    )?],
                 )],
                 BlockKind::Unison => unison_rows(block)?,
                 BlockKind::ParallelGroup => {
@@ -553,7 +558,7 @@ impl Timeline {
                         clip.program = [add(base, clip.program[0])?, add(base, clip.program[1])?];
                         end = clip.program[1];
                         clip.block_id = row.into();
-                        clip.role = t.role.clone();
+                        clip.role = t.role;
                         lane.clips.push(clip);
                     }
                     if kind == BlockKind::Utterance {

@@ -1,5 +1,5 @@
 use super::*;
-use otohane_io::timeline_v3::Timeline;
+use otohane_io::timeline_v3::{ClipRole, Timeline};
 use otohane_render::projection::session::{
     SessionProjection, VoiceMediaReference, VoiceRegionProjection, VoiceTrackProjection,
 };
@@ -921,7 +921,7 @@ impl Runner<'_> {
                         utterance: Some(otohane_render::projection::session::VoiceRegion {
                             block_id: clip.block_id.clone(),
                             utterance_id: clip.utterance_id.clone(),
-                            role: clip.role.clone(),
+                            role: clip.role.as_str().into(),
                         }),
                         region_id: format!("{track_id}-{}", index + 1),
                         track_id: track_id.clone(),
@@ -932,7 +932,7 @@ impl Runner<'_> {
                             .into(),
                         frame_count: (end - start).into(),
                         display_name: Some(clip.utterance_id.clone()),
-                        gain_db: region_gain_db(&clip.role, track.overlay_gain_db),
+                        gain_db: region_gain_db(clip.role, track.overlay_gain_db),
                         muted: false,
                         fade_in_frames: clip.fade_in.into(),
                         fade_out_frames: outgoing
@@ -1053,8 +1053,8 @@ fn apply_se_common_gain(
     Ok(())
 }
 
-fn region_gain_db(role: &str, overlay_gain_db: f64) -> f64 {
-    if role == "overlay" {
+fn region_gain_db(role: ClipRole, overlay_gain_db: f64) -> f64 {
+    if role == ClipRole::Overlay {
         overlay_gain_db
     } else {
         0.0
@@ -1067,7 +1067,7 @@ mod overlay_gain_tests {
         apply_se_common_gain, apply_session_levels, distribute_voice_track_gains, region_gain_db,
         voices_gain,
     };
-    use otohane_io::work::AudioPaths;
+    use otohane_io::{timeline_v3::ClipRole, work::AudioPaths};
     use otohane_render::projection::session::{
         SeRegionProjection, SeTrackProjection, SessionProjection, VoiceRegion,
         VoiceRegionProjection, VoiceTrackProjection,
@@ -1077,10 +1077,10 @@ mod overlay_gain_tests {
 
     #[test]
     fn region_gain_applies_only_to_overlay_role() {
-        assert_eq!(region_gain_db("overlay", -8.0), -8.0);
-        assert_eq!(region_gain_db("lead", -8.0), 0.0);
-        assert_eq!(region_gain_db("peer", -8.0), 0.0);
-        assert_eq!(region_gain_db("overlay", 0.0), 0.0);
+        assert_eq!(region_gain_db(ClipRole::Overlay, -8.0), -8.0);
+        assert_eq!(region_gain_db(ClipRole::Lead, -8.0), 0.0);
+        assert_eq!(region_gain_db(ClipRole::Peer, -8.0), 0.0);
+        assert_eq!(region_gain_db(ClipRole::Overlay, 0.0), 0.0);
     }
 
     #[test]
@@ -1097,11 +1097,11 @@ mod overlay_gain_tests {
         voices.insert("A".into(), audio.clone());
         voices.insert("B".into(), audio);
         let overlay_gain_db = -8.0;
-        let make_region = |id: &str, track_id: &str, role: &str| VoiceRegionProjection {
+        let make_region = |id: &str, track_id: &str, role: ClipRole| VoiceRegionProjection {
             utterance: Some(VoiceRegion {
                 block_id: "b1".into(),
                 utterance_id: id.into(),
-                role: role.into(),
+                role: role.as_str().into(),
             }),
             region_id: id.into(),
             track_id: track_id.into(),
@@ -1141,9 +1141,9 @@ mod overlay_gain_tests {
                 },
             ],
             regions: vec![
-                make_region("r1", "A:edit", "lead"),
-                make_region("r2", "B:edit", "overlay"),
-                make_region("r3", "B:edit", "peer"),
+                make_region("r1", "A:edit", ClipRole::Lead),
+                make_region("r2", "B:edit", ClipRole::Overlay),
+                make_region("r3", "B:edit", ClipRole::Peer),
             ],
             se_media: vec![],
             se_tracks: vec![],
@@ -1175,11 +1175,11 @@ mod overlay_gain_tests {
         let mut voices = BTreeMap::new();
         voices.insert("A".into(), audio.clone());
         voices.insert("B".into(), audio);
-        let make_region = |id: &str, track_id: &str, role: &str| VoiceRegionProjection {
+        let make_region = |id: &str, track_id: &str, role: ClipRole| VoiceRegionProjection {
             utterance: Some(VoiceRegion {
                 block_id: "b1".into(),
                 utterance_id: id.into(),
-                role: role.into(),
+                role: role.as_str().into(),
             }),
             region_id: id.into(),
             track_id: track_id.into(),
@@ -1219,9 +1219,9 @@ mod overlay_gain_tests {
                 },
             ],
             regions: vec![
-                make_region("r1", "A:edit", "lead"),
-                make_region("r2", "B:edit", "overlay"),
-                make_region("r3", "B:edit", "peer"),
+                make_region("r1", "A:edit", ClipRole::Lead),
+                make_region("r2", "B:edit", ClipRole::Overlay),
+                make_region("r3", "B:edit", ClipRole::Peer),
             ],
             se_media: vec![],
             se_tracks: vec![],

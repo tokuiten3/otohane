@@ -289,7 +289,7 @@ mod tests {
     use otohane_io::{
         script::{EventAnchor, EventPlacement, Script},
         se::Labels,
-        timeline_v3::{Clip, Lane, Timeline, SCHEMA},
+        timeline_v3::{Clip, ClipRole, Lane, Timeline, SCHEMA},
         work::Work,
     };
     use otohane_plan::time::{Program, Source};
@@ -415,7 +415,7 @@ mod tests {
                             segment: "seg1".into(),
                             utterance_id: "L1".into(),
                             block_id: "b1".into(),
-                            role: "dialogue".into(),
+                            role: ClipRole::Lead,
                             fade_in: 0,
                             speech: vec![[10_000, 50_000]],
                             acoustic: Some(vec![[10_000, 50_000]]),

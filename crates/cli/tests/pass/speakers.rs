@@ -349,7 +349,7 @@ fn sustained_overlay_is_trimmed_faded_and_measured_across_blocks() {
         otohane_io::timeline_v3::Timeline::decode(&fs::read(dir.join("timeline.json")).unwrap())
             .unwrap();
     let clip = &timeline.lanes["b"].clips[0];
-    assert_eq!(clip.role, "overlay");
+    assert_eq!(clip.role, otohane_io::timeline_v3::ClipRole::Overlay);
     assert_eq!(clip.program[0], 0);
     assert_eq!(timeline.lanes["a"].clips[0].program[0], 0);
     assert!(clip.program[1] < END);
