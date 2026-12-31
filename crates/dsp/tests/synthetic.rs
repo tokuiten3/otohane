@@ -1,11 +1,20 @@
 #![cfg(test)]
 
+use std::slice;
+
 use otohane_dsp::{ctc, fade, loudness, marker, ncc, true_peak};
 
 fn align(input: &[f32], star: f32) -> ctc::Aligned {
     let n = input.len() / 3;
-    let mut jobs = ctc::ctc_forced_align(input, 3, n, &[(0, n, vec![1])], 0, 2, star, 1).unwrap();
-    let ctc::WindowOutcome::Aligned(result) = jobs.pop().unwrap() else {
+    let emission = ctc::Emission {
+        log_probs: input,
+        classes: 3,
+        frames: n,
+        blank: 0,
+        star: 2,
+        star_logp: star,
+    };
+    let ctc::WindowOutcome::Aligned(result) = ctc::forced_align(&emission, &[1]).unwrap() else {
         panic!("expected alignment")
     };
     result
@@ -53,8 +62,7 @@ fn kernels_connect_inputs_to_outputs() {
         vec![0.0, 0.5, 1.0, 1.0, 0.5, 0.0]
     );
     let result = align(&[-3.0, -0.1, -9.0, -0.1, -3.0, -9.0], -9.0);
-    assert_eq!(result.tokens, [1]);
-    assert_eq!(result.spans, [0, 1]);
+    assert_eq!(result.spans, slice::from_ref(&(0..1)));
     let lufs = loudness::integrated_lufs(&[0.01, 0.01, 0.0])
         .unwrap()
         .unwrap();
@@ -151,7 +159,7 @@ fn ctc_confidence_matches_worker_probability_and_reduction() {
         .flat_map(|&score| [-10.0, score, -9.0])
         .collect();
     let aligned = align(&emissions, -2.0);
-    assert_eq!(aligned.spans, [0, 21]);
+    assert_eq!(aligned.spans, slice::from_ref(&(0..21)));
     let bits: Vec<_> = aligned.scores.iter().map(|x| x.to_bits()).collect();
     assert_eq!(
         bits,
@@ -161,30 +169,63 @@ fn ctc_confidence_matches_worker_probability_and_reduction() {
             1059710204, 1058650644, 1057691915, 1056520087, 1054818778, 1053294687, 1051929355,
         ]
     );
-    let mean = ctc::torch_mean_ranges(&aligned.scores, &[(0, 8), (11, 21)]).unwrap();
+    let mean = ctc::torch_mean_ranges(&aligned.scores, &[0..8, 11..21]).unwrap();
     assert_eq!(mean.to_bits(), 0x3fe4_9695_8000_0000);
-    assert!(ctc::torch_mean_ranges(&aligned.scores, &[(21, 22)]).is_err());
+    for (n, expected) in [
+        (1, 0x3fec_3d6a_2000_0000_u64),
+        (2, 0x3feb_2ad7_4000_0000),
+        (3, 0x3fe5_3787_2000_0000),
+    ] {
+        let mean = ctc::torch_mean_ranges(&aligned.scores[..n], slice::from_ref(&(0..n)));
+        assert_eq!(mean.unwrap().to_bits(), expected, "{n}");
+    }
+    assert!(ctc::torch_mean_ranges(&aligned.scores, slice::from_ref(&(21..22))).is_err());
 }
 
 #[test]
 fn ctc_rejects_invalid_evidence_without_changing_valid_alignment() {
-    use otohane_dsp::ctc::{ctc_forced_align, WindowOutcome};
+    use otohane_dsp::ctc::{forced_align, Emission, WindowOutcome};
 
-    let run =
-        |rows: &[f32], target| ctc_forced_align(rows, 2, 2, &[(0, 2, vec![target])], 0, 2, 0.0, 1);
+    let run = |log_probs: &[f32], targets: &[usize]| {
+        let emission = Emission {
+            log_probs,
+            classes: 2,
+            frames: 2,
+            blank: 0,
+            star: 2,
+            star_logp: 0.0,
+        };
+        forced_align(&emission, targets)
+    };
+    let infeasible = |outcome| match outcome {
+        Ok(WindowOutcome::Infeasible(reason)) => reason,
+        other => panic!("expected an infeasible window, got {other:?}"),
+    };
     let finite = [-8.0, 0.0, 0.0, -8.0];
-    let valid = run(&finite, 1).unwrap();
-    assert!(
-        matches!(&valid[..], [WindowOutcome::Aligned(a)] if a.tokens == [1] && a.spans == [0, 1])
+    let valid = run(&finite, &[1]).unwrap();
+    assert!(matches!(valid, WindowOutcome::Aligned(a) if a.spans == slice::from_ref(&(0..1))));
+    for targets in [&[][..], &[0], &[3]] {
+        assert_eq!(
+            run(&finite, targets).unwrap_err(),
+            "invalid CTC target labels"
+        );
+    }
+    assert_eq!(
+        run(&[f32::NAN, 0.0, 0.0, -8.0], &[1]).unwrap_err(),
+        "invalid CTC emission log probability"
     );
-    assert!(run(&finite, 0).is_err());
-    assert!(run(&[f32::NAN, 0.0, 0.0, -8.0], 1).is_err());
-    assert!(matches!(
-        run(&[0.0, f32::NEG_INFINITY, 0.0, f32::NEG_INFINITY], 1)
-            .unwrap()
-            .as_slice(),
-        [WindowOutcome::Infeasible(_)]
-    ));
+    assert_eq!(
+        run(&finite[..2], &[1]).unwrap_err(),
+        "emission length differs from frames x classes"
+    );
+    assert_eq!(
+        infeasible(run(&[0.0, f32::NEG_INFINITY, 0.0, f32::NEG_INFINITY], &[1])),
+        "no feasible CTC path covers the requested target"
+    );
+    assert_eq!(
+        infeasible(run(&finite, &[1, 1])),
+        "targets length is too long for CTC. Found log_probs length: 2, targets length: 2, and number of repeats: 1"
+    );
 }
 
 #[test]

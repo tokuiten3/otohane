@@ -4,24 +4,27 @@
 //! - SLEEF `xexpf` (BSL-1.0; see LICENSE-SLEEF.txt)
 //! - PyTorch v2.10.0 `SumKernel.cpp` (BSD-3-Clause; see LICENSE-PYTORCH.txt)
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::ops::Range;
 
 const NEG_INF: f32 = f32::NEG_INFINITY;
 
-enum Failure {
-    Infeasible(String),
-    Refused(String),
+/// Row-major log probabilities. The wildcard class `star` scores `star_logp` in every frame and
+/// may be one past the last class.
+pub struct Emission<'a> {
+    pub log_probs: &'a [f32],
+    pub classes: usize,
+    pub frames: usize,
+    pub blank: usize,
+    pub star: usize,
+    pub star_logp: f32,
 }
 
+/// Holds one frame range per target and one probability per frame.
 #[derive(Clone, Debug)]
 pub struct Aligned {
-    pub tokens: Vec<i32>,
-    pub spans: Vec<i64>,
+    pub spans: Vec<Range<usize>>,
     pub scores: Vec<f32>,
 }
-
-pub type AlignJob = (usize, usize, Vec<i32>);
 
 #[derive(Clone, Debug)]
 pub enum WindowOutcome {
@@ -29,88 +32,147 @@ pub enum WindowOutcome {
     Infeasible(String),
 }
 
-fn too_long(frames: usize, labels: usize, repeats: usize) -> String {
-    format!(
-        "targets length is too long for CTC. Found log_probs length: {frames}, targets length: {labels}, and number of repeats: {repeats}"
-    )
-}
-
-fn forced_align(
-    rows: &[f32],
-    classes: usize,
-    frames: usize,
-    targets: &[i32],
-    blank: usize,
-    star: usize,
-    star_logp: f32,
-) -> Result<Aligned, Failure> {
-    let l = targets.len();
-    if l == 0 {
-        return Err(Failure::Refused("empty target sequence".to_string()));
+pub fn forced_align(emission: &Emission<'_>, targets: &[usize]) -> Result<WindowOutcome, String> {
+    validate(emission, targets)?;
+    let &Emission {
+        log_probs,
+        classes,
+        frames,
+        blank,
+        star,
+        star_logp,
+    } = emission;
+    let labels = targets.len();
+    let repeats = targets.windows(2).filter(|pair| pair[0] == pair[1]).count();
+    if frames < labels + repeats {
+        return Ok(WindowOutcome::Infeasible(format!(
+            "targets length is too long for CTC. Found log_probs length: {frames}, targets length: {labels}, and number of repeats: {repeats}"
+        )));
     }
-    let s = 2 * l + 1;
-    let r = (1..l).filter(|&i| targets[i] == targets[i - 1]).count();
-    if frames < l + r {
-        return Err(Failure::Infeasible(too_long(frames, l, r)));
+    let path = best_path(emission, targets, labels + repeats)?;
+    let path_logp: Vec<f32> = path
+        .iter()
+        .enumerate()
+        .map(|(t, &class)| {
+            if class == star {
+                star_logp
+            } else {
+                log_probs[t * classes + class]
+            }
+        })
+        .collect();
+    let scores: Vec<f32> = path_logp.iter().map(|&p| sleef_expf(p)).collect();
+    let mut emitted = Vec::with_capacity(labels);
+    let mut spans = Vec::with_capacity(labels);
+    let mut start = 0;
+    for run in path.chunk_by(|a, b| a == b) {
+        let end = start + run.len();
+        if run[0] != blank {
+            emitted.push(run[0]);
+            spans.push(start..end);
+        }
+        start = end;
     }
-    let target_at = |index: usize| -> i32 { targets.get(index).copied().unwrap_or(-1) };
-    if classes > 256 {
-        return Err(Failure::Refused(
-            "more than 256 emission classes".to_string(),
+    if emitted != targets || path_logp.iter().chain(&scores).any(|p| !p.is_finite()) {
+        return Ok(WindowOutcome::Infeasible(
+            "no feasible CTC path covers the requested target".into(),
         ));
     }
+    Ok(WindowOutcome::Aligned(Aligned { spans, scores }))
+}
+
+fn validate(emission: &Emission<'_>, targets: &[usize]) -> Result<(), String> {
+    let &Emission {
+        log_probs,
+        classes,
+        frames,
+        blank,
+        star,
+        star_logp,
+    } = emission;
+    if frames.checked_mul(classes) != Some(log_probs.len()) {
+        return Err("emission length differs from frames x classes".into());
+    }
+    if classes > 256 || blank >= classes || star > classes || blank == star {
+        return Err("invalid CTC class geometry".into());
+    }
+    let valid_logp = |p: f32| p.is_finite() || p == NEG_INF;
+    if !valid_logp(star_logp) {
+        return Err("invalid wildcard log probability".into());
+    }
+    if targets.is_empty()
+        || targets
+            .iter()
+            .any(|&label| label == blank || (label >= classes && label != star))
+    {
+        return Err("invalid CTC target labels".into());
+    }
+    if log_probs.chunks_exact(classes).any(|row| {
+        row.iter()
+            .enumerate()
+            .any(|(class, &p)| class != star && !valid_logp(p))
+    }) {
+        return Err("invalid CTC emission log probability".into());
+    }
+    Ok(())
+}
+
+/// Returns the class of the most probable CTC path in every frame. `min_frames` is the shortest
+/// window that can hold the targets, counting a blank between repeated labels.
+fn best_path(
+    emission: &Emission<'_>,
+    targets: &[usize],
+    min_frames: usize,
+) -> Result<Vec<usize>, String> {
+    let &Emission {
+        log_probs,
+        classes,
+        frames,
+        blank,
+        star,
+        star_logp,
+    } = emission;
+    let l = targets.len();
+    let s = 2 * l + 1;
     let mut class = vec![blank as u16; s];
     let mut skip = vec![NEG_INF; s];
-    for i in 0..s {
-        if i % 2 == 1 {
-            let label = targets[i / 2];
-            if label < 0 || (label as usize >= classes && label as usize != star) {
-                return Err(Failure::Refused(
-                    "target outside the emission classes".to_string(),
-                ));
-            }
-            class[i] = label as u16;
-            if i != 1 && targets[i / 2] != targets[i / 2 - 1] {
-                skip[i] = 0.0;
-            }
+    for (index, &label) in targets.iter().enumerate() {
+        let state = 2 * index + 1;
+        class[state] = label as u16;
+        if index > 0 && label != targets[index - 1] {
+            skip[state] = 0.0;
         }
     }
     let mut alpha = [vec![NEG_INF; s + 2], vec![NEG_INF; s + 2]];
     let mut written_from = [0usize; 2];
-    let cells = frames
-        .checked_mul(s)
-        .ok_or_else(|| Failure::Refused("window too large".to_string()))?;
-    let mut back: Vec<i8> = Vec::new();
-    back.try_reserve_exact(cells).map_err(|_| {
-        Failure::Refused(format!(
-            "window of {frames} frames and {s} CTC states needs {cells} bytes"
-        ))
-    })?;
+    let cells = frames.checked_mul(s).ok_or("window too large")?;
+    let mut back: Vec<u8> = Vec::new();
+    back.try_reserve_exact(cells)
+        .map_err(|_| format!("window of {frames} frames and {s} CTC states needs {cells} bytes"))?;
     back.resize(cells, 0);
     let mut row = [0f32; 257];
     let mut gathered = vec![0f32; s];
     let load = |t: usize, row: &mut [f32; 257]| {
-        row[..classes].copy_from_slice(&rows[t * classes..(t + 1) * classes]);
+        row[..classes].copy_from_slice(&log_probs[t * classes..(t + 1) * classes]);
         row[star] = star_logp;
     };
 
-    let mut start: usize = if frames - (l + r) > 0 { 0 } else { 1 };
-    let mut end: usize = if s == 1 { 1 } else { 2 };
+    let mut start: usize = if frames > min_frames { 0 } else { 1 };
+    let mut end = 2;
     load(0, &mut row);
     for i in start..end {
         alpha[0][i + 2] = row[class[i] as usize];
     }
     written_from[0] = start;
     for t in 1..frames {
-        if frames - t <= l + r {
-            if start % 2 == 1 && target_at(start / 2) != target_at(start / 2 + 1) {
+        if frames - t <= min_frames {
+            if start % 2 == 1 && targets.get(start / 2) != targets.get(start / 2 + 1) {
                 start += 1;
             }
             start += 1;
         }
-        if t <= l + r {
-            if end.is_multiple_of(2) && end < 2 * l && target_at(end / 2 - 1) != target_at(end / 2)
-            {
+        if t <= min_frames {
+            if end.is_multiple_of(2) && end < 2 * l && targets[end / 2 - 1] != targets[end / 2] {
                 end += 1;
             }
             end += 1;
@@ -166,131 +228,19 @@ fn forced_align(
                 x0
             };
             outs[k] = best + gathers[k];
-            steps[k] = (take2 as i8) * 2 + take1 as i8;
+            steps[k] = u8::from(take2) * 2 + u8::from(take1);
         }
     }
     let last = &alpha[(frames - 1) % 2];
     let mut state = if last[s + 1] > last[s] { s - 1 } else { s - 2 };
-    let mut path = vec![0i32; frames];
+    let mut path = vec![blank; frames];
     for t in (0..frames).rev() {
-        path[t] = if state % 2 == 0 {
-            blank as i32
-        } else {
-            targets[state / 2]
-        };
-        if t > 0 {
-            let moved = state as i64 - back[t * s + state] as i64;
-            if moved < 0 || moved >= s as i64 {
-                return Err(Failure::Refused(
-                    "CTC traceback left the state range".to_string(),
-                ));
-            }
-            state = moved as usize;
+        if state % 2 == 1 {
+            path[t] = targets[state / 2];
         }
+        state -= usize::from(back[t * s + state]);
     }
-    let mut log_scores = Vec::with_capacity(frames);
-    for (t, &token) in path.iter().enumerate() {
-        let value = if token as usize == star {
-            star_logp
-        } else {
-            rows[t * classes + token as usize]
-        };
-        log_scores.push(value);
-    }
-    let scores = torch_exp(&log_scores);
-    let mut tokens = Vec::new();
-    let mut spans = Vec::new();
-    let mut begin = 0usize;
-    for t in 1..=frames {
-        if t == frames || path[t] != path[begin] {
-            if path[begin] as usize != blank {
-                tokens.push(path[begin]);
-                spans.push(begin as i64);
-                spans.push(t as i64);
-            }
-            begin = t;
-        }
-    }
-    Ok(Aligned {
-        tokens,
-        spans,
-        scores,
-    })
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The kernel takes one flat emission buffer with its geometry and CTC classes"
-)]
-pub fn ctc_forced_align(
-    emission: &[f32],
-    classes: usize,
-    total: usize,
-    jobs: &[AlignJob],
-    blank: usize,
-    star: usize,
-    star_logp: f32,
-    threads: usize,
-) -> Result<Vec<WindowOutcome>, String> {
-    if total.checked_mul(classes) != Some(emission.len()) {
-        return Err("emission length differs from frames x classes".to_string());
-    }
-    if blank >= classes || star > classes || blank == star {
-        return Err("invalid blank/star class".to_string());
-    }
-    if jobs.iter().any(|(lo, hi, _)| lo > hi || *hi > total) {
-        return Err("window outside the emission".to_string());
-    }
-    let results: Vec<Mutex<Option<Result<Aligned, Failure>>>> =
-        jobs.iter().map(|_| Mutex::new(None)).collect();
-    let next = AtomicUsize::new(0);
-    let mut order: Vec<usize> = (0..jobs.len()).collect();
-    order.sort_by_key(|&i| std::cmp::Reverse((jobs[i].1 - jobs[i].0) * jobs[i].2.len()));
-    let work = || loop {
-        let position = next.fetch_add(1, Ordering::Relaxed);
-        let Some(&index) = order.get(position) else {
-            break;
-        };
-        let (lo, hi, targets) = &jobs[index];
-        let outcome = forced_align(
-            &emission[lo * classes..hi * classes],
-            classes,
-            hi - lo,
-            targets,
-            blank,
-            star,
-            star_logp,
-        );
-        *results[index]
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(outcome);
-    };
-    let workers = threads.max(1).min(jobs.len().max(1));
-    if workers == 1 {
-        work();
-    } else {
-        std::thread::scope(|scope| {
-            for _ in 0..workers {
-                scope.spawn(work);
-            }
-        });
-    }
-    let outcomes: Vec<Result<Aligned, Failure>> = results
-        .into_iter()
-        .map(|slot| {
-            slot.into_inner()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .ok_or("missing CTC window outcome")
-        })
-        .collect::<Result<_, _>>()?;
-    outcomes
-        .into_iter()
-        .map(|outcome| match outcome {
-            Ok(aligned) => Ok(WindowOutcome::Aligned(aligned)),
-            Err(Failure::Infeasible(message)) => Ok(WindowOutcome::Infeasible(message)),
-            Err(Failure::Refused(message)) => Err(message),
-        })
-        .collect()
+    Ok(path)
 }
 
 fn pow2i(n: i32) -> f32 {
@@ -328,14 +278,9 @@ fn sleef_expf(d: f32) -> f32 {
     u * pow2i(q >> 1) * pow2i(q - (q >> 1))
 }
 
-fn torch_exp(values: &[f32]) -> Vec<f32> {
-    values.iter().map(|&v| sleef_expf(v)).collect()
-}
+const ILP: usize = 4;
 
-fn multi_row_sum<const NROWS: usize>(
-    size: usize,
-    value: &dyn Fn(usize, usize) -> f32,
-) -> [f32; NROWS] {
+fn multi_row_sum(size: usize, value: impl Fn(usize, usize) -> f32) -> [f32; ILP] {
     const LEVELS: usize = 4;
     let ceil_log2 = if size <= 1 {
         0
@@ -345,7 +290,7 @@ fn multi_row_sum<const NROWS: usize>(
     let level_power = 4.max(ceil_log2 / LEVELS);
     let level_step = 1usize << level_power;
     let level_mask = level_step - 1;
-    let mut acc = [[0f32; NROWS]; LEVELS];
+    let mut acc = [[0f32; ILP]; LEVELS];
     let mut i = 0;
     while i + level_step <= size {
         for _ in 0..level_step {
@@ -381,52 +326,38 @@ fn multi_row_sum<const NROWS: usize>(
 }
 
 fn torch_sum(x: &[f32]) -> f32 {
-    const ILP: usize = 4;
     const LANES: usize = 4;
-    let n = x.len();
-    if n >= LANES {
-        let vectors = n / LANES;
-        let ilp_rows = vectors / ILP;
-        let mut lanes = [0f32; LANES];
-        for (lane, out) in lanes.iter_mut().enumerate() {
-            let mut partial =
-                multi_row_sum::<ILP>(ilp_rows, &|i, k| x[(i * ILP + k) * LANES + lane]);
-            for v in ilp_rows * ILP..vectors {
-                partial[0] += x[v * LANES + lane];
-            }
-            for k in 1..ILP {
-                partial[0] += partial[k];
-            }
-            *out = partial[0];
-        }
-        let mut total = 0f32;
-        for &v in &x[vectors * LANES..] {
-            total += v;
-        }
-        for v in lanes {
-            total += v;
-        }
-        total
-    } else {
-        let ilp_rows = n / ILP;
-        let mut partial = multi_row_sum::<ILP>(ilp_rows, &|i, k| x[i * ILP + k]);
-        for &v in &x[ilp_rows * ILP..] {
-            partial[0] += v;
+    let vectors = x.len() / LANES;
+    let ilp_rows = vectors / ILP;
+    let mut lanes = [0f32; LANES];
+    for (lane, out) in lanes.iter_mut().enumerate() {
+        let mut partial = multi_row_sum(ilp_rows, |i, k| x[(i * ILP + k) * LANES + lane]);
+        for v in ilp_rows * ILP..vectors {
+            partial[0] += x[v * LANES + lane];
         }
         for k in 1..ILP {
             partial[0] += partial[k];
         }
-        partial[0]
+        *out = partial[0];
     }
+    let mut total = 0f32;
+    for &v in &x[vectors * LANES..] {
+        total += v;
+    }
+    for v in lanes {
+        total += v;
+    }
+    total
 }
 
-pub fn torch_mean_ranges(scores: &[f32], ranges: &[(usize, usize)]) -> Result<f64, String> {
+pub fn torch_mean_ranges(scores: &[f32], ranges: &[Range<usize>]) -> Result<f64, String> {
     let mut joined = Vec::new();
-    for &(a, b) in ranges {
-        if a > b || b > scores.len() {
-            return Err("range outside the scores".to_string());
-        }
-        joined.extend_from_slice(&scores[a..b]);
+    for range in ranges {
+        joined.extend_from_slice(
+            scores
+                .get(range.clone())
+                .ok_or("range outside the scores")?,
+        );
     }
     if joined.is_empty() {
         return Err("at least one frame required".to_string());

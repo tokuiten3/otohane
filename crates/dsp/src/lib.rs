@@ -1,12 +1,6 @@
 #![forbid(unsafe_code)]
 
-#[path = "ctc.rs"]
-mod ctc_kernel;
-pub mod ctc {
-    pub use crate::ctc_boundary::ctc_forced_align;
-    pub use crate::ctc_kernel::{torch_mean_ranges, AlignJob, Aligned, WindowOutcome};
-}
-mod ctc_boundary;
+pub mod ctc;
 pub mod dialogue_gap;
 pub mod excerpt;
 pub mod fade;

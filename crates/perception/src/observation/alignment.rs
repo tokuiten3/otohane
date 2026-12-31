@@ -3,7 +3,7 @@ use crate::{
     asr_alignment::{wildcard_index, STAR_LOGP},
     Error, Result,
 };
-use otohane_dsp::ctc::{ctc_forced_align, torch_mean_ranges, WindowOutcome};
+use otohane_dsp::ctc::{forced_align, torch_mean_ranges, Emission, WindowOutcome};
 use otohane_plan::{
     interval::SourceRange,
     observation::{
@@ -51,17 +51,16 @@ pub fn align_ctc(
         );
     };
     let star = wildcard_index(&value.labels);
-    let target: Vec<i32> = labels
+    let target: Vec<usize> = labels
         .iter()
         .map(|label| {
-            let index = value
+            value
                 .labels
                 .iter()
                 .position(|v| v == label)
                 .or_else(|| (*label == "*").then_some(star))
                 .filter(|&i| i != value.blank_index)
-                .ok_or_else(|| Error::value(format!("invalid CTC target label: {label}")))?;
-            i32::try_from(index).map_err(|_| Error::value("CTC class index exceeds i32"))
+                .ok_or_else(|| Error::value(format!("invalid CTC target label: {label}")))
         })
         .collect::<Result<_>>()?;
     if target.is_empty() {
@@ -94,28 +93,22 @@ pub fn align_ctc(
             .iter()
             .flat_map(|f| f.log_probs.iter().map(|&p| p as f32))
             .collect();
-        let mut outcome = ctc_forced_align(
-            &rows,
-            value.labels.len(),
-            frames.len(),
-            &[(0, frames.len(), target.clone())],
-            value.blank_index,
+        let window = Emission {
+            log_probs: &rows,
+            classes: value.labels.len(),
+            frames: frames.len(),
+            blank: value.blank_index,
             star,
-            STAR_LOGP,
-            1,
-        )
-        .map_err(Error::value)?;
-        match outcome.pop().expect("one CTC job") {
+            star_logp: STAR_LOGP,
+        };
+        match forced_align(&window, &target).map_err(Error::value)? {
             WindowOutcome::Infeasible(reason) => infeasible(method, reason),
-            WindowOutcome::Aligned(aligned) if aligned.tokens != target => {
-                infeasible(method, "CTC path does not cover the requested target")
-            }
             WindowOutcome::Aligned(aligned) => {
-                let mut tokens = Vec::with_capacity(aligned.tokens.len());
-                for (&label, &[begin, end]) in labels.iter().zip(aligned.spans.as_chunks::<2>().0) {
-                    let (begin, end) = (begin as usize, end as usize);
-                    let probability = torch_mean_ranges(&aligned.scores, &[(begin, end)])
-                        .map_err(Error::value)?;
+                let mut tokens = Vec::with_capacity(labels.len());
+                for (&label, span) in labels.iter().zip(&aligned.spans) {
+                    let probability =
+                        torch_mean_ranges(&aligned.scores, std::slice::from_ref(span))
+                            .map_err(Error::value)?;
                     if probability == 0.0 {
                         return bind(
                             snapshot,
@@ -128,8 +121,8 @@ pub fn align_ctc(
                     tokens.push(CtcToken {
                         label: label.to_owned(),
                         range: SourceRange::new(
-                            frames[begin].range.start(),
-                            frames[end - 1].range.end(),
+                            frames[span.start].range.start(),
+                            frames[span.end - 1].range.end(),
                         )
                         .map_err(plan_error)?,
                         log_probability: probability.ln(),

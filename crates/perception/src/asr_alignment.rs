@@ -1,9 +1,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ops::Range,
     sync::LazyLock,
 };
 
-use otohane_dsp::ctc::{ctc_forced_align, torch_mean_ranges, WindowOutcome};
+use otohane_dsp::ctc::{forced_align, torch_mean_ranges, Emission, WindowOutcome};
 use otohane_plan::{
     observation::{
         asr_position_from_metrics, AsrPositionEvidence, ASR_MAX_MORA_PER_SECOND, ASR_MIN_CTC_SCORE,
@@ -29,7 +30,6 @@ const WIN_GAP_S: f64 = 1.0;
 const WIN_MIN_S: f64 = 30.0;
 const WIN_MAX_S: f64 = 240.0;
 const CTC_ALIGNER: &str = "otohane-dsp/v1";
-const CTC_THREADS: usize = 1;
 
 pub(crate) fn wildcard_index(labels: &[String]) -> usize {
     labels
@@ -214,7 +214,7 @@ pub fn aligner_identity(emission: &Value, g2p: &Value) -> Value {
             "g2p": g2p, "star_logp": STAR_LOGP, "pads_s": [PAD_START_S, PAD_END_S],
             "min_score": ASR_MIN_CTC_SCORE, "max_mora_per_s": ASR_MAX_MORA_PER_SECOND,
             "window": {"gap_s": WIN_GAP_S, "min_s": WIN_MIN_S, "max_s": WIN_MAX_S},
-            "ctc": CTC_ALIGNER, "ctc_threads": CTC_THREADS,
+            "ctc": CTC_ALIGNER, "ctc_threads": 1,
     })
 }
 
@@ -235,14 +235,12 @@ pub(crate) fn source_frame(raw: &RawEmissions, index: usize, upper: bool) -> Res
     Ok(frame.min(raw.source_frames as u128) as i64)
 }
 
-fn word_tokens(word: &Morpheme, labels: &[String], blank: usize) -> Result<Vec<i32>> {
+fn word_tokens(word: &Morpheme, labels: &[String], blank: usize) -> Result<Vec<usize>> {
     let index = |label: &str| {
         labels
             .iter()
             .position(|candidate| candidate == label)
             .filter(|&index| index != blank)
-            .map(|index| i32::try_from(index).map_err(|_| Error::value("CTC alphabet too large")))
-            .transpose()
     };
     if !word.phones.is_empty() {
         if word.phones.iter().any(|phone| {
@@ -253,23 +251,21 @@ fn word_tokens(word: &Morpheme, labels: &[String], blank: usize) -> Result<Vec<i
         }) {
             return Err(Error::runtime("invalid G2P phone label"));
         }
-        return word
+        return Ok(word
             .phones
             .iter()
-            .filter_map(|phone| index(phone).transpose())
-            .collect();
+            .filter_map(|phone| index(phone))
+            .collect());
     }
-    word.romanization
+    Ok(word
+        .romanization
         .chars()
-        .filter_map(|ch| {
-            let mut utf8 = [0; 4];
-            index(ch.encode_utf8(&mut utf8)).transpose()
-        })
-        .collect()
+        .filter_map(|ch| index(ch.encode_utf8(&mut [0; 4])))
+        .collect())
 }
 
 struct UnitReading {
-    tokens: Vec<i32>,
+    tokens: Vec<usize>,
     mora: usize,
     unmodelled: usize,
 }
@@ -313,7 +309,6 @@ pub fn align_asr_windows(
     if blank != emission.blank_index {
         return Err(Error::value("emission blank index mismatch"));
     }
-    let star_token = i32::try_from(star).map_err(|_| Error::value("CTC alphabet too large"))?;
     let mut letters = 0i64;
     let mut unmodelled = 0usize;
     let mut unit_readings = Vec::with_capacity(units.len());
@@ -398,7 +393,7 @@ pub fn align_asr_windows(
         }
         let members = first_member..cursor;
         let (lo, hi) = (grid(a), grid(b).min(rows));
-        let mut targets = vec![star_token];
+        let mut targets = vec![star];
         let mut owners = vec![None];
         for index in members.clone() {
             let reading = &unit_readings[index];
@@ -407,7 +402,7 @@ pub fn align_asr_windows(
             unmodelled += reading.unmodelled;
             if !reading.tokens.is_empty() {
                 targets.extend_from_slice(&reading.tokens);
-                targets.push(star_token);
+                targets.push(star);
                 owners.extend(std::iter::repeat_n(Some(index), reading.tokens.len()));
                 owners.push(None);
             }
@@ -415,19 +410,15 @@ pub fn align_asr_windows(
         let outcome = if hi <= lo {
             WindowOutcome::Infeasible("empty_emission_window".into())
         } else {
-            ctc_forced_align(
-                &matrix,
+            let window = Emission {
+                log_probs: &matrix[lo * classes..hi * classes],
                 classes,
-                rows,
-                &[(lo, hi, targets.clone())],
+                frames: hi - lo,
                 blank,
                 star,
-                STAR_LOGP,
-                CTC_THREADS,
-            )
-            .map_err(Error::value)?
-            .pop()
-            .ok_or_else(|| Error::value("missing CTC outcome"))?
+                star_logp: STAR_LOGP,
+            };
+            forced_align(&window, &targets).map_err(Error::value)?
         };
         let aligned = match outcome {
             WindowOutcome::Infeasible(reason) => {
@@ -440,22 +431,10 @@ pub fn align_asr_windows(
             }
             WindowOutcome::Aligned(aligned) => aligned,
         };
-        if aligned.tokens != targets
-            || aligned.spans.len() != 2 * targets.len()
-            || aligned.scores.len() != hi - lo
-        {
-            return Err(Error::value("CTC token spans do not match the targets"));
-        }
-        let mut spans = BTreeMap::<usize, Vec<(usize, usize)>>::new();
-        let mut previous = 0;
-        for (span, owner) in aligned.spans.as_chunks::<2>().0.iter().zip(owners) {
-            let (first, last) = (span[0] as usize, span[1] as usize);
-            if span[0] < 0 || first < previous || first >= last || last > hi - lo {
-                return Err(Error::value("CTC token span outside its window"));
-            }
-            previous = last;
+        let mut spans = BTreeMap::<usize, Vec<Range<usize>>>::new();
+        for (span, owner) in aligned.spans.into_iter().zip(owners) {
             if let Some(index) = owner {
-                spans.entry(index).or_default().push((first, last));
+                spans.entry(index).or_default().push(span);
             }
         }
         for index in members.clone().filter(|index| !spans.contains_key(index)) {
@@ -464,12 +443,12 @@ pub fn align_asr_windows(
         let mut positions = spans.iter().peekable();
         let mut previous_end = None;
         while let Some((&index, ranges)) = positions.next() {
-            let first = ranges[0].0;
-            let last = ranges[ranges.len() - 1].1;
+            let first = ranges[0].start;
+            let last = ranges[ranges.len() - 1].end;
             let left = previous_end.map_or(0, |end: usize| (end + first).div_ceil(2));
             let right = positions
                 .peek()
-                .map_or(hi - lo, |(_, next)| (last + next[0].0) / 2);
+                .map_or(hi - lo, |(_, next)| (last + next[0].start) / 2);
             let st = first.saturating_sub(grid(PAD_START_S)).max(left);
             let en = last.saturating_add(grid(PAD_END_S)).min(right);
             previous_end = Some(last);

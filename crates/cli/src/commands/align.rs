@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use otohane_dsp::ctc::{ctc_forced_align, WindowOutcome};
+use otohane_dsp::ctc::{forced_align, Emission, WindowOutcome};
 use otohane_foundation::tempspace::resolve_temp_root;
 use otohane_io::{audio::AudioReader, filesystem::publish_file, snapshot::hash_path};
 use otohane_perception::{
@@ -350,17 +350,16 @@ fn align_emissions(
     if total_frames == 0 || classes == 0 {
         return Err(invalid("CTC emission matrix is empty"));
     }
-    let label_index: HashMap<&str, i32> = emissions
+    let label_index: HashMap<&str, usize> = emissions
         .labels
         .iter()
         .enumerate()
         .filter(|(idx, _)| *idx != emissions.blank_index)
-        .map(|(idx, label)| (label.as_str(), idx as i32))
+        .map(|(idx, label)| (label.as_str(), idx))
         .collect();
 
     let star = classes;
-    let star_id = star as i32;
-    let mut targets: Vec<i32> = vec![star_id];
+    let mut targets = vec![star];
     let mut owners: Vec<Option<(usize, usize)>> = vec![None];
     let mut parsed_units: Vec<Vec<String>> = Vec::with_capacity(script_lines.len());
 
@@ -387,7 +386,7 @@ fn align_emissions(
                 targets.push(id);
                 owners.push(Some((line_idx, unit_idx)));
             }
-            targets.push(star_id);
+            targets.push(star);
             owners.push(None);
         }
         parsed_units.push(units);
@@ -406,50 +405,29 @@ fn align_emissions(
             }
             flat.extend_from_slice(row);
         }
-        let outcomes = ctc_forced_align(
-            &flat,
+        let emission = Emission {
+            log_probs: &flat,
             classes,
-            total_frames,
-            &[(0, total_frames, targets.clone())],
-            emissions.blank_index,
+            frames: total_frames,
+            blank: emissions.blank_index,
             star,
-            meta.star_logp,
-            1,
-        )
-        .map_err(invalid)?;
-        let Some(outcome) = outcomes.into_iter().next() else {
-            return Err(invalid("missing CTC alignment outcome"));
+            star_logp: meta.star_logp,
         };
-        let aligned = match outcome {
+        let aligned = match forced_align(&emission, &targets).map_err(invalid)? {
             WindowOutcome::Aligned(aligned) => aligned,
             WindowOutcome::Infeasible(reason) => {
                 return Err(invalid(format!("強制アライメントに失敗しました: {reason}")));
             }
         };
-        if aligned.tokens.len() != targets.len() || aligned.spans.len() != targets.len() * 2 {
-            return Err(invalid("CTC alignment token count mismatch"));
-        }
-        for (idx, owner) in owners.iter().enumerate() {
+        for (span, owner) in aligned.spans.into_iter().zip(owners) {
             let Some(key) = owner else {
                 continue;
             };
-            let start = aligned.spans[idx * 2];
-            let end = aligned.spans[idx * 2 + 1];
-            let s_idx = usize::try_from(start).or_invalid()?;
-            let e_idx = usize::try_from(end).or_invalid()?;
-            let score = if e_idx > s_idx && e_idx <= aligned.scores.len() {
-                let sum: f64 = aligned.scores[s_idx..e_idx]
-                    .iter()
-                    .map(|&v| f64::from(v))
-                    .sum();
-                sum / (e_idx - s_idx) as f64
-            } else {
-                0.0
-            };
-            unit_spans
-                .entry(*key)
-                .or_default()
-                .push((start, end, score));
+            let (start, end) = (span.start as i64, span.end as i64);
+            let scores = &aligned.scores[span];
+            let sum: f64 = scores.iter().map(|&v| f64::from(v)).sum();
+            let score = sum / scores.len() as f64;
+            unit_spans.entry(key).or_default().push((start, end, score));
         }
     }
 
