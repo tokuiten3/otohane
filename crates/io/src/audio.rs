@@ -241,24 +241,27 @@ pub fn read_verified_pcm24(path: &Path, expected_wav: ContentHash) -> io::Result
                 "expected a PCM24 WAV",
             ));
         }
-        let channels = info.channels as usize;
-        let count = usize::try_from(info.frames)
-            .ok()
-            .and_then(|frames| frames.checked_mul(channels))
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "PCM size overflow"))?;
-        let mut samples = Vec::new();
-        samples.try_reserve_exact(count).map_err(io::Error::other)?;
-        samples.resize(count, 0.0);
-        for block in samples.chunks_mut(channels * 4096) {
-            if reader.read_frames(block)? != block.len() / channels {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "rendered WAV is truncated",
-                ));
-            }
-        }
+        let samples = read_all_frames(reader)?;
         Ok(VerifiedPcm24 { info, samples })
     })
+}
+
+pub(crate) fn read_all_frames(reader: &mut AudioReader) -> io::Result<Vec<f64>> {
+    let info = reader.info();
+    let count = usize::try_from(info.frames)
+        .ok()
+        .and_then(|frames| frames.checked_mul(info.channels as usize))
+        .ok_or_else(|| crate::invalid("PCM size overflow"))?;
+    let mut samples = Vec::new();
+    samples.try_reserve_exact(count).map_err(io::Error::other)?;
+    samples.resize(count, 0.0);
+    if reader.read_frames(&mut samples)? as u64 != info.frames {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "audio ended before its declared frame count",
+        ));
+    }
+    Ok(samples)
 }
 
 pub fn with_verified_audio<T>(

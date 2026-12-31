@@ -5,6 +5,7 @@ use super::super::{
 use super::*;
 use crate::projection::session::SessionProjection;
 use otohane_audio::media::wave::AudioReader;
+use otohane_plan::snapshot::ContentHash;
 use std::collections::BTreeMap;
 
 fn write_audio_f32(
@@ -92,13 +93,13 @@ fn separate_speaker_stems_sum_to_the_voice_bus_with_only_active_regions() {
     })).unwrap();
     let speakers = BTreeMap::from([("A".into(), "a".into()), ("B".into(), "b".into())]);
     let out = dir.path().join("soundcraft");
-    let hash = "00".repeat(32);
+    let hash = ContentHash::from([0; 32]);
     let render = render_speaker_projection(
         &projection,
         &speakers,
         ProjectionBinding {
-            snapshot_sha256: &hash,
-            ir_sha256: &hash,
+            snapshot_sha256: hash,
+            ir_sha256: hash,
         },
         &binary,
         &out,
@@ -128,8 +129,8 @@ fn separate_speaker_stems_sum_to_the_voice_bus_with_only_active_regions() {
         &projection,
         &speakers,
         ProjectionBinding {
-            snapshot_sha256: &hash,
-            ir_sha256: &hash,
+            snapshot_sha256: hash,
+            ir_sha256: hash,
         },
         &binary,
         &dir.path().join("muted"),
@@ -198,8 +199,8 @@ fn soundcraft_producer_isolates_loop_regions_and_all_fade_segments() {
         &projection,
         "v",
         ProjectionBinding {
-            snapshot_sha256: &voice_sha,
-            ir_sha256: &voice_sha,
+            snapshot_sha256: ContentHash::parse_hex(&voice_sha).unwrap(),
+            ir_sha256: ContentHash::parse_hex(&voice_sha).unwrap(),
         },
         binary,
         &rendered,

@@ -135,16 +135,11 @@ fn read_converted_range(layer: &Layer, converted_dir: &Path) -> io::Result<Vec<f
     .map_err(invalid)? as u64;
     let frames = resampled_length(i64::try_from(asset.frames).map_err(invalid)?, input, target)
         .map_err(invalid)? as u64;
-    let media = se_rate::timeline_rate_media_native(
-        &asset.path,
-        &asset.sha256.to_hex(),
-        PATTERN_RATE,
-        converted_dir,
-    )
-    .map_err(invalid)?;
+    let media = se_rate::timeline_rate_media(&asset.path, asset.sha256, target, converted_dir)
+        .map_err(invalid)?;
     with_wav(
         &media.path,
-        ContentHash::parse_hex(&media.content_sha256).map_err(invalid)?,
+        media.record.output.content_sha256,
         (PATTERN_RATE, asset.channels, frames),
         |reader| read_frames(reader, start..start + length),
     )

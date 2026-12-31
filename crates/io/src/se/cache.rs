@@ -1,6 +1,6 @@
 use super::{labels::parse_catalog, Asset, CatalogEntry, Labels, Layer};
 use crate::{
-    audio::{AudioInfo, AudioReader, StableSource, VerifiedFileStamp},
+    audio::{read_all_frames, AudioInfo, AudioReader, StableSource, VerifiedFileStamp},
     filesystem::resolve_input,
     invalid,
 };
@@ -222,21 +222,17 @@ fn inspect_loop_uncached(layer: &Layer) -> io::Result<()> {
         {
             return Err(invalid("SE loop asset geometry differs from its snapshot"));
         }
-        let frames = usize::try_from(info.frames).map_err(invalid)?;
-        let channels = info.channels as usize;
-        let mut samples = vec![
-            0.0;
-            frames
-                .checked_mul(channels)
-                .ok_or_else(|| invalid("SE loop size overflow"))?
-        ];
-        if reader.read_frames(&mut samples)? != frames {
-            return Err(invalid("unexpected end of SE loop asset"));
-        }
+        let samples = read_all_frames(reader)?;
         let start = usize::try_from(layer.start).map_err(invalid)?;
         let end = usize::try_from(layer.end).map_err(invalid)?;
-        let report = loop_seam::inspect_samples(&samples, channels, info.sample_rate, start, end)
-            .map_err(invalid)?;
+        let report = loop_seam::inspect_samples(
+            &samples,
+            info.channels as usize,
+            info.sample_rate,
+            start,
+            end,
+        )
+        .map_err(invalid)?;
         if !report.findings.is_empty() {
             return Err(invalid(report.summary()));
         }

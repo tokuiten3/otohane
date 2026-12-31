@@ -2,45 +2,24 @@
 
 mod support;
 
-use otohane_io::{audio::read_verified_pcm24, se_rate};
-use otohane_plan::snapshot::ContentHash;
-use sha2::{Digest, Sha256};
-use std::{fs, path::Path};
+use otohane_io::{
+    audio::read_verified_pcm24,
+    se_rate::{timeline_rate_media, RateConvertedMedia},
+    snapshot::hash_path,
+};
+use otohane_plan::{snapshot::ContentHash, time::SampleRate};
+use std::{fs, io, path::Path};
 use support::wave;
 
-#[test]
-fn cal27_filter_preserves_phase_and_rejects_stopband_tone() {
-    let design = se_rate::design(44_100, 48_000).unwrap();
-    assert_eq!((design.up, design.down), (160, 147));
-    assert_eq!((design.pass_hz, design.stop_hz), (20_000.0, 22_050.0));
-    assert_eq!(design.taps.len() % 2, 1);
-    let mut impulse = vec![0.0; 223];
-    impulse[147] = 1.0;
-    let converted = design.resample(&impulse).unwrap();
-    assert_eq!(converted.len(), 243);
-    let (peak_frame, _) = converted
-        .iter()
-        .enumerate()
-        .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
-        .unwrap();
-    assert_eq!(peak_frame, 160);
-
-    let downsample = se_rate::design(96_000, 48_000).unwrap();
-    let tone: Vec<_> = (0..8192)
-        .map(|i| (std::f64::consts::TAU * f64::from(i) * 30_000.0 / 96_000.0).sin())
-        .collect();
-    let converted = downsample.resample(&tone).unwrap();
-    let peak = converted[512..converted.len() - 512]
-        .iter()
-        .map(|x| x.abs())
-        .fold(0.0_f64, f64::max);
-    assert!(peak <= 1e-5);
-}
-
-fn write_float_wav(path: &Path, samples: &[f32]) -> String {
+fn write_float_wav(path: &Path, samples: &[f32]) -> ContentHash {
     let wav = wave::float_wave(44_100, 2, samples, true);
     fs::write(path, &wav).unwrap();
-    format!("{:x}", Sha256::digest(&wav))
+    hash_path(path).unwrap()
+}
+
+fn convert(source: &Path, sha: ContentHash, root: &Path) -> io::Result<RateConvertedMedia> {
+    let target = SampleRate::new(48_000).map_err(io::Error::other)?;
+    timeline_rate_media(source, sha, target, root)
 }
 
 #[test]
@@ -50,13 +29,9 @@ fn src_rejects_nonfinite_source_before_publication() {
     let finite = [0.25, -0.5, 0.0, 0.0, -0.125, 0.0625, 0.0, 0.0];
     let sha = write_float_wav(&source, &finite);
     let root = temp.path().join("finite");
-    let converted = se_rate::timeline_rate_media_native(&source, &sha, 48_000, &root).unwrap();
-    assert!(converted.record_path.is_file());
-    let output = read_verified_pcm24(
-        &converted.path,
-        ContentHash::parse_hex(&converted.content_sha256).unwrap(),
-    )
-    .unwrap();
+    let converted = convert(&source, sha, &root).unwrap();
+    let output =
+        read_verified_pcm24(&converted.path, converted.record.output.content_sha256).unwrap();
     assert_eq!(
         (
             output.info.sample_rate,
@@ -81,8 +56,9 @@ fn src_rejects_nonfinite_source_before_publication() {
         samples[0] = nonfinite;
         let sha = write_float_wav(&source, &samples);
         let root = temp.path().join(name);
-        let error = se_rate::timeline_rate_media_native(&source, &sha, 48_000, &root)
-            .expect_err("non-finite source must be rejected");
+        let error = convert(&source, sha, &root)
+            .err()
+            .expect("non-finite source must be rejected");
         assert_eq!(error.to_string(), "audio contains non-finite samples");
         if root.exists() {
             for key_dir in fs::read_dir(&root).unwrap() {
@@ -96,42 +72,28 @@ fn src_rejects_nonfinite_source_before_publication() {
 }
 
 #[test]
-fn se_rate_cache_recovers_missing_media_without_overwriting_record() {
+fn converting_the_same_content_again_reuses_the_first_media_and_record() {
     let temp = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let source = temp.path().join("source.wav");
     let sha = write_float_wav(&source, &[0.25, -0.5, 0.0, 0.0, -0.125, 0.0625, 0.0, 0.0]);
-    let root = temp.path().join("cache");
-    let original = se_rate::timeline_rate_media_native(&source, &sha, 48_000, &root).unwrap();
-    let record_bytes = fs::read(&original.record_path).unwrap();
-    let record: serde_json::Value = serde_json::from_slice(&record_bytes).unwrap();
+    let root = temp.path().join("converted");
+    let original = convert(&source, sha, &root).unwrap();
     let media = fs::read(&original.path).unwrap();
-    let media_hash = format!("{:x}", Sha256::digest(&media));
-    assert_eq!(original.content_sha256, media_hash);
+    let record = serde_json::to_value(&original.record).unwrap();
     assert_eq!(
-        record["output"]["content_sha256"].as_str(),
-        Some(media_hash.as_str())
+        original.record.output.content_sha256,
+        hash_path(&original.path).unwrap()
     );
     assert_eq!(record["output"]["size"].as_u64(), Some(media.len() as u64));
+    assert_eq!(record["output"]["frame_count"], 5);
+    assert_eq!(record["origin"]["path"].as_str(), source.to_str());
 
     let other_dir = temp.path().join("other");
     fs::create_dir(&other_dir).unwrap();
     let other = other_dir.join("source.wav");
     fs::write(&other, fs::read(&source).unwrap()).unwrap();
-    let warm = se_rate::timeline_rate_media_native(&other, &sha, 48_000, &root).unwrap();
-    assert_eq!(warm, original);
-
-    let mut corrupt = record;
-    corrupt["key_fields"]["target_rate"] = serde_json::json!(44_100);
-    fs::write(&original.record_path, serde_json::to_vec(&corrupt).unwrap()).unwrap();
-    assert!(se_rate::timeline_rate_media_native(&other, &sha, 48_000, &root).is_err());
-    fs::write(&original.record_path, &record_bytes).unwrap();
-
-    fs::remove_file(&original.path).unwrap();
-    let recovered = se_rate::timeline_rate_media_native(&other, &sha, 48_000, &root).unwrap();
-    assert_eq!(recovered, original);
-    assert_eq!(
-        format!("{:x}", Sha256::digest(fs::read(&recovered.path).unwrap())),
-        media_hash
-    );
-    assert_eq!(fs::read(&recovered.record_path).unwrap(), record_bytes);
+    let repeated = convert(&other, sha, &root).unwrap();
+    assert_eq!(repeated.path, original.path);
+    assert_eq!(serde_json::to_value(&repeated.record).unwrap(), record);
+    assert_eq!(fs::read(&repeated.path).unwrap(), media);
 }

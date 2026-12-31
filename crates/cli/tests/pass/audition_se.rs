@@ -3,9 +3,10 @@ use std::{ffi::OsStr, fs, path::Path, process::Command};
 
 use otohane_io::{
     audio::{read_verified_pcm24, VerifiedPcm24},
-    se_rate::timeline_rate_media_native,
+    se_rate::timeline_rate_media,
     snapshot::hash_path,
 };
+use otohane_plan::time::SampleRate;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -200,10 +201,10 @@ pattern:
         (native_rate, 440)
     );
 
-    let full = timeline_rate_media_native(
+    let full = timeline_rate_media(
         &asset,
-        &hash_path(&asset).unwrap().to_hex(),
-        RATE,
+        hash_path(&asset).unwrap(),
+        SampleRate::new(RATE).unwrap(),
         &root.join("reference"),
     )
     .unwrap();

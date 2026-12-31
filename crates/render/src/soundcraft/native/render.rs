@@ -25,6 +25,7 @@ use bounce::Bounce;
 use identity::binary_identity_typed;
 use inspection::{check_media_typed, inspect_typed};
 use otohane_persistence::move_path;
+use otohane_plan::snapshot::ContentHash;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
@@ -107,15 +108,15 @@ pub struct ProjectionRender {
     pub commands: Vec<Value>,
 }
 
-pub struct ProjectionBinding<'a> {
-    pub snapshot_sha256: &'a str,
-    pub ir_sha256: &'a str,
+pub struct ProjectionBinding {
+    pub snapshot_sha256: ContentHash,
+    pub ir_sha256: ContentHash,
 }
 
 pub fn render_soundcraft_projection(
     projection: &SessionProjection,
     voice_source_id: &str,
-    binding: ProjectionBinding<'_>,
+    binding: ProjectionBinding,
     binary: &Path,
     output: &Path,
     cache_context: Option<&RenderCacheContext>,
@@ -133,7 +134,7 @@ pub fn render_soundcraft_projection(
 pub fn render_speaker_projection(
     projection: &SessionProjection,
     speakers: &BTreeMap<String, String>,
-    binding: ProjectionBinding<'_>,
+    binding: ProjectionBinding,
     binary: &Path,
     output: &Path,
 ) -> Result<ProjectionRender, SoundcraftError> {
@@ -181,15 +182,11 @@ pub fn render_speaker_projection(
 fn render_selected_projection(
     projection: &SessionProjection,
     speakers: &BTreeMap<String, String>,
-    binding: ProjectionBinding<'_>,
+    binding: ProjectionBinding,
     binary: &Path,
     output: &Path,
     cache_context: Option<&RenderCacheContext>,
 ) -> Result<ProjectionRender, SoundcraftError> {
-    for hash in [binding.snapshot_sha256, binding.ir_sha256] {
-        otohane_io::se_rate::sha256_hex(hash, "SoundCraft timeline binding")
-            .map_err(|e| e.to_string())?;
-    }
     let extent = session::validate_session_inputs(projection)?;
     let mut projection = projection.clone();
     let multi = !speakers.contains_key("");
@@ -330,8 +327,8 @@ fn render_selected_projection(
     }
     let result = ProjectionRender {
         schema_version: "otohane.soundcraft-program.v2",
-        snapshot_sha256: binding.snapshot_sha256.into(),
-        ir_sha256: binding.ir_sha256.into(),
+        snapshot_sha256: binding.snapshot_sha256.to_hex(),
+        ir_sha256: binding.ir_sha256.to_hex(),
         soundcraft: identity,
         session_sha256: session::file_sha256_typed(&session.session_path)?,
         ear_findings: if stems.is_empty() {

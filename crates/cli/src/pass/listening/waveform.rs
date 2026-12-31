@@ -3,8 +3,8 @@ use std::{
     path::Path,
 };
 
-use otohane_dsp::ncc::Workspace;
-use otohane_io::{audio::AudioReader, se_rate};
+use otohane_dsp::{ncc::Workspace, resample::FilterDesign};
+use otohane_io::audio::AudioReader;
 
 use crate::util::{dbfs, invalid};
 
@@ -78,7 +78,7 @@ fn resample(samples: &[f64], from: u32, to: u32) -> io::Result<Vec<f64>> {
     if from == to {
         return Ok(samples.to_vec());
     }
-    se_rate::design(from, to)
+    FilterDesign::new(from, to)
         .map_err(invalid)?
         .resample(samples)
         .map_err(invalid)

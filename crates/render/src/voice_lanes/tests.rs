@@ -6,7 +6,9 @@ use otohane_plan::{
     decisions::{BindingInput, SourceBinding},
     interval::{DisjointSpans, SourceRange},
     se::GainDb,
-    snapshot::{AudioIdentity, AudioRole, InputSnapshot, InputSnapshotInput, VersionedContent},
+    snapshot::{
+        AudioIdentity, AudioRole, ContentHash, InputSnapshot, InputSnapshotInput, VersionedContent,
+    },
     time::{Clock, SampleRate, Source},
     timeline::{
         ClipRequest, FadeLaw, GapPurpose, ItemRequest, SeamRequest, SilentGap, TimelineIr,
@@ -248,13 +250,13 @@ fn soundcraft_rejects_overlapping_se_envelopes_before_opening_media() {
         instruction_gain_db: 0.0,
         muted: false,
     });
-    let digest = "00".repeat(32);
+    let digest = ContentHash::from([0; 32]);
     let error = render_soundcraft_projection(
         &project,
         fixture.snapshot.bundle().edit().id().as_str(),
         ProjectionBinding {
-            snapshot_sha256: &digest,
-            ir_sha256: &digest,
+            snapshot_sha256: digest,
+            ir_sha256: digest,
         },
         Path::new("unused-binary"),
         &fixture.dir.path().join("soundcraft"),

@@ -41,8 +41,8 @@ struct VoiceProjection {
     timeline: Timeline,
     project: SessionProjection,
     speakers: BTreeMap<String, String>,
-    snapshot: String,
-    hash: String,
+    snapshot: ContentHash,
+    hash: ContentHash,
     reasons: Vec<OutcomeReason>,
     se_raw_gains: BTreeMap<String, (f64, f64)>,
 }
@@ -50,7 +50,7 @@ struct VoiceProjection {
 fn premix_peak(
     project: &SessionProjection,
     speakers: &BTreeMap<String, String>,
-    binding: ProjectionBinding<'_>,
+    binding: ProjectionBinding,
     soundcraft: &Path,
     output: &Path,
 ) -> Result<f64, VoicePassError> {
@@ -470,8 +470,8 @@ impl Runner<'_> {
                 &project,
                 &speakers,
                 ProjectionBinding {
-                    snapshot_sha256: &snapshot,
-                    ir_sha256: &hash,
+                    snapshot_sha256: snapshot,
+                    ir_sha256: hash,
                 },
                 &self.settings.soundcraft,
                 &dir.join("premix"),
@@ -606,8 +606,8 @@ impl Runner<'_> {
             &project,
             speakers,
             ProjectionBinding {
-                snapshot_sha256: snapshot,
-                ir_sha256: hash,
+                snapshot_sha256: *snapshot,
+                ir_sha256: *hash,
             },
             &self.settings.soundcraft,
             &rendered,
@@ -836,8 +836,8 @@ impl Runner<'_> {
         (
             SessionProjection,
             BTreeMap<String, String>,
-            String,
-            String,
+            ContentHash,
+            ContentHash,
             BTreeMap<String, (f64, f64)>,
         ),
         VoicePassError,
@@ -855,7 +855,7 @@ impl Runner<'_> {
             .iter()
             .map(|(s, l)| (s, &l.snapshot_sha256))
             .collect();
-        let snapshot = pass::digest(&serde_json::to_vec(&identities).map_err(invalid)?)?.to_hex();
+        let snapshot = pass::digest(&serde_json::to_vec(&identities).map_err(invalid)?)?;
         let mut se_raw_gains = BTreeMap::new();
 
         if script.se_cues().next().is_some() {
@@ -889,13 +889,13 @@ impl Runner<'_> {
                 .collect();
             timeline.program_frames = effects.length();
             project.program_frame_count = effects.length().into();
-            let hash = pass::digest(&serde_json::to_vec(timeline).map_err(invalid)?)?.to_hex();
+            let hash = pass::digest(&serde_json::to_vec(timeline).map_err(invalid)?)?;
             let media = otohane_render::program::project_speaker_effects(
                 &prepared,
                 &effects,
                 &mut project,
                 temp,
-                snapshot.clone(),
+                snapshot,
                 hash,
             )?;
             fs::write(
@@ -910,7 +910,7 @@ impl Runner<'_> {
                 });
             }
         }
-        let hash = pass::digest(&serde_json::to_vec(timeline).map_err(invalid)?)?.to_hex();
+        let hash = pass::digest(&serde_json::to_vec(timeline).map_err(invalid)?)?;
         Ok((project, speakers, snapshot, hash, se_raw_gains))
     }
 

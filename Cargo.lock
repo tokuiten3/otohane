@@ -1442,7 +1442,6 @@ name = "otohane-io"
 version = "0.2.0"
 dependencies = [
  "flate2",
- "num-integer",
  "otohane-audio",
  "otohane-dsp",
  "otohane-foundation",
@@ -1454,11 +1453,9 @@ dependencies = [
  "serde_yaml",
  "sha2",
  "tempfile",
- "thiserror",
  "toml",
  "unicode-general-category",
  "unicode-normalization",
- "uuid",
  "zip",
 ]
 

@@ -9,60 +9,6 @@ fn gcd(mut a: usize, mut b: usize) -> usize {
     a
 }
 
-fn resample_poly(
-    input: &[f64],
-    up: usize,
-    down: usize,
-    taps: &[f64],
-) -> Result<Vec<f64>, &'static str> {
-    if up == 0 || down == 0 || taps.is_empty() || taps.len().is_multiple_of(2) {
-        return Err("invalid resampling factors or filter");
-    }
-    let gcd = gcd(up, down);
-    let (up, down) = (up / gcd, down / gcd);
-    if up == 1 && down == 1 {
-        if input.iter().any(|sample| !sample.is_finite()) {
-            return Err("nonfinite resampling input");
-        }
-        let mut output = Vec::new();
-        output
-            .try_reserve_exact(input.len())
-            .map_err(|_| "resampled audio allocation failed")?;
-        output.extend_from_slice(input);
-        return Ok(output);
-    }
-    let count = input
-        .len()
-        .checked_mul(up)
-        .and_then(|n| n.checked_add(down - 1))
-        .ok_or("resampled length overflow")?
-        / down;
-    let half = (taps.len() - 1) / 2;
-    let mut output = Vec::new();
-    output
-        .try_reserve_exact(count)
-        .map_err(|_| "resampled audio allocation failed")?;
-    for j in 0..count {
-        let center = j
-            .checked_mul(down)
-            .and_then(|x| x.checked_add(half))
-            .ok_or("resampling index overflow")?;
-        let lo = center.saturating_sub(taps.len() - 1).div_ceil(up);
-        let hi = (center / up).min(input.len().saturating_sub(1));
-        let mut sum = 0.0;
-        if !input.is_empty() && lo <= hi {
-            for i in lo..=hi {
-                sum = input[i].mul_add(taps[center - i * up] * up as f64, sum);
-            }
-        }
-        if !sum.is_finite() {
-            return Err("nonfinite resampling output");
-        }
-        output.push(sum);
-    }
-    Ok(output)
-}
-
 #[rustfmt::skip]
 const SCIPY_1_18_1_KAISER5_HALF_TAPS: [f64; 61] = [
     -2.386658979446687e-19, -0.00012064891574580955, -0.0002538010664388514, -0.00035053550832083434,
@@ -110,76 +56,6 @@ fn bessel_i0(x: f64) -> f64 {
     sum
 }
 
-pub fn kaiser_polyphase_100db(
-    up: usize,
-    down: usize,
-    stop_hz: f64,
-    fs_up: f64,
-    fs_half: f64,
-) -> Result<FilterDesign, String> {
-    if up == 0
-        || down == 0
-        || !stop_hz.is_finite()
-        || stop_hz <= 0.0
-        || !fs_up.is_finite()
-        || fs_up <= 0.0
-        || !fs_half.is_finite()
-        || fs_half < stop_hz
-    {
-        return Err("invalid polyphase filter rates".into());
-    }
-    let pass_hz = if stop_hz > 21000.0 {
-        20000.0
-    } else {
-        0.9 * stop_hz
-    };
-    let width = (stop_hz - pass_hz) / fs_half;
-    let taps_f = ((SE_STOPBAND_DB - 7.95) / 2.285 / (std::f64::consts::PI * width) + 1.0).ceil();
-    if !taps_f.is_finite() || taps_f >= usize::MAX as f64 {
-        return Err("filter too large".into());
-    }
-    let count = (taps_f as usize) | 1;
-    let beta = 0.1102 * (SE_STOPBAND_DB - 8.7);
-    let cutoff = ((pass_hz + stop_hz) / 2.0) / (0.5 * fs_up);
-    if !cutoff.is_finite() || cutoff <= 0.0 {
-        return Err("invalid polyphase cutoff".into());
-    }
-    let alpha = (count - 1) as f64 / 2.0;
-    let denom = bessel_i0(beta);
-    let mut taps = Vec::new();
-    taps.try_reserve_exact(count).map_err(|e| e.to_string())?;
-    for i in 0..count {
-        let m = i as f64 - alpha;
-        let x = cutoff * m;
-        let sinc = if x == 0.0 {
-            1.0
-        } else {
-            let z = std::f64::consts::PI * x;
-            z.sin() / z
-        };
-        let win = bessel_i0(beta * (1.0 - (m / alpha).powi(2)).sqrt()) / denom;
-        taps.push((cutoff * sinc) * win);
-    }
-    let sum = sum64(&taps);
-    if !sum.is_finite() || sum == 0.0 {
-        return Err("invalid polyphase filter normalization".into());
-    }
-    for x in &mut taps {
-        *x /= sum;
-        if !x.is_finite() {
-            return Err("nonfinite polyphase filter tap".into());
-        }
-    }
-    Ok(FilterDesign {
-        up,
-        down,
-        taps,
-        beta,
-        pass_hz,
-        stop_hz,
-    })
-}
-
 #[derive(Debug, Clone)]
 pub struct FilterDesign {
     pub up: usize,
@@ -191,8 +67,95 @@ pub struct FilterDesign {
 }
 
 impl FilterDesign {
+    pub fn new(native: u32, target: u32) -> Result<Self, String> {
+        if native == 0 || target == 0 {
+            return Err("invalid polyphase filter rates".into());
+        }
+        let divisor = gcd(native as usize, target as usize);
+        let up = target as usize / divisor;
+        let down = native as usize / divisor;
+        let stop_hz = f64::from(native.min(target)) / 2.0;
+        let upsampled_hz = f64::from(native) * up as f64;
+        let pass_hz = if stop_hz > 21000.0 {
+            20000.0
+        } else {
+            0.9 * stop_hz
+        };
+        let width = (stop_hz - pass_hz) / (upsampled_hz / 2.0);
+        let taps_f =
+            ((SE_STOPBAND_DB - 7.95) / 2.285 / (std::f64::consts::PI * width) + 1.0).ceil();
+        let count = (taps_f as usize) | 1;
+        let beta = 0.1102 * (SE_STOPBAND_DB - 8.7);
+        let cutoff = ((pass_hz + stop_hz) / 2.0) / (0.5 * upsampled_hz);
+        let alpha = (count - 1) as f64 / 2.0;
+        let denom = bessel_i0(beta);
+        let mut taps = Vec::new();
+        taps.try_reserve_exact(count).map_err(|e| e.to_string())?;
+        for i in 0..count {
+            let m = i as f64 - alpha;
+            let x = cutoff * m;
+            let sinc = if x == 0.0 {
+                1.0
+            } else {
+                let z = std::f64::consts::PI * x;
+                z.sin() / z
+            };
+            let win = bessel_i0(beta * (1.0 - (m / alpha).powi(2)).sqrt()) / denom;
+            taps.push((cutoff * sinc) * win);
+        }
+        let sum = sum64(&taps);
+        if !sum.is_finite() || sum == 0.0 {
+            return Err("invalid polyphase filter normalization".into());
+        }
+        for x in &mut taps {
+            *x /= sum;
+            if !x.is_finite() {
+                return Err("nonfinite polyphase filter tap".into());
+            }
+        }
+        Ok(Self {
+            up,
+            down,
+            taps,
+            beta,
+            pass_hz,
+            stop_hz,
+        })
+    }
+
     pub fn resample(&self, input: &[f64]) -> Result<Vec<f64>, &'static str> {
-        resample_poly(input, self.up, self.down, &self.taps)
+        let Self { up, down, taps, .. } = self;
+        let (up, down) = (*up, *down);
+        let count = input
+            .len()
+            .checked_mul(up)
+            .and_then(|n| n.checked_add(down - 1))
+            .ok_or("resampled length overflow")?
+            / down;
+        let half = (taps.len() - 1) / 2;
+        let mut output = Vec::new();
+        output
+            .try_reserve_exact(count)
+            .map_err(|_| "resampled audio allocation failed")?;
+        for j in 0..count {
+            let center = j
+                .checked_mul(down)
+                .and_then(|x| x.checked_add(half))
+                .ok_or("resampling index overflow")?;
+            let lo = center.saturating_sub(taps.len() - 1).div_ceil(up);
+            let hi = (center / up).min(input.len().saturating_sub(1));
+            let mut sum = 0.0;
+            if !input.is_empty() && lo <= hi {
+                for i in lo..=hi {
+                    sum = input[i].mul_add(taps[center - i * up] * up as f64, sum);
+                }
+            }
+            if !sum.is_finite() {
+                return Err("nonfinite resampling output");
+            }
+            output.push(sum);
+        }
+        Ok(output)
     }
 }
 
@@ -202,10 +165,15 @@ mod tests {
 
     #[test]
     fn polyphase_impulse_stays_centered() {
-        assert_eq!(
-            resample_poly(&[1.0, 0.0], 2, 1, &[0.25, 0.5, 0.25]).unwrap(),
-            vec![1.0, 0.5, 0.0, 0.0]
-        );
+        let filter = FilterDesign {
+            up: 2,
+            down: 1,
+            taps: vec![0.25, 0.5, 0.25],
+            beta: 0.0,
+            pass_hz: 0.0,
+            stop_hz: 0.0,
+        };
+        assert_eq!(filter.resample(&[1.0, 0.0]).unwrap(), [1.0, 0.5, 0.0, 0.0]);
     }
 
     #[test]

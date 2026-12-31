@@ -2,7 +2,7 @@
 
 use std::slice;
 
-use otohane_dsp::{ctc, fade, loudness, marker, ncc, true_peak};
+use otohane_dsp::{ctc, fade, loudness, marker, ncc, resample::FilterDesign, true_peak};
 
 fn align(input: &[f32], star: f32) -> ctc::Aligned {
     let n = input.len() / 3;
@@ -67,6 +67,37 @@ fn kernels_connect_inputs_to_outputs() {
         .unwrap()
         .unwrap();
     assert!((lufs + 20.691).abs() < 1e-10);
+}
+
+#[test]
+fn rate_conversion_filter_preserves_phase_and_rejects_stopband_tone() {
+    let design = FilterDesign::new(44_100, 48_000).unwrap();
+    assert_eq!((design.up, design.down), (160, 147));
+    assert_eq!((design.pass_hz, design.stop_hz), (20_000.0, 22_050.0));
+    assert_eq!(design.taps.len() % 2, 1);
+    let mut impulse = vec![0.0; 223];
+    impulse[147] = 1.0;
+    let converted = design.resample(&impulse).unwrap();
+    assert_eq!(converted.len(), 243);
+    let (peak_frame, _) = converted
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
+        .unwrap();
+    assert_eq!(peak_frame, 160);
+
+    let downsample = FilterDesign::new(96_000, 48_000).unwrap();
+    let tone: Vec<_> = (0..8192)
+        .map(|i| (std::f64::consts::TAU * f64::from(i) * 30_000.0 / 96_000.0).sin())
+        .collect();
+    let converted = downsample.resample(&tone).unwrap();
+    let peak = converted[512..converted.len() - 512]
+        .iter()
+        .map(|x| x.abs())
+        .fold(0.0_f64, f64::max);
+    assert!(peak <= 1e-5);
+    assert!(FilterDesign::new(0, 48_000).is_err());
+    assert!(FilterDesign::new(48_000, 0).is_err());
 }
 
 #[test]

@@ -8,11 +8,12 @@ use crate::projection::session::{
 use crate::soundcraft::native::render::{
     render_soundcraft_projection, ProjectionBinding, ProjectionRender,
 };
-use otohane_io::se_rate::timeline_rate_media_native;
+use otohane_io::se_rate::timeline_rate_media;
 use otohane_io::{filesystem::publish_directory, se::Asset, timeline, work::PreparedTrack};
 use otohane_plan::{
     gain_plan::split_net_gains,
     se::{resampled_length, resampled_offset, SePlacement},
+    snapshot::ContentHash,
     time::SampleRate,
     timeline::TimelineIr,
 };
@@ -50,8 +51,7 @@ pub fn project_program(
     output: &Path,
 ) -> io::Result<ProgramProjection> {
     let snapshot = &track.snapshot;
-    let ir_sha = timeline::encode(snapshot, ir)?.sha256.to_hex();
-    let snapshot_sha = snapshot.identity().to_hex();
+    let ir_sha = timeline::encode(snapshot, ir)?.sha256;
     let lanes = voice_lanes(snapshot, work_root)?;
     let mut project = voice_projection(snapshot, ir, &lanes)?;
     let parent = output
@@ -62,7 +62,7 @@ pub fn project_program(
     let converted = tempfile::Builder::new()
         .prefix(".otohane-se-rate-")
         .tempdir_in(parent)?;
-    let mut se_report = SeRenderReport::new(snapshot_sha, ir_sha);
+    let mut se_report = SeRenderReport::new(snapshot.identity(), ir_sha);
     add_effects(
         track,
         ir,
@@ -126,16 +126,15 @@ pub(crate) fn render_session(
     lanes: &[VoiceLane<'_>],
     binary: &Path,
     soundcraft_path: &Path,
-    ir_sha: otohane_plan::snapshot::ContentHash,
+    ir_sha: ContentHash,
     cache_context: Option<&RenderCacheContext>,
     mut set_stage: impl FnMut(BuildStage),
 ) -> io::Result<ProgramRender> {
     set_stage(BuildStage::ProgramProjection);
     let snapshot = &track.snapshot;
 
-    let snapshot_sha = snapshot.identity().to_hex();
     let mut project = voice_projection(snapshot, ir, lanes)?;
-    let mut se_report = SeRenderReport::new(snapshot_sha, ir_sha.to_hex());
+    let mut se_report = SeRenderReport::new(snapshot.identity(), ir_sha);
     let converted = if ir.se().is_empty() {
         None
     } else {
@@ -159,8 +158,8 @@ pub(crate) fn render_session(
         &project,
         snapshot.bundle().render_voice().id().as_str(),
         ProjectionBinding {
-            snapshot_sha256: &se_report.snapshot_sha256,
-            ir_sha256: &se_report.ir_sha256,
+            snapshot_sha256: snapshot.identity(),
+            ir_sha256: ir_sha,
         },
         binary,
         soundcraft_path,
@@ -187,8 +186,8 @@ pub fn project_speaker_effects(
     ir: &TimelineIr,
     project: &mut SessionProjection,
     media_dir: &Path,
-    snapshot: String,
-    hash: String,
+    snapshot: ContentHash,
+    hash: ContentHash,
 ) -> io::Result<SeRenderReport> {
     let mut report = SeRenderReport::new(snapshot, hash);
     add_effects(
@@ -366,24 +365,19 @@ fn source_media(
     )
     .map_err(invalid)?;
     let (path, hash, conversion) = if original_rate == target {
-        (asset.path.clone(), asset.sha256.to_hex(), None)
+        (asset.path.clone(), asset.sha256, None)
     } else {
-        let result =
-            timeline_rate_media_native(&asset.path, &asset.sha256.to_hex(), target.hz(), converted)
-                .map_err(invalid)?;
-        if result.frame_count != frames
-            || result.sample_rate != i64::from(target.hz())
-            || result.channels != i64::from(asset.channels)
-        {
-            return Err(invalid("rate-converted SE does not match the IR geometry"));
-        }
-        let receipt = serde_json::from_slice(&fs::read(result.record_path)?).map_err(invalid)?;
-        (result.path, result.content_sha256, Some(receipt))
+        let media =
+            timeline_rate_media(&asset.path, asset.sha256, target, converted).map_err(invalid)?;
+        (
+            media.path,
+            media.record.output.content_sha256,
+            Some(serde_json::to_value(media.record).map_err(invalid)?),
+        )
     };
     if pan != 0.0 {
-        let (baked, digest) = pan::bake(asset, &path, &hash, target, pan, converted)?;
-        let mut reference =
-            media_reference(asset, target, placement_id, baked, digest.clone(), frames)?;
+        let (baked, digest) = pan::bake(asset, &path, hash, target, pan, converted)?;
+        let mut reference = media_reference(asset, target, placement_id, baked, digest, frames)?;
         reference.media_id = format!("se:{}", pan::asset_key(&asset.id, pan));
         reference.channels = 2;
         let receipt = serde_json::json!({"method":pan::METHOD,"pan":pan,"origin_sha256":asset.sha256,"output_sha256":digest,"clipped_samples":conversion.as_ref().and_then(|v:&serde_json::Value|v["clipped_samples"].as_u64()).unwrap_or(0), "rate_conversion":conversion});
@@ -398,7 +392,7 @@ fn media_reference(
     target: SampleRate,
     placement_id: &str,
     path: impl AsRef<Path>,
-    hash: String,
+    hash: ContentHash,
     frames: i64,
 ) -> io::Result<SeMediaReference> {
     Ok(SeMediaReference {
@@ -409,7 +403,7 @@ fn media_reference(
             .to_str()
             .ok_or_else(|| invalid("SE asset path is not UTF-8"))?
             .into(),
-        content_sha256: hash,
+        content_sha256: hash.to_hex(),
         frame_count: frames.into(),
         sample_rate: target.hz().into(),
         channels: asset.channels.into(),

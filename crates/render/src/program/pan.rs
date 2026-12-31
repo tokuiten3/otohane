@@ -20,11 +20,11 @@ pub(super) fn asset_key(id: &str, pan: f64) -> String {
 pub(super) fn bake(
     asset: &Asset,
     path: &Path,
-    hash: &str,
+    hash: ContentHash,
     rate: SampleRate,
     pan: f64,
     directory: &Path,
-) -> io::Result<(PathBuf, String)> {
+) -> io::Result<(PathBuf, ContentHash)> {
     let name = format!(
         "{METHOD}-{}-{}-{}-{:016x}.wav",
         asset.sha256.to_hex(),
@@ -35,8 +35,7 @@ pub(super) fn bake(
     let output = directory.join(name);
     if !output.exists() {
         let mut stage = tempfile::NamedTempFile::new_in(directory)?;
-        let expected = ContentHash::parse_hex(hash).map_err(invalid)?;
-        with_verified_audio(path, expected, |reader| {
+        with_verified_audio(path, hash, |reader| {
             let info = reader.info();
             let count = info.channels as usize;
             if info.channels != asset.channels
@@ -90,6 +89,6 @@ pub(super) fn bake(
         })?;
         stage.persist(&output)?;
     }
-    let digest = hash_path(&output)?.to_hex();
+    let digest = hash_path(&output)?;
     Ok((output, digest))
 }
