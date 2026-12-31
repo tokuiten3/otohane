@@ -148,10 +148,10 @@ pub(super) fn measure(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use otohane_audio::output::wav::pcm24_wave_header;
+    use otohane_audio::media::wave::write_pcm24;
 
     fn write_pcm24_stereo(path: &Path, frames: usize, amplitude: f64) -> WavReadback {
-        let mut wav = pcm24_wave_header(frames as u64, 48_000, 2).unwrap();
+        let mut samples = Vec::with_capacity(frames * 2);
         for frame in 0..frames {
             let s = if amplitude == 0.0 {
                 0i32
@@ -160,11 +160,9 @@ mod tests {
                 (amplitude * 8_388_607.0 * phase.sin()).round() as i32
             }
             .clamp(-8_388_608, 8_388_607);
-            let b = &s.to_le_bytes()[..3];
-            wav.extend_from_slice(b);
-            wav.extend_from_slice(b);
+            samples.extend([s << 8; 2]);
         }
-        std::fs::write(path, wav).unwrap();
+        write_pcm24(path, &samples, 48_000, 2).unwrap();
         let sha = otohane_io::snapshot::hash_path(path).unwrap().to_hex();
         WavReadback {
             filename: path.file_name().unwrap().to_string_lossy().into_owned(),
