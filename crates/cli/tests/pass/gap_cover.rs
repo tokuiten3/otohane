@@ -1,5 +1,5 @@
 use super::support::*;
-use otohane_cli::pass::{self, ScriptMatchSource};
+use otohane_cli::pass::{ScriptMatchSource, VoicePassOptions};
 use otohane_cli::workflow::Status;
 use otohane_plan::{
     interval::{DisjointSpans, SourceRange},
@@ -7,9 +7,9 @@ use otohane_plan::{
     snapshot::ContentHash,
 };
 use serde_json::json;
-use std::{fs, path::PathBuf};
+use std::fs;
 
-fn measured_analysis(fixture: &Fixture) -> (PathBuf, ContentHash, serde_json::Value) {
+fn measured_analysis(fixture: &Fixture) -> (ContentHash, serde_json::Value) {
     let clock = fixture.track.snapshot.bundle().clock();
     let empty = DisjointSpans::empty(clock);
     let range = |start, end| SourceRange::from_values(clock, start, end).unwrap();
@@ -23,14 +23,16 @@ fn measured_analysis(fixture: &Fixture) -> (PathBuf, ContentHash, serde_json::Va
         window: range(0, FRAMES),
     });
     let asr = transcript_observation(&fixture.track, transcript);
-    let analysis_root = fixture.root.path().join("measured-analysis");
-    let analysis_id = fixture.measure(&asr, &empty, &[], &analysis_root).unwrap();
+    let analysis_id = fixture
+        .measure(&asr, &empty, &[], &fixture.analysis)
+        .unwrap();
     let receipt = load_json(
-        analysis_root
+        fixture
+            .analysis
             .join(analysis_id.to_hex())
             .join("dialogue-gap-inputs.json"),
     );
-    (analysis_root, analysis_id, receipt)
+    (analysis_id, receipt)
 }
 
 fn voice_sources(artifact: &std::path::Path) -> Vec<serde_json::Value> {
@@ -45,15 +47,6 @@ fn voice_sources(artifact: &std::path::Path) -> Vec<serde_json::Value> {
 #[test]
 #[ignore = "requires the real headless SoundCraft CLI"]
 fn digital_zeros_are_retained_and_build_completes() {
-    use otohane_plan::{
-        edit_v3::{plan_voice_v3, VoicePlanInput},
-        gain_plan::GainOutcome,
-    };
-    use otohane_render::{
-        gain::{measure_work_gain_for_work_cached, RetainedMeasurementCache, RetainedTrack},
-        voice_build::render_with_work_and_qc_with_runtime,
-    };
-
     let binary = binary();
     let fixture = Fixture::with(FixtureSpec {
         text: ["台詞です", "別の台詞です"],
@@ -82,10 +75,10 @@ fn digital_zeros_are_retained_and_build_completes() {
         },
         ..Default::default()
     });
-    let (analysis_root, analysis_id, receipt) = measured_analysis(&fixture);
+    let (analysis_id, receipt) = measured_analysis(&fixture);
     assert!(receipt.get("digital_zero_cuts").is_none());
     let snapshot = &fixture.track.snapshot;
-    let archive = read_archive(analysis_root.join(analysis_id.to_hex()), snapshot);
+    let archive = fixture.archived(analysis_id);
     assert!(
         archive.input.candidate_groups.is_empty(),
         "exact zero runs must not create gap candidates: {:?}",
@@ -93,61 +86,22 @@ fn digital_zeros_are_retained_and_build_completes() {
     );
 
     let ready = voice_edit(&archive, &[], &[]);
-    let root = fixture.root.path();
-    let plan = voice_plan(snapshot.bundle().clock());
-    let retained = plan_voice_v3(snapshot, &ready, plan.clone()).unwrap();
-    let gain = measure_work_gain_for_work_cached(
-        &fixture.track.load_build_work(root).unwrap(),
-        &[RetainedTrack {
-            snapshot,
-            ir: &retained,
-        }],
-        None,
-        &RetainedMeasurementCache::default(),
-        None,
-    )
-    .unwrap()
-    .outcome;
-    let GainOutcome::Ready(gain) = gain else {
-        panic!("{gain:?}")
-    };
-    let reference_ir = plan_voice_v3(
-        snapshot,
-        &ready,
-        VoicePlanInput {
-            gain: gain.tracks.as_slice()[0].voice_gain,
-            ..plan
-        },
-    )
-    .unwrap();
-    let reference = render_with_work_and_qc_with_runtime(
-        &fixture.track,
-        &reference_ir,
-        &fixture.track.load_build_work(root).unwrap(),
-        &binary,
-        &root.join("reference"),
-        None,
-        Default::default(),
-        None,
-    )
-    .unwrap();
+    let reference = fixture.reference_render(&binary, &ready);
     let (_, recorded_match) = recorded_script_match(
         snapshot,
         &reference,
         "はじめのことばです",
         "つぎのことばです",
     );
-    let mut options = fixture.options(&binary);
-    options.script_match = Some(ScriptMatchSource::Recorded(&recorded_match));
-    let built = pass::finish_edit(
-        &fixture.track,
-        &analysis_root,
-        analysis_id,
-        &ready,
-        options,
-        vec![],
-    )
-    .unwrap();
+    let built = fixture
+        .pass(&binary)
+        .analysis(analysis_id)
+        .options(VoicePassOptions {
+            script_match: Some(ScriptMatchSource::Recorded(&recorded_match)),
+            ..fixture.options(&binary)
+        })
+        .build(&ready)
+        .unwrap();
     assert_eq!(
         built.status,
         Status::Complete,
@@ -250,9 +204,7 @@ fn rendered_gap_checks_report_the_defects_and_clear_after_cutting_them() {
             )
             .unwrap();
         }
-        fixture
-            .build_edit(fixture.analysis_id, &ready, fixture.options(&binary))
-            .unwrap()
+        fixture.pass(&binary).build(&ready).unwrap()
     };
     let outcome = build(
         &[(241_000, 245_000, Retake), (335_000, 336_000, Wait)],
@@ -392,11 +344,9 @@ fn rendered_pause_noise_is_found_inside_a_vocal_span_without_a_reading() {
     let build = |analysis_id: ContentHash, drops: &[_]| {
         let archive = fixture.archived(analysis_id);
         fixture
-            .build_edit(
-                analysis_id,
-                &voice_edit(&archive, drops, &[]),
-                fixture.options(&binary),
-            )
+            .pass(&binary)
+            .analysis(analysis_id)
+            .build(&voice_edit(&archive, drops, &[]))
             .unwrap()
             .artifact
             .unwrap()
@@ -466,11 +416,9 @@ fn rendered_tail_floor_is_reviewed_with_its_position_until_trimmed() {
         let analysis_id = fixture.analyze_asr(&asr, None).unwrap();
         let archive = fixture.archived(analysis_id);
         let artifact = fixture
-            .build_edit(
-                analysis_id,
-                &voice_edit(&archive, drops, &[]),
-                fixture.options(&binary),
-            )
+            .pass(&binary)
+            .analysis(analysis_id)
+            .build(&voice_edit(&archive, drops, &[]))
             .unwrap()
             .artifact
             .unwrap();

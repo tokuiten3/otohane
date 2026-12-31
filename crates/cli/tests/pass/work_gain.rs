@@ -50,7 +50,7 @@ fn selected_track_build_uses_all_tracks_and_binds_their_edits() {
     let companion_edit = |reason| voice_edit(&archive, &gap_drops(&archive, reason), &[]);
     let wait = companion_edit(DropReasonV3::Wait);
     let selected_edit = fixture.edit(false);
-    let finish = |options| fixture.build_edit(fixture.analysis_id, &selected_edit, options);
+    let finish = |options| fixture.pass(&binary).options(options).build(&selected_edit);
     let omitted = finish(fixture.options(&binary)).unwrap_err();
     assert_eq!(omitted.status().exit_code(), 4);
     assert!(omitted.to_string().contains("MissingTrack"));
@@ -103,18 +103,16 @@ fn selected_track_build_uses_all_tracks_and_binds_their_edits() {
         edit: &selected_edit,
         program_clock: fixture.options(&binary).program_clock,
     }];
-    let both_tracks = pass::finish_edit(
-        &companion,
-        &fixture.analysis,
-        analyzed,
-        &wait,
-        VoicePassOptions {
+    let both_tracks = fixture
+        .pass(&binary)
+        .track(&companion)
+        .analysis(analyzed)
+        .options(VoicePassOptions {
             work_gain_tracks: &primary,
             ..fixture.options(&binary)
-        },
-        vec![],
-    )
-    .unwrap();
+        })
+        .build(&wait)
+        .unwrap();
     let companion_report = load_json(both_tracks.artifact.unwrap().join("build-report.json"));
     for id in ["Tr1", "Tr2"] {
         for field in [
@@ -175,16 +173,13 @@ fn selected_track_build_uses_all_tracks_and_binds_their_edits() {
         .modified()
         .unwrap();
     let current = |tracks: &[WorkGainTrack<'_>]| {
-        fixture.check_edit(
-            fixture.analysis_id,
-            checked_edit(&decision_path),
-            VoicePassOptions {
+        fixture
+            .pass(&binary)
+            .options(VoicePassOptions {
                 work_gain_tracks: tracks,
                 ..selected()
-            },
-            build_id,
-            false,
-        )
+            })
+            .check(&decision_path, build_id, false)
     };
     let checked = current(&additional).unwrap();
     assert_eq!(checked.status, built.status);

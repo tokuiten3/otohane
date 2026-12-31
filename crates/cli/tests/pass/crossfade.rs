@@ -38,11 +38,8 @@ fn declared_post_edge_crossfade_replaces_protected_audio_fallback_and_renders() 
             Some(&DisjointSpans::empty(fixture.audible.clock())),
         )
         .unwrap();
-    let build = |edit: &ReadyEditLedgerV3| {
-        fixture
-            .build_edit(archive, edit, fixture.options(&binary))
-            .unwrap()
-    };
+    let build =
+        |edit: &ReadyEditLedgerV3| fixture.pass(&binary).analysis(archive).build(edit).unwrap();
     let ready = fixture.edit(false);
     let result = build(&ready);
     assert_eq!(result.status.exit_code(), 2, "{:?}", result.reasons);
@@ -206,7 +203,9 @@ fn declared_post_edge_crossfade_replaces_protected_audio_fallback_and_renders() 
     );
 
     let repaired = fixture
-        .build_edit(archive, &fixture.edit(true), fixture.options(&binary))
+        .pass(&binary)
+        .analysis(archive)
+        .build(&fixture.edit(true))
         .unwrap();
     assert_ne!(repaired.build_id, result.build_id);
     let repaired_root = repaired.artifact.unwrap();
@@ -255,13 +254,10 @@ fn declared_post_edge_crossfade_replaces_protected_audio_fallback_and_renders() 
             })
             .collect();
         save_json(&active, &edit);
-        fixture.check_edit(
-            archive,
-            checked_edit(&active),
-            fixture.options(&binary),
-            result.build_id.unwrap(),
-            update,
-        )
+        fixture
+            .pass(&binary)
+            .analysis(archive)
+            .check(&active, result.build_id.unwrap(), update)
     };
     let rejected = check(&covered, true).unwrap_err();
     assert_eq!(rejected.status().exit_code(), 4, "{rejected:?}");
@@ -302,19 +298,20 @@ fn sealed_clean_observations_select_the_real_cal10_crossfade() {
     let confirmed = fixture.spans(&[(52_800, 55_104), (141_696, 144_000)]);
     let archive = fixture.analyze_asr(&fixture.asr, Some(&confirmed)).unwrap();
     assert_ne!(archive, fixture.analysis_id);
-    let build = || fixture.build_edit(archive, &fixture.edit(false), fixture.options(&binary));
+    let build = || {
+        fixture
+            .pass(&binary)
+            .analysis(archive)
+            .build(&fixture.edit(false))
+    };
     let result = build().unwrap();
     let root = result.artifact.unwrap();
     let timeline = load_json(root.join("timeline.json"));
     assert_quiet_handles(&timeline);
     let current = fixture
-        .check_edit(
-            archive,
-            checked_edit(&root.join("edit.json")),
-            fixture.options(&binary),
-            result.build_id.unwrap(),
-            false,
-        )
+        .pass(&binary)
+        .analysis(archive)
+        .check(&root.join("edit.json"), result.build_id.unwrap(), false)
         .unwrap();
     assert_eq!(current.status, result.status);
     assert_eq!(current.reasons, result.reasons);
@@ -358,7 +355,9 @@ fn generated_clean_handles_reach_cal10_and_render() {
     let build = |reason| {
         let ready = voice_edit(&archive, &gap_drops(&archive, reason), &[]);
         let result = fixture
-            .build_edit(analysis_id, &ready, fixture.options(&binary))
+            .pass(&binary)
+            .analysis(analysis_id)
+            .build(&ready)
             .unwrap();
         let root = result.artifact.unwrap();
         let json_at = |name| load_json(root.join(name));

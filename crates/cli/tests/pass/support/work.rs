@@ -5,11 +5,10 @@ use super::files::{file_sha, save_json};
 use super::observations::{analysis_at, read_archive, test_envelope, verified_speech};
 use super::recordings::{recorded_asr_frames, replay_recording};
 use otohane_cli::pass;
-use otohane_cli::pass::edit::CheckedEdit;
 use otohane_cli::pass::VoicePassOptions;
 use otohane_io::snapshot::ProfileInput;
 use otohane_io::work::{PrepareOptions, PreparedTrack, Work};
-use otohane_plan::edit_v3::{DropReasonV3, ReadyEditLedgerV3};
+use otohane_plan::edit_v3::{plan_voice_v3, DropReasonV3, ReadyEditLedgerV3};
 use otohane_plan::interval::{DisjointSpans, SourceRange};
 use otohane_plan::observation::{AsrTranscript, Observation};
 use otohane_plan::snapshot::ContentHash;
@@ -329,7 +328,7 @@ impl Fixture {
         binary: &Path,
         ready: &ReadyEditLedgerV3,
     ) -> otohane_render::voice_build::VoiceBuildEvidence {
-        use otohane_plan::{edit_v3::plan_voice_v3, gain_plan::GainOutcome};
+        use otohane_plan::gain_plan::GainOutcome;
         use otohane_render::{
             gain::{measure_work_gain_for_work_cached, RetainedTrack},
             voice_build::{render_with_work_and_qc_with_runtime, VoiceQcInputs},
@@ -436,15 +435,6 @@ impl Fixture {
             out,
         )
     }
-    pub(crate) fn build_edit(
-        &self,
-        id: ContentHash,
-        ready: &ReadyEditLedgerV3,
-        options: VoicePassOptions<'_>,
-    ) -> Result<pass::VoicePassOutcome, pass::VoicePassError> {
-        pass::finish_edit(&self.track, &self.analysis, id, ready, options, vec![])
-    }
-
     pub(crate) fn archived(&self, id: ContentHash) -> otohane_io::analysis::AnalysisArtifact {
         read_archive(self.analysis.join(id.to_hex()), &self.track.snapshot)
     }
@@ -470,25 +460,6 @@ impl Fixture {
             panic!("fixture ASR")
         };
         transcript.clone()
-    }
-
-    pub(crate) fn check_edit(
-        &self,
-        analysis: ContentHash,
-        edit: CheckedEdit,
-        options: VoicePassOptions<'_>,
-        build: otohane_io::build_artifacts::BuildId,
-        update: bool,
-    ) -> Result<pass::VoicePassOutcome, pass::VoicePassError> {
-        pass::check_published_edit(
-            &self.track,
-            &self.analysis,
-            analysis,
-            edit,
-            options,
-            build,
-            update,
-        )
     }
 }
 

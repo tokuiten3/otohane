@@ -1,6 +1,5 @@
 use super::fixtures::se_catalog;
 use crate::support::{binary, write_wav, Fixture, FixtureSpec, FRAMES};
-use otohane_cli::pass;
 use otohane_plan::edit_v3::ReadyEditLedgerV3;
 use serde_json::json;
 use std::fs;
@@ -98,15 +97,7 @@ timeline:
     )
     .unwrap();
     let binary = binary();
-    let error = pass::finish_edit(
-        &fixture.track,
-        &fixture.analysis,
-        fixture.analysis_id,
-        &ready,
-        fixture.options(&binary),
-        vec![],
-    )
-    .unwrap_err();
+    let error = fixture.pass(&binary).build(&ready).unwrap_err();
     assert!(
         error.to_string().contains("unresolved cue se0002"),
         "{error}"
@@ -116,15 +107,7 @@ timeline:
         otohane_io::edit_v3::decode_edit_v3(&ledger.to_string()).unwrap(),
     )
     .unwrap();
-    let outcome = pass::finish_edit(
-        &fixture.track,
-        &fixture.analysis,
-        fixture.analysis_id,
-        &ready,
-        fixture.options(&binary),
-        vec![],
-    )
-    .unwrap();
+    let outcome = fixture.pass(&binary).build(&ready).unwrap();
     let path = outcome.artifact.expect("rendered concurrent SE");
     let report: serde_json::Value =
         serde_json::from_slice(&fs::read(path.join("build-report.json")).unwrap()).unwrap();

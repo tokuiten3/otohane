@@ -162,7 +162,9 @@ fn retained_source_script_reviews_are_published_and_acceptance_clears_them() {
     let archive = fixture.archived(analysis_id);
     let build = |ready: &otohane_plan::edit_v3::ReadyEditLedgerV3| {
         fixture
-            .build_edit(analysis_id, ready, fixture.options(&binary))
+            .pass(&binary)
+            .analysis(analysis_id)
+            .build(ready)
             .unwrap()
     };
     let outcome = build(&voice_edit(&archive, &[], &[]));
@@ -218,13 +220,9 @@ fn retained_source_script_reviews_are_published_and_acceptance_clears_them() {
     let active = fixture.root.path().join("accept-script.json");
     save_json(&active, &decisions);
     let checked = fixture
-        .check_edit(
-            analysis_id,
-            checked_edit(&active),
-            fixture.options(&binary),
-            build_id,
-            true,
-        )
+        .pass(&binary)
+        .analysis(analysis_id)
+        .check(&active, build_id, true)
         .unwrap();
     assert_eq!(checked.build_id, Some(build_id));
     let remaining: Vec<_> = outcome
@@ -250,13 +248,9 @@ fn retained_source_script_reviews_are_published_and_acceptance_clears_them() {
     assert_eq!(reopened.reasons, outcome.reasons);
     assert_eq!(read_json("build-report.json"), report);
     let status = fixture
-        .check_edit(
-            analysis_id,
-            checked_edit(&active),
-            fixture.options(&binary),
-            build_id,
-            false,
-        )
+        .pass(&binary)
+        .analysis(analysis_id)
+        .check(&active, build_id, false)
         .unwrap();
     assert_eq!(status.build_id, Some(build_id));
     assert_eq!(status.status.exit_code(), 2);
@@ -302,14 +296,12 @@ fn cutcheck_m1_binds_recorded_transcripts_to_the_rendered_pcm() {
     };
     let run = |recorded: &RecordedScriptMatch| {
         fixture
-            .build_edit(
-                fixture.analysis_id,
-                &load_edit(&base.join("edit.json")),
-                VoicePassOptions {
-                    script_match: Some(ScriptMatchSource::Recorded(recorded)),
-                    ..fixture.options(&binary)
-                },
-            )
+            .pass(&binary)
+            .options(VoicePassOptions {
+                script_match: Some(ScriptMatchSource::Recorded(recorded)),
+                ..fixture.options(&binary)
+            })
+            .build(&load_edit(&base.join("edit.json")))
             .unwrap()
     };
     let m1 = |path: &Path| -> serde_json::Value {
@@ -335,16 +327,13 @@ fn cutcheck_m1_binds_recorded_transcripts_to_the_rendered_pcm() {
     );
     assert_eq!(result["value"]["output"]["text"], first);
     let check_file = |path: &Path, update| {
-        fixture.check_edit(
-            fixture.analysis_id,
-            checked_edit(path),
-            VoicePassOptions {
+        fixture
+            .pass(&binary)
+            .options(VoicePassOptions {
                 script_match: Some(ScriptMatchSource::Recorded(&recorded)),
                 ..fixture.options(&binary)
-            },
-            id,
-            update,
-        )
+            })
+            .check(path, id, update)
     };
     let status = check_file(&measured_path.join("edit.json"), false).unwrap();
     assert_eq!(status.reasons, measured.reasons);
@@ -558,15 +547,7 @@ fn published_true_peak_stop_rejects_acceptance() {
     }]);
     let active = fixture.root.path().join("accept-stop.json");
     save_json(&active, &decisions);
-    let error = fixture
-        .check_edit(
-            fixture.analysis_id,
-            checked_edit(&active),
-            fixture.options(&binary),
-            id,
-            true,
-        )
-        .unwrap_err();
+    let error = fixture.pass(&binary).check(&active, id, true).unwrap_err();
     assert_eq!(error.status().exit_code(), 4);
     assert!(error
         .to_string()

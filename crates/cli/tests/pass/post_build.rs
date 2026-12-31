@@ -115,15 +115,7 @@ fn build_renders_processed_repair_without_rerecord() {
         ..Default::default()
     });
 
-    let build = |fixture: &Fixture| {
-        fixture
-            .build_edit(
-                fixture.analysis_id,
-                &fixture.edit(false),
-                fixture.options(&binary),
-            )
-            .unwrap()
-    };
+    let build = |fixture: &Fixture| fixture.pass(&binary).build(&fixture.edit(false)).unwrap();
     let raw_out = build(&raw);
     let processed_out = build(&processed);
     let raw_dir = raw_out.artifact.expect("raw build must publish");

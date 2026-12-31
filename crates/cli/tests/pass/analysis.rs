@@ -186,11 +186,9 @@ fn retained_dialogue_gap_uses_nonlexical_observations() {
             matches!(question.kind, DiscoveryGroupKindInput::SpanGroup { .. })
         }));
         let build = fixture
-            .build_edit(
-                id,
-                &voice_edit(&archive, &[], &[]),
-                fixture.options(&binary),
-            )
+            .pass(&binary)
+            .analysis(id)
+            .build(&voice_edit(&archive, &[], &[]))
             .unwrap();
         let artifact = build
             .artifact
