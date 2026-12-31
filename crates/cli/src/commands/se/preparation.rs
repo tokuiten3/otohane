@@ -1,6 +1,6 @@
 use super::{
-    expand_track_path, extract_work_se_info, machine_home_candidate, resolve_labels,
-    InvalidResultExt, LoadedSeLibrary, MachineConfig, Script, SE_LABELS_SCHEMA_VERSION,
+    extract_work_se_info, machine_home_candidate, resolve_labels, InvalidResultExt,
+    LoadedSeLibrary, MachineConfig, SE_LABELS_SCHEMA_VERSION,
 };
 use crate::commands::{
     audio::Clip,
@@ -9,12 +9,35 @@ use crate::commands::{
 use crate::util::invalid;
 use otohane_io::{
     filesystem::{open_source, publish_directory},
-    script::CueMode,
+    script::{CueMode, EventAnchor},
     se::{label, Labels},
     snapshot::hash_path,
 };
 use serde_json::{json, Value};
 use std::{fs, io, path::Path};
+
+#[derive(serde::Serialize)]
+struct BriefCue {
+    track: String,
+    line: usize,
+    cue_id: String,
+    label: String,
+    mode: &'static str,
+    script_at: Option<EventAnchor>,
+    edited_time_s: Option<f64>,
+    pan: Option<f64>,
+    default_length_s: Option<String>,
+    state: CueState,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CueState {
+    Bound,
+    Unresolved,
+    LibraryCandidate,
+    LibraryCandidateUnheard,
+}
 
 pub(super) fn run(args: &[String]) -> io::Result<Value> {
     let [op, input, rest @ ..] = args else {
@@ -29,32 +52,27 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
         );
     }
     let opts = options(rest, &["--machine-home"])?;
-    let info = extract_work_se_info(Path::new(input), true)?;
-    let mut paths = info.se_libraries;
-    if paths.is_empty() {
+    let mut info = extract_work_se_info(Path::new(input), true)?;
+    if info.se_libraries.is_empty() {
         let home =
             machine_home_candidate(opts.get("--machine-home").map(Path::new)).or_invalid()?;
         if let Some(cfg) = MachineConfig::load_from_home(&home).or_invalid()? {
-            paths.extend(cfg.se_library_path(&home).or_invalid()?);
+            info.se_libraries
+                .extend(cfg.se_library_path(&home).or_invalid()?);
         }
     }
-    let libs = LoadedSeLibrary::load_all(&paths)?;
+    let libs = LoadedSeLibrary::load_all(&info.se_libraries)?;
     let labels = info
         .se_labels
-        .map(|p| Labels::load_with_libraries(&p, &info.root, &libs))
+        .as_deref()
+        .map(|p| Labels::load_with_libraries(p, &info.root, &libs))
         .transpose()?;
     let mut cues = Vec::new();
     let mut names = std::collections::BTreeSet::new();
     for track in &info.tracks {
-        let template = track
-            .script
-            .as_deref()
-            .or(info.script_template.as_deref())
+        let script = info
+            .track_script(track)?
             .ok_or_else(|| invalid("台本がありません"))?;
-        let script = Script::load_with_cast(
-            &info.root.join(expand_track_path(template, &track.id)?),
-            (!info.cast.is_empty()).then_some(&info.cast),
-        )?;
         for cue in script.se_cues() {
             if *cue.mode == CueMode::Stop {
                 continue;
@@ -65,23 +83,38 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
             if bound.is_none() {
                 names.insert(name.clone());
             }
-            cues.push(json!({"track":track.id,"line":cue.line.line_number,"cue_id":cue.key,"label":name,"mode":if *cue.mode==CueMode::Start{"continuous"}else{"one_shot"},
-                "script_at":placement.map(|p|&p.at),"edited_time_s":null,"pan":placement.and_then(|p|p.pan),
-                "default_length_s":bound.and_then(|b|b.default_length_s.as_ref()).map(|s|s.as_str()),"state":if bound.is_some(){"bound"}else{"unresolved"}}));
+            cues.push(BriefCue {
+                track: track.id.clone(),
+                line: cue.line.line_number,
+                cue_id: cue.key,
+                label: name,
+                mode: if *cue.mode == CueMode::Start {
+                    "continuous"
+                } else {
+                    "one_shot"
+                },
+                script_at: placement.map(|p| p.at.clone()),
+                edited_time_s: None,
+                pan: placement.and_then(|p| p.pan),
+                default_length_s: bound
+                    .and_then(|b| b.default_length_s.as_ref())
+                    .map(|s| s.as_str().to_owned()),
+                state: if bound.is_some() {
+                    CueState::Bound
+                } else {
+                    CueState::Unresolved
+                },
+            });
         }
     }
     let report = resolve_labels(&names.into_iter().collect::<Vec<_>>(), &libs)?;
     for cue in &mut cues {
-        let name = cue["label"]
-            .as_str()
-            .ok_or_else(|| invalid("SE名がありません"))?;
-        if report.labels.contains_key(name) {
-            let unheard = report.unheard.iter().any(|u| u.label == name);
-            cue["state"] = json!(if unheard {
-                "library_candidate_unheard"
+        if report.labels.contains_key(&cue.label) {
+            cue.state = if report.unheard.iter().any(|u| u.label == cue.label) {
+                CueState::LibraryCandidateUnheard
             } else {
-                "library_candidate"
-            });
+                CueState::LibraryCandidate
+            };
         }
     }
     Ok(

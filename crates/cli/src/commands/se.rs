@@ -8,16 +8,16 @@ use crate::util::{invalid, InvalidResultExt};
 use otohane_foundation::config::MachineConfig;
 use otohane_io::{
     filesystem::{publish_file, replace_file},
-    script::{LineKind, Script},
+    script::LineKind,
     se::library::{
-        check_library, index_directory, resolve_labels, LoadedSeLibrary, SE_LABELS_SCHEMA_VERSION,
+        check_library, index_directory, resolve_labels, LoadedSeLibrary, ResolvedSeLabelEntry,
+        SE_LABELS_SCHEMA_VERSION,
     },
-    work::expand_track_path,
 };
 use otohane_perception::setup::machine_home_candidate;
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -76,18 +76,12 @@ fn run_resolve(
     force: bool,
 ) -> io::Result<Value> {
     let info = extract_work_se_info(work_dir, false)?;
-    let cast = (!info.cast.is_empty()).then_some(&info.cast);
     let mut extracted = BTreeSet::new();
 
     for track in &info.tracks {
-        let template = track
-            .script
-            .as_deref()
-            .or(info.script_template.as_deref())
+        let script = info
+            .track_script(track)?
             .ok_or_else(|| invalid(format!("track {} is missing script path", track.id)))?;
-        let expanded = expand_track_path(template, &track.id)?;
-        let script_path = info.root.join(&expanded);
-        let script = Script::load_with_cast(&script_path, cast)?;
         for line in &script.lines {
             if let LineKind::Se { label, .. } = &line.kind {
                 if !label.trim().is_empty() {
@@ -97,7 +91,11 @@ fn run_resolve(
         }
     }
 
-    let library_paths = resolve_library_paths(&info.se_libraries, machine_home)?;
+    let library_paths = if info.se_libraries.is_empty() {
+        default_library(machine_home)?.into_iter().collect()
+    } else {
+        info.se_libraries
+    };
     let libraries = LoadedSeLibrary::load_all(&library_paths)?;
 
     let script_labels: Vec<String> = extracted.into_iter().collect();
@@ -116,13 +114,9 @@ fn run_resolve(
         );
     }
 
-    let written_out = match out {
-        Some(out_path) => {
-            write_resolved_labels_yaml(out_path, &report.labels, force)?;
-            Some(out_path.to_path_buf())
-        }
-        None => None,
-    };
+    if let Some(path) = out {
+        write_resolved_labels_yaml(path, &report.labels, force)?;
+    }
 
     let library_summaries: Vec<Value> = libraries
         .iter()
@@ -145,49 +139,37 @@ fn run_resolve(
         "warnings": warnings,
         "labels": report.labels,
     });
-    if let Some(out_path) = written_out {
+    if let Some(out_path) = out {
         payload["out"] = json!(out_path);
     }
     Ok(payload)
 }
 
-pub(super) fn resolve_library_paths(
-    explicit_libraries: &[PathBuf],
-    machine_home: Option<&Path>,
-) -> io::Result<Vec<PathBuf>> {
-    if !explicit_libraries.is_empty() {
-        return Ok(explicit_libraries.to_vec());
-    }
+pub(super) fn default_library(machine_home: Option<&Path>) -> io::Result<Option<PathBuf>> {
     let home = match machine_home_candidate(machine_home) {
         Ok(home) => home,
         Err(err) => {
             if machine_home.is_some() {
                 return Err(invalid(err));
             }
-            return Ok(Vec::new());
+            return Ok(None);
         }
     };
     let Some(machine_cfg) = MachineConfig::load_from_home(&home).or_invalid()? else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
-    Ok(machine_cfg
-        .se_library_path(&home)
-        .ok()
-        .flatten()
-        .into_iter()
-        .collect())
+    Ok(machine_cfg.se_library_path(&home).ok().flatten())
 }
 
 fn write_resolved_labels_yaml(
     path: &Path,
-    labels: &std::collections::BTreeMap<String, otohane_io::se::library::ResolvedSeLabelEntry>,
+    labels: &BTreeMap<String, ResolvedSeLabelEntry>,
     force: bool,
 ) -> io::Result<()> {
     #[derive(serde::Serialize)]
     struct ResolvedLabelsDoc<'a> {
         schema: &'static str,
-        labels:
-            &'a std::collections::BTreeMap<String, otohane_io::se::library::ResolvedSeLabelEntry>,
+        labels: &'a BTreeMap<String, ResolvedSeLabelEntry>,
     }
 
     let replace = check_output(path, force)?;

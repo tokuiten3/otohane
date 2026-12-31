@@ -11,6 +11,7 @@ use otohane_foundation::config::{
 };
 use otohane_io::{
     filesystem::resolve_input,
+    script::Script,
     work::{
         document::{AudioSpec, ReferenceSpec, TextOverride, TrackOverrides},
         expand_track_path,
@@ -456,6 +457,16 @@ pub(super) fn extract_work_cast(
     };
     let cast = parse_cast_value(cast_value)?;
     Ok((!cast.is_empty()).then_some(cast))
+}
+
+impl WorkSeInfo {
+    pub(super) fn track_script(&self, track: &WorkTrackEntry) -> io::Result<Option<Script>> {
+        let Some(template) = track.script.as_deref().or(self.script_template.as_deref()) else {
+            return Ok(None);
+        };
+        let path = self.root.join(expand_track_path(template, &track.id)?);
+        Script::load_with_cast(&path, (!self.cast.is_empty()).then_some(&self.cast)).map(Some)
+    }
 }
 
 pub(super) fn extract_work_se_info(

@@ -466,14 +466,12 @@ fn resolve_audition_libraries(
     if referenced_assets.is_empty() {
         return Ok(Vec::new());
     }
-    let lib_paths = super::se::resolve_library_paths(explicit_libraries, machine_home)?;
-    let mut libraries = Vec::new();
-    for path in &lib_paths {
-        if LoadedSeLibrary::contains_any_asset_id(path, &referenced_assets)? {
-            libraries.push(LoadedSeLibrary::load_for_work(path)?);
+    match super::se::default_library(machine_home)? {
+        Some(path) if LoadedSeLibrary::contains_any_asset_id(&path, &referenced_assets)? => {
+            Ok(vec![LoadedSeLibrary::load_for_work(&path)?])
         }
+        _ => Ok(Vec::new()),
     }
-    Ok(libraries)
 }
 
 pub(super) fn run_explicit(request: AuditionRequest) -> io::Result<Value> {
