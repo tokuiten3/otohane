@@ -1,11 +1,9 @@
 use otohane_plan::{
-    bundle::{ChannelBundle, Channels, MediaAsset, MediaId, SourceMaterial},
+    bundle::{Channels, SourceMaterial},
     interval::{DisjointSpans, SourceRange},
     se::GainDb,
-    snapshot::{
-        AudioIdentity, AudioRole, ContentHash, InputSnapshot, InputSnapshotInput, VersionedContent,
-    },
-    time::{Clock, SampleRate, Source},
+    snapshot::{ContentHash, InputSnapshot, InputSnapshotInput, VersionedContent},
+    time::{Clock, Source},
     timeline::{
         ClipRequest, FadeBranch, FadeChoice, FadeFallback, FadeLaw, GapPurpose, ItemRequest,
         RequestedFade, SeamRequest, SilentGap, TimelineIr, TransitionRequest,
@@ -13,38 +11,23 @@ use otohane_plan::{
 };
 use std::{fs, path::Path, sync::Arc};
 const OUTPUT_RATE: u32 = 48_000;
-pub fn hash(n: u8) -> ContentHash {
-    ContentHash::from([n; 32])
-}
+#[path = "../../../plan/tests/support/mod.rs"]
+mod plan_fixture;
+pub use plan_fixture::hash;
 
 pub fn snapshot(id: u8, frames: i64) -> InputSnapshot {
-    let rate = SampleRate::new(OUTPUT_RATE).unwrap();
-    let clock = Clock::<Source>::new(1, rate).unwrap();
-    let media = MediaAsset::new(
-        MediaId::new("edit").unwrap(),
-        rate,
+    let raw = plan_fixture::binding(
+        "work",
+        "track",
+        "edit",
+        hash(1),
+        plan_fixture::source(),
         frames,
-        Channels::Stereo,
-    )
-    .unwrap();
-    let binding = otohane_plan::decisions::BindingInput {
-        work_id: "work".into(),
-        track_id: "track".into(),
-        source_id: "edit".into(),
-        sha256: hash(1).to_hex(),
-        clock,
-        frame_count: frames,
-    };
+    );
     InputSnapshot::new(InputSnapshotInput {
         identity: hash(id),
-        source: otohane_plan::decisions::SourceBinding::parse(binding).unwrap(),
-        bundle: ChannelBundle::new(clock, media.clone(), None, None).unwrap(),
-        audio: vec![AudioIdentity::new(AudioRole::Edit, media, hash(1), clock).unwrap()],
-        config: hash(4),
-        script: hash(5),
         profile: VersionedContent::new("profile".into(), "1".into(), hash(6)).unwrap(),
-        se_labels: None,
-        se_catalog: None,
+        ..plan_fixture::bound_input(raw, Channels::Stereo, None)
     })
     .unwrap()
 }

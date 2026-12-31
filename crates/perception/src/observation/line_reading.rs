@@ -99,39 +99,46 @@ pub(super) fn lexical_score(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub(super) fn scored_tokens(probability: f64) -> (Vec<CtcToken>, CtcEmissions) {
     use otohane_plan::{
         observation::CtcFrame,
         time::{Clock, SampleRate, Source},
     };
-
-    fn lexical(probability: f32) -> LineReadingMatch {
-        let clock = Clock::<Source>::new(1, SampleRate::new(48_000).unwrap()).unwrap();
-        let range = |start, end| SourceRange::from_values(clock, start, end).unwrap();
-        let emissions = CtcEmissions {
-            labels: ["-", "a", "b", "*"].map(str::to_owned).to_vec(),
+    let clock = Clock::<Source>::new(1, SampleRate::new(48_000).unwrap()).unwrap();
+    let (tokens, frames) = (0..2)
+        .map(|i| {
+            let range = SourceRange::from_values(clock, i * 10, i * 10 + 10).unwrap();
+            (
+                CtcToken {
+                    label: "a".into(),
+                    range,
+                    log_probability: probability.ln(),
+                },
+                CtcFrame {
+                    range,
+                    log_probs: vec![0.0; 3],
+                },
+            )
+        })
+        .unzip();
+    (
+        tokens,
+        CtcEmissions {
+            labels: ["-", "a", "*"].map(str::to_owned).to_vec(),
             blank_index: 0,
-            frames: (0..2)
-                .map(|index| CtcFrame {
-                    range: range(index * 10, index * 10 + 10),
-                    log_probs: vec![0.0; 4],
-                })
-                .collect(),
-        };
-        let probability = f64::from(probability);
-        let token = |index: i64| CtcToken {
-            label: "a".into(),
-            range: range(index * 10, index * 10 + 10),
-            log_probability: probability.ln(),
-        };
-        lexical_score(
-            &[token(0), token(1)],
-            &emissions,
-            LINE_READING_MIN_CTC_SCORE,
-        )
-        .unwrap()
-        .unwrap()
+            frames,
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn lexical(probability: f32) -> LineReadingMatch {
+        let (tokens, emissions) = scored_tokens(f64::from(probability));
+        lexical_score(&tokens, &emissions, LINE_READING_MIN_CTC_SCORE)
+            .unwrap()
+            .unwrap()
     }
 
     #[test]

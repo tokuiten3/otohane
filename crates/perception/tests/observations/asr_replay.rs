@@ -81,17 +81,11 @@ fn routes_preserve_same_raw_observation_and_states() {
     assert!(
         matches!(result.state(), ObservationState::Observed(ObservationValue::Asr(v)) if v.segments[0].position == otohane_plan::observation::AsrPositionEvidence::Unverified && v.unaligned[0].text == "声と未整列" && v.unaligned[0].window.end().value() == 1000 && v.unplaced_ranges.as_ref().unwrap().spans() == v.coverage.spans())
     );
+}
 
-    use otohane_plan::observation::{asr_position_from_metrics, AsrPositionEvidence as Position};
-    for (score, speed, result) in [
-        (0.20, Some(14.0), Position::ProviderVerified),
-        (0.1999, Some(10.0), Position::Unverified),
-        (0.8, Some(14.01), Position::Unverified),
-        (0.8, None, Position::Unverified),
-    ] {
-        assert_eq!(asr_position_from_metrics(score, speed), result);
-    }
-
+#[test]
+fn alignment_places_units_or_explains_the_rejected_window() {
+    let doc = document();
     for (duration, frames, romanization, expected, reason) in [
         (2.0, 100, "a", Some((3307, 6836)), None),
         (0.1, 3, "aa", None, Some("targets length")),
@@ -175,6 +169,74 @@ fn routes_preserve_same_raw_observation_and_states() {
                 .contains(reason.unwrap()));
         }
     }
+}
+
+#[test]
+fn multi_window_alignment_preserves_flags_rejections_and_document_bytes() {
+    let mut doc = raw_document(&document());
+    doc["source_frames"] = json!(120 * 48_000);
+    doc["preparation"] = preparation(120 * 48_000, 120 * 16_000);
+    doc["audio_prep"]["samples_16k"] = json!(120 * 16_000);
+    let intervals = [
+        (0, 20, "あ。空"),
+        (20, 60, ""),
+        (60, 70, "い"),
+        (70, 120, "う"),
+    ];
+    let ranges = |rate: usize| intervals.map(|(a, b, _)| [a * rate, b * rate]);
+    doc["preparation"]["windows_16k"] = json!(ranges(16_000));
+    doc["preparation"]["windows_source"] = json!(ranges(48_000));
+    doc["windows"] = Value::Array(intervals.into_iter().enumerate().map(|(window,(a,b,text))| json!({"window":window,"start_sample":a*16_000,"end_sample":b*16_000,"text":text})).collect());
+    let raw = RawTranscript::from_document(doc).unwrap();
+    let units = split_transcript_windows(&raw).unwrap();
+    let mut rows = vec![vec![0.0, -20.0]; 700];
+    rows[80] = vec![-20.0, -2.0];
+    let emission = observation::RawEmissions {
+        schema: observation::EMISSION_SCHEMA.into(),
+        labels: vec!["-".into(), "a".into()],
+        blank_index: 0,
+        rows,
+        matrix_sha256: hash('5'),
+        model_sha256: hash('2'),
+        source_sha256: hash('a'),
+        sample_rate: 48000,
+        source_frames: 120 * 48_000,
+        stride: 1600,
+        model_sample_rate: 16000,
+        worker_identity: json!({}),
+    };
+    let readings = units
+        .iter()
+        .map(|unit| {
+            let text = unit.text();
+            let tokens = match text {
+                "い" => 160,
+                "空" => 0,
+                _ => 1,
+            };
+            (
+                text.to_owned(),
+                vec![Morpheme {
+                    start: 0,
+                    end: text.chars().count(),
+                    text: text.into(),
+                    pronunciation: "アイウエオ".into(),
+                    romanization: "a".repeat(tokens),
+                    phones: Vec::new(),
+                }],
+            )
+        })
+        .collect();
+    let aligned = align_asr_windows(&raw, &units, &emission, &readings, &json!({})).unwrap();
+    let value = aligned.as_value();
+    assert_eq!(value["units"][0]["flags"], json!(["low_score", "squeezed"]));
+    assert_eq!(value["align_stats"]["failed_windows"], 1);
+    assert_eq!(value["unplaced_units"][0]["reason"], "no_tokens");
+    assert_eq!(value["unplaced_units"][3]["reason"], "no_emission_coverage");
+    assert_eq!(
+        otohane_plan::snapshot::ContentHash::of(serde_json::to_vec(value).unwrap()).to_hex(),
+        "958107630daa5e478ed0276e9e49a3916c22da839a37b1fefb2deed9544f681c"
+    );
 }
 
 fn revised(method: &MethodIdentity, name: &str, value: &str) -> MethodIdentity {

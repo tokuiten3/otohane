@@ -279,6 +279,54 @@ mod tests {
             }],
         }
     }
+    #[test]
+    fn alignment_orders_equal_ranges_by_decimal_id() {
+        let ids: Vec<_> = (0..11).map(|n| n.to_string()).collect();
+        let script = script(&["きょうは", "あした"]);
+        let mut observations: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| segment(id, i as i64, "無関係な長い文章です"))
+            .collect();
+        observations[2] = segment(&ids[2], 2, script[1].text);
+        observations[10] = segment(&ids[10], 2, script[0].text);
+        let result = align_with_retakes(&script, &observations, &Default::default());
+        assert_eq!(
+            result.bindings,
+            vec![("10".into(), "L0".into()), ("2".into(), "L1".into())]
+        );
+    }
+
+    #[test]
+    fn alignment_excludes_a_declared_retake_and_keeps_an_undeclared_repeat() {
+        let script = script(&["同じ台詞を読みます", "あああああ", "このまま資料を渡します"]);
+        let observations = [
+            segment("0", 0, script[0].text),
+            segment("1", 1, "もう一回"),
+            segment("2", 2, script[0].text),
+            segment("3", 3, "あ"),
+            segment("4", 4, "このまま"),
+            segment("5", 5, "資料を渡します"),
+            segment("6", 6, script[2].text),
+        ];
+        let result = align_with_retakes(&script, &observations, &Default::default());
+        assert_eq!(
+            result.bindings,
+            vec![
+                ("2".into(), "L0".into()),
+                ("3".into(), "L1".into()),
+                ("4".into(), "L2".into()),
+                ("5".into(), "L2".into())
+            ]
+        );
+        assert_eq!(result.repeated_matches.len(), 1);
+        assert_eq!(result.repeated_matches[0].script_node_id, "L2");
+        assert_eq!(
+            result.repeated_matches[0].occurrence_observation_ids,
+            vec![vec!["4", "5"], vec!["6"]]
+        );
+    }
+
     fn rejects_distant_repeat(old: &str, repeated: &str) {
         let mut texts = vec![old.to_string()];
         texts.extend((1..20).map(|i| format!("台本の{i}行目の台詞です")));

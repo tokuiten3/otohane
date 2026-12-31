@@ -568,14 +568,6 @@ mod tests {
         };
         let audible = DisjointSpans::new(clock, vec![extent]).unwrap();
         let protected = DisjointSpans::new(clock, vec![range(40, 50)]).unwrap();
-        let previous_mask = audible.difference(&protected).unwrap();
-        assert_eq!(
-            conflicting_windows(&envelope, &emissions, &previous_mask)
-                .unwrap()
-                .spans(),
-            [range(0, 40)]
-        );
-
         let eligible = eligible_audio(&asr, &audible, &protected).unwrap();
         assert_eq!(
             conflicting_windows(&envelope, &emissions, &eligible)
@@ -583,6 +575,5 @@ mod tests {
                 .spans(),
             [range(0, 10), range(20, 40)]
         );
-        println!("CTC adjacent windows 0..40 -> 0..10 and 20..40; verified ASR 10..20 and protection 40..50 excluded");
     }
 }

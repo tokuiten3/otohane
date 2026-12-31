@@ -645,14 +645,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn asr_position_accepts_025_at_the_ctc_floor() {
-        assert_eq!(
-            asr_position_from_metrics(0.25, Some(8.0)),
-            AsrPositionEvidence::ProviderVerified
-        );
-        assert_eq!(
-            asr_position_from_metrics(0.19, Some(8.0)),
-            AsrPositionEvidence::Unverified
-        );
+    fn asr_position_needs_the_score_floor_and_a_plausible_rate() {
+        use AsrPositionEvidence::{ProviderVerified, Unverified};
+        for (score, speed, expected) in [
+            (0.25, Some(8.0), ProviderVerified),
+            (0.19, Some(8.0), Unverified),
+            (0.20, Some(14.0), ProviderVerified),
+            (0.1999, Some(10.0), Unverified),
+            (0.8, Some(14.01), Unverified),
+            (0.8, None, Unverified),
+        ] {
+            assert_eq!(asr_position_from_metrics(score, speed), expected);
+        }
     }
 }

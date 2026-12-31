@@ -1,8 +1,6 @@
 use super::discovery::{make_outside_groups, make_take_groups};
 use super::*;
 use otohane_plan::discovery::DiscoveryGroupKindInput;
-use otohane_plan::observation::CtcFrame;
-use otohane_plan::observation::CtcToken;
 use otohane_plan::time::{Clock, SampleRate};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -108,25 +106,7 @@ fn overlapping_take_alternatives_report_the_clash_without_partial_groups() {
     assert!(output.candidates.is_empty() && output.candidate_groups.is_empty());
 }
 fn lexical_at(probability: f64) -> Option<SourceRange> {
-    let clock = Clock::<Source>::new(1, SampleRate::new(48_000).unwrap()).unwrap();
-    let range = |start, end| SourceRange::from_values(clock, start, end).unwrap();
-    let emissions = CtcEmissions {
-        labels: ["-", "a", "*"].map(str::to_owned).to_vec(),
-        blank_index: 0,
-        frames: (0..2)
-            .map(|index| CtcFrame {
-                range: range(index * 10, index * 10 + 10),
-                log_probs: vec![0.0; 3],
-            })
-            .collect(),
-    };
-    let tokens: Vec<_> = (0..2)
-        .map(|index| CtcToken {
-            label: "a".into(),
-            range: range(index * 10, index * 10 + 10),
-            log_probability: probability.ln(),
-        })
-        .collect();
+    let (tokens, emissions) = super::super::line_reading::scored_tokens(probability);
     lexical_range(&tokens, &emissions).unwrap()
 }
 

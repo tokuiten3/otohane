@@ -1,7 +1,6 @@
 #![cfg(test)]
 
-#[path = "../../plan/tests/support/edit.rs"]
-mod edit_fixture;
+use scene::plan_fixture::edit as edit_fixture;
 #[path = "support/scene.rs"]
 mod scene;
 

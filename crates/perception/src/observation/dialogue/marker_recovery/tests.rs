@@ -334,6 +334,37 @@ impl Fixture {
 }
 
 #[test]
+fn marker_support_counts_a_weak_token_at_the_asr_floor() {
+    let fixture = Fixture::new();
+    let scene = Scene {
+        snapshot: &fixture.snapshot,
+        role: AudioRole::Edit,
+        method: fixture.emissions.method().unwrap(),
+        origin: ObservationOrigin::Live,
+    };
+    let labels = [
+        "-", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "*",
+    ];
+    let emissions = scene.emissions("weak", &labels, 960, |start| {
+        let class = ctc_class(start);
+        let mut row = scores(labels.len(), class);
+        if class == 4 {
+            row[class] = 0.251_f64.ln();
+        }
+        row
+    });
+    let found = fixture.recover_with(
+        Shape::Tail,
+        &fixture.transcript(Shape::Tail),
+        &emissions,
+        &[MARKER],
+    );
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].evidence.supported_tokens, 12);
+    assert_eq!(found[0].evidence.missing_supported_tokens, 6);
+}
+
+#[test]
 fn recovers_a_lead_in_from_whole_line_labels_and_the_heard_tail() {
     let fixture = Fixture::new();
     let found = fixture.proposals(Shape::Tail);

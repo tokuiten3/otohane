@@ -1,6 +1,5 @@
 use otohane_plan::{
-    bundle::{ChannelBundle, Channels, MediaAsset, MediaId},
-    decisions::{BindingInput, SourceBinding},
+    bundle::Channels,
     interval::{DisjointSpans, SourceRange},
     observation::{
         AcousticEnvelope, AsrPositionEvidence, AsrSegment, AsrTranscript, ChannelEnvelope,
@@ -10,8 +9,11 @@ use otohane_plan::{
     snapshot::{
         AudioIdentity, AudioRole, ContentHash, InputSnapshot, InputSnapshotInput, VersionedContent,
     },
-    time::{Clock, SampleRate, Source},
+    time::{Clock, Source},
 };
+#[path = "../../../plan/tests/support/mod.rs"]
+pub(crate) mod plan_fixture;
+
 pub(crate) struct Scene<'a> {
     pub snapshot: &'a InputSnapshot,
     pub role: AudioRole,
@@ -101,41 +103,22 @@ pub(crate) fn hash(c: char) -> ContentHash {
 }
 
 pub(crate) fn snapshot(frames: i64, track: &str, marker: Option<ContentHash>) -> InputSnapshot {
-    let clock = Clock::new(1, SampleRate::new(48000).unwrap()).unwrap();
-    let audio = |name: &str, role, sha256| {
-        let media = MediaAsset::new(
-            MediaId::new(name).unwrap(),
-            clock.rate(),
-            frames,
-            Channels::Stereo,
-        )
-        .unwrap();
-        AudioIdentity::new(role, media, sha256, clock).unwrap()
-    };
-    let edit = audio("edit", AudioRole::Edit, hash('a'));
-    let bundle = ChannelBundle::new(clock, edit.media().clone(), None, None).unwrap();
-    let mut tracks = vec![edit];
-    tracks.extend(marker.map(|digest| audio("marker", AudioRole::Marker, digest)));
-    InputSnapshot::new(InputSnapshotInput {
+    let clock = plan_fixture::source();
+    let raw = plan_fixture::binding("work", track, "edit", hash('a'), clock, frames);
+    let mut input = InputSnapshotInput {
         identity: hash('c'),
-        source: SourceBinding::parse(BindingInput {
-            work_id: "work".into(),
-            track_id: track.into(),
-            source_id: "edit".into(),
-            sha256: hash('a').to_hex(),
-            clock,
-            frame_count: frames,
-        })
-        .unwrap(),
-        bundle,
-        audio: tracks,
         config: hash('d'),
         script: hash('e'),
         profile: VersionedContent::new("profile".into(), "v1".into(), hash('b')).unwrap(),
-        se_labels: None,
-        se_catalog: None,
-    })
-    .unwrap()
+        ..plan_fixture::bound_input(raw, Channels::Stereo, None)
+    };
+    if let Some(digest) = marker {
+        let media = plan_fixture::media("marker", clock.rate(), frames, Channels::Stereo);
+        input
+            .audio
+            .push(AudioIdentity::new(AudioRole::Marker, media, digest, clock).unwrap());
+    }
+    InputSnapshot::new(input).unwrap()
 }
 
 pub(crate) fn envelope(

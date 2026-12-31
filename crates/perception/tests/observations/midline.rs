@@ -240,6 +240,21 @@ fn midline_reread_splits_prefix_and_suffix_into_one_take_group() {
         ctc: Some(main_ctc()),
     });
     let (dialogue, gaps) = analyze_scene(&scene, MAIN_LINES, MAIN_TARGETS);
+    assert_eq!(
+        dialogue
+            .alignments
+            .iter()
+            .map(|a| a.id().as_str())
+            .collect::<Vec<_>>(),
+        [
+            "midline-ctc-0",
+            "midline-ctc-2",
+            "dialogue-ctc-1",
+            "restart-ctc-0",
+            "restart-ctc-1",
+            "restart-ctc-2"
+        ]
+    );
 
     let (dialogue_id, _) = expect_midline_take(&dialogue, 3, MIDLINE_PREFIXES);
     assert_eq!(dialogue_id, "L1");
@@ -924,6 +939,14 @@ fn one_asr_segment_yields_two_reads_and_a_gap_from_the_same_ranges() {
         &scene,
         &[("L1", line, "あいうえおか", &[0])],
         &[target(0, &words)],
+    );
+    assert_eq!(
+        dialogue
+            .alignments
+            .iter()
+            .map(|a| a.id().as_str())
+            .collect::<Vec<_>>(),
+        ["source-words-ctc-0", "restart-ctc-0"]
     );
     let [first, middle, last] = dialogue.source_ranges.as_slice() else {
         panic!("expected three source ranges: {:?}", dialogue.source_ranges);

@@ -1,5 +1,4 @@
-#[path = "../../../../../plan/tests/support/mod.rs"]
-mod support;
+use crate::test_scene::plan_fixture as support;
 
 use super::{propose, WordTimingInput};
 use otohane_plan::{
