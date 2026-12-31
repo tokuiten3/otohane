@@ -671,6 +671,7 @@ impl Labels {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::se::tests::write_library;
     use otohane_audio::media::wave::write_pcm24;
     use std::{collections::BTreeSet, fs};
 
@@ -890,36 +891,11 @@ mod tests {
     fn load_with_libraries_rejects_conflicting_asset_ids() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
-        let wav_a = root.join("lib_a/a.wav");
-        let wav_b = root.join("lib_b/b.wav");
-        fs::create_dir_all(root.join("lib_a")).expect("mkdir a");
-        fs::create_dir_all(root.join("lib_b")).expect("mkdir b");
-        write_pcm24(&wav_a, &vec![0i32; 4_800], 48_000, 1).expect("write a");
-        write_pcm24(&wav_b, &vec![0i32; 9_600], 48_000, 1).expect("write b");
-        let sha_a = crate::snapshot::hash_path(&wav_a).expect("hash a").to_hex();
-        let sha_b = crate::snapshot::hash_path(&wav_b).expect("hash b").to_hex();
-
-        let lib_a_path = root.join("lib_a/library.yaml");
-        fs::write(
-            &lib_a_path,
-            format!(
-                "schema: otohane.se-library.v1\nid: a\nassets:\n  - id: dup\n    path: a.wav\n    sha256: {sha_a}\n"
-            ),
-        )
-        .expect("write lib_a");
-        let lib_b_path = root.join("lib_b/library.yaml");
-        fs::write(
-            &lib_b_path,
-            format!(
-                "schema: otohane.se-library.v1\nid: b\nassets:\n  - id: dup\n    path: b.wav\n    sha256: {sha_b}\n"
-            ),
-        )
-        .expect("write lib_b");
+        let lib_a = write_library(root, "a", "dup", 4_800);
+        let lib_b = write_library(root, "b", "dup", 9_600);
         let labels_path = root.join("se_labels.yaml");
         fs::write(&labels_path, "音:\n  asset: dup\n").expect("write labels");
 
-        let lib_a = LoadedSeLibrary::load_for_work(&lib_a_path).expect("load a");
-        let lib_b = LoadedSeLibrary::load_for_work(&lib_b_path).expect("load b");
         let err = Labels::load_with_libraries(&labels_path, root, &[lib_a, lib_b])
             .expect_err("conflicting asset id must fail");
         assert!(err.to_string().contains("conflicting SE asset id"), "{err}");

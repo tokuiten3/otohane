@@ -724,7 +724,7 @@ mod tests {
     use super::*;
     use std::fs;
 
-    fn two_cast() -> BTreeMap<String, CastMember> {
+    pub(super) fn two_speaker_cast() -> BTreeMap<String, CastMember> {
         BTreeMap::from([
             (
                 "a".to_owned(),
@@ -787,7 +787,7 @@ mod tests {
 ",
         )
         .expect("write U2M");
-        let cast = two_cast();
+        let cast = two_speaker_cast();
         let mut script = Script::load_with_cast(&path, Some(&cast)).expect("load_with_cast");
         assert!(script.compiled.is_some());
         let speakers = script.speakers().expect("speakers");

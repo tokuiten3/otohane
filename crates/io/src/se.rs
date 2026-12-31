@@ -216,6 +216,33 @@ pub fn se_category_display<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::se::library::LoadedSeLibrary;
+    use otohane_audio::media::wave::write_pcm24;
+    use std::{fs, path::Path};
+
+    pub(super) fn write_library(
+        root: &Path,
+        name: &str,
+        asset_id: &str,
+        frames: usize,
+    ) -> LoadedSeLibrary {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir).expect("mkdir library");
+        let wav = dir.join("asset.wav");
+        write_pcm24(&wav, &vec![0i32; frames], 48_000, 1).expect("write asset");
+        let sha = crate::snapshot::hash_path(&wav)
+            .expect("hash asset")
+            .to_hex();
+        let library = dir.join("library.yaml");
+        fs::write(
+            &library,
+            format!(
+                "schema: otohane.se-library.v1\nid: {name}\nassets:\n  - id: {asset_id}\n    path: asset.wav\n    sha256: {sha}\n"
+            ),
+        )
+        .expect("write library");
+        LoadedSeLibrary::load_for_work(&library).expect("load library")
+    }
 
     #[test]
     fn se_category_display_uses_library_map_and_unclassified_fallback() {

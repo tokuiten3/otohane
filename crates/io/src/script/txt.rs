@@ -1936,25 +1936,7 @@ pub(crate) fn assign_missing_display_nos(timeline: &mut [Value]) -> io::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn two_speaker_cast() -> BTreeMap<String, CastMember> {
-        BTreeMap::from([
-            (
-                "a".to_owned(),
-                CastMember {
-                    name: "葵".to_owned(),
-                    acting: None,
-                },
-            ),
-            (
-                "b".to_owned(),
-                CastMember {
-                    name: "凛".to_owned(),
-                    acting: None,
-                },
-            ),
-        ])
-    }
+    use crate::script::tests::two_speaker_cast;
 
     #[test]
     fn parses_discrete_japanese_binaural_tags() {

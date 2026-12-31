@@ -771,7 +771,7 @@ fn read_yaml_list<T: DeserializeOwned>(path: &Path, kind: &str) -> io::Result<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::se::{Labels, Material};
+    use crate::se::{tests::write_library, Labels, Material};
     use otohane_audio::media::wave::write_pcm24;
 
     fn write_wav(path: &Path, frames: usize) -> io::Result<()> {
@@ -1240,32 +1240,8 @@ mod tests {
     fn resolve_labels_rejects_conflicting_asset_ids_across_libraries() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
-        let wav_a = root.join("lib_a/a.wav");
-        let wav_b = root.join("lib_b/b.wav");
-        write_wav(&wav_a, 4_800).expect("write a");
-        write_wav(&wav_b, 9_600).expect("write b");
-        let sha_a = crate::snapshot::hash_path(&wav_a).expect("hash a").to_hex();
-        let sha_b = crate::snapshot::hash_path(&wav_b).expect("hash b").to_hex();
-
-        let lib_a_path = root.join("lib_a/library.yaml");
-        fs::write(
-            &lib_a_path,
-            format!(
-                "schema: otohane.se-library.v1\nid: lib_a\nassets:\n  - id: shared_id\n    path: a.wav\n    sha256: {sha_a}\n"
-            ),
-        )
-        .expect("write lib_a");
-        let lib_b_path = root.join("lib_b/library.yaml");
-        fs::write(
-            &lib_b_path,
-            format!(
-                "schema: otohane.se-library.v1\nid: lib_b\nassets:\n  - id: shared_id\n    path: b.wav\n    sha256: {sha_b}\n"
-            ),
-        )
-        .expect("write lib_b");
-
-        let lib_a = LoadedSeLibrary::load_for_work(&lib_a_path).expect("load a");
-        let lib_b = LoadedSeLibrary::load_for_work(&lib_b_path).expect("load b");
+        let lib_a = write_library(root, "lib_a", "shared_id", 4_800);
+        let lib_b = write_library(root, "lib_b", "shared_id", 9_600);
         let err = resolve_labels(&["ドア".into()], &[lib_a, lib_b])
             .expect_err("conflicting asset id must error");
         assert!(err.to_string().contains("conflicting SE asset id"), "{err}");
