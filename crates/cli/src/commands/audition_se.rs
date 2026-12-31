@@ -841,17 +841,6 @@ mod tests {
     }
 
     #[test]
-    fn explicit_mix_reference_rejects_missing_mix_next_to_build_report() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let report = dir.path().join("build-report.json");
-        fs::write(&report, "{}").expect("write report");
-        let err = MixReference::load_explicit(dir.path(), &[], Some(&report))
-            .err()
-            .expect("missing mix.wav must fail");
-        assert!(err.to_string().contains("mix.wav"), "{err}");
-    }
-
-    #[test]
     fn frozen_gain_reference_quantizes_checks_range_and_schema() {
         let dir = tempfile::tempdir().expect("tempdir");
         let output = dir.path().join("build");
@@ -884,26 +873,9 @@ mod tests {
         assert!(MixReference::load_explicit(&output, &[], None).is_err());
     }
 
-    #[test]
-    fn from_build_report_rejects_wrong_filename_symlinks_and_mix_sha_mismatch() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let build_id = "a".repeat(64);
-        let build_dir = dir.path().join("proj").join(&build_id);
-        fs::create_dir_all(&build_dir).expect("mkdir build");
-
-        let wrong_name = build_dir.join("other.json");
-        fs::write(&wrong_name, "{}").expect("write wrong name");
-        let err = MixReference::from_build_report(&wrong_name)
-            .err()
-            .expect("wrong filename must fail");
-        assert!(err.to_string().contains("build-report.json"), "{err}");
-
-        let report_path = build_dir.join("build-report.json");
-        let mix_path = build_dir.join("mix.wav");
-        otohane_audio::media::wave::write_pcm24(&mix_path, &vec![0i32; 480], 48_000, 1)
-            .expect("write mix");
-        let wrong_sha = "0".repeat(64);
-        let report_json = json!({
+    fn seal_build(dir: &Path, build_id: &str) -> PathBuf {
+        fs::create_dir_all(dir).expect("mkdir build");
+        let report = serde_json::to_vec_pretty(&json!({
             "build_id": build_id,
             "snapshot_sha256": "1".repeat(64),
             "analysis_id": "2".repeat(64),
@@ -918,47 +890,111 @@ mod tests {
             "reasons": [],
             "checks": {},
             "output_wav_sha256": {
-                "mix": wrong_sha
+                "mix": "0".repeat(64)
             }
-        });
-        let report_bytes = serde_json::to_vec_pretty(&report_json).expect("serialize report");
-        let seal = sha256_hex(&report_bytes);
-        fs::write(&report_path, &report_bytes).expect("write report");
-        fs::write(build_dir.join("build-report.sha256"), seal).expect("write seal");
+        }))
+        .expect("serialize report");
+        let path = dir.join("build-report.json");
+        fs::write(&path, &report).expect("write report");
+        fs::write(dir.join("build-report.sha256"), sha256_hex(&report)).expect("write seal");
+        path
+    }
 
-        let err = MixReference::from_build_report(&report_path)
-            .err()
-            .expect("mismatched mix.wav SHA must fail");
-        assert!(err.to_string().contains("SHA-256"), "{err}");
+    #[cfg(unix)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Create symlinks to verify that mix references reject them"
+    )]
+    fn make_symlink(src: &Path, dst: &Path) {
+        std::os::unix::fs::symlink(src, dst).expect("symlink");
+    }
 
+    #[test]
+    fn mix_reference_rejects_an_unusable_mix_beside_the_build_report() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let output = dir.path();
+        let build_id = "a".repeat(64);
+        let build_dir = output.join("proj").join(&build_id);
+        let report = seal_build(&build_dir, &build_id);
+        let state_dir = output.join(STATE_DIR);
+        fs::create_dir_all(&state_dir).expect("mkdir state");
+        fs::write(
+            state_dir.join("proj.json"),
+            json!({"build_id": build_id, "analysis_id": build_id, "analysis_root": "analysis", "edit_ledger": "decisions"})
+                .to_string(),
+        )
+        .expect("write pointer");
+        let errors = || {
+            [Some(report.as_path()), None].map(|build_report| {
+                MixReference::load_explicit(output, &["proj".to_owned()], build_report)
+                    .err()
+                    .expect("unusable mix.wav must fail")
+                    .to_string()
+            })
+        };
+        let mix = build_dir.join("mix.wav");
+        assert_eq!(
+            errors(),
+            [
+                "指定された --build-report の隣に mix.wav がありません",
+                "公開済みの mix.wav がありません",
+            ]
+        );
+        fs::create_dir(&mix).expect("mkdir mix");
+        assert_eq!(
+            errors(),
+            [
+                "指定された --build-report の隣に有効な mix.wav がありません",
+                "公開済みの mix.wav の形式が不正です",
+            ]
+        );
+        fs::remove_dir(&mix).expect("rmdir mix");
+        fs::write(&mix, b"tampered").expect("write mix");
+        assert_eq!(
+            errors(),
+            [
+                "指定された --build-report の mix.wav が記録された SHA-256 と一致しません",
+                "公開済みの mix.wav が記録された SHA-256 と一致しません",
+            ]
+        );
         #[cfg(unix)]
         {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "Create symlinks to verify rejection in from_build_report"
-            )]
-            fn make_symlink(src: &Path, dst: &Path) -> io::Result<()> {
-                std::os::unix::fs::symlink(src, dst)
-            }
-            let sym_report_dir = dir.path().join("sym_report");
-            fs::create_dir_all(&sym_report_dir).expect("mkdir sym_report");
-            let sym_report = sym_report_dir.join("build-report.json");
-            make_symlink(&report_path, &sym_report).expect("symlink report");
-            assert!(MixReference::from_build_report(&sym_report).is_err());
+            let real = output.join("real.wav");
+            fs::rename(&mix, &real).expect("move mix");
+            make_symlink(&real, &mix);
+            assert_eq!(
+                errors(),
+                [
+                    "指定された --build-report の mix.wav にシンボリックリンクは使えません",
+                    "公開済みの mix.wav にシンボリックリンクは使えません",
+                ]
+            );
+        }
+    }
 
-            let sym_mix_dir = dir.path().join("proj_sym").join(&build_id);
-            fs::create_dir_all(&sym_mix_dir).expect("mkdir sym_mix");
-            fs::write(sym_mix_dir.join("build-report.json"), &report_bytes).expect("write rep");
-            fs::write(
-                sym_mix_dir.join("build-report.sha256"),
-                sha256_hex(&report_bytes),
-            )
-            .expect("write seal");
-            make_symlink(&mix_path, &sym_mix_dir.join("mix.wav")).expect("symlink mix");
-            let err = MixReference::from_build_report(&sym_mix_dir.join("build-report.json"))
+    #[test]
+    fn build_report_reference_rejects_a_wrong_filename_and_a_symlink() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let wrong_name = dir.path().join("other.json");
+        fs::write(&wrong_name, "{}").expect("write wrong name");
+        let err = MixReference::load_explicit(dir.path(), &[], Some(&wrong_name))
+            .err()
+            .expect("wrong filename must fail");
+        assert_eq!(
+            err.to_string(),
+            "--build-report は build-report.json である必要があります"
+        );
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("build-report.json");
+            make_symlink(&wrong_name, &link);
+            let err = MixReference::load_explicit(dir.path(), &[], Some(&link))
                 .err()
-                .expect("symlinked mix.wav must fail");
-            assert!(err.to_string().contains("シンボリックリンク"), "{err}");
+                .expect("symlinked report must fail");
+            assert_eq!(
+                err.to_string(),
+                "--build-report には通常の build-report.json ファイルを指定してください"
+            );
         }
     }
 
