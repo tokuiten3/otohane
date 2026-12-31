@@ -4,6 +4,9 @@ use std::{
 };
 
 use crate::{
+    build_cache::{sha256_json, BuildCache, CacheKind},
+    build_timing::{self, TimingStage},
+    invalid,
     postreview::cut_defects::{
         edited_seams, join_contains_click, measure_cut_defects, seam_bounds,
     },
@@ -33,19 +36,23 @@ pub(crate) struct CutPlan<'ir, 'voice> {
     context: MeasurementContext,
     voice: Option<StereoVoice<'voice>>,
     source: &'ir AudioIdentity,
+    cache: Option<BuildCache>,
+    cache_key: String,
+    cached: Option<AlignmentMetrics>,
 }
+
+const CACHE_SCHEMA: &str = "otohane.voice-cutcheck-measurements.v1";
+const GEOMETRY_MISMATCH: &str = "voice or source geometry differs from the timeline";
 
 impl CutPlan<'_, '_> {
     pub(crate) fn needs_source(&self) -> bool {
         self.voice.is_some()
     }
 
-    pub(crate) fn verify_source_geometry(&self, reader: &AudioReader) -> io::Result<()> {
-        if self.voice.is_none() {
-            return Err(io::Error::other(
-                "voice or source geometry differs from the timeline",
-            ));
-        }
+    fn verified_voice(&self, reader: &AudioReader) -> io::Result<StereoVoice<'_>> {
+        let Some(voice) = self.voice else {
+            return Err(io::Error::other(GEOMETRY_MISMATCH));
+        };
         let info = reader.info();
         if info.frames != self.source.media().frames() as u64
             || info.frames < 24_000
@@ -56,14 +63,18 @@ impl CutPlan<'_, '_> {
                 "raw PCM geometry differs from the input snapshot",
             ));
         }
-        Ok(())
+        Ok(voice)
     }
 
     pub(crate) fn measure(&self, reader: &mut AudioReader) -> io::Result<AlignmentMetrics> {
-        let Some(pcm) = self.voice else {
-            return self.no_source();
-        };
-        self.verify_source_geometry(reader)?;
+        match &self.cached {
+            Some(metrics) => self.verified_voice(reader).map(|_| metrics.clone()),
+            None => build_timing::measure(TimingStage::CutcheckAlignment, || self.align(reader)),
+        }
+    }
+
+    fn align(&self, reader: &mut AudioReader) -> io::Result<AlignmentMetrics> {
+        let pcm = self.verified_voice(reader)?;
         let info = reader.info();
         let mut source = Reduced::new(info.frames as usize, |range, mono| {
             read_source(reader, info.channels as usize, range, mono)
@@ -74,31 +85,37 @@ impl CutPlan<'_, '_> {
             Ok(())
         });
         let result = measure_cut_defects(&mut voice, &mut source, pcm, self.ir);
-        crate::build_timing::record_elapsed(
-            crate::build_timing::TimingStage::CutcheckSourceResample,
+        build_timing::record_elapsed(
+            TimingStage::CutcheckSourceResample,
             source.elapsed.as_nanos() as u64,
         );
         result.map_err(io::Error::other)
     }
 
-    pub(crate) fn no_source(&self) -> io::Result<AlignmentMetrics> {
-        Err(io::Error::other(
-            "voice or source geometry differs from the timeline",
-        ))
-    }
-
-    pub(crate) fn unavailable(&self, error: &io::Error) -> io::Result<AlignmentMetrics> {
-        if self.needs_source() {
-            Err(io::Error::other(error.to_string()))
-        } else {
-            self.no_source()
-        }
+    pub(crate) fn unmeasured(
+        &self,
+        source_error: Option<&io::Error>,
+    ) -> io::Result<AlignmentMetrics> {
+        Err(io::Error::other(match source_error {
+            Some(error) if self.needs_source() => error.to_string(),
+            _ => GEOMETRY_MISMATCH.into(),
+        }))
     }
 
     pub(crate) fn bind(
         &self,
         measured: io::Result<AlignmentMetrics>,
     ) -> Result<MeasurementResult<AlignmentMetrics>> {
+        if let (Some(cache), None, Ok(metrics)) = (&self.cache, &self.cached, &measured) {
+            let _ = cache.store(
+                CacheKind::VoiceQc,
+                &self.cache_key,
+                CACHE_SCHEMA,
+                &self.context.target().pcm_hash().to_hex(),
+                metrics,
+                &[],
+            );
+        }
         crate::types::bind_measurement(
             self.context.clone(),
             measured.map_err(|e| format!("cutcheck source alignment: {e}")),
@@ -165,26 +182,48 @@ pub(crate) fn plan_cut_defects<'ir, 'voice>(
     timeline_sha256: ContentHash,
     voice: &'voice IdentifiedPcm,
     source: &'ir AudioIdentity,
-) -> Result<CutPlan<'ir, 'voice>> {
+    voice_identity_sha256: Option<&str>,
+) -> io::Result<CutPlan<'ir, 'voice>> {
     let pcm_id = voice.sha256();
 
-    let method = method_identity("source-aligned-cutcheck")?;
+    let method = method_identity("source-aligned-cutcheck").map_err(invalid)?;
     let target =
-        MeasurementTarget::rendered(snapshot, ir, timeline_sha256, pcm_id, RenderScope::Voice)?;
+        MeasurementTarget::rendered(snapshot, ir, timeline_sha256, pcm_id, RenderScope::Voice)
+            .map_err(invalid)?;
     let context = crate::types::required_context(
         "voice.cutcheck.alignment",
         target,
         method,
         BTreeMap::from([("contract".into(), "CAL-15/CAL-16/CAL-17".into())]),
-    )?;
+    )
+    .map_err(invalid)?;
     let voice = voice
         .stereo_voice(ir)
         .filter(|_| crate::types::render_source_matches(snapshot, source));
+    let cache_key = sha256_json(&serde_json::json!({
+        "schema":CACHE_SCHEMA,
+        "voice_pcm_sha256":pcm_id.to_hex(),
+        "source_media_sha256":source.sha256().to_hex(),
+        "source_media_id":source.media().id().as_str(),
+        "voice_identity_sha256":voice_identity_sha256
+            .map_or_else(|| timeline_sha256.to_hex(), str::to_owned),
+        "product_code":otohane_foundation::product_code::current(),
+    }))?;
+    let cache = BuildCache::from_env();
+    let cached = cache.as_ref().and_then(|cache| {
+        cache
+            .load(CacheKind::VoiceQc, &cache_key, CACHE_SCHEMA)
+            .ok()
+            .map(|hit| hit.value)
+    });
     Ok(CutPlan {
         ir,
         context,
         voice,
         source,
+        cache,
+        cache_key,
+        cached,
     })
 }
 

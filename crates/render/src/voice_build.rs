@@ -19,7 +19,7 @@ use otohane_plan::{
 };
 
 use crate::{
-    build_cache::{BuildCache, CacheKind, RenderCacheContext},
+    build_cache::RenderCacheContext,
     build_timing::{self, TimingStage},
     cutcheck,
     dialogue_qc::{self, DialogueEvidence, DialogueGapMetric},
@@ -422,30 +422,14 @@ fn measure_cuts(
     let onset_plan =
         onset_qc::plan_source_onsets(snapshot, ir, ir_sha256, voice, sources.edit.audio)
             .map_err(invalid)?;
-    let cut_plan =
-        cutcheck::plan_cut_defects(snapshot, ir, ir_sha256, voice, audio).map_err(invalid)?;
-    let voice_pcm_sha256 = voice.sha256().to_hex();
-    let cut_cache_key = crate::build_cache::sha256_json(&serde_json::json!({
-        "schema":"otohane.voice-cutcheck-measurements.v1",
-        "voice_pcm_sha256":voice_pcm_sha256,
-        "source_media_sha256":audio.sha256().to_hex(),
-        "source_media_id":audio.media().id().as_str(),
-        "voice_identity_sha256":runtime
-            .and_then(|runtime| runtime.cache.voice_input_sha256.clone())
-            .unwrap_or_else(|| ir_sha256.to_hex()),
-        "product_code":otohane_foundation::product_code::current(),
-    }))?;
-    let cut_cache = BuildCache::from_env();
-    let cached_cut = cut_cache.as_ref().and_then(|cache| {
-        cache
-            .load::<crate::AlignmentMetrics>(
-                CacheKind::VoiceQc,
-                &cut_cache_key,
-                "otohane.voice-cutcheck-measurements.v1",
-            )
-            .ok()
-            .map(|hit| hit.value)
-    });
+    let cut_plan = cutcheck::plan_cut_defects(
+        snapshot,
+        ir,
+        ir_sha256,
+        voice,
+        audio,
+        runtime.and_then(|runtime| runtime.cache.voice_input_sha256.as_deref()),
+    )?;
     let shared_source = std::ptr::eq(sources.edit, sources.voice);
     let (join_states, shared_onsets, cut_measured) = if join_plan.needs_source()
         || (shared_source && onset_plan.needs_source())
@@ -457,25 +441,17 @@ fn measure_cuts(
             let onsets = shared_source.then(|| {
                 build_timing::measure(TimingStage::OnsetQc, || onset_plan.measure(reader))
             });
-            reader.seek_frame(0)?;
-            let cut_measured = if let Some(metrics) = cached_cut.as_ref() {
-                cut_plan
-                    .verify_source_geometry(reader)
-                    .map(|()| metrics.clone())
-            } else {
-                build_timing::measure(TimingStage::CutcheckAlignment, || cut_plan.measure(reader))
-            };
-            Ok((join_states, onsets, cut_measured))
+            Ok((join_states, onsets, cut_plan.measure(reader)))
         }) {
             Ok(values) => values,
             Err(error) => (
-                join_plan.unavailable(&error),
-                shared_source.then(|| onset_plan.unavailable(&error)),
-                cut_plan.unavailable(&error),
+                join_plan.unmeasured(Some(&error)),
+                shared_source.then(|| onset_plan.unmeasured(Some(&error))),
+                cut_plan.unmeasured(Some(&error)),
             ),
         }
     } else {
-        (join_plan.no_source(), None, cut_plan.no_source())
+        (join_plan.unmeasured(None), None, cut_plan.unmeasured(None))
     };
     let onset_states = if let Some(onsets) = shared_onsets {
         onsets
@@ -485,20 +461,10 @@ fn measure_cuts(
                 onset_plan.measure(reader)
             }))
         })
-        .unwrap_or_else(|error| onset_plan.unavailable(&error))
+        .unwrap_or_else(|error| onset_plan.unmeasured(Some(&error)))
     } else {
-        onset_plan.no_source()
+        onset_plan.unmeasured(None)
     };
-    if let (Some(cache), None, Ok(metrics)) = (&cut_cache, &cached_cut, &cut_measured) {
-        let _ = cache.store(
-            CacheKind::VoiceQc,
-            &cut_cache_key,
-            "otohane.voice-cutcheck-measurements.v1",
-            &voice_pcm_sha256,
-            metrics,
-            &[],
-        );
-    }
     let attenuation = join_plan.bind(join_states).map_err(invalid)?;
     let onsets = onset_plan.bind(onset_states).map_err(invalid)?;
     let cutcheck = build_timing::measure(TimingStage::CutcheckBind, || cut_plan.bind(cut_measured))

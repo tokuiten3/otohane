@@ -52,21 +52,12 @@ impl JoinPlan<'_> {
 
     pub(crate) fn measure(&self, reader: &mut AudioReader) -> Vec<JoinMeasurement> {
         let Some(voice) = self.voice else {
-            return self.no_source();
+            return self.unmeasured(None);
         };
         if reader.info().sample_rate != OUTPUT_RATE
             || reader.info().frames as i64 != self.audio.media().frames()
         {
-            return self
-                .joins
-                .iter()
-                .map(|join| JoinMeasurement {
-                    index: join.index,
-                    state: unmeasured(
-                        "CAL-21 reference unavailable: join reference geometry differs from rendered voice source",
-                    ),
-                })
-                .collect();
+            return self.all("CAL-21 reference unavailable: join reference geometry differs from rendered voice source");
         }
         self.joins
             .iter()
@@ -77,28 +68,23 @@ impl JoinPlan<'_> {
             .collect()
     }
 
-    pub(crate) fn no_source(&self) -> Vec<JoinMeasurement> {
+    pub(crate) fn unmeasured(&self, source_error: Option<&io::Error>) -> Vec<JoinMeasurement> {
+        match source_error {
+            Some(error) if self.needs_source() => {
+                self.all(&format!("CAL-21 reference unavailable: {error}"))
+            }
+            _ => self.all("CAL-21 voice or reference geometry does not match the timeline"),
+        }
+    }
+
+    fn all(&self, reason: &str) -> Vec<JoinMeasurement> {
         self.joins
             .iter()
             .map(|join| JoinMeasurement {
                 index: join.index,
-                state: unmeasured("CAL-21 voice or reference geometry does not match the timeline"),
+                state: unmeasured(reason),
             })
             .collect()
-    }
-
-    pub(crate) fn unavailable(&self, error: &io::Error) -> Vec<JoinMeasurement> {
-        if self.needs_source() {
-            self.joins
-                .iter()
-                .map(|join| JoinMeasurement {
-                    index: join.index,
-                    state: unmeasured(&format!("CAL-21 reference unavailable: {error}")),
-                })
-                .collect()
-        } else {
-            self.no_source()
-        }
     }
 
     pub(crate) fn bind(

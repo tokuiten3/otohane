@@ -73,10 +73,12 @@ impl OnsetPlan<'_> {
             .collect()
     }
 
-    pub(crate) fn no_source(&self) -> Vec<OnsetMeasurement> {
-        self.identity_error
-            .as_deref()
-            .map_or_else(Vec::new, |error| self.errors(error))
+    pub(crate) fn unmeasured(&self, source_error: Option<&io::Error>) -> Vec<OnsetMeasurement> {
+        match (&self.identity_error, source_error) {
+            (Some(reason), _) => self.errors(reason),
+            (None, Some(error)) => self.errors(&error.to_string()),
+            (None, None) => Vec::new(),
+        }
     }
 
     fn errors(&self, reason: &str) -> Vec<OnsetMeasurement> {
@@ -87,14 +89,6 @@ impl OnsetPlan<'_> {
                 outcome: Err(io::Error::other(reason.to_owned())),
             })
             .collect()
-    }
-
-    pub(crate) fn unavailable(&self, error: &io::Error) -> Vec<OnsetMeasurement> {
-        if self.needs_source() {
-            self.errors(&error.to_string())
-        } else {
-            self.no_source()
-        }
     }
 
     pub(crate) fn bind(
