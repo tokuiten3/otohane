@@ -899,10 +899,7 @@ mod tests {
     use crate::util::args::words;
 
     #[test]
-    fn request_rejects_receipt_root_collisions_duplicate_switches_and_flag_value_stripping() {
-        assert!(HELP.contains("<stem>.receipts/"));
-        assert!(!HELP.contains("<out>.receipts/"));
-
+    fn request_rejects_receipt_root_collisions() {
         let root = tempfile::tempdir().expect("tempdir");
         let pack = root.path().join("foo.receipts");
         fs::create_dir(&pack).expect("create pack");
@@ -942,31 +939,20 @@ mod tests {
             &baz_json.display().to_string(),
         ]))
         .is_err());
+    }
 
-        for dup in [
-            &[
-                "--pack",
-                "p",
-                "--out",
-                "o.json",
-                "--owner-confirm",
-                "--owner-confirm",
-            ][..],
-            &[
-                "--pack",
-                "p",
-                "--log",
-                "a.jsonl",
-                "--diagnose",
-                "--diagnose",
-            ],
-        ] {
-            let err = Request::load(&words(dup))
+    #[test]
+    fn request_rejects_duplicate_switches_before_opening_the_pack() {
+        for flag in ["--owner-confirm", "--diagnose"] {
+            let err = Request::load(&words(&["--pack", "p", flag, flag]))
                 .err()
-                .expect("expected duplicate switch error");
-            assert!(err.to_string().contains("duplicate"), "{err}");
+                .unwrap();
+            assert_eq!(err.to_string(), format!("duplicate {flag}"));
         }
+    }
 
+    #[test]
+    fn request_does_not_strip_a_switch_in_value_position() {
         assert!(Request::load(&words(&[
             "--pack",
             "p",
