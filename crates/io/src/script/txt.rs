@@ -2186,100 +2186,24 @@ pub(crate) fn parse_explicit_display_no(node: &Value) -> io::Result<Option<usize
     Ok(Some(num))
 }
 
-fn collect_claimed_display_nos(timeline: &[Value]) -> io::Result<BTreeSet<usize>> {
-    let mut claimed = BTreeSet::new();
-    let mut record = |node: &Value| -> io::Result<()> {
-        if let Some(num) = parse_explicit_display_no(node)? {
-            if !claimed.insert(num) {
-                return Err(invalid(format!("duplicate display_no: {num}")));
-            }
-        }
-        Ok(())
-    };
+fn visit_utterances_mut(
+    timeline: &mut [Value],
+    mut visit: impl FnMut(&mut Value) -> io::Result<()>,
+) -> io::Result<()> {
     for block in timeline {
         match block["kind"].as_str() {
-            Some("utterance" | "bed_start") => record(block)?,
+            Some("utterance" | "bed_start") => visit(block)?,
             Some("parallel_group") => {
-                record(&block["lead"])?;
-                if let Some(arr) = block["concurrent"].as_array() {
-                    for child in arr {
-                        record(child)?;
-                    }
+                visit(&mut block["lead"])?;
+                for child in block["concurrent"].as_array_mut().into_iter().flatten() {
+                    visit(child)?;
                 }
             }
             Some("unison") => {
-                if let Some(lines) = block["lines"].as_array() {
-                    for line in lines {
-                        if let Some(voices) = line["voices"].as_object() {
-                            for voice in voices.values() {
-                                record(voice)?;
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(claimed)
-}
-
-fn alloc_unused_display_no(
-    claimed: &mut BTreeSet<usize>,
-    next_no: &mut usize,
-) -> io::Result<usize> {
-    while claimed.contains(next_no) {
-        *next_no = next_no
-            .checked_add(1)
-            .ok_or_else(|| invalid("display_no counter exhausted"))?;
-    }
-    let assigned = *next_no;
-    claimed.insert(assigned);
-    *next_no = next_no
-        .checked_add(1)
-        .ok_or_else(|| invalid("display_no counter exhausted"))?;
-    Ok(assigned)
-}
-
-pub(crate) fn assign_missing_display_nos(timeline: &mut [Value]) -> io::Result<()> {
-    let mut claimed = collect_claimed_display_nos(timeline)?;
-    let mut next_no = 1usize;
-    let mut ensure = |node: &mut Value| -> io::Result<()> {
-        if parse_explicit_display_no(node)?.is_none() {
-            let assigned = alloc_unused_display_no(&mut claimed, &mut next_no)?;
-            if let Some(obj) = node.as_object_mut() {
-                obj.insert("display_no".to_owned(), json!(assigned));
-            }
-        }
-        Ok(())
-    };
-    for block in timeline {
-        let kind = block["kind"].as_str().unwrap_or("").to_owned();
-        match kind.as_str() {
-            "utterance" | "bed_start" => ensure(block)?,
-            "parallel_group" => {
-                if let Some(obj) = block.as_object_mut() {
-                    if let Some(lead) = obj.get_mut("lead") {
-                        ensure(lead)?;
-                    }
-                    if let Some(concurrent) =
-                        obj.get_mut("concurrent").and_then(Value::as_array_mut)
-                    {
-                        for child in concurrent {
-                            ensure(child)?;
-                        }
-                    }
-                }
-            }
-            "unison" => {
-                if let Some(lines) = block.get_mut("lines").and_then(Value::as_array_mut) {
-                    for line in lines {
-                        if let Some(voices) = line.get_mut("voices").and_then(Value::as_object_mut)
-                        {
-                            for voice in voices.values_mut() {
-                                ensure(voice)?;
-                            }
-                        }
+                for line in block["lines"].as_array_mut().into_iter().flatten() {
+                    let voices = line["voices"].as_object_mut();
+                    for voice in voices.into_iter().flat_map(Map::values_mut) {
+                        visit(voice)?;
                     }
                 }
             }
@@ -2287,6 +2211,21 @@ pub(crate) fn assign_missing_display_nos(timeline: &mut [Value]) -> io::Result<(
         }
     }
     Ok(())
+}
+
+pub(crate) fn assign_missing_display_nos(timeline: &mut [Value]) -> io::Result<()> {
+    let mut claimed = BTreeSet::new();
+    visit_utterances_mut(timeline, |node| {
+        claimed.extend(parse_explicit_display_no(node)?);
+        Ok(())
+    })?;
+    let mut unclaimed = (1usize..).filter(|number| !claimed.contains(number));
+    visit_utterances_mut(timeline, |node| {
+        if parse_explicit_display_no(node)?.is_none() {
+            node["display_no"] = json!(unclaimed.next());
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]
