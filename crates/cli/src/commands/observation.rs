@@ -9,7 +9,6 @@ use otohane_perception::{
     },
     replay::ReplayStore,
 };
-use otohane_persistence::CopyStrategy;
 use otohane_plan::{
     observation::{
         MethodIdentity, ModelIdentity, Observation, ObservationOrigin, ObservationSubject,
@@ -113,7 +112,7 @@ impl ConfiguredAcquisition {
 
 fn isolate_source(dir: &Path, edit: &Path, expected: ContentHash) -> io::Result<PathBuf> {
     let path = dir.join("edit.wav");
-    clone_or_copy(edit, &path, CopyStrategy::Auto)?;
+    clone_or_copy(edit, &path)?;
     if hash_path(&path)? != expected {
         return Err(invalid("複製した原音の SHA が snapshot と一致しません"));
     }

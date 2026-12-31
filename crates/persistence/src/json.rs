@@ -121,21 +121,6 @@ fn parse<T: serde::de::DeserializeOwned>(data: &[u8]) -> Result<T> {
     serde_json::from_slice(data).map_err(|e| Error::json(e.to_string()))
 }
 
-fn finite_numbers(value: &Value) -> Result<()> {
-    match value {
-        Value::Number(n) => {
-            let text = n.to_string();
-            if text.contains(['.', 'e', 'E']) && !text.parse::<f64>().is_ok_and(f64::is_finite) {
-                return Err(Error::json("non-finite JSON number"));
-            }
-        }
-        Value::Array(items) => return items.iter().try_for_each(finite_numbers),
-        Value::Object(items) => return items.values().try_for_each(finite_numbers),
-        _ => {}
-    }
-    Ok(())
-}
-
 pub fn strict_json_loads(data: impl AsRef<[u8]>) -> Result<Value> {
     let mut document = Document {
         input: data.as_ref(),
@@ -148,21 +133,8 @@ pub fn strict_json_loads(data: impl AsRef<[u8]>) -> Result<Value> {
     Ok(value)
 }
 
-pub fn strict_json_dumps(value: &Value) -> Result<Vec<u8>> {
-    finite_numbers(value)?;
-    serde_json::to_vec(value).map_err(|e| Error::json(e.to_string()))
-}
-
 pub fn read_json(path: impl AsRef<Path>) -> Result<Value> {
     let path = path.as_ref();
     crate::filesystem::validate_path(path, "embedded null byte")?;
     strict_json_loads(std::fs::read(path)?)
-}
-
-pub fn create_immutable_json(
-    path: impl AsRef<Path>,
-    document: &Value,
-    options: crate::FilePublicationOptions<'_>,
-) -> Result<std::path::PathBuf> {
-    crate::create_immutable_bytes(path, &strict_json_dumps(document)?, options)
 }

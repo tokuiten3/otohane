@@ -16,9 +16,9 @@ pub enum Error {
     },
 }
 #[derive(Debug)]
-pub struct PublicationFailure {
-    pub path: PathBuf,
-    pub error: Error,
+pub(crate) struct PublicationFailure {
+    pub(crate) path: PathBuf,
+    pub(crate) error: Error,
 }
 
 impl fmt::Display for PublicationFailure {
@@ -44,13 +44,6 @@ impl Error {
             path: path.to_path_buf(),
             error,
         }))
-    }
-
-    pub fn publication_failure(&self) -> Option<&PublicationFailure> {
-        match self {
-            Self::Io(error) => error.get_ref()?.downcast_ref(),
-            _ => None,
-        }
     }
 
     pub fn persistence(message: impl Into<String>) -> Self {

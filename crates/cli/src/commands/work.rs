@@ -123,13 +123,8 @@ fn write_runner_metrics() -> io::Result<()> {
         "sync_cache_hits": sync.cache_hits,
     });
     let bytes = serde_json::to_vec(&metrics).map_err(invalid)?;
-    otohane_persistence::atomic_write_bytes(
-        Path::new(&path),
-        &bytes,
-        otohane_persistence::FilePublicationOptions::default(),
-    )
-    .map(drop)
-    .map_err(io::Error::from)
+    otohane_persistence::atomic_write_bytes(Path::new(&path), &bytes, 0o600)
+        .map_err(io::Error::from)
 }
 
 #[cfg(not(debug_assertions))]

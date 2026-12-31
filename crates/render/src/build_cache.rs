@@ -166,7 +166,7 @@ fn hash_file(path: &Path) -> io::Result<(u64, String)> {
             format!("cache payload is not a regular file: {}", path.display()),
         ));
     }
-    let digest = otohane_persistence::stream_hash_regular_file(path, None, 1024 * 1024, None)
+    let digest = otohane_persistence::hash_regular_file(path)
         .map_err(|error| io::Error::other(error.to_string()))?;
     Ok((digest.size_bytes, digest.sha256))
 }
@@ -520,11 +520,7 @@ impl BuildCache {
             value,
         };
         let bytes = serde_json::to_vec_pretty(&manifest).map_err(io::Error::other)?;
-        otohane_persistence::create_immutable_bytes(
-            stage.path().join("manifest.json"),
-            &bytes,
-            otohane_persistence::FilePublicationOptions::default(),
-        )?;
+        otohane_persistence::create_immutable_bytes(stage.path().join("manifest.json"), &bytes)?;
         match otohane_foundation::platform::rename(stage.path(), &final_directory) {
             Ok(()) => {
                 let _ = stage.keep();

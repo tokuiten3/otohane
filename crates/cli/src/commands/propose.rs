@@ -167,8 +167,7 @@ fn encode_partial_v4(
 }
 
 fn publish_new(out: &Path, encoded: &[u8]) -> io::Result<()> {
-    otohane_persistence::create_immutable_bytes(out, encoded, Default::default())
-        .map(drop)
+    otohane_persistence::create_immutable_bytes(out, encoded)
         .map_err(|error| match io::Error::from(error) {
             error if error.kind() == io::ErrorKind::AlreadyExists => io::Error::new(
                 error.kind(),

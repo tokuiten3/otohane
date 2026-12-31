@@ -8,7 +8,7 @@ use std::{
 
 use otohane_io::{
     audio::{with_verified_audio, AudioInfo},
-    filesystem::{publish_directory, resolve_input, CopyStrategy},
+    filesystem::{publish_directory, resolve_input},
     snapshot::hash_path,
 };
 use otohane_plan::snapshot::ContentHash;
@@ -69,7 +69,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 fn copy_private(source: &Path, dest: &Path) -> io::Result<()> {
     let resolved = resolve_input(source)?;
-    otohane_persistence::clone_or_copy_with_umask(&resolved, dest, CopyStrategy::Auto, 0o600)?;
+    otohane_persistence::clone_or_copy_with_umask(&resolved, dest, 0o600)?;
     otohane_foundation::platform::private_mode(dest, 0o600)
 }
 

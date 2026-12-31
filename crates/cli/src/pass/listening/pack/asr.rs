@@ -229,11 +229,7 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
     } else {
         publish_directory(&out, |stage| {
             let wav = stage.join(AUDIO);
-            otohane_io::filesystem::clone_or_copy(
-                &prepared.wav_path,
-                &wav,
-                otohane_persistence::CopyStrategy::Auto,
-            )?;
+            otohane_io::filesystem::clone_or_copy(&prepared.wav_path, &wav)?;
             if mp4 {
                 let path = stage.join(movie);
                 delivery(&mut pack, &path, encode_wav_mp4(&encoder, &wav, &path)?)?;

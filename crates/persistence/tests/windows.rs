@@ -7,12 +7,12 @@ use std::fs::{self, File};
 fn publication_survives_open_readers_and_read_only_files() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("item");
-    atomic_write_bytes(&path, b"old", FilePublicationOptions::default()).unwrap();
+    atomic_write_bytes(&path, b"old", 0o600).unwrap();
     let reader = File::open(&path).unwrap();
-    atomic_write_bytes(&path, b"new", FilePublicationOptions::default()).unwrap();
+    atomic_write_bytes(&path, b"new", 0o600).unwrap();
     drop(reader);
     assert_eq!(fs::read(&path).unwrap(), b"new");
-    assert!(create_immutable_bytes(&path, b"other", FilePublicationOptions::default()).is_err());
+    assert!(create_immutable_bytes(&path, b"other").is_err());
 
     let tree = dir.path().join("tree");
     publish_directory(&tree, |stage| {

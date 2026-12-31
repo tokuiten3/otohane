@@ -561,7 +561,6 @@ fn publication_checks_gain_inputs_from_other_tracks_and_explicit_analysis() {
         otohane_io::filesystem::clone_or_copy(
             &root.join(format!("{speaker}.wav")),
             &root.join(format!("Tr2-{speaker}.wav")),
-            otohane_io::filesystem::CopyStrategy::Clone,
         )
         .unwrap();
         settings["tracks"][format!("Tr2:{speaker}")] =

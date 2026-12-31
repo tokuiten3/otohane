@@ -1,12 +1,9 @@
-pub mod error;
-pub mod filesystem;
-pub mod json;
-pub use error::{Error, PublicationFailure, Result};
+mod error;
+mod filesystem;
+mod json;
+pub use error::{Error, Result};
 pub use filesystem::*;
 pub use json::*;
-
-pub const COPY_CHUNK_BYTES: usize = 1024 * 1024;
-pub type FaultHook<'a> = dyn Fn(&str) -> Result<()> + 'a;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileDigest {

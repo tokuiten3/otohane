@@ -13,7 +13,7 @@ use crate::{file_identity, Error, FileIdentity, Result};
 /// timestamps an in-place rewrite of the same size inside that tick would keep
 /// the identity unchanged (the "racy clean" case known from Git's index).
 #[derive(Default)]
-pub struct StableHashCache {
+struct StableHashCache {
     entries: Mutex<HashMap<PathBuf, (FileIdentity, String)>>,
 }
 
@@ -32,11 +32,7 @@ fn settled_before(identity: &FileIdentity, hashing_started_ns: i128) -> bool {
 }
 
 impl StableHashCache {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn sha256(&self, path: impl AsRef<Path>) -> Result<String> {
+    fn sha256(&self, path: impl AsRef<Path>) -> Result<String> {
         let path = path.as_ref();
         let hashing_started_ns = unix_ns(SystemTime::now());
         let baseline = super::lstat(path)?;
@@ -57,7 +53,7 @@ impl StableHashCache {
                 return Ok(digest);
             }
         }
-        let (digest, opened) = hash_with_identity(path, None, crate::COPY_CHUNK_BYTES, None)?;
+        let (digest, opened) = hash_with_identity(path, || Ok(()))?;
         if settled_before(&opened, hashing_started_ns) {
             if let Ok(mut entries) = self.entries.lock() {
                 entries.insert(path.to_path_buf(), (opened, digest.sha256.clone()));
@@ -70,7 +66,7 @@ impl StableHashCache {
 static HASHES: OnceLock<StableHashCache> = OnceLock::new();
 
 pub fn sha256_stable_file(path: impl AsRef<Path>) -> Result<String> {
-    HASHES.get_or_init(StableHashCache::new).sha256(path)
+    HASHES.get_or_init(StableHashCache::default).sha256(path)
 }
 
 #[cfg(test)]
@@ -103,7 +99,7 @@ mod tests {
     fn rewrites_and_replacements_are_rehashed() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("media.wav");
-        let cache = StableHashCache::new();
+        let cache = StableHashCache::default();
         fs::write(&path, b"first!").unwrap();
         let first = cache.sha256(&path).unwrap();
         assert!(!cache.entries.lock().unwrap().contains_key(&path));
@@ -124,7 +120,7 @@ mod tests {
     )]
     fn symlinks_and_directories_are_rejected() {
         let root = tempfile::tempdir().unwrap();
-        let cache = StableHashCache::new();
+        let cache = StableHashCache::default();
         let target = root.path().join("media.wav");
         fs::write(&target, b"first").unwrap();
         let link = root.path().join("link.wav");

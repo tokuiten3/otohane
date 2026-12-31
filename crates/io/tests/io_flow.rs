@@ -4,9 +4,7 @@ mod support;
 
 use otohane_io::{
     audio::AudioReader,
-    filesystem::{
-        clone_or_copy, open_source, publish_directory, publish_file, resolve_input, CopyStrategy,
-    },
+    filesystem::{clone_or_copy, open_source, publish_directory, publish_file, resolve_input},
 };
 use std::{
     fs,
@@ -47,7 +45,7 @@ fn read_clone_and_publish_without_harming_source() {
     assert_eq!(reader.read_frames(&mut samples).unwrap(), 0);
     assert!(open_source(&source).unwrap().write_all(b"bad").is_err());
     let target = dir.path().join("clone.wav");
-    clone_or_copy(&source, &target, CopyStrategy::Auto).unwrap();
+    clone_or_copy(&source, &target).unwrap();
     assert_eq!(fs::read(&target).unwrap(), original);
     fs::write(&target, b"changed clone").unwrap();
     assert_eq!(fs::read(&source).unwrap(), original);
@@ -150,16 +148,13 @@ fn destination_modes_and_path_lookup() {
     let alternate = dir.path().join("カ\u{3099}");
     let a = alternate.join("written");
     let b = alternate.join("copied");
-    let c = alternate.join("cloned");
     publish_file(&a, |f| f.write_all(b"generated")).unwrap();
-    clone_or_copy(&source, &b, CopyStrategy::Copy).unwrap();
-    clone_or_copy(&source, &c, CopyStrategy::Auto).unwrap();
-    let modes: Vec<_> = ["written", "copied", "cloned"]
+    clone_or_copy(&source, &b).unwrap();
+    let modes: Vec<_> = ["written", "copied"]
         .iter()
         .map(|p| fs::metadata(parent.join(p)).unwrap().permissions().mode() & 0o777)
         .collect();
     assert_eq!(modes[0], modes[1]);
-    assert_eq!(modes[1], modes[2]);
     assert_eq!(modes[0] & !0o644, 0);
     let only = dir.path().join("traverse");
     fs::create_dir(&only).unwrap();

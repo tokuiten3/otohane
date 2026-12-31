@@ -94,12 +94,7 @@ mod active {
         let mut bytes = Vec::with_capacity(text.len() + 1);
         bytes.extend_from_slice(text.as_bytes());
         bytes.push(b'\n');
-        otohane_persistence::create_immutable_bytes(
-            path,
-            &bytes,
-            otohane_persistence::FilePublicationOptions::default(),
-        )?;
-        Ok(())
+        otohane_persistence::create_immutable_bytes(path, &bytes)
     }
 
     pub struct TimingGuard {

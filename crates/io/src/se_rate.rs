@@ -5,7 +5,6 @@ use crate::{
 };
 use otohane_audio::media::wave::write_pcm24;
 use otohane_dsp::resample::{FilterDesign, SE_STOPBAND_DB};
-use otohane_persistence::strict_json_dumps;
 use otohane_plan::{snapshot::ContentHash, time::SampleRate};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -116,7 +115,7 @@ impl RateKey {
     }
 
     fn sha256(&self) -> io::Result<ContentHash> {
-        let document = strict_json_dumps(&serde_json::to_value(self)?)?;
+        let document = serde_json::to_vec(&serde_json::to_value(self)?)?;
         Ok(ContentHash::of(document))
     }
 }

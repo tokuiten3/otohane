@@ -1008,7 +1008,6 @@ pub(crate) fn publish(input: Publication<'_>) -> Result<PublishedSpeaker, super:
                 otohane_io::filesystem::clone_or_copy(
                     &assets.join("se-render.json"),
                     &stage.join("se-render.json"),
-                    otohane_io::filesystem::CopyStrategy::Auto,
                 )?;
             }
             fs::rename(rendered, stage.join("soundcraft"))?;

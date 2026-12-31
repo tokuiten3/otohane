@@ -5,8 +5,6 @@ use std::{
 };
 use unicode_normalization::UnicodeNormalization;
 
-pub use otohane_persistence::{CopyMethod, CopyStrategy};
-
 pub fn resolve_input(path: &Path) -> io::Result<PathBuf> {
     match fs::symlink_metadata(path) {
         Ok(_) => return Ok(path.to_owned()),
@@ -117,13 +115,9 @@ pub fn publish_directory(
     otohane_persistence::publish_directory(path, |p| writer(p).map_err(Into::into))
         .map_err(Into::into)
 }
-pub fn clone_or_copy(
-    source: &Path,
-    destination_path: &Path,
-    strategy: CopyStrategy,
-) -> io::Result<CopyMethod> {
+pub fn clone_or_copy(source: &Path, destination_path: &Path) -> io::Result<()> {
     let source = resolve_input(source)?;
     let destination_path = destination(destination_path)?;
-    otohane_persistence::clone_or_copy_with_umask(&source, &destination_path, strategy, 0o644)
+    otohane_persistence::clone_or_copy_with_umask(&source, &destination_path, 0o644)
         .map_err(Into::into)
 }

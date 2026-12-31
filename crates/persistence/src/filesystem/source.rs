@@ -1,4 +1,4 @@
-use super::{lstat, ChunkHook};
+use super::lstat;
 use crate::{Error, FileDigest, FileIdentity, Result};
 use sha2::{Digest, Sha256};
 use std::{
@@ -128,12 +128,11 @@ pub(super) fn open_verified_source(
 }
 pub(super) fn read_chunks(
     file: &mut File,
-    expected: Option<u64>,
-    chunk_size: usize,
+    expected: u64,
     mut chunk: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<u64> {
     let mut total = 0u64;
-    let mut buf = vec![0; chunk_size.min(crate::COPY_CHUNK_BYTES)];
+    let mut buf = vec![0; 1024 * 1024];
     loop {
         let n = file.read(&mut buf)?;
         if n == 0 {
@@ -142,7 +141,7 @@ pub(super) fn read_chunks(
         total = total
             .checked_add(n as u64)
             .ok_or_else(|| Error::persistence("source length exceeds u64"))?;
-        if expected.is_some_and(|s| total > s) {
+        if total > expected {
             return Err(Error::persistence(
                 "source exceeds expected_size while copying",
             ));
@@ -151,7 +150,7 @@ pub(super) fn read_chunks(
     }
     Ok(total)
 }
-pub(super) fn initial_source(path: &Path, expected_size: Option<u64>) -> Result<Metadata> {
+pub(super) fn initial_source(path: &Path) -> Result<Metadata> {
     let initial = lstat(path)?;
     if !initial.is_file() {
         return Err(Error::persistence(format!(
@@ -159,40 +158,22 @@ pub(super) fn initial_source(path: &Path, expected_size: Option<u64>) -> Result<
             path.display()
         )));
     }
-    if expected_size.is_some_and(|s| initial.len() != s) {
-        return Err(Error::persistence(
-            "source size does not match expected_size before copy",
-        ));
-    }
     Ok(initial)
 }
-pub fn stream_hash_regular_file(
-    path: impl AsRef<Path>,
-    expected_size: Option<u64>,
-    chunk_size: usize,
-    on_chunk: Option<&mut ChunkHook<'_>>,
-) -> Result<FileDigest> {
-    Ok(hash_with_identity(path.as_ref(), expected_size, chunk_size, on_chunk)?.0)
+pub fn hash_regular_file(path: &Path) -> Result<FileDigest> {
+    Ok(hash_with_identity(path, || Ok(()))?.0)
 }
 
 pub(super) fn hash_with_identity(
     path: &Path,
-    expected_size: Option<u64>,
-    chunk_size: usize,
-    mut on_chunk: Option<&mut ChunkHook<'_>>,
+    mut after_chunk: impl FnMut() -> Result<()>,
 ) -> Result<(FileDigest, FileIdentity)> {
-    if chunk_size == 0 {
-        return Err(Error::value("chunk_size must be a positive integer"));
-    }
-    let initial = initial_source(path, expected_size)?;
+    let initial = initial_source(path)?;
     let (mut file, opened) = open_verified_source(path, &initial, "opening")?;
     let mut hash = Sha256::new();
-    let total = read_chunks(&mut file, Some(opened.len()), chunk_size, |b| {
+    let total = read_chunks(&mut file, opened.len(), |b| {
         hash.update(b);
-        if let Some(cb) = on_chunk.as_deref_mut() {
-            cb(b)?;
-        }
-        Ok(())
+        after_chunk()
     })?;
     verify_source(path, &file, &opened, "copying")?;
     if total != opened.len() {
@@ -248,6 +229,46 @@ mod tests {
             },
         ] {
             assert!(!inode_settled_on_open(&before, &changed, &changed));
+        }
+    }
+
+    #[test]
+    fn hashing_rejects_a_source_mutated_mid_read() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("source");
+        for mutation in ["unlink", "shrink", "grow", "stop", "replace"] {
+            fs::write(&p, b"abcdef").unwrap();
+            let mut changed = false;
+            let err = hash_with_identity(&p, || {
+                if changed {
+                    return Ok(());
+                }
+                changed = true;
+                match mutation {
+                    "unlink" => fs::remove_file(&p)?,
+                    "shrink" => fs::write(&p, b"a")?,
+                    "grow" => fs::write(&p, b"abcdefghijkl")?,
+                    "stop" => {
+                        fs::remove_file(&p)?;
+                        return Err(Error::Callback("stop".into()));
+                    }
+                    _ => {
+                        fs::remove_file(&p)?;
+                        fs::write(&p, b"abcdef")?;
+                    }
+                }
+                Ok(())
+            })
+            .unwrap_err();
+            match mutation {
+                "grow" => assert!(
+                    matches!(err, Error::Persistence(s) if s == "source exceeds expected_size while copying")
+                ),
+                "stop" => assert!(matches!(err, Error::Callback(s) if s == "stop")),
+                _ => assert!(
+                    matches!(err, Error::SourceChanged { path, operation: "copying" } if path == p)
+                ),
+            }
         }
     }
 

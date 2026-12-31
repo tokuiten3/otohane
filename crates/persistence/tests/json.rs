@@ -1,4 +1,4 @@
-use otohane_persistence::{read_json, strict_json_dumps, strict_json_loads};
+use otohane_persistence::{read_json, strict_json_loads};
 use proptest::prelude::*;
 use serde_json::{json, Value};
 
@@ -26,7 +26,7 @@ proptest! {
         values in prop::array::uniform2(document()),
         wrappers in prop::collection::vec(any::<bool>(), 0..6),
     ) {
-        let text = |value: &Value| String::from_utf8(strict_json_dumps(value).unwrap()).unwrap();
+        let text = |value: &Value| String::from_utf8(serde_json::to_vec(value).unwrap()).unwrap();
         let key = text(&Value::from(key));
         let mut input = format!("{{{key}:{},{key}:{}}}", text(&values[0]), text(&values[1]));
         for array in wrappers {
@@ -43,7 +43,7 @@ fn strict_json_roundtrips_and_rejects_nonfinite_numbers() {
     }
     let value = json!({"声": [1, 2.5, true]});
     assert_eq!(
-        strict_json_loads(strict_json_dumps(&value).unwrap()).unwrap(),
+        strict_json_loads(serde_json::to_vec(&value).unwrap()).unwrap(),
         value
     );
 }
@@ -53,7 +53,7 @@ fn json_file_roundtrips_and_rejects_duplicate_keys() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("document.json");
     let value = json!({"source_id":"声", "start_frame":0, "end_frame":42});
-    std::fs::write(&path, strict_json_dumps(&value).unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
     assert_eq!(read_json(&path).unwrap(), value);
     std::fs::write(&path, br#"{"source_id":"a","source_id":"b"}"#).unwrap();
     assert!(read_json(&path).is_err());
@@ -73,7 +73,7 @@ fn strict_json_distinguishes_objects_from_serde_tokens_and_bounds_nesting() {
 fn accepts_utf8_and_valid_pairs_but_rejects_lone_surrogates() {
     for text in [r#""\ud83d\ude00""#, "\"😀\""] {
         let value = strict_json_loads(text).unwrap();
-        assert_eq!(strict_json_dumps(&value).unwrap(), "\"😀\"".as_bytes());
+        assert_eq!(serde_json::to_vec(&value).unwrap(), "\"😀\"".as_bytes());
     }
     for text in [r#""\ud800""#, r#"{"x":"\udc00"}"#] {
         assert!(strict_json_loads(text).is_err());

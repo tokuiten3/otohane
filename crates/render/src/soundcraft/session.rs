@@ -5,7 +5,7 @@ use crate::projection::session::VoiceMediaReference;
 use crate::projection::validation::validate_projection;
 use otohane_foundation::quoted;
 use otohane_foundation::tempspace::expand_current_user;
-use otohane_persistence::filesystem::file_identity;
+use otohane_persistence::file_identity;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -635,7 +635,7 @@ fn package_se_media(
     root: &Path,
     built: &mut BuiltSession,
 ) -> Result<(), SoundcraftError> {
-    use otohane_persistence::{create_immutable_file_from_path, CopyStrategy, COPY_CHUNK_BYTES};
+    use otohane_persistence::{create_immutable_file_from_path, FileDigest};
     let se_ids: HashSet<_> = projection
         .se_media
         .iter()
@@ -659,14 +659,11 @@ fn package_se_media(
         create_immutable_file_from_path(
             &destination,
             origin,
-            otohane_persistence::ExpectedFile {
-                sha256: &medium.content_sha256,
+            &FileDigest {
+                sha256: medium.content_sha256.clone(),
                 size_bytes: size,
             },
             0o600,
-            COPY_CHUNK_BYTES,
-            None,
-            CopyStrategy::Auto,
         )
         .map_err(|error| error.to_string())?;
         medium.path = relative;

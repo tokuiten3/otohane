@@ -326,16 +326,7 @@ pub fn save_track_decisions(
     otohane_persistence::durable_mkdirs(&dir, 0o755).map_err(io::Error::from)?;
     let path = decisions_path(work_root, track_name);
     let bytes = serde_json::to_vec_pretty(decisions).map_err(crate::invalid)?;
-    otohane_persistence::atomic_write_bytes(
-        &path,
-        &bytes,
-        otohane_persistence::FilePublicationOptions {
-            mode: 0o644,
-            fault_hook: None,
-        },
-    )
-    .map(drop)
-    .map_err(io::Error::from)
+    otohane_persistence::atomic_write_bytes(&path, &bytes, 0o644).map_err(io::Error::from)
 }
 
 pub fn gain_reference_path(output: &Path) -> PathBuf {

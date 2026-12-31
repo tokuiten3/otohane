@@ -1,8 +1,8 @@
-use crate::{Error, FaultHook, Result};
+use crate::{Error, Result};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 mod copy;
@@ -43,13 +43,10 @@ pub fn path_snapshot(path: &Path) -> io::Result<Metadata> {
 mod source;
 mod stable_hash;
 
-pub use copy::{
-    clone_or_copy_with_umask, create_immutable_file_from_path, CopyMethod, CopyStrategy,
-    ExpectedFile,
-};
+pub use copy::{clone_or_copy_with_umask, create_immutable_file_from_path};
 use entry::NamedEntry;
-pub use source::{file_identity, open_source, stream_hash_regular_file, verify_stable_file};
-pub use stable_hash::{sha256_stable_file, StableHashCache};
+pub use source::{file_identity, hash_regular_file, open_source, verify_stable_file};
+pub use stable_hash::sha256_stable_file;
 
 pub(crate) fn validate_path(path: &Path, message: &'static str) -> Result<()> {
     if path.as_os_str().as_encoded_bytes().contains(&0) {
@@ -63,7 +60,7 @@ fn lstat(path: &Path) -> Result<Metadata> {
     Ok(path_snapshot(path)?)
 }
 
-pub type ChunkHook<'a> = dyn FnMut(&[u8]) -> Result<()> + 'a;
+type FaultHook<'a> = dyn Fn(&str) -> Result<()> + 'a;
 
 #[cfg(windows)]
 fn sync(file: &File) -> io::Result<()> {
@@ -132,18 +129,6 @@ enum PublicationPolicy {
     Replace,
     Exclusive,
     Immutable,
-}
-pub struct FilePublicationOptions<'a> {
-    pub mode: u32,
-    pub fault_hook: Option<&'a FaultHook<'a>>,
-}
-impl Default for FilePublicationOptions<'_> {
-    fn default() -> Self {
-        Self {
-            mode: 0o600,
-            fault_hook: None,
-        }
-    }
 }
 fn parent(p: &Path) -> &Path {
     if p.as_os_str().as_encoded_bytes() == b"/" || p.as_os_str().as_encoded_bytes() == b"//" {
@@ -266,7 +251,14 @@ pub fn publish_file(
     writer: impl FnOnce(&mut File) -> Result<()>,
     mode: u32,
 ) -> Result<()> {
-    publish_exclusive(path.as_ref(), writer, mode, None)
+    publish_written(
+        path.as_ref(),
+        writer,
+        PublicationPolicy::Exclusive,
+        mode,
+        None,
+        None,
+    )
 }
 pub fn publish_file_in(
     path: impl AsRef<Path>,
@@ -274,32 +266,22 @@ pub fn publish_file_in(
     writer: impl FnOnce(&mut File) -> Result<()>,
     mode: u32,
 ) -> Result<()> {
-    publish_exclusive(path.as_ref(), writer, mode, Some(staging_parent))
-}
-fn publish_exclusive(
-    path: &Path,
-    writer: impl FnOnce(&mut File) -> Result<()>,
-    mode: u32,
-    staging_parent: Option<&Path>,
-) -> Result<()> {
-    validate_destination_path(path)?;
     publish_written(
-        path,
+        path.as_ref(),
         writer,
         PublicationPolicy::Exclusive,
-        FilePublicationOptions {
-            mode,
-            ..Default::default()
-        },
-        staging_parent,
+        mode,
+        Some(staging_parent),
+        None,
     )
 }
 fn publish_written(
     path: &Path,
     writer: impl FnOnce(&mut File) -> Result<()>,
     policy: PublicationPolicy,
-    options: FilePublicationOptions<'_>,
+    mode: u32,
     staging_parent: Option<&Path>,
+    hook: Option<&FaultHook<'_>>,
 ) -> Result<()> {
     let dest = NamedEntry::open(path)?;
     if policy != PublicationPolicy::Exclusive {
@@ -310,10 +292,12 @@ fn publish_written(
     let entry = NamedEntry::open(&staged)?;
     let mut create = OpenOptions::new();
     #[cfg(unix)]
-    create.mode(options.mode);
+    create.mode(mode);
+    #[cfg(windows)]
+    let _ = mode;
     let mut file = create.write(true).create_new(true).open(&staged)?;
     writer(&mut file)?;
-    publish_staged(&entry, &file, &dest, policy, options.fault_hook, || Ok(()))
+    publish_staged(&entry, &file, &dest, policy, hook, || Ok(()))
 }
 pub fn replace_file(
     path: &Path,
@@ -329,42 +313,32 @@ pub fn replace_file(
             writer(file)
         },
         PublicationPolicy::Replace,
-        FilePublicationOptions::default(),
+        0o600,
         Some(staging_parent),
+        None,
     )
 }
-pub fn atomic_write_bytes(
-    path: impl AsRef<Path>,
-    data: &[u8],
-    options: FilePublicationOptions<'_>,
-) -> Result<PathBuf> {
-    let p = path.as_ref();
+pub fn atomic_write_bytes(path: impl AsRef<Path>, data: &[u8], mode: u32) -> Result<()> {
     publish_written(
-        p,
+        path.as_ref(),
         |f| Ok(f.write_all(data)?),
         PublicationPolicy::Replace,
-        options,
+        mode,
         None,
-    )?;
-    Ok(p.to_path_buf())
+        None,
+    )
 }
-pub fn create_immutable_bytes(
-    path: impl AsRef<Path>,
-    data: &[u8],
-    options: FilePublicationOptions<'_>,
-) -> Result<PathBuf> {
-    let p = path.as_ref();
-    validate_destination_path(p)?;
+pub fn create_immutable_bytes(path: impl AsRef<Path>, data: &[u8]) -> Result<()> {
     publish_written(
-        p,
+        path.as_ref(),
         |f| Ok(f.write_all(data)?),
         PublicationPolicy::Immutable,
-        options,
+        0o600,
         None,
-    )?;
-    Ok(p.to_path_buf())
+        None,
+    )
 }
-pub fn durable_mkdirs(path: impl AsRef<Path>, mode: u32) -> Result<PathBuf> {
+pub fn durable_mkdirs(path: impl AsRef<Path>, mode: u32) -> Result<()> {
     let p = path.as_ref();
     let mut missing = Vec::new();
     let mut cur = p;
@@ -405,8 +379,7 @@ pub fn durable_mkdirs(path: impl AsRef<Path>, mode: u32) -> Result<PathBuf> {
             Err(e) => return Err(e.into()),
         }
     }
-    require_directory(p)?;
-    Ok(p.to_path_buf())
+    require_directory(p)
 }
 
 pub struct AcquiredLock {
@@ -693,7 +666,8 @@ mod tests {
                             ready()
                         },
                         policy,
-                        Default::default(),
+                        0o600,
+                        None,
                         None,
                     )
                 }
@@ -721,6 +695,97 @@ mod tests {
             };
             assert!(fs::read_to_string(value).unwrap().starts_with("value:"));
             no_staging(parent(&target));
+        }
+    }
+
+    #[test]
+    fn file_publication_fault_policy_destination_matrix() {
+        for policy in [PublicationPolicy::Immutable, PublicationPolicy::Replace] {
+            let replace = policy == PublicationPolicy::Replace;
+            let (before, after) = if replace {
+                ("before_replace", "after_replace")
+            } else {
+                ("before_immutable_link", "after_immutable_link")
+            };
+            for prior in [None, Some(b"old".as_slice())] {
+                for stop in [
+                    "before_file_fsync",
+                    "after_file_fsync",
+                    before,
+                    after,
+                    "before_parent_fsync",
+                    "after_parent_fsync",
+                    "success",
+                    "concurrent",
+                ] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let dest = dir.path().join("published");
+                    if let Some(old) = prior {
+                        fs::write(&dest, old).unwrap();
+                    }
+                    let concurrent = prior.is_none() && stop == "concurrent";
+                    let fault = |point: &str| {
+                        if point == before && concurrent {
+                            fs::write(&dest, b"peer")?;
+                        }
+                        if point == stop {
+                            return Err(Error::Callback(stop.into()));
+                        }
+                        Ok(())
+                    };
+                    let result = publish_written(
+                        &dest,
+                        |file| Ok(file.write_all(b"new")?),
+                        policy,
+                        0o600,
+                        None,
+                        Some(&fault),
+                    );
+                    let precommit_failure =
+                        ["before_file_fsync", "after_file_fsync", before].contains(&stop);
+                    let conflict =
+                        !precommit_failure && !replace && (prior.is_some() || concurrent);
+                    let published = !precommit_failure && !conflict;
+                    let label = (replace, prior, stop);
+                    if precommit_failure {
+                        assert!(matches!(result, Err(Error::Callback(_))), "{label:?}");
+                    } else if conflict {
+                        assert!(matches!(result, Err(Error::ImmutablePath(_))), "{label:?}");
+                    } else if ["success", "concurrent"].contains(&stop) {
+                        assert!(result.is_ok(), "{label:?}");
+                    } else {
+                        let Err(Error::Io(error)) = result else {
+                            panic!("{label:?}");
+                        };
+                        let failure = error
+                            .get_ref()
+                            .and_then(|e| e.downcast_ref::<crate::error::PublicationFailure>())
+                            .unwrap();
+                        assert_eq!(failure.path, dest, "{label:?}");
+                        assert!(
+                            matches!(&failure.error, Error::Callback(checkpoint) if checkpoint == stop)
+                        );
+                    }
+                    let contents = if published {
+                        Some(b"new".as_slice())
+                    } else if concurrent {
+                        Some(b"peer".as_slice())
+                    } else {
+                        prior
+                    };
+                    if let Some(bytes) = contents {
+                        assert_eq!(fs::read(&dest).unwrap(), bytes, "{label:?}");
+                        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+                    } else {
+                        assert_eq!(
+                            fs::read(&dest).unwrap_err().kind(),
+                            io::ErrorKind::NotFound,
+                            "{label:?}"
+                        );
+                        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+                    }
+                }
+            }
         }
     }
 }

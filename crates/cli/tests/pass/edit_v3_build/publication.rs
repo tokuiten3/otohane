@@ -6,7 +6,7 @@ use crate::support::{
     artifact_path, assert_fields, build_report, os_args, public_cli, read_json as read,
     write_json as write, JsonFields,
 };
-use otohane_io::filesystem::{clone_or_copy, CopyStrategy};
+use otohane_io::filesystem::clone_or_copy;
 use otohane_io::snapshot::hash_path;
 use serde_json::{json, Value};
 use std::fs;
@@ -25,7 +25,7 @@ fn copied_build_verifies_with_external_publication_references() {
             if entry.file_type().unwrap().is_dir() {
                 copy_tree(&entry.path(), &target);
             } else {
-                clone_or_copy(&entry.path(), &target, CopyStrategy::Auto).unwrap();
+                clone_or_copy(&entry.path(), &target).unwrap();
             }
         }
     }
@@ -254,7 +254,7 @@ fn rebuild_restores_missing_report_from_another_executable() {
 
     let current = Path::new(env!("CARGO_BIN_EXE_otohane"));
     let alternate = case.root.path().join("otohane-alternate");
-    clone_or_copy(current, &alternate, CopyStrategy::Auto).unwrap();
+    clone_or_copy(current, &alternate).unwrap();
     fs::set_permissions(&alternate, fs::metadata(current).unwrap().permissions()).unwrap();
     if cfg!(target_os = "macos") {
         let result = Command::new("codesign")
