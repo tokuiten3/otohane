@@ -28,24 +28,28 @@ mod waveform;
 
 fn set_once<'a, T>(
     slot: &mut Option<T>,
-    flag: &str,
+    flag: &'a str,
     help: &str,
     cursor: &mut crate::commands::cli_args::ArgCursor<'a>,
     parse: impl FnOnce(&'a str) -> io::Result<T>,
 ) -> io::Result<()> {
-    if slot.is_some() {
-        return Err(invalid(format!("duplicate {flag}")));
-    }
-    *slot = Some(parse(cursor.value().ok_or_else(|| invalid(help))?)?);
+    let value = cursor
+        .single(flag, slot)
+        .map_err(|error| flag_error(error, help))?;
+    *slot = Some(parse(value)?);
     Ok(())
 }
 
 fn set_switch(slot: &mut bool, flag: &str) -> io::Result<()> {
-    if *slot {
-        return Err(invalid(format!("duplicate {flag}")));
+    crate::commands::cli_args::switch(flag, slot).map_err(|error| flag_error(error, ""))
+}
+fn flag_error(error: crate::commands::cli_args::FlagError<'_>, help: &str) -> io::Error {
+    use crate::commands::cli_args::FlagError;
+    match error {
+        FlagError::Unknown(flag) => invalid(format!("unsupported argument {flag}\n{help}")),
+        FlagError::Duplicate(flag) => invalid(format!("duplicate {flag}")),
+        FlagError::MissingValue(_) => invalid(help),
     }
-    *slot = true;
-    Ok(())
 }
 
 pub(crate) type Frames = [i64; 2];

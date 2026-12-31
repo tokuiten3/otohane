@@ -85,38 +85,20 @@ impl InitArgs {
             let bare = !cursor.has_inline_value();
             match word {
                 "--example" if bare => {
-                    if example {
-                        return Err(invalid("引数が重複しています --example"));
-                    }
-                    example = true;
+                    switch(word, &mut example).map_err(flag_error)?;
                 }
                 "--work-id" => {
-                    if work_id.is_some() {
-                        return Err(invalid("引数が重複しています --work-id"));
-                    }
-                    let value = cursor
-                        .value()
-                        .ok_or_else(|| invalid("--work-id に値が必要です"))?;
+                    let value = cursor.single(word, &work_id).map_err(flag_error)?;
                     validate_identifier(value)?;
                     work_id = Some(value.to_owned());
                 }
                 "--preset" => {
-                    if preset.is_some() {
-                        return Err(invalid("引数が重複しています --preset"));
-                    }
-                    let value = cursor
-                        .value()
-                        .ok_or_else(|| invalid("--preset に値が必要です"))?;
+                    let value = cursor.single(word, &preset).map_err(flag_error)?;
                     preset = Some(Preset::parse(value).or_invalid()?);
                 }
-                flag if flag.starts_with('-') => {
-                    return Err(invalid(format!("未対応の引数 {flag}")));
-                }
+                flag if flag.starts_with('-') => return Err(flag_error(FlagError::Unknown(flag))),
                 positional => {
-                    if dir.is_some() {
-                        return Err(invalid(format!("余分な位置引数 {positional}")));
-                    }
-                    dir = Some(PathBuf::from(positional));
+                    positional_path(&mut dir, positional)?;
                 }
             }
         }
@@ -143,12 +125,7 @@ impl DoctorArgs {
         while let Some(word) = cursor.next() {
             match word {
                 "--machine-home" => {
-                    if machine_home.is_some() {
-                        return Err(invalid("引数が重複しています --machine-home"));
-                    }
-                    let value = cursor
-                        .value()
-                        .ok_or_else(|| invalid("--machine-home に値が必要です"))?;
+                    let value = cursor.single(word, &machine_home).map_err(flag_error)?;
                     machine_home = Some(PathBuf::from(value));
                 }
                 other => return Err(invalid(format!("未対応の引数 {other}"))),
@@ -181,31 +158,16 @@ impl ScriptInspectArgs {
         while let Some(word) = cursor.next() {
             match word {
                 "--work" => {
-                    if work.is_some() {
-                        return Err(invalid("引数が重複しています --work"));
-                    }
-                    let value = cursor
-                        .value()
-                        .ok_or_else(|| invalid("--work に値が必要です"))?;
+                    let value = cursor.single(word, &work).map_err(flag_error)?;
                     work = Some(PathBuf::from(value));
                 }
                 "--cast" => {
-                    if cast_json.is_some() {
-                        return Err(invalid("引数が重複しています --cast"));
-                    }
-                    let value = cursor
-                        .value()
-                        .ok_or_else(|| invalid("--cast に値が必要です"))?;
+                    let value = cursor.single(word, &cast_json).map_err(flag_error)?;
                     cast_json = Some(value.to_owned());
                 }
-                flag if flag.starts_with('-') => {
-                    return Err(invalid(format!("未対応の引数 {flag}")));
-                }
+                flag if flag.starts_with('-') => return Err(flag_error(FlagError::Unknown(flag))),
                 positional => {
-                    if script.is_some() {
-                        return Err(invalid(format!("余分な位置引数 {positional}")));
-                    }
-                    script = Some(PathBuf::from(positional));
+                    positional_path(&mut script, positional)?;
                 }
             }
         }
@@ -262,22 +224,14 @@ impl SeCommand {
                 while let Some(word) = cursor.next() {
                     match word {
                         "--out" => {
-                            if out.is_some() {
-                                return Err(invalid("引数が重複しています --out"));
-                            }
-                            let value = cursor
-                                .value()
-                                .ok_or_else(|| invalid("--out に値が必要です"))?;
+                            let value = cursor.single(word, &out).map_err(flag_error)?;
                             out = Some(PathBuf::from(value));
                         }
                         flag if flag.starts_with('-') => {
-                            return Err(invalid(format!("未対応の引数 {flag}")));
+                            return Err(flag_error(FlagError::Unknown(flag)))
                         }
                         positional => {
-                            if dir.is_some() {
-                                return Err(invalid(format!("余分な位置引数 {positional}")));
-                            }
-                            dir = Some(PathBuf::from(positional));
+                            positional_path(&mut dir, positional)?;
                         }
                     }
                 }
@@ -291,10 +245,7 @@ impl SeCommand {
                     if word.starts_with('-') {
                         return Err(invalid(format!("未対応の引数 {word}")));
                     }
-                    if library.is_some() {
-                        return Err(invalid(format!("余分な位置引数 {word}")));
-                    }
-                    library = Some(PathBuf::from(word));
+                    positional_path(&mut library, word)?;
                 }
                 let library = library.ok_or_else(|| invalid(super::se::HELP))?;
                 Ok(Self::Check { library })
@@ -308,37 +259,21 @@ impl SeCommand {
                     let bare = !cursor.has_inline_value();
                     match word {
                         "--force" if bare => {
-                            if force {
-                                return Err(invalid("引数が重複しています --force"));
-                            }
-                            force = true;
+                            switch(word, &mut force).map_err(flag_error)?;
                         }
                         "--out" => {
-                            if out.is_some() {
-                                return Err(invalid("引数が重複しています --out"));
-                            }
-                            let value = cursor
-                                .value()
-                                .ok_or_else(|| invalid("--out に値が必要です"))?;
+                            let value = cursor.single(word, &out).map_err(flag_error)?;
                             out = Some(PathBuf::from(value));
                         }
                         "--machine-home" => {
-                            if machine_home.is_some() {
-                                return Err(invalid("引数が重複しています --machine-home"));
-                            }
-                            let value = cursor
-                                .value()
-                                .ok_or_else(|| invalid("--machine-home に値が必要です"))?;
+                            let value = cursor.single(word, &machine_home).map_err(flag_error)?;
                             machine_home = Some(PathBuf::from(value));
                         }
                         flag if flag.starts_with('-') => {
-                            return Err(invalid(format!("未対応の引数 {flag}")));
+                            return Err(flag_error(FlagError::Unknown(flag)))
                         }
                         positional => {
-                            if work.is_some() {
-                                return Err(invalid(format!("余分な位置引数 {positional}")));
-                            }
-                            work = Some(PathBuf::from(positional));
+                            positional_path(&mut work, positional)?;
                         }
                     }
                 }
@@ -361,21 +296,11 @@ impl SeCommand {
                 while let Some(word) = cursor.next() {
                     match word {
                         "--out" => {
-                            if out.is_some() {
-                                return Err(invalid("引数が重複しています --out"));
-                            }
-                            let value = cursor
-                                .value()
-                                .ok_or_else(|| invalid("--out に値が必要です"))?;
+                            let value = cursor.single(word, &out).map_err(flag_error)?;
                             out = Some(PathBuf::from(value));
                         }
                         "--build-report" => {
-                            if build_report.is_some() {
-                                return Err(invalid("引数が重複しています --build-report"));
-                            }
-                            let value = cursor
-                                .value()
-                                .ok_or_else(|| invalid("--build-report に値が必要です"))?;
+                            let value = cursor.single(word, &build_report).map_err(flag_error)?;
                             build_report = Some(PathBuf::from(value));
                         }
                         "--steps" => {
@@ -385,31 +310,18 @@ impl SeCommand {
                             steps = Some(parse_step_offsets(cursor.next())?);
                         }
                         "--cache" => {
-                            if cache.is_some() {
-                                return Err(invalid("引数が重複しています --cache"));
-                            }
-                            let value = cursor
-                                .value()
-                                .ok_or_else(|| invalid("--cache に値が必要です"))?;
+                            let value = cursor.single(word, &cache).map_err(flag_error)?;
                             cache = Some(PathBuf::from(value));
                         }
                         "--record-verdict" => {
-                            if record_verdict.is_some() {
-                                return Err(invalid("引数が重複しています --record-verdict"));
-                            }
-                            let value = cursor
-                                .value()
-                                .ok_or_else(|| invalid("--record-verdict に値が必要です"))?;
+                            let value = cursor.single(word, &record_verdict).map_err(flag_error)?;
                             record_verdict = Some(PathBuf::from(value));
                         }
                         flag if flag.starts_with('-') => {
-                            return Err(invalid(format!("未対応の引数 {flag}")));
+                            return Err(flag_error(FlagError::Unknown(flag)))
                         }
                         positional => {
-                            if work.is_some() {
-                                return Err(invalid(format!("余分な位置引数 {positional}")));
-                            }
-                            work = Some(PathBuf::from(positional));
+                            positional_path(&mut work, positional)?;
                         }
                     }
                 }
@@ -488,12 +400,7 @@ impl ConfigCommand {
                 while let Some(word) = cursor.next() {
                     match word {
                         "--kind" => {
-                            if kind.is_some() {
-                                return Err(invalid("引数が重複しています --kind"));
-                            }
-                            let value = cursor
-                                .value()
-                                .ok_or_else(|| invalid("--kind に値が必要です"))?;
+                            let value = cursor.single(word, &kind).map_err(flag_error)?;
                             kind = Some(SchemaKind::parse(value)?);
                         }
                         other => return Err(invalid(format!("未対応の引数 {other}"))),
@@ -509,10 +416,7 @@ impl ConfigCommand {
                     if word.starts_with('-') {
                         return Err(invalid(format!("未対応の引数 {word}")));
                     }
-                    if work.is_some() {
-                        return Err(invalid(format!("余分な位置引数 {word}")));
-                    }
-                    work = Some(PathBuf::from(word));
+                    positional_path(&mut work, word)?;
                 }
                 let work = work.ok_or_else(|| invalid(super::config::HELP))?;
                 Ok(Self::Show { work })
@@ -541,22 +445,14 @@ impl ConfigCommand {
                 while let Some(word) = cursor.next() {
                     match word {
                         "--expect-hash" => {
-                            if expect_hash.is_some() {
-                                return Err(invalid("引数が重複しています --expect-hash"));
-                            }
-                            let value = cursor
-                                .value()
-                                .ok_or_else(|| invalid("--expect-hash に値が必要です"))?;
+                            let value = cursor.single(word, &expect_hash).map_err(flag_error)?;
                             expect_hash = Some(value.to_owned());
                         }
                         flag if flag.starts_with('-') => {
-                            return Err(invalid(format!("未対応の引数 {flag}")));
+                            return Err(flag_error(FlagError::Unknown(flag)))
                         }
                         positional => {
-                            if work.is_some() {
-                                return Err(invalid(format!("余分な位置引数 {positional}")));
-                            }
-                            work = Some(PathBuf::from(positional));
+                            positional_path(&mut work, positional)?;
                         }
                     }
                 }
@@ -638,6 +534,30 @@ pub(crate) mod yaml {
     }
 }
 
+pub(crate) fn switch<'a>(flag: &'a str, slot: &mut bool) -> Result<(), FlagError<'a>> {
+    if *slot {
+        return Err(FlagError::Duplicate(flag));
+    }
+    *slot = true;
+    Ok(())
+}
+
+pub(super) fn positional_path(path: &mut Option<PathBuf>, word: &str) -> io::Result<()> {
+    if path.is_some() {
+        return Err(invalid(format!("余分な位置引数 {word}")));
+    }
+    *path = Some(word.into());
+    Ok(())
+}
+
+pub(super) fn flag_error(error: FlagError<'_>) -> io::Error {
+    match error {
+        FlagError::Unknown(flag) => invalid(format!("未対応の引数 {flag}")),
+        FlagError::Duplicate(flag) => invalid(format!("引数が重複しています {flag}")),
+        FlagError::MissingValue(flag) => invalid(format!("{flag} に値が必要です")),
+    }
+}
+
 pub(crate) enum FlagError<'a> {
     Unknown(&'a str),
     Duplicate(&'a str),
@@ -682,6 +602,16 @@ impl<'a> ArgCursor<'a> {
     }
     pub(crate) fn has_inline_value(&self) -> bool {
         self.pending_value.is_some()
+    }
+    pub(crate) fn single<T>(
+        &mut self,
+        flag: &'a str,
+        slot: &Option<T>,
+    ) -> Result<&'a str, FlagError<'a>> {
+        if slot.is_some() {
+            return Err(FlagError::Duplicate(flag));
+        }
+        self.value().ok_or(FlagError::MissingValue(flag))
     }
     pub(crate) fn options(
         mut self,

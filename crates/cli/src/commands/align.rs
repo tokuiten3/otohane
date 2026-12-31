@@ -23,7 +23,7 @@ use otohane_perception::{
 use serde::Serialize;
 use serde_json::Value;
 
-use super::cli_args::ArgCursor;
+use super::cli_args::{switch, ArgCursor, FlagError};
 use crate::util::{invalid, sha256_hex, InvalidResultExt};
 
 const SCHEMA: &str = "otohane.align.v1";
@@ -125,6 +125,22 @@ struct AlignArgs {
     star_logp: f32,
 }
 
+fn flag_error(error: FlagError<'_>) -> io::Error {
+    match error {
+        FlagError::Unknown(flag) => invalid(format!("未対応の引数 {flag}")),
+        FlagError::Duplicate(flag) => invalid(format!("重複した引数 {flag}")),
+        FlagError::MissingValue(flag) => invalid(format!("{flag} に値が必要です")),
+    }
+}
+
+fn once<'a, T>(cursor: &mut ArgCursor<'a>, arg: &'a str, slot: &Option<T>) -> io::Result<&'a str> {
+    let value = cursor.single(arg, slot).map_err(flag_error)?;
+    if value.is_empty() {
+        return Err(flag_error(FlagError::MissingValue(arg)));
+    }
+    Ok(value)
+}
+
 fn parse_args(args: &[String]) -> io::Result<AlignArgs> {
     let mut cursor = ArgCursor::new(args);
     let mut audio: Option<PathBuf> = None;
@@ -136,53 +152,17 @@ fn parse_args(args: &[String]) -> io::Result<AlignArgs> {
     while let Some(arg) = cursor.next() {
         let bare = !cursor.has_inline_value();
         match arg {
-            "--audio" => {
-                if audio.is_some() {
-                    return Err(invalid("重複した引数 --audio"));
-                }
-                audio = Some(PathBuf::from(
-                    cursor
-                        .value()
-                        .filter(|value| !value.is_empty())
-                        .ok_or_else(|| invalid("--audio に値が必要です"))?,
-                ));
+            "--audio" | "--script" | "--out" => {
+                let slot = match arg {
+                    "--audio" => &mut audio,
+                    "--script" => &mut script,
+                    _ => &mut out,
+                };
+                *slot = Some(PathBuf::from(once(&mut cursor, arg, slot)?));
             }
-            "--script" => {
-                if script.is_some() {
-                    return Err(invalid("重複した引数 --script"));
-                }
-                script = Some(PathBuf::from(
-                    cursor
-                        .value()
-                        .filter(|value| !value.is_empty())
-                        .ok_or_else(|| invalid("--script に値が必要です"))?,
-                ));
-            }
-            "--out" => {
-                if out.is_some() {
-                    return Err(invalid("重複した引数 --out"));
-                }
-                out = Some(PathBuf::from(
-                    cursor
-                        .value()
-                        .filter(|value| !value.is_empty())
-                        .ok_or_else(|| invalid("--out に値が必要です"))?,
-                ));
-            }
-            "--vtt" if bare => {
-                if vtt {
-                    return Err(invalid("重複した引数 --vtt"));
-                }
-                vtt = true;
-            }
+            "--vtt" if bare => switch(arg, &mut vtt).map_err(flag_error)?,
             "--star-logp" => {
-                if star_logp.is_some() {
-                    return Err(invalid("重複した引数 --star-logp"));
-                }
-                let raw = cursor
-                    .value()
-                    .filter(|value| !value.is_empty())
-                    .ok_or_else(|| invalid("--star-logp に値が必要です"))?;
+                let raw = once(&mut cursor, arg, &star_logp)?;
                 let parsed: f32 = raw
                     .parse()
                     .map_err(|_| invalid(format!("--star-logp が不正です: {raw}")))?;
@@ -193,7 +173,7 @@ fn parse_args(args: &[String]) -> io::Result<AlignArgs> {
                 }
                 star_logp = Some(parsed);
             }
-            other => return Err(invalid(format!("未対応の引数 {other}"))),
+            other => return Err(flag_error(FlagError::Unknown(other))),
         }
     }
 

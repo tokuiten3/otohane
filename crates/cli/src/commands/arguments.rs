@@ -1,4 +1,10 @@
-use super::cli_args::ArgCursor;
+use super::cli_args::{ArgCursor, FlagError};
+fn flag_error(error: FlagError<'_>) -> io::Error {
+    match error {
+        FlagError::MissingValue(_) => invalid(HELP),
+        other => super::cli_args::flag_error(other),
+    }
+}
 use crate::util::{invalid, InvalidResultExt};
 use std::{
     io,
@@ -285,10 +291,7 @@ impl MapArguments {
                 "--out" => &mut out,
                 _ => return Err(invalid(format!("未対応の引数 {flag}\n{HELP}"))),
             };
-            if slot.is_some() {
-                return Err(invalid(format!("引数が重複しています {flag}")));
-            }
-            let val = args.value().ok_or_else(|| invalid(HELP))?;
+            let val = args.single(flag, slot).map_err(flag_error)?;
             if val.is_empty() {
                 return Err(invalid(HELP));
             }
@@ -381,10 +384,7 @@ impl Arguments {
                 ("--lines", "excerpt") => &mut lines,
                 _ => return Err(invalid(format!("未対応の引数 {flag}\n{HELP}"))),
             };
-            if slot.is_some() {
-                return Err(invalid(format!("引数が重複しています {flag}")));
-            }
-            *slot = Some(args.value().ok_or_else(|| invalid(HELP))?.into());
+            *slot = Some(args.single(flag, slot).map_err(flag_error)?.into());
         }
         if map.is_some() && edit.is_none() && name != "status" && check_build_reports.is_empty() {
             return Err(invalid("--map には --edit が必要です"));
