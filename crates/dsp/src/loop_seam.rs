@@ -1,3 +1,5 @@
+use crate::stats::{median, quantile};
+
 const WINDOW_S: f64 = 0.005;
 const EDGE_S: f64 = 0.150;
 const DIP_DB: f64 = 15.0;
@@ -18,7 +20,6 @@ const TAIL_GUARD_S: f64 = 0.030;
 const MIN_PROPOSAL_ONSETS: usize = 8;
 const CONTEXT_S: f64 = 0.150;
 const BAND_FRACTION: f64 = 0.10;
-const NEAR_MEDIAN_PERCENTILE: f64 = 50.0;
 const SUSTAINED_CANDIDATES: usize = 32;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -116,25 +117,6 @@ impl Audio<'_> {
     }
 }
 
-fn median(values: &[f64]) -> f64 {
-    let mut sorted = values.to_vec();
-    sorted.sort_by(f64::total_cmp);
-    let n = sorted.len();
-    if n % 2 == 1 {
-        sorted[n / 2]
-    } else {
-        (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
-    }
-}
-
-fn percentile(values: &[f64], q: f64) -> f64 {
-    let mut sorted = values.to_vec();
-    sorted.sort_by(f64::total_cmp);
-    let position = q / 100.0 * (sorted.len() - 1) as f64;
-    let (low, high) = (position.floor() as usize, position.ceil() as usize);
-    sorted[low] + (sorted[high] - sorted[low]) * (position - low as f64)
-}
-
 fn longest_run(flags: impl IntoIterator<Item = bool>) -> usize {
     let (mut run, mut best) = (0, 0);
     for flag in flags {
@@ -159,7 +141,7 @@ impl Levels {
         let db: Vec<f64> = (0..(end - start) / h)
             .map(|k| audio.level(start + k * h))
             .collect();
-        let median = median(&db);
+        let median = median(&mut db.clone());
         Levels { db, median }
     }
     fn quiet(&self) -> Vec<bool> {
@@ -208,11 +190,7 @@ fn findings(audio: &Audio, start: usize, end: usize, levels: &Levels) -> Vec<Fin
             }
         }
     }
-    let natural = if valleys.is_empty() {
-        0.0
-    } else {
-        percentile(&valleys, 90.0)
-    };
+    let natural = quantile(&mut valleys, 0.9).unwrap_or(0.0);
     let joined = (tail + head) as f64;
     if joined * WINDOW_S >= DIP_RUN_S - 1e-9 && joined > natural {
         found.push(Finding {
@@ -451,12 +429,13 @@ fn propose_sustained(audio: &Audio, start: usize, end: usize) -> Result<(usize, 
             / (power[q - a] - power[p + 1 - a] + 1e-24))
             .log10()
     };
-    let levels: Vec<f64> = (0..=(b - a - context) / h)
+    let mut levels: Vec<f64> = (0..=(b - a - context) / h)
         .map(|k| level(a + k * h, a + k * h + context))
         .collect();
-    let median_db = median(&levels);
-    let deviations: Vec<f64> = levels.iter().map(|l| (l - median_db).abs()).collect();
-    let near_median_width_db = percentile(&deviations, NEAR_MEDIAN_PERCENTILE);
+    let median_db = median(&mut levels);
+    let mut deviations: Vec<f64> = levels.iter().map(|l| (l - median_db).abs()).collect();
+    let near_median_width_db =
+        quantile(&mut deviations, 0.5).expect("deviations cover the first window");
     let band = ((b - a) as f64 * BAND_FRACTION) as usize;
     let candidates = |at_end| {
         (0..=band / h).filter_map(move |k| {

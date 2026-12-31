@@ -1,3 +1,5 @@
+use crate::stats::quantile;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SourceOnset {
     pub floor_db: f64,
@@ -49,14 +51,9 @@ pub fn source_onset<E>(
         .iter()
         .filter_map(|&(_, db)| (db > -200.0).then_some(db))
         .collect();
-    if nonzero.is_empty() {
+    let Some(floor_db) = quantile(&mut nonzero, 0.1) else {
         return Ok(None);
-    }
-    nonzero.sort_unstable_by(f64::total_cmp);
-    let position = (nonzero.len() - 1) as f64 * 0.1;
-    let index = position.floor() as usize;
-    let fraction = position.fract();
-    let floor_db = nonzero[index] + fraction * (nonzero[position.ceil() as usize] - nonzero[index]);
+    };
     let sound_before_cut_frames = continuation(&levels, floor_db, cut, rate, hop);
     Ok(Some(SourceOnset {
         floor_db,

@@ -1,6 +1,9 @@
 use super::*;
 use crate::wav;
-use otohane_dsp::loudness::{integrated_lufs, LoudnessMeter};
+use otohane_dsp::{
+    loudness::{integrated_lufs, LoudnessMeter},
+    stats,
+};
 use otohane_io::{audio::with_verified_audio, script::LineKind, timeline_v3::Timeline};
 
 type Session = (String, String);
@@ -101,10 +104,7 @@ pub(super) fn session_levels(
             Ok((key, level))
         })
         .collect::<io::Result<BTreeMap<_, _>>>()?;
-    let mut sorted = levels.values().copied().collect::<Vec<_>>();
-    sorted.sort_by(f64::total_cmp);
-    let middle = sorted.len() / 2;
-    let median = (sorted[middle] + sorted[(sorted.len() - 1) / 2]) / 2.;
+    let median = stats::median(&mut levels.values().copied().collect::<Vec<_>>());
     Ok(SessionLevels { median, levels })
 }
 

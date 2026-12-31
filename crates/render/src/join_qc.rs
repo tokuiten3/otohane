@@ -1,9 +1,12 @@
 use crate::types::RenderMeasurement;
 use std::io;
 
-use otohane_dsp::seam_level::{
-    join_attenuation, quantile, window_levels, JOIN_CENTER_WINDOW_SECONDS,
-    JOIN_SIDE_WINDOW_SECONDS, SEAM_FLOOR_QUANTILE, SEAM_FLOOR_WINDOW_SECONDS,
+use otohane_dsp::{
+    seam_level::{
+        join_attenuation, window_levels, JOIN_CENTER_WINDOW_SECONDS, JOIN_SIDE_WINDOW_SECONDS,
+        SEAM_FLOOR_QUANTILE, SEAM_FLOOR_WINDOW_SECONDS,
+    },
+    stats::quantile,
 };
 use otohane_io::audio::AudioReader;
 use otohane_plan::{

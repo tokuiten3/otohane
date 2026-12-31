@@ -1,5 +1,6 @@
 use crate::types::*;
 use crate::{Error, Result};
+use otohane_dsp::stats::median;
 use otohane_plan::timeline::{Seam, TimelineIr};
 use std::collections::{BTreeMap, HashMap};
 
@@ -16,15 +17,12 @@ fn validate_transcript(tr: &NormalizedTranscript) -> Result<()> {
     }
     Ok(())
 }
-fn neighboring_values(v: &mut [f64], index: usize) -> (f64, Option<f64>) {
-    let (_, &mut low, rest) = v.select_nth_unstable_by(index, f64::total_cmp);
-    let high = rest.iter().copied().min_by(f64::total_cmp);
-    (low, high)
-}
 fn percentile(v: &mut [f64], q: f64) -> f64 {
     let p = (v.len() - 1) as f64 * q;
-    let (low, high) = neighboring_values(v, p as usize);
-    let Some(high) = high else { return low };
+    let (_, &mut low, rest) = v.select_nth_unstable_by(p as usize, f64::total_cmp);
+    let Some(high) = rest.iter().copied().min_by(f64::total_cmp) else {
+        return low;
+    };
     let f = p.fract();
     if f >= 0.5 {
         high - (high - low) * (1.0 - f)
@@ -516,15 +514,6 @@ fn refine(f: &mut impl Signal, r: &mut impl Signal, a: &Segment, b: &Segment) ->
         b.off,
         20,
     )
-}
-fn median(v: &mut [f64]) -> f64 {
-    let even = v.len().is_multiple_of(2);
-    let (low, high) = neighboring_values(v, (v.len() - 1) / 2);
-    if even {
-        (low + high.expect("even sample has an upper middle value")) / 2.0
-    } else {
-        low
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

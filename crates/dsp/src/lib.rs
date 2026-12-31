@@ -14,5 +14,6 @@ pub mod resample;
 pub mod seam_level;
 pub mod silence;
 pub mod spectrum;
+pub mod stats;
 pub mod synchronization;
 pub mod true_peak;

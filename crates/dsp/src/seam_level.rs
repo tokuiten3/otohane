@@ -1,3 +1,5 @@
+use crate::stats::quantile;
+
 pub const SEAM_LEVEL_SECONDS: f64 = 0.02;
 pub const SEAM_FLOOR_SECONDS: f64 = 5.0;
 pub const SEAM_FLOOR_WINDOW_SECONDS: f64 = 0.02;
@@ -72,16 +74,6 @@ fn floor_db(samples: &[f64], window: usize) -> Result<Option<f64>, &'static str>
     } else {
         None
     })
-}
-
-pub fn quantile(levels: &mut [f64], q: f64) -> Option<f64> {
-    if levels.is_empty() {
-        return None;
-    }
-    levels.sort_by(f64::total_cmp);
-    let pos = q * (levels.len() - 1) as f64;
-    let (lo, hi) = (pos.floor() as usize, pos.ceil() as usize);
-    Some(levels[lo] + (levels[hi] - levels[lo]) * (pos - lo as f64))
 }
 
 pub fn join_attenuation(
