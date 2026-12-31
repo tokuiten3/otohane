@@ -34,37 +34,48 @@ pub struct Proposal {
     pub source_end_frame: usize,
     pub source_start_s: f64,
     pub source_end_s: f64,
-    pub method: &'static str,
+    pub method: ProposalMethod,
     pub length_ratio: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProposalMethod {
+    Onsets,
+    Sustained,
+}
+
+impl ProposalMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Onsets => "onsets",
+            Self::Sustained => "sustained",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Report {
-    pub sample_rate: u32,
-    pub source_start_frame: usize,
-    pub source_end_frame: usize,
     pub findings: Vec<Finding>,
-    pub proposal: Option<Proposal>,
-    pub proposal_note: Option<String>,
+    /// `None` when nothing was found, `Err` when no better region passes the same checks.
+    pub proposal: Option<Result<Proposal, String>>,
 }
 
 impl Report {
     pub fn summary(&self) -> String {
         let found: Vec<&str> = self.findings.iter().map(|f| f.message.as_str()).collect();
-        let fix = match (&self.proposal, &self.proposal_note) {
-            (Some(p), _) => format!(
+        let fix = match &self.proposal {
+            Some(Ok(p)) => format!(
                 "。直す案: source_start_s: {}, source_end_s: {}（{}、元の区間の長さの {:.2} 倍）",
                 p.source_start_s,
                 p.source_end_s,
-                if p.method == "onsets" {
-                    "打音の周期で決めた"
-                } else {
-                    "打音が少ないので音量の連なりで決めた"
+                match p.method {
+                    ProposalMethod::Onsets => "打音の周期で決めた",
+                    ProposalMethod::Sustained => "打音が少ないので音量の連なりで決めた",
                 },
                 p.length_ratio
             ),
-            (None, Some(note)) => format!("。{note}"),
-            (None, None) => String::new(),
+            Some(Err(note)) => format!("。{note}"),
+            None => String::new(),
         };
         format!("{}{fix}", found.join("。"))
     }
@@ -73,7 +84,7 @@ impl Report {
 struct Audio<'a> {
     samples: &'a [f64],
     channels: usize,
-    rate: f64,
+    rate: u32,
 }
 
 impl Audio<'_> {
@@ -86,8 +97,14 @@ impl Audio<'_> {
     fn frame_power(&self, i: usize) -> f64 {
         self.frame(i).iter().map(|x| x * x).sum::<f64>() / self.channels as f64
     }
+    fn is_silent(&self, i: usize) -> bool {
+        self.frame(i).iter().all(|v| v.abs() < SILENCE_AMPLITUDE)
+    }
+    fn hz(&self) -> f64 {
+        f64::from(self.rate)
+    }
     fn n(&self, seconds: f64) -> usize {
-        (seconds * self.rate).round() as usize
+        (seconds * self.hz()).round() as usize
     }
     fn window(&self) -> usize {
         self.n(WINDOW_S).max(1)
@@ -126,30 +143,44 @@ fn longest_run(flags: impl IntoIterator<Item = bool>) -> usize {
     best
 }
 
+fn windows(seconds: f64) -> usize {
+    (seconds / WINDOW_S).round() as usize
+}
+
 fn ms(windows: f64) -> String {
     format!("{:.0} ms", windows * WINDOW_S * 1000.0)
 }
 
-struct Levels {
+/// A loop candidate with its window levels.
+struct Region<'a> {
+    audio: &'a Audio<'a>,
+    start: usize,
+    end: usize,
     db: Vec<f64>,
     median: f64,
 }
 
-impl Levels {
-    fn new(audio: &Audio, start: usize, end: usize) -> Self {
+impl<'a> Region<'a> {
+    fn new(audio: &'a Audio<'a>, start: usize, end: usize) -> Self {
         let h = audio.window();
         let db: Vec<f64> = (0..(end - start) / h)
             .map(|k| audio.level(start + k * h))
             .collect();
         let median = median(&mut db.clone());
-        Levels { db, median }
+        Self {
+            audio,
+            start,
+            end,
+            db,
+            median,
+        }
     }
     fn quiet(&self) -> Vec<bool> {
         self.db.iter().map(|d| *d < self.median - DIP_DB).collect()
     }
     fn onsets(&self, rise: bool) -> Vec<usize> {
         let threshold = self.median + HIT_DB;
-        let merge = (MERGE_S / WINDOW_S).round() as usize;
+        let merge = windows(MERGE_S);
         let mut result: Vec<usize> = Vec::new();
         for k in 1..self.db.len() {
             if !(self.db[k] > threshold && self.db[k - 1] <= threshold) {
@@ -168,94 +199,112 @@ impl Levels {
         }
         result
     }
-}
 
-fn findings(audio: &Audio, start: usize, end: usize, levels: &Levels) -> Vec<Finding> {
-    let n = levels.db.len();
-    let quiet = levels.quiet();
-    let mut found = Vec::new();
+    fn findings(&self) -> Vec<Finding> {
+        let [end_cut, start_cut] = self.cut_sounds();
+        [
+            self.dip(),
+            end_cut,
+            start_cut,
+            self.double_hit(),
+            self.silence(),
+            self.click(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
 
-    let tail = quiet.iter().rev().take_while(|q| **q).count();
-    let head = quiet.iter().take_while(|q| **q).count();
-    let edge = (EDGE_S / WINDOW_S).round() as usize;
-    let mut valleys = Vec::new();
-    if n > 2 * edge {
-        let mut run = 0usize;
-        for q in &quiet[edge..n - edge] {
-            if *q {
-                run += 1;
-            } else if run > 0 {
-                valleys.push(run as f64);
-                run = 0;
+    fn dip(&self) -> Option<Finding> {
+        let n = self.db.len();
+        let quiet = self.quiet();
+        let tail = quiet.iter().rev().take_while(|q| **q).count();
+        let head = quiet.iter().take_while(|q| **q).count();
+        let edge = windows(EDGE_S);
+        let mut valleys = Vec::new();
+        if n > 2 * edge {
+            let mut run = 0usize;
+            for q in &quiet[edge..n - edge] {
+                if *q {
+                    run += 1;
+                } else if run > 0 {
+                    valleys.push(run as f64);
+                    run = 0;
+                }
             }
         }
-    }
-    let natural = quantile(&mut valleys, 0.9).unwrap_or(0.0);
-    let joined = (tail + head) as f64;
-    if joined * WINDOW_S >= DIP_RUN_S - 1e-9 && joined > natural {
-        found.push(Finding {
+        let natural = quantile(&mut valleys, 0.9).unwrap_or(0.0);
+        let joined = (tail + head) as f64;
+        (joined * WINDOW_S >= DIP_RUN_S - 1e-9 && joined > natural).then(|| Finding {
             code: "dip",
             message: format!(
                 "折り返しで落ち込む: 終わりの前 {}・頭 {} が区間の中央値 −{DIP_DB} dB 未満で、つなぐと {}（区間の中の谷の p90 は {}）",
                 ms(tail as f64), ms(head as f64), ms(joined), ms(natural)
             ),
-        });
+        })
     }
 
-    let near = audio.n(NEAR_S) as isize;
-    let (s, e) = (start as isize, end as isize);
-    let relative = |first| {
-        audio
-            .max_level(first, first + near)
-            .map(|d| d - levels.median)
-    };
-    for (natural_at, actual_at, end_cut) in [(e, s, true), (s - near, e - near, false)] {
-        let (Some(natural), Some(actual)) = (relative(natural_at), relative(actual_at)) else {
-            continue;
+    fn cut_sounds(&self) -> [Option<Finding>; 2] {
+        let near = self.audio.n(NEAR_S) as isize;
+        let (s, e) = (self.start as isize, self.end as isize);
+        let relative = |first| {
+            self.audio
+                .max_level(first, first + near)
+                .map(|d| d - self.median)
         };
-        if natural >= 0.0 && actual < HIT_DB && natural - actual >= CUT_DB {
-            found.push(if end_cut {
-                Finding { code: "end_cuts_sound", message: format!("終わりが音の途中で切れる: 素材では終わりの後 20 ms が区間の中央値より {natural:+.0} dB で鳴り続けるのに、折り返した頭は {actual:+.0} dB") }
-            } else {
-                Finding { code: "start_cuts_sound", message: format!("始まりが音の途中にある: 素材では始まりの前 20 ms が区間の中央値より {natural:+.0} dB で鳴っているのに、折り返す前の終わりは {actual:+.0} dB") }
-            });
-        }
+        let cut = |natural_at, actual_at| {
+            let (natural, actual) = (relative(natural_at)?, relative(actual_at)?);
+            (natural >= 0.0 && actual < HIT_DB && natural - actual >= CUT_DB)
+                .then_some((natural, actual))
+        };
+        [
+            cut(e, s).map(|(natural, actual)| Finding {
+                code: "end_cuts_sound",
+                message: format!("終わりが音の途中で切れる: 素材では終わりの後 20 ms が区間の中央値より {natural:+.0} dB で鳴り続けるのに、折り返した頭は {actual:+.0} dB"),
+            }),
+            cut(s - near, e - near).map(|(natural, actual)| Finding {
+                code: "start_cuts_sound",
+                message: format!("始まりが音の途中にある: 素材では始まりの前 20 ms が区間の中央値より {natural:+.0} dB で鳴っているのに、折り返す前の終わりは {actual:+.0} dB"),
+            }),
+        ]
     }
 
-    let onsets = levels.onsets(true);
-    if let (Some(first), Some(last)) = (onsets.first(), onsets.last()) {
-        let wrapped = (n - last + first) as f64;
-        if wrapped * WINDOW_S < MERGE_S - 1e-9 {
-            found.push(Finding {
-                code: "double_hit",
-                message: format!(
-                    "折り返しで打音が重なる: 最後の打音から折り返した最初の打音まで {}（打音は {} ms 以上離れる）",
-                    ms(wrapped), MERGE_S * 1000.0
-                ),
-            });
-        }
+    fn double_hit(&self) -> Option<Finding> {
+        let onsets = self.onsets(true);
+        let wrapped = (self.db.len() - onsets.last()? + onsets.first()?) as f64;
+        (wrapped * WINDOW_S < MERGE_S - 1e-9).then(|| Finding {
+            code: "double_hit",
+            message: format!(
+                "折り返しで打音が重なる: 最後の打音から折り返した最初の打音まで {}（打音は {} ms 以上離れる）",
+                ms(wrapped), MERGE_S * 1000.0
+            ),
+        })
     }
 
-    let silent = longest_run(
-        (start..end).map(|i| audio.frame(i).iter().all(|v| v.abs() < SILENCE_AMPLITUDE)),
-    );
-    if silent as f64 >= SILENCE_RUN_S * audio.rate {
-        found.push(Finding {
+    fn silence(&self) -> Option<Finding> {
+        let silent = longest_run((self.start..self.end).map(|i| self.audio.is_silent(i)));
+        (silent as f64 >= SILENCE_RUN_S * self.audio.hz()).then(|| Finding {
             code: "silence",
             message: format!(
                 "区間の中に完全な無音がある: {:.0} ms 続く",
-                silent as f64 / audio.rate * 1000.0
+                silent as f64 / self.audio.hz() * 1000.0
             ),
-        });
+        })
     }
 
-    let span = audio.n(NEAR_S);
-    let step = |a: &[f64], b: &[f64], c: &[f64]| -> f64 {
-        (0..audio.channels)
-            .map(|ch| (b[ch] - a[ch]).abs() + (c[ch] - 2.0 * b[ch] + a[ch]).abs())
-            .sum()
-    };
-    if end >= 1 && start + 1 < audio.frames() {
+    fn click(&self) -> Option<Finding> {
+        let Self {
+            audio, start, end, ..
+        } = *self;
+        let span = audio.n(NEAR_S);
+        let step = |a: &[f64], b: &[f64], c: &[f64]| -> f64 {
+            (0..audio.channels)
+                .map(|ch| (b[ch] - a[ch]).abs() + (c[ch] - 2.0 * b[ch] + a[ch]).abs())
+                .sum()
+        };
+        if end < 1 || start + 1 >= audio.frames() {
+            return None;
+        }
         let seam = step(
             audio.frame(end - 1),
             audio.frame(start),
@@ -265,56 +314,80 @@ fn findings(audio: &Audio, start: usize, end: usize, levels: &Levels) -> Vec<Fin
             .chain(start..(start + span).min(audio.frames()).saturating_sub(2))
             .map(|i| step(audio.frame(i), audio.frame(i + 1), audio.frame(i + 2)))
             .fold(0.0, f64::max);
-        if seam >= CLICK_FLOOR && seam > CLICK_RATIO * around {
-            found.push(Finding {
-                code: "click",
-                message: format!(
-                    "折り返しでプツッと鳴る: 継ぎ目の値と傾きの跳び {seam:.1e} が、前後 20 ms の隣り合う標本の最大 {around:.1e} の {CLICK_RATIO} 倍を越える"
-                ),
-            });
-        }
+        (seam >= CLICK_FLOOR && seam > CLICK_RATIO * around).then(|| Finding {
+            code: "click",
+            message: format!(
+                "折り返しでプツッと鳴る: 継ぎ目の値と傾きの跳び {seam:.1e} が、前後 20 ms の隣り合う標本の最大 {around:.1e} の {CLICK_RATIO} 倍を越える"
+            ),
+        })
     }
-    found
-}
 
-fn propose(
-    audio: &Audio,
-    start: usize,
-    end: usize,
-    levels: &Levels,
-    rate: u32,
-) -> Result<Proposal, String> {
-    let onsets = levels.onsets(false);
-    let (s, e, method) = if onsets.len() >= MIN_PROPOSAL_ONSETS {
-        let (s, e) = propose_onsets(audio, start, end, levels, &onsets)?;
-        let rest = findings(audio, s, e, &Levels::new(audio, s, e));
-        if !rest.is_empty() {
-            let why: Vec<_> = rest.iter().map(|f| f.message.as_str()).collect();
-            return Err(format!(
-                "直す案なし: 打音から決めた {}〜{} 秒も検査に通らない（{}）",
-                frame_seconds(s, rate),
-                frame_seconds(e, rate),
-                why.join("。")
-            ));
-        }
-        (s, e, "onsets")
-    } else {
-        let (s, e) = propose_sustained(audio, start, end).map_err(|why| {
-            format!(
-                "直す案なし: 打音が {} 個で打音の周期では決められず、音量の連なりでも{why}",
-                onsets.len()
-            )
-        })?;
-        (s, e, "sustained")
-    };
-    Ok(Proposal {
-        source_start_frame: s,
-        source_end_frame: e,
-        source_start_s: frame_seconds(s, rate),
-        source_end_s: frame_seconds(e, rate),
-        method,
-        length_ratio: ((e - s) as f64 / (end - start) as f64 * 1000.0).round() / 1000.0,
-    })
+    fn propose(&self) -> Result<Proposal, String> {
+        let Self {
+            audio, start, end, ..
+        } = *self;
+        let rate = audio.rate;
+        let onsets = self.onsets(false);
+        let (s, e, method) = if onsets.len() >= MIN_PROPOSAL_ONSETS {
+            let (s, e) = self.onset_points(&onsets)?;
+            let rest = Region::new(audio, s, e).findings();
+            if !rest.is_empty() {
+                let why: Vec<_> = rest.iter().map(|f| f.message.as_str()).collect();
+                return Err(format!(
+                    "直す案なし: 打音から決めた {}〜{} 秒も検査に通らない（{}）",
+                    frame_seconds(s, rate),
+                    frame_seconds(e, rate),
+                    why.join("。")
+                ));
+            }
+            (s, e, ProposalMethod::Onsets)
+        } else {
+            let (s, e) = propose_sustained(audio, start, end).map_err(|why| {
+                format!(
+                    "直す案なし: 打音が {} 個で打音の周期では決められず、音量の連なりでも{why}",
+                    onsets.len()
+                )
+            })?;
+            (s, e, ProposalMethod::Sustained)
+        };
+        Ok(Proposal {
+            source_start_frame: s,
+            source_end_frame: e,
+            source_start_s: frame_seconds(s, rate),
+            source_end_s: frame_seconds(e, rate),
+            method,
+            length_ratio: ((e - s) as f64 / (end - start) as f64 * 1000.0).round() / 1000.0,
+        })
+    }
+
+    fn onset_points(&self, onsets: &[usize]) -> Result<(usize, usize), String> {
+        let Self {
+            audio, start, end, ..
+        } = *self;
+        let h = audio.window();
+        let quiet = self.quiet();
+        let edge = windows(EDGE_S);
+        let quiet_before = |k: usize| {
+            longest_run(quiet[k.saturating_sub(edge)..k].iter().copied()) as f64 * WINDOW_S
+        };
+        let first = onsets[0];
+        let guard = audio.n(TAIL_GUARD_S);
+        let last = onsets
+            .iter()
+            .rev()
+            .filter(|k| **k * h + guard < end - start)
+            .find(|k| quiet_before(**k) < DIP_RUN_S - 1e-9)
+            .copied()
+            .filter(|k| *k > first)
+            .ok_or("直す案なし: 終わりに置ける打音（前 150 ms に落ち込みの無い物）が無い")?;
+        let pre = audio.n(PRE_ONSET_S);
+        let s0 = (start + first * h)
+            .checked_sub(pre)
+            .ok_or("直す案なし: 最初の打音が素材の頭に近すぎる")?;
+        let e0 = start + last * h - pre;
+        closest_junction(audio, s0, e0, 0, usize::MAX)
+            .ok_or_else(|| "直す案なし: 継ぎ目の候補が取れない".into())
+    }
 }
 
 fn closest_junction(
@@ -340,43 +413,11 @@ fn closest_junction(
     best.map(|(_, s, e)| (s, e))
 }
 
-fn propose_onsets(
-    audio: &Audio,
-    start: usize,
-    end: usize,
-    levels: &Levels,
-    onsets: &[usize],
-) -> Result<(usize, usize), String> {
-    let h = audio.window();
-    let quiet = levels.quiet();
-    let edge = (EDGE_S / WINDOW_S).round() as usize;
-    let quiet_before =
-        |k: usize| longest_run(quiet[k.saturating_sub(edge)..k].iter().copied()) as f64 * WINDOW_S;
-    let first = onsets[0];
-    let guard = audio.n(TAIL_GUARD_S);
-    let last = onsets
-        .iter()
-        .rev()
-        .filter(|k| **k * h + guard < end - start)
-        .find(|k| quiet_before(**k) < DIP_RUN_S - 1e-9)
-        .copied()
-        .filter(|k| *k > first)
-        .ok_or("直す案なし: 終わりに置ける打音（前 150 ms に落ち込みの無い物）が無い")?;
-    let pre = audio.n(PRE_ONSET_S);
-    let s0 = (start + first * h)
-        .checked_sub(pre)
-        .ok_or("直す案なし: 最初の打音が素材の頭に近すぎる")?;
-    let e0 = start + last * h - pre;
-    closest_junction(audio, s0, e0, 0, usize::MAX)
-        .ok_or_else(|| "直す案なし: 継ぎ目の候補が取れない".into())
-}
-
 fn longest_piece_between_silences(audio: &Audio, start: usize, end: usize) -> (usize, usize) {
-    let min_silence = SILENCE_RUN_S * audio.rate;
+    let min_silence = SILENCE_RUN_S * audio.hz();
     let (mut a, mut b, mut piece, mut run) = (start, start, start, 0usize);
     for i in start..=end {
-        let silent = i < end && audio.frame(i).iter().all(|v| v.abs() < SILENCE_AMPLITUDE);
-        if silent {
+        if i < end && audio.is_silent(i) {
             run += 1;
             continue;
         }
@@ -484,7 +525,7 @@ fn propose_sustained(audio: &Audio, start: usize, end: usize) -> Result<(usize, 
     }
     for (_, s0, e0) in best_pairs {
         if let Some((s, e)) = closest_junction(audio, s0, e0, a, b) {
-            if findings(audio, s, e, &Levels::new(audio, s, e)).is_empty() {
+            if Region::new(audio, s, e).findings().is_empty() {
                 return Ok((s, e));
             }
         }
@@ -529,7 +570,7 @@ pub fn inspect_samples(
     let audio = Audio {
         samples,
         channels,
-        rate: rate as f64,
+        rate,
     };
     let min_len = 2 * audio.n(EDGE_S) + audio.window();
     if !(start < end && end <= audio.frames()) {
@@ -541,27 +582,15 @@ pub fn inspect_samples(
     if end - start < min_len {
         return Err(format!(
             "区間が {:.3} 秒で、折り返しを検査できる長さ（{:.3} 秒）に足りない",
-            (end - start) as f64 / audio.rate,
-            min_len as f64 / audio.rate
+            (end - start) as f64 / audio.hz(),
+            min_len as f64 / audio.hz()
         ));
     }
-    let levels = Levels::new(&audio, start, end);
-    let found = findings(&audio, start, end, &levels);
-    let (proposal, proposal_note) = if found.is_empty() {
-        (None, None)
-    } else {
-        match propose(&audio, start, end, &levels, rate) {
-            Ok(proposal) => (Some(proposal), None),
-            Err(note) => (None, Some(note)),
-        }
-    };
+    let region = Region::new(&audio, start, end);
+    let findings = region.findings();
     Ok(Report {
-        sample_rate: rate,
-        source_start_frame: start,
-        source_end_frame: end,
-        findings: found,
-        proposal,
-        proposal_note,
+        proposal: (!findings.is_empty()).then(|| region.propose()),
+        findings,
     })
 }
 
@@ -613,6 +642,10 @@ mod tests {
 
     fn codes(report: &Report) -> Vec<&'static str> {
         report.findings.iter().map(|f| f.code).collect()
+    }
+
+    fn messages(report: &Report) -> Vec<&str> {
+        report.findings.iter().map(|f| f.message.as_str()).collect()
     }
 
     fn frame(seconds: f64) -> usize {
@@ -677,21 +710,43 @@ mod tests {
         let mut x = periodic(6.0, 0.0);
         let inspect = |x: &[f64], s, e| inspect_samples(x, 1, RATE, frame(s), frame(e)).unwrap();
         let clean = inspect(&x, 0.24, 4.74);
-        assert!(
-            clean.findings.is_empty() && clean.proposal.is_none() && clean.proposal_note.is_none()
+        assert!(clean.findings.is_empty() && clean.proposal.is_none());
+        let early = inspect(&x, 0.10, 4.765);
+        assert_eq!(codes(&early), ["end_cuts_sound"]);
+        assert_eq!(
+            messages(&early),
+            ["終わりが音の途中で切れる: 素材では終わりの後 20 ms が区間の中央値より +28 dB で鳴り続けるのに、折り返した頭は -0 dB"]
         );
-        assert_eq!(codes(&inspect(&x, 0.10, 4.765)), ["end_cuts_sound"]);
-        assert!(codes(&inspect(&x, 0.255, 4.74)).contains(&"start_cuts_sound"));
-        assert!(codes(&inspect(&x, 0.245, 4.79)).contains(&"double_hit"));
+        let late = inspect(&x, 0.255, 4.74);
+        assert_eq!(codes(&late), ["start_cuts_sound"]);
+        assert_eq!(
+            messages(&late),
+            ["始まりが音の途中にある: 素材では始まりの前 20 ms が区間の中央値より +44 dB で鳴っているのに、折り返す前の終わりは +0 dB"]
+        );
+        let double = inspect(&x, 0.245, 4.79);
+        assert_eq!(codes(&double), ["double_hit"]);
+        assert_eq!(
+            messages(&double),
+            ["折り返しで打音が重なる: 最後の打音から折り返した最初の打音まで 45 ms（打音は 120 ms 以上離れる）"]
+        );
         x[frame(2.1)..frame(2.15)].fill(0.0);
-        assert_eq!(codes(&inspect(&x, 0.24, 4.74)), ["silence"]);
+        let silent = inspect(&x, 0.24, 4.74);
+        assert_eq!(codes(&silent), ["silence"]);
+        assert_eq!(
+            messages(&silent),
+            ["区間の中に完全な無音がある: 50 ms 続く"]
+        );
     }
     #[test]
     fn a_quiet_head_is_a_dip_and_the_proposal_starts_before_the_first_hit() {
         let x = periodic(6.0, 0.3);
         let report = inspect_samples(&x, 1, RATE, 0, frame(5.0)).unwrap();
-        assert!(codes(&report).contains(&"dip"), "{report:?}");
-        let proposal = report.proposal.expect("案");
+        assert_eq!(codes(&report), ["dip", "end_cuts_sound"]);
+        assert_eq!(
+            messages(&report)[0],
+            "折り返しで落ち込む: 終わりの前 0 ms・頭 300 ms が区間の中央値 −15 dB 未満で、つなぐと 300 ms（区間の中の谷の p90 は 150 ms）"
+        );
+        let proposal = report.proposal.expect("案").unwrap();
         assert!(
             (proposal.source_start_s - 0.29).abs() < 0.006,
             "{proposal:?}"
@@ -706,17 +761,22 @@ mod tests {
             .collect();
         let report = inspect_samples(&x, 1, RATE, 0, frame(2.0) + 27).unwrap();
         assert_eq!(codes(&report), vec!["click"], "{report:?}");
+        assert_eq!(
+            report.summary(),
+            "折り返しでプツッと鳴る: 継ぎ目の値と傾きの跳び 6.2e-1 が、前後 20 ms の隣り合う標本の最大 1.7e-2 の 3 倍を越える。直す案: source_start_s: 0.186917, source_end_s: 1.932396（打音が少ないので音量の連なりで決めた、元の区間の長さの 0.87 倍）"
+        );
         let whole_cycles = inspect_samples(&x, 1, RATE, 0, frame(2.0)).unwrap();
         assert!(whole_cycles.findings.is_empty(), "{whole_cycles:?}");
         let proposal = report
             .proposal
             .clone()
-            .unwrap_or_else(|| panic!("{report:?}"));
-        assert_eq!(proposal.method, "sustained");
+            .unwrap_or_else(|| panic!("{report:?}"))
+            .unwrap();
+        assert_eq!(proposal.method, ProposalMethod::Sustained);
         let stereo: Vec<f64> = x.iter().flat_map(|&sample| [sample, -sample]).collect();
         let inverted = inspect_samples(&stereo, 2, RATE, 0, frame(2.0) + 27).unwrap();
         assert_eq!(codes(&inverted), vec!["click"], "{inverted:?}");
-        assert_eq!(inverted.proposal.as_ref(), Some(&proposal));
+        assert_eq!(inverted.proposal, Some(Ok(proposal.clone())));
         check_proposal(&x, &proposal);
     }
 
@@ -740,8 +800,8 @@ mod tests {
             codes(&report).contains(&"dip") && codes(&report).contains(&"silence"),
             "{report:?}"
         );
-        let proposal = report.proposal.expect("案");
-        assert_eq!(proposal.method, "sustained");
+        let proposal = report.proposal.expect("案").unwrap();
+        assert_eq!(proposal.method, ProposalMethod::Sustained);
         assert!(
             proposal.source_start_s >= 0.3 && proposal.source_end_s <= 7.7,
             "{proposal:?}"
@@ -756,7 +816,7 @@ mod tests {
         let stereo: Vec<f64> = mono.iter().flat_map(|v| [*v, *v * 0.5]).collect();
         let report = inspect_samples(&stereo, 2, RATE, 0, frame(5.0)).unwrap();
         assert!(codes(&report).contains(&"dip"), "{report:?}");
-        assert!(report.proposal.is_some(), "{report:?}");
+        assert!(matches!(report.proposal, Some(Ok(_))), "{report:?}");
     }
 
     #[test]

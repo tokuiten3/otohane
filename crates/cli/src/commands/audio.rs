@@ -159,8 +159,13 @@ impl Clip {
             .iter()
             .map(|f| json!({"code":f.code,"message":f.message}))
             .collect::<Vec<_>>();
+        let (proposal, note) = match r.proposal {
+            Some(Ok(proposal)) => (Some(proposal), None),
+            Some(Err(note)) => (None, Some(note)),
+            None => (None, None),
+        };
         Ok(
-            json!({"schema":"otohane.audio-loop-check.v1","findings":findings,"clean":findings.is_empty(),"proposal_note":r.proposal_note,"proposal":r.proposal.map(|p|json!({"start_frame":p.source_start_frame,"end_frame":p.source_end_frame,"start_s":p.source_start_s,"end_s":p.source_end_s,"method":p.method,"length_ratio":p.length_ratio}))}),
+            json!({"schema":"otohane.audio-loop-check.v1","findings":findings,"clean":findings.is_empty(),"proposal_note":note,"proposal":proposal.map(|p|json!({"start_frame":p.source_start_frame,"end_frame":p.source_end_frame,"start_s":p.source_start_s,"end_s":p.source_end_s,"method":p.method.as_str(),"length_ratio":p.length_ratio}))}),
         )
     }
 }
@@ -214,6 +219,43 @@ mod tests {
             assert!(report["metrics"][key].is_null());
         }
         assert!(clip.seam().is_err());
+    }
+
+    #[test]
+    fn loop_check_reports_either_a_proposal_or_the_reason_for_none() {
+        let tone = |frames: usize| Clip {
+            samples: (0..frames)
+                .map(|i| 0.3 * (std::f64::consts::TAU * 440.0 * i as f64 / 48_000.0).sin())
+                .collect(),
+            rate: 48_000,
+            channels: 1,
+        };
+        let check = |clip: Clip| {
+            let mut report = clip.seam().unwrap();
+            assert!(report["findings"].take().is_array());
+            report
+        };
+        let schema = "otohane.audio-loop-check.v1";
+        assert_eq!(
+            check(tone(96_000)).to_string(),
+            json!({"schema":schema,"findings":null,"clean":true,"proposal_note":null,"proposal":null})
+                .to_string()
+        );
+        assert_eq!(
+            check(tone(96_027)).to_string(),
+            json!({"schema":schema,"findings":null,"clean":false,"proposal_note":null,"proposal":{"start_frame":8972,"end_frame":92755,"start_s":0.186917,"end_s":1.932396,"method":"sustained","length_ratio":0.872}})
+                .to_string()
+        );
+        assert_eq!(
+            check(Clip {
+                samples: vec![0.0; 96_000],
+                rate: 48_000,
+                channels: 1,
+            })
+            .to_string(),
+            json!({"schema":schema,"findings":null,"clean":false,"proposal_note":"直す案なし: 打音が 0 個で打音の周期では決められず、音量の連なりでも、完全な無音を除いた範囲が短すぎて案が無い","proposal":null})
+                .to_string()
+        );
     }
 
     #[test]
