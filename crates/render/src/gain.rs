@@ -63,168 +63,144 @@ pub struct WorkGainEvidence {
     pub measurements: Vec<MeasurementResult<RetainedVoice>>,
 }
 
-#[derive(Debug)]
-pub struct ReferenceGainOutcome {
-    pub outcome: GainOutcome,
-    pub measurements: Vec<MeasurementResult<RetainedVoice>>,
-    pub reference: Option<GainReference>,
+pub struct RetainedMeasurer<'a> {
+    pub work: &'a Work,
+    pub cache: Option<RetainedGainCache<'a>>,
+    pub session: &'a RetainedMeasurementCache,
+    pub verified: Option<&'a VerifiedAudioRegistry>,
 }
 
-pub fn measure_track_gain_with_reference_cached(
-    work: &Work,
-    track: &RetainedTrack<'_>,
-    target_lufs: f64,
-    existing_reference: Option<&GainReference>,
-    cache: Option<RetainedGainCache<'_>>,
-    session: &RetainedMeasurementCache,
-    verified: Option<&VerifiedAudioRegistry>,
-) -> io::Result<ReferenceGainOutcome> {
-    let work_id = Id::parse(work.work_id.clone()).map_err(invalid)?;
-    let method = method_identity("retained-voice-gain").map_err(invalid)?;
-    let measurement = measure(track, work, &method, cache.as_ref(), session, verified)?;
-    let input = TrackMeasurement {
-        snapshot: track.snapshot,
-        measurement: &measurement,
-    };
-    let (reference, outcome) = match measurement.state() {
-        MeasurementState::Measured(value) => {
-            let reference = match existing_reference {
-                Some(frozen) => *frozen,
-                None => gain_plan::freeze_gain_reference(
-                    value.integrated_lufs.value(),
-                    value.sample_peak_dbfs.value(),
-                    target_lufs,
-                    DEFAULT_PEAK_CEILING_DBFS,
-                )
-                .map_err(invalid)?,
-            };
-            let outcome =
-                gain_plan::plan_with_reference(&work_id, &input, &reference).map_err(invalid)?;
-            (Some(reference), outcome)
-        }
-        MeasurementState::Unmeasured { .. } | MeasurementState::NotApplicable { .. } => {
-            let probe_ref = existing_reference.copied().unwrap_or(
-                GainReference::new(target_lufs, target_lufs, DEFAULT_PEAK_CEILING_DBFS)
-                    .map_err(invalid)?,
-            );
-            let outcome =
-                gain_plan::plan_with_reference(&work_id, &input, &probe_ref).map_err(invalid)?;
-            (None, outcome)
-        }
-    };
-    Ok(ReferenceGainOutcome {
-        outcome,
-        measurements: vec![measurement],
-        reference,
-    })
-}
-
-pub fn measure_work_gain_for_work_cached(
-    work: &Work,
-    tracks: &[RetainedTrack<'_>],
-    cache: Option<RetainedGainCache<'_>>,
-    session: &RetainedMeasurementCache,
-    verified: Option<&VerifiedAudioRegistry>,
-) -> io::Result<WorkGainEvidence> {
-    let work_id = Id::parse(work.work_id.clone()).map_err(invalid)?;
-    let expected = work
-        .tracks
-        .iter()
-        .map(|track| Id::parse(track.name.clone()).map_err(invalid))
-        .collect::<io::Result<Vec<_>>>()?;
-    let method = method_identity("retained-voice-gain").map_err(invalid)?;
-    let measurements = tracks
-        .iter()
-        .map(|track| measure(track, work, &method, cache.as_ref(), session, verified))
-        .collect::<io::Result<Vec<_>>>()?;
-    let inputs = tracks
-        .iter()
-        .zip(&measurements)
-        .map(|(track, measurement)| TrackMeasurement {
+impl RetainedMeasurer<'_> {
+    pub fn track_with_reference(
+        &self,
+        track: &RetainedTrack<'_>,
+        target_lufs: f64,
+        existing_reference: Option<&GainReference>,
+    ) -> io::Result<(WorkGainEvidence, Option<GainReference>)> {
+        let work_id = Id::parse(self.work.work_id.clone()).map_err(invalid)?;
+        let method = method_identity("retained-voice-gain").map_err(invalid)?;
+        let measurement = self.measure(track, &method)?;
+        let input = TrackMeasurement {
             snapshot: track.snapshot,
-            measurement,
-        })
-        .collect::<Vec<_>>();
-    let outcome = gain_plan::plan(&work_id, &expected, &inputs).map_err(invalid)?;
-    Ok(WorkGainEvidence {
-        outcome,
-        measurements,
-    })
-}
+            measurement: &measurement,
+        };
+        let (reference, outcome) = match measurement.state() {
+            MeasurementState::Measured(value) => {
+                let reference = match existing_reference {
+                    Some(frozen) => *frozen,
+                    None => gain_plan::freeze_gain_reference(
+                        value.integrated_lufs.value(),
+                        value.sample_peak_dbfs.value(),
+                        target_lufs,
+                        DEFAULT_PEAK_CEILING_DBFS,
+                    )
+                    .map_err(invalid)?,
+                };
+                let outcome = gain_plan::plan_with_reference(&work_id, &input, &reference)
+                    .map_err(invalid)?;
+                (Some(reference), outcome)
+            }
+            MeasurementState::Unmeasured { .. } | MeasurementState::NotApplicable { .. } => {
+                let probe_ref = existing_reference.copied().unwrap_or(
+                    GainReference::new(target_lufs, target_lufs, DEFAULT_PEAK_CEILING_DBFS)
+                        .map_err(invalid)?,
+                );
+                let outcome = gain_plan::plan_with_reference(&work_id, &input, &probe_ref)
+                    .map_err(invalid)?;
+                (None, outcome)
+            }
+        };
+        let evidence = WorkGainEvidence {
+            outcome,
+            measurements: vec![measurement],
+        };
+        Ok((evidence, reference))
+    }
 
-fn measure(
-    track: &RetainedTrack<'_>,
-    work: &Work,
-    method: &MethodIdentity,
-    cache: Option<&RetainedGainCache<'_>>,
-    session: &RetainedMeasurementCache,
-    verified: Option<&VerifiedAudioRegistry>,
-) -> io::Result<MeasurementResult<RetainedVoice>> {
-    let snapshot = track.snapshot;
-    let ir = track.ir;
-    let ir_sha = timeline::encode(snapshot, ir)?.sha256;
-    let lanes = voice_lanes::voice_lanes_for_work(snapshot, work).map_err(invalid)?;
-    let entry = cache.and_then(|cache| {
-        cache::Entry::new(
-            cache,
-            snapshot.source_binding().track_id().as_str(),
-            snapshot.identity(),
-            ir_sha,
-            method,
-            &lanes,
+    pub fn work_median(&self, tracks: &[RetainedTrack<'_>]) -> io::Result<WorkGainEvidence> {
+        let work_id = Id::parse(self.work.work_id.clone()).map_err(invalid)?;
+        let expected = self
+            .work
+            .tracks
+            .iter()
+            .map(|track| Id::parse(track.name.clone()).map_err(invalid))
+            .collect::<io::Result<Vec<_>>>()?;
+        let method = method_identity("retained-voice-gain").map_err(invalid)?;
+        let measurements = tracks
+            .iter()
+            .map(|track| self.measure(track, &method))
+            .collect::<io::Result<Vec<_>>>()?;
+        let inputs = tracks
+            .iter()
+            .zip(&measurements)
+            .map(|(track, measurement)| TrackMeasurement {
+                snapshot: track.snapshot,
+                measurement,
+            })
+            .collect::<Vec<_>>();
+        let outcome = gain_plan::plan(&work_id, &expected, &inputs).map_err(invalid)?;
+        Ok(WorkGainEvidence {
+            outcome,
+            measurements,
+        })
+    }
+
+    fn measure(
+        &self,
+        track: &RetainedTrack<'_>,
+        method: &MethodIdentity,
+    ) -> io::Result<MeasurementResult<RetainedVoice>> {
+        let snapshot = track.snapshot;
+        let ir = track.ir;
+        let ir_sha = timeline::encode(snapshot, ir)?.sha256;
+        let lanes = voice_lanes::voice_lanes_for_work(snapshot, self.work).map_err(invalid)?;
+        let entry = self.cache.as_ref().and_then(|cache| {
+            cache::Entry::new(
+                cache,
+                snapshot.source_binding().track_id().as_str(),
+                snapshot.identity(),
+                ir_sha,
+                method,
+                &lanes,
+            )
+        });
+        let measured = match &entry {
+            None => Arc::new(read_retained(snapshot, ir, &lanes, self.verified)?),
+            Some(entry) => {
+                if let Some(hit) = self.session.values.get_ready(&entry.key) {
+                    cache::validate_sources(&lanes, self.verified)?;
+                    hit
+                } else if let Some((pcm, value)) = entry.read_summary() {
+                    cache::validate_sources(&lanes, self.verified)?;
+                    Arc::new((pcm, MeasurementState::Measured(value)))
+                } else {
+                    self.session.values.get_or_try_init(entry.key.clone(), || {
+                        let (pcm, state) = read_retained(snapshot, ir, &lanes, self.verified)?;
+                        if let MeasurementState::Measured(value) = &state {
+                            self.session
+                                .pending
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push((entry.clone(), pcm, value.clone()));
+                        }
+                        Ok::<_, io::Error>((pcm, state))
+                    })?
+                }
+            }
+        };
+        let (pcm_sha, state) = measured.as_ref();
+        let target =
+            MeasurementTarget::rendered(snapshot, ir, ir_sha, *pcm_sha, RenderScope::Voice)
+                .map_err(invalid)?;
+        let context = crate::types::required_context(
+            "voice.integrated-retained",
+            target,
+            method.clone(),
+            BTreeMap::from([("contract".into(), "CAL-02/CAL-03".into())]),
         )
-    });
-    let memory_hit = entry.as_ref().and_then(|entry| {
-        session
-            .values
-            .get_ready(&entry.key().to_owned())
-            .map(|hit| (entry, hit))
-    });
-    let cached = if let Some((entry, hit)) = memory_hit {
-        entry.validate_sources(&lanes, verified)?;
-        match hit.as_ref() {
-            (pcm, MeasurementState::Measured(value)) => Some((*pcm, value.clone())),
-            _ => None,
-        }
-    } else {
-        entry
-            .as_ref()
-            .map(|entry| entry.load_with_verified(&lanes, verified))
-            .transpose()?
-            .flatten()
-    };
-    let (pcm_sha, state) = match cached {
-        Some((pcm, value)) => (pcm, MeasurementState::Measured(value)),
-        None => {
-            let computed = if let Some(entry) = entry.as_ref() {
-                session.values.get_or_try_init(entry.key().to_owned(), || {
-                    let (pcm, state) = read_retained(snapshot, ir, &lanes, verified)?;
-                    if let MeasurementState::Measured(value) = &state {
-                        session
-                            .pending
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .push((entry.clone(), pcm, value.clone()));
-                    }
-                    Ok::<_, io::Error>((pcm, state))
-                })?
-            } else {
-                let (pcm, state) = read_retained(snapshot, ir, &lanes, verified)?;
-                Arc::new((pcm, state))
-            };
-            (computed.0, computed.1.clone())
-        }
-    };
-    let target = MeasurementTarget::rendered(snapshot, ir, ir_sha, pcm_sha, RenderScope::Voice)
         .map_err(invalid)?;
-    let context = crate::types::required_context(
-        "voice.integrated-retained",
-        target,
-        method.clone(),
-        BTreeMap::from([("contract".into(), "CAL-02/CAL-03".into())]),
-    )
-    .map_err(invalid)?;
-    MeasurementResult::new(context, state, vec![]).map_err(invalid)
+        MeasurementResult::new(context, state.clone(), vec![]).map_err(invalid)
+    }
 }
 
 fn read_retained(

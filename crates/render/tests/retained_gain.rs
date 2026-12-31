@@ -15,7 +15,7 @@ use otohane_plan::{
     timeline::TimelineIr,
 };
 use otohane_render::gain::{
-    measure_work_gain_for_work_cached, RetainedGainCache, RetainedMeasurementCache, RetainedTrack,
+    RetainedGainCache, RetainedMeasurementCache, RetainedMeasurer, RetainedTrack,
 };
 
 fn write_wave(path: &Path, amplitude: i16, channels: u16) {
@@ -209,7 +209,13 @@ fn measure(
 ) -> std::io::Result<otohane_render::gain::WorkGainEvidence> {
     let work = Work::load(root)?;
     let session = RetainedMeasurementCache::default();
-    let evidence = measure_work_gain_for_work_cached(&work, tracks, cache, &session, None)?;
+    let evidence = RetainedMeasurer {
+        work: &work,
+        cache,
+        session: &session,
+        verified: None,
+    }
+    .work_median(tracks)?;
     session.persist();
     Ok(evidence)
 }

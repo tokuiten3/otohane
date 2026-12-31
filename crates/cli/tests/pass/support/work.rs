@@ -330,7 +330,7 @@ impl Fixture {
     ) -> otohane_render::voice_build::VoiceBuildEvidence {
         use otohane_plan::gain_plan::GainOutcome;
         use otohane_render::{
-            gain::{measure_work_gain_for_work_cached, RetainedTrack},
+            gain::{RetainedMeasurer, RetainedTrack},
             voice_build::{render_with_work_and_qc_with_runtime, VoiceQcInputs},
         };
         let snapshot = &self.track.snapshot;
@@ -338,16 +338,16 @@ impl Fixture {
         let root = self.root.path();
         let retained = plan_voice_v3(snapshot, ready, plan.clone()).unwrap();
         let work = self.track.load_build_work(root).unwrap();
-        let gain = measure_work_gain_for_work_cached(
-            &work,
-            &[RetainedTrack {
-                snapshot,
-                ir: &retained,
-            }],
-            None,
-            &Default::default(),
-            None,
-        )
+        let gain = RetainedMeasurer {
+            work: &work,
+            cache: None,
+            session: &Default::default(),
+            verified: None,
+        }
+        .work_median(&[RetainedTrack {
+            snapshot,
+            ir: &retained,
+        }])
         .unwrap()
         .outcome;
         let GainOutcome::Ready(gain) = gain else {

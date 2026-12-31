@@ -7,7 +7,7 @@ use std::{
 
 use otohane_io::{
     filesystem::{open_source, publish_file},
-    snapshot::{hash_path, VerifiedSources},
+    snapshot::{hash_path, VerifiedAudioRegistry},
 };
 use otohane_plan::{
     gain_plan::RetainedVoice, measurement::FiniteValue, observation::MethodIdentity,
@@ -42,7 +42,7 @@ struct SealedSummary {
 
 #[derive(Debug, Clone)]
 pub(super) struct Entry {
-    key: String,
+    pub(super) key: String,
     path: PathBuf,
     publish: bool,
 }
@@ -79,45 +79,7 @@ impl Entry {
         })
     }
 
-    pub(super) fn key(&self) -> &str {
-        &self.key
-    }
-
-    pub(super) fn validate_sources<V: VerifiedSources + ?Sized>(
-        &self,
-        lanes: &[VoiceLane<'_>],
-        verified: Option<&V>,
-    ) -> io::Result<()> {
-        for lane in lanes.iter().filter(|lane| !lane.muted) {
-            let current = if let Some(registry) = verified {
-                registry.verify(&lane.path, lane.audio.sha256())?;
-                true
-            } else {
-                hash_path(&lane.path)? == lane.audio.sha256()
-            };
-            if !current {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "retained voice source hash differs from the snapshot",
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    pub fn load_with_verified<V: VerifiedSources + ?Sized>(
-        &self,
-        lanes: &[VoiceLane<'_>],
-        verified: Option<&V>,
-    ) -> io::Result<Option<(ContentHash, RetainedVoice)>> {
-        let Some((pcm, summary)) = self.read_summary() else {
-            return Ok(None);
-        };
-        self.validate_sources(lanes, verified)?;
-        Ok(Some((pcm, summary)))
-    }
-
-    fn read_summary(&self) -> Option<(ContentHash, RetainedVoice)> {
+    pub(super) fn read_summary(&self) -> Option<(ContentHash, RetainedVoice)> {
         let mut bytes = Vec::new();
         open_source(&self.path)
             .ok()?
@@ -174,4 +136,21 @@ impl Entry {
             let _ = otohane_io::filesystem::replace_file(&self.path, parent, write);
         }
     }
+}
+
+pub(super) fn validate_sources(
+    lanes: &[VoiceLane<'_>],
+    verified: Option<&VerifiedAudioRegistry>,
+) -> io::Result<()> {
+    for lane in lanes.iter().filter(|lane| !lane.muted) {
+        if let Some(registry) = verified {
+            registry.verify(&lane.path, lane.audio.sha256())?;
+        } else if hash_path(&lane.path)? != lane.audio.sha256() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "retained voice source hash differs from the snapshot",
+            ));
+        }
+    }
+    Ok(())
 }

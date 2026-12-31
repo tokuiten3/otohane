@@ -27,10 +27,7 @@ use otohane_plan::{
     time::{Clock, Program},
 };
 use otohane_render::{
-    gain::{
-        measure_track_gain_with_reference_cached, measure_work_gain_for_work_cached,
-        RetainedGainCache, RetainedTrack,
-    },
+    gain::{RetainedGainCache, RetainedMeasurer, RetainedTrack},
     voice_build::{BuildStage, VoiceBuildError},
 };
 pub(super) use review::check_offset_boost;
@@ -220,21 +217,18 @@ fn measure_gain(
     let target_lufs = work.resolved_settings.editing.voice.target_lufs;
     gain_reference::require_target(target_lufs, existing.as_ref()).map_err(stopped)?;
     let summary_root = state.join("retained-gain");
-    let summaries = Some(RetainedGainCache {
-        root: &summary_root,
-        editorial_binding: &editorial_binding,
-        publish: reference_policy == GainReferencePolicy::FreezeIfMissing,
-    });
-    let verified = context.map(|context| context.verified_sources());
+    let measurer = RetainedMeasurer {
+        work,
+        cache: Some(RetainedGainCache {
+            root: &summary_root,
+            editorial_binding: &editorial_binding,
+            publish: reference_policy == GainReferencePolicy::FreezeIfMissing,
+        }),
+        session: &cache.retained_measurements,
+        verified: context.map(|context| context.verified_sources()),
+    };
     let Some(target) = target_lufs else {
-        let evidence = measure_work_gain_for_work_cached(
-            work,
-            &tracks,
-            summaries,
-            &cache.retained_measurements,
-            verified,
-        )
-        .map_err(stopped)?;
+        let evidence = measurer.work_median(&tracks).map_err(stopped)?;
         return Ok(WorkGain {
             gain: ready_gain(evidence.outcome)?,
             measurements: evidence.measurements,
@@ -247,21 +241,14 @@ fn measure_gain(
             "frozen gain-reference.json is missing during published verification",
         )));
     }
-    let evidence = measure_track_gain_with_reference_cached(
-        work,
-        &tracks[0],
-        target,
-        existing.as_ref(),
-        summaries,
-        &cache.retained_measurements,
-        verified,
-    )
-    .map_err(stopped)?;
+    let (evidence, reference) = measurer
+        .track_with_reference(&tracks[0], target, existing.as_ref())
+        .map_err(stopped)?;
     Ok(WorkGain {
         gain: ready_gain(evidence.outcome)?,
         measurements: evidence.measurements,
-        reference: evidence.reference,
-        frozen: evidence.reference.filter(|_| existing.is_none()),
+        reference,
+        frozen: reference.filter(|_| existing.is_none()),
     })
 }
 
