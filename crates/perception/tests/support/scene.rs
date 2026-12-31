@@ -112,9 +112,7 @@ pub(crate) fn unavailable_emissions(snapshot: &InputSnapshot) -> Observation {
                         .clone(),
                 ),
             },
-            method: None,
-            origin: None,
-            provenance: None,
+            acquisition: None,
             state: ObservationState::NotObserved {
                 requested: ObservationKind::CtcEmissions,
                 reason: ObservationAbsence::NotRequested,
