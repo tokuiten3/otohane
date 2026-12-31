@@ -1,15 +1,101 @@
+use otohane_dsp::synchronization::SyncProfile;
 use otohane_io::script::LineKind;
 use otohane_io::snapshot::ProfileInput;
 use otohane_io::work::PrepareOptions;
 use otohane_io::work::Work;
-use std::fs;
+use std::{fs, path::Path};
 
-use super::fixtures::{prepare_track, project, wav, write, SINGLE_TRACK};
+use super::fixtures::{
+    catalog_entry, prepare_options, prepare_track, project, wav, write, SINGLE_TRACK,
+};
 use super::support::{links::link_fixture, wave};
+
+const SHORT_SYNC_PROFILE: SyncProfile = SyncProfile {
+    window_frames: 512,
+    search_lag_frames: 12,
+    min_ac_rms: 0.01,
+    min_correlation: 0.8,
+    min_phat_peak_margin: 0.04,
+    min_correlation_margin: 0.04,
+};
+
+fn interrupted_noise() -> Vec<[i16; 2]> {
+    let mut seed = 23u32;
+    (0..4800)
+        .map(|i| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let left = ((seed >> 16) as i16) / 2;
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let right = ((seed >> 16) as i16) / 2;
+            if (512..1024).contains(&(i % 1600)) {
+                [0, 0]
+            } else {
+                [left, right]
+            }
+        })
+        .collect()
+}
+
+fn write_frames(root: &Path, name: &str, frames: &[[i16; 2]]) {
+    write(
+        root,
+        name,
+        wave::pcm(
+            wave::Container::Riff,
+            48_000,
+            2,
+            16,
+            frames.len(),
+            |frame, channel| i32::from(frames[frame][channel]),
+        ),
+    );
+}
+
+#[test]
+fn snapshot_identity_covers_every_bound_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = interrupted_noise();
+    write_frames(root, "edit.wav", &source);
+    let processed: Vec<_> = source.iter().map(|[l, r]| [l / 2, r / 2]).collect();
+    write_frames(root, "processed.wav", &processed);
+    write(
+        root,
+        "delivery.wav",
+        wave::pcm(wave::Container::Riff, 48_000, 1, 16, 4800, |_, _| 0),
+    );
+    for name in ["marker.wav", "effect.wav"] {
+        wav(&root.join(name), 4800);
+    }
+    write(root, "script.txt", "hello\n[SE: door]\n");
+    write(root, "labels.yaml", "door: {asset: effect}\n");
+    write(root, "catalog.json", "synthetic catalog");
+    write(
+        root,
+        "otohane.yaml",
+        "schema: otohane.work.v1\nwork_id: W\noutput: out\ntracks: [Tr1]\nscript: script.txt\naudio: {edit: edit.wav, delivery: delivery.wav, processed: processed.wav, marker: marker.wav}\nrecording: {marker_detection: {threshold: 0.25, min_gap_frames: 1}}\nse: {labels: labels.yaml}\n",
+    );
+    let mut catalog = [catalog_entry("effect", &root.join("effect.wav"))];
+    catalog[0].category_id = Some("foley.door".into());
+    let work = Work::load(root).unwrap();
+    let prepared = prepare_track(
+        &work,
+        "Tr1",
+        PrepareOptions {
+            sync_profile: Some(SHORT_SYNC_PROFILE),
+            ..prepare_options(&work, Some(root.join("catalog.json")), &catalog)
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        prepared.snapshot.identity().to_hex(),
+        "af6ebd30ae0254448462b923b3e93cdbd4a5d441d9c6883e9878101762ec91df"
+    );
+}
 
 #[test]
 fn overrides_marker_and_measured_processed_audio() {
-    use otohane_dsp::synchronization::{ChannelLag, SyncProfile, SyncStatus};
+    use otohane_dsp::synchronization::{ChannelLag, SyncStatus};
     use otohane_io::snapshot::ProcessedSyncFailure;
     use otohane_plan::snapshot::AudioRole;
     use sha2::{Digest, Sha256};
@@ -24,34 +110,8 @@ fn overrides_marker_and_measured_processed_audio() {
     ] {
         wav(&root.join(name), 4800);
     }
-    let mut seed = 23u32;
-    let source: Vec<_> = (0..4800)
-        .map(|i| {
-            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            let left = ((seed >> 16) as i16) / 2;
-            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            let right = ((seed >> 16) as i16) / 2;
-            if (512..1024).contains(&(i % 1600)) {
-                [0, 0]
-            } else {
-                [left, right]
-            }
-        })
-        .collect();
-    let write_frames = |name, frames: &[[i16; 2]]| {
-        write(
-            root,
-            name,
-            wave::pcm(
-                wave::Container::Riff,
-                48_000,
-                2,
-                16,
-                frames.len(),
-                |frame, channel| i32::from(frames[frame][channel]),
-            ),
-        );
-    };
+    let source = interrupted_noise();
+    let write_frames = |name, frames: &[[i16; 2]]| write_frames(root, name, frames);
     write_frames("special.wav", &source);
     let processed: Vec<_> = source.iter().map(|[l, r]| [l / 2, r / 2]).collect();
     write_frames("processed.wav", &processed);
@@ -79,14 +139,7 @@ fn overrides_marker_and_measured_processed_audio() {
             &otohane_io::work::PreparationContext::new(None)
         )
         .is_err());
-    let sync_profile = SyncProfile {
-        window_frames: 512,
-        search_lag_frames: 12,
-        min_ac_rms: 0.01,
-        min_correlation: 0.8,
-        min_phat_peak_margin: 0.04,
-        min_correlation_margin: 0.04,
-    };
+    let sync_profile = SHORT_SYNC_PROFILE;
     let measured = || PrepareOptions {
         sync_profile: Some(sync_profile),
         ..opts()

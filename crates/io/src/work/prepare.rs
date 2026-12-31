@@ -1099,6 +1099,91 @@ mod prepare_regression_tests {
     }
 
     #[test]
+    fn anchor_overrides_reach_cues_inside_utterances_and_unison_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_wav(&root.join("a.wav"), 48_000);
+        write_wav(&root.join("b.wav"), 48_000);
+        write_wav(&root.join("se/a.wav"), 4_800);
+        std::fs::write(
+            root.join("Tr1.txt"),
+            concat!(
+                "葵：はい[SE: 音]{id=inner-1}、どうぞ。\n\n",
+                "二人：せーの[SE: 音]{id=both-1}\n\n",
+                "[SE: 音]{id=outer-1}\n",
+                "葵：おわり。\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("se_labels.yaml"),
+            "schema: otohane.se-labels.v1\nlabels:\n  音: { path: se/a.wav, range_s: [0.0, 0.05] }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("otohane.yaml"),
+            concat!(
+                "schema: otohane.work.v1\n",
+                "work_id: demo\n",
+                "cast:\n",
+                "  a: { name: 葵 }\n",
+                "  b: { name: 凛 }\n",
+                "script: '{track}.txt'\n",
+                "se: { labels: se_labels.yaml }\n",
+                "tracks:\n",
+                "  - id: Tr1\n",
+                "    voices:\n",
+                "      a: { edit: a.wav }\n",
+                "      b: { edit: b.wav }\n",
+            ),
+        )
+        .unwrap();
+        let gains = [("inner-1", -1.0), ("both-1", -2.0), ("outer-1", -3.0)];
+        let mut decisions = TrackDecisions::default();
+        for (anchor, gain) in gains {
+            decisions.se_overrides.insert(
+                format!("cue-{anchor}"),
+                SeOverride {
+                    label: "音".into(),
+                    anchor_id: Some(anchor.into()),
+                    context_fingerprint: "fp".into(),
+                    gain_db: Some(gain),
+                    pan: None,
+                },
+            );
+        }
+        save_track_decisions(root, "Tr1", &decisions).unwrap();
+
+        let work = Work::load(root).unwrap();
+        let prepared = work
+            .prepare_lane(
+                &work.tracks[0].lanes()[0],
+                PrepareOptions {
+                    clock_id: 1,
+                    profile: crate::snapshot::ProfileInput::from_work(&work).unwrap(),
+                    catalog_path: None,
+                    catalog: &[],
+                    sync_profile: None,
+                },
+                &PreparationContext::new(None),
+            )
+            .unwrap();
+        let applied: Vec<_> =
+            crate::script::Script::load_with_cast(&root.join("Tr1.txt"), work.cast())
+                .unwrap()
+                .lines
+                .iter()
+                .filter(|line| matches!(line.kind, crate::script::LineKind::Se { .. }))
+                .map(|line| {
+                    let placement = SePlacementId::new(format!("se:{}:0", line.id)).unwrap();
+                    prepared.se_gain_adjustments[&placement].db()
+                })
+                .collect();
+        assert_eq!(applied, gains.map(|(_, gain)| gain));
+        assert_eq!(prepared.se_gain_adjustments.len(), gains.len());
+    }
+
+    #[test]
     fn prepare_track_stores_cue_over_label_pan_precedence() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
