@@ -263,8 +263,7 @@ fn single_voice_drop_facts_are_verified_for_edit_v4() {
         "drop-facts.json",
     ]);
     assert_eq!(attested["authority"], "owner_confirmed");
-    let facts: Value =
-        serde_json::from_slice(&fs::read(root.join("drop-facts.json")).unwrap()).unwrap();
+    let facts: Value = crate::support::read_json(root.join("drop-facts.json"));
     assert_eq!(facts["facts"][0]["authority"], "owner_confirmed");
     assert_eq!(facts["facts"][0]["class"], "performance");
 }

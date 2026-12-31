@@ -248,7 +248,7 @@ fn retained_ctc_kana_cue_reaches_probe_and_build() {
     )
     .unwrap();
     let build = outcome.artifact.unwrap().join("build-report.json");
-    let report: serde_json::Value = serde_json::from_slice(&fs::read(&build).unwrap()).unwrap();
+    let report: serde_json::Value = crate::support::read_json(&build);
     assert_eq!(
         report["se_projection"]["placement_sources"]["se:se0001:0"]["program"][0],
         frames[0]

@@ -9,11 +9,7 @@ fn build_input_failure_reports_unmeasured_acceptance_inspection() {
     let work = coverage_work(root, "", "おはよう。");
     write_json(
         root.join("recording.json"),
-        &json!({
-            "schema": "otohane.v2-recorded-inputs.v1",
-            "soundcraft": root.join("missing-soundcraft"),
-            "tracks": {},
-        }),
+        &recording_inputs(root.join("missing-soundcraft"), json!({})),
     );
 
     let report = recording_report(

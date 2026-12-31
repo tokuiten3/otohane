@@ -107,8 +107,7 @@ timeline:
     .unwrap();
     let outcome = fixture.pass(&binary).build(&ready).unwrap();
     let path = outcome.artifact.expect("rendered concurrent SE");
-    let report: serde_json::Value =
-        serde_json::from_slice(&fs::read(path.join("build-report.json")).unwrap()).unwrap();
+    let report: serde_json::Value = crate::support::read_json(path.join("build-report.json"));
     assert!(report["input_diagnostics"]
         .as_array()
         .unwrap()
@@ -124,8 +123,7 @@ timeline:
         report["se_projection"]["placement_sources"]["se:se0003:0"]["program"],
         json!([336000, 350400])
     );
-    let timeline: serde_json::Value =
-        serde_json::from_slice(&fs::read(path.join("timeline.json")).unwrap()).unwrap();
+    let timeline: serde_json::Value = crate::support::read_json(path.join("timeline.json"));
     assert_eq!(
         timeline["se"]
             .as_array()

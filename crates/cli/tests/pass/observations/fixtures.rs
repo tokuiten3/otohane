@@ -357,17 +357,14 @@ impl ReplayCase {
         let root = temporary.path();
         fs::create_dir(root.join("home")).unwrap();
         let data = build_replay(root, scenario);
-        let mut settings = json!({
-            "schema":"otohane.v2-recorded-inputs.v1",
-            "soundcraft":env!("CARGO_BIN_EXE_otohane"),
-            "g2p_dictionary_sha256":data.local["g2p_dictionary_sha256"],
-            "tracks":{"Tr1":{"asr":"asr.json","local_alignment":"local.json"}},
-        });
+        let mut settings =
+            replay_recording(json!({"Tr1":{"asr":"asr.json","local_alignment":"local.json"}}));
+        settings["g2p_dictionary_sha256"] = data.local["g2p_dictionary_sha256"].clone();
         if scenario == ObservationScenario::Cue {
             settings["catalog"] = json!("catalog.json");
-            settings["assets"] = json!(["effect","accent"].map(|id| {
+            settings["assets"] = json!(["effect", "accent"].map(|id| {
                 let path = root.join(format!("{id}.wav"));
-                json!({"id":id,"rate":RATE,"channels":2,"frames":FRAMES,"sha256":otohane_io::snapshot::hash_path(&path).unwrap().to_hex(),"path":path})
+                recorded_asset(root, id, &path, FRAMES)
             }));
         }
         write_json(root.join("recording.json"), &settings);

@@ -25,10 +25,7 @@ fn excerpt_final_uses_original_script_and_only_the_master() {
     let save = |name: &str, value| write_json(root.join(name), &value);
     save(
         "asr.json",
-        json!({
-            "schema":"otohane.v2-recorded-asr.v1", "edit_sha256":file_sha(&audio), "coverage":[[0, frames]],
-            "segments":[{"text":"台詞です","range":[24000,48000],"position_verified":true}]
-        }),
+        recorded_verified(file_sha(&audio), frames, &[("台詞です", 24000, 48000)]),
     );
     save(
         "recording.json",

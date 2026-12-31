@@ -9,7 +9,7 @@ use otohane_plan::{
     },
 };
 use serde_json::json;
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, ffi::OsStr, fs, path::Path};
 
 #[test]
 fn unverified_asr_keeps_its_script_line_without_placing_it() {
@@ -453,87 +453,35 @@ fn replay_analysis_writes_identical_artifacts_twice_without_live_inference() {
     );
 }
 
-#[test]
-fn separate_recordings_bind_only_their_speakers_and_probe_archive() {
-    speaker_workflow(None);
-}
-
-#[test]
-#[ignore = "requires the real SoundCraft CLI"]
-fn two_speaker_product_build_verify_review_probe_and_excerpt() {
-    speaker_workflow(Some(binary().to_path_buf()));
-}
-
-fn speaker_workflow(soundcraft: Option<std::path::PathBuf>) {
-    use std::{ffi::OsStr, process::Command};
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+fn speaker_inputs(root: &Path, renderer: &Path, starts: [i64; 2]) -> serde_json::Value {
     fs::write(root.join("otohane.yaml"), "schema: otohane.work.v1\nwork_id: synthetic\noutput: build\ncast:\n  a: {name: A}\n  b: {name: B}\nscript: script.yaml\ntracks:\n  - id: Tr1\n    voices:\n      a: {edit: a.wav}\n      b: {edit: b.wav}\n").unwrap();
-    fs::write(root.join("script.yaml"), "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}, b: {}}\ntimeline:\n  - {id: b0001, kind: utterance, speaker: a, text: おはよう}\n  - {id: b0002, kind: utterance, speaker: b, text: こんにちは}\n").unwrap();
-    for (i, (speaker, text)) in [("a", "おはよう"), ("b", "こんにちは")]
+
+    for ((speaker, text), start) in [("a", "おはよう"), ("b", "こんにちは")]
         .into_iter()
-        .enumerate()
+        .zip(starts)
     {
-        let wav = root.join(format!("{speaker}.wav"));
-        write_wav(&wav, 2000. + i as f64 * 400., 48000);
-        if soundcraft.is_some() {
-            super::support::write_wav_samples(&wav, |frame| {
-                let seconds = frame as f64 / 48000.;
-                let phase = std::f64::consts::TAU
-                    * ((340. + 120. * i as f64) * seconds + 135. * seconds * seconds);
-                let level = if speaker == "a" {
-                    ((96000 - frame).max(frame - 120000) as f64 / 960.).clamp(0., 1.)
-                } else {
-                    1.
-                };
-                (2200. * level * (0.2 + 0.8 * ((seconds - 1.5) / 0.05).clamp(0., 1.)) * phase.sin())
-                    as i16
-            });
-        }
-        if soundcraft.is_some() && speaker == "a" {
-            let mut bytes = fs::read(&wav).unwrap();
-            let data = bytes.windows(4).position(|s| s == b"data").unwrap() + 8;
-            for frame in bytes[data..].as_chunks_mut::<4>().0.iter_mut().take(960) {
-                frame[2..].fill(0);
-            }
-            fs::write(&wav, bytes).unwrap();
-        }
-        let sha = otohane_io::snapshot::hash_path(&wav).unwrap().to_hex();
-        let asr_range = if soundcraft.is_some() && speaker == "a" {
-            [9600, 96000]
-        } else {
-            [0, 96000]
-        };
-        fs::write(root.join(format!("{speaker}.json")),json!({"schema":"otohane.v2-recorded-asr.v1","edit_sha256":sha,"coverage":[[0,FRAMES]],"segments":[{"text":text,"range":asr_range,"position_verified":true}]}).to_string()).unwrap();
+        let sha = file_sha(&root.join(format!("{speaker}.wav")));
+        write_json(
+            root.join(format!("{speaker}.json")),
+            &recorded_verified(sha, FRAMES, &[(text, start, 96000)]),
+        );
     }
+    recording_inputs(
+        renderer,
+        json!({"Tr1:a":{"asr":"a.json"},"Tr1:b":{"asr":"b.json"}}),
+    )
+}
+
+fn probe_and_map_speakers(
+    root: &Path,
+    mut allocate: impl FnMut(
+        &str,
+        &str,
+        &mut serde_json::Value,
+        &serde_json::Value,
+    ) -> serde_json::Value,
+) {
     let config = root.join("recording.json");
-    fs::write(&config,json!({"schema":"otohane.v2-recorded-inputs.v1","soundcraft":soundcraft.as_deref().unwrap_or(Path::new("unused")),"tracks":{"Tr1:a":{"asr":"a.json"},"Tr1:b":{"asr":"b.json"}}}).to_string()).unwrap();
-    if soundcraft.is_some() {
-        let work = root.join("otohane.yaml");
-        fs::write(
-            &work,
-            format!(
-                "{}se: {{labels: labels.yaml}}\n",
-                fs::read_to_string(&work).unwrap()
-            ),
-        )
-        .unwrap();
-        fs::write(root.join("labels.yaml"),"pulse: {spatial_role: follow_actor, asset: effect, source_start_s: 0, source_end_s: 0.3}\n").unwrap();
-        let script = root.join("script.yaml");
-        fs::write(&script, "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}, b: {}}\ntimeline:\n  - id: b0003\n    kind: unison\n    sync: per_line_speech_onset\n    lines:\n      - id: b0004\n        voices:\n          a: {id: b0001, text: おはよう, binaural: {angle: 90, distance_m: 0.1, voice: normal}, se_events: [{id: se0001, label: pulse, at: start, owner: a}]}\n          b: {id: b0002, text: こんにちは}\n").unwrap();
-        write_wav(&root.join("effect.wav"), 100., 48000);
-        fs::write(root.join("catalog.json"), "synthetic").unwrap();
-        let mut settings: serde_json::Value =
-            serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
-        settings["catalog"] = json!("catalog.json");
-        settings["assets"] = json!([{"id":"effect","rate":48000,"channels":2,"frames":FRAMES,"path":"effect.wav","sha256":otohane_io::snapshot::hash_path(&root.join("effect.wav")).unwrap().to_hex()}]);
-        let catalog = [super::support::asset(root, "effect", FRAMES)];
-        for name in ["Tr1:a", "Tr1:b"] {
-            let lane = super::support::prepare_catalog(root, name, Some(&catalog));
-            super::support::record_source_ctc(root, &mut settings, name, &lane);
-        }
-        fs::write(&config, settings.to_string()).unwrap();
-    }
     let call = |verb: &str, args: &[&OsStr], code| recording_report(root, root, verb, args, code);
     call("check", &[], 0);
     let out = root.join("analysis");
@@ -557,89 +505,185 @@ fn speaker_workflow(soundcraft: Option<std::path::PathBuf>) {
         let rejected = public_cli(recording_env_command(&config), root, root, "probe", &args);
         assert!(!rejected.status.success());
     }
+
     let mut voices = serde_json::Map::new();
     for (speaker, id) in [("a", "b0001"), ("b", "b0002")] {
-        let project = out.join(format!("synthetic_Tr1:voice:{speaker}"));
-        let latest: String =
-            serde_json::from_slice(&fs::read(project.join("latest.json")).unwrap()).unwrap();
-        let doc: serde_json::Value =
-            serde_json::from_slice(&fs::read(project.join(latest).join("analysis.json")).unwrap())
-                .unwrap();
-        assert_eq!(doc["dialogue"].as_array().unwrap().len(), 1);
-        assert_eq!(doc["dialogue"][0]["dialogue_id"], id);
-        let report = call(
-            "probe",
-            &[
-                "--track".as_ref(),
-                "Tr1".as_ref(),
-                "--from".as_ref(),
-                "source".as_ref(),
-                "--speaker".as_ref(),
-                speaker.as_ref(),
-                "--boundary-edge".as_ref(),
-                "start".as_ref(),
-                "--analysis".as_ref(),
-                out.as_os_str(),
-                "--range".as_ref(),
-                "0:96".as_ref(),
-            ],
-            0,
-        );
-        assert_eq!(report["speaker"], speaker);
-        let mapdir = root.join(format!("map-{speaker}"));
-        call(
-            "map",
-            &[
-                "--track".as_ref(),
-                "Tr1".as_ref(),
-                "--speaker".as_ref(),
-                speaker.as_ref(),
-                "--analysis".as_ref(),
-                out.as_os_str(),
-                "--out".as_ref(),
-                mapdir.as_os_str(),
-            ],
-            0,
-        );
-        let map: serde_json::Value =
-            serde_json::from_slice(&fs::read(mapdir.join("map.json")).unwrap()).unwrap();
-        let mut edit = super::support::keep_edit(&mapdir, &map);
-        let allocations = if soundcraft.is_some() && speaker == "a" {
-            let first = edit["segments"][0]["start"].clone();
-            let last = edit["segments"][0]["end"].clone();
-            let [left, right] = [96000, 120000].map(|frame| {
-                let point = format!("mint:{}:{frame}", map["source"]["sha256"].as_str().unwrap());
-                edit["boundaries"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!({"id":point,"frame":frame,"origin":"minted"}));
-                point
-            });
-            edit["segments"] = json!([
-                {"id":"head","kind":"use","start":first,"end":left,"lines":[id]},
-                {"id":"pause","kind":"drop","start":left,"end":right,"reason":"wait","content":"silence","heard":covering_clip(&map, 96000, 120000)},
-                {"id":"tail","kind":"use","start":right,"end":last}
-            ]);
-            edit["seam_crossfades"] =
-                json!([{"left_segment":"head","right_segment":"tail","before_ms":5,"after_ms":5}]);
-            json!([{"segment":"head","utterance_id":id,"src_start":0,"src_end":96000},{"segment":"tail","utterance_id":id,"src_start":120000,"src_end":FRAMES}])
-        } else {
-            json!([{"segment":"whole","utterance_id":id,"src_start":0,"src_end":FRAMES}])
-        };
+        let (mut edit, map) = map_speaker(root, &out, speaker, id);
+        let allocations = allocate(speaker, id, &mut edit, &map);
         voices.insert(
             speaker.into(),
             json!({"edit":edit,"allocations":allocations}),
         );
     }
-    let edit = root.join("edit.json");
+    write_json(
+        root.join("edit.json"),
+        &json!({"schema":"otohane.edit.v4","work_id":"synthetic","track":"Tr1","voices":voices}),
+    );
+}
+
+fn map_speaker(
+    root: &Path,
+    out: &Path,
+    speaker: &str,
+    id: &str,
+) -> (serde_json::Value, serde_json::Value) {
+    let call = |verb: &str, args: &[&OsStr], code| recording_report(root, root, verb, args, code);
+    let project = out.join(format!("synthetic_Tr1:voice:{speaker}"));
+    let latest = read_json(project.join("latest.json"));
+    let doc = read_json(project.join(latest.text()).join("analysis.json"));
+    assert_eq!(doc["dialogue"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["dialogue"][0]["dialogue_id"], id);
+    let report = call(
+        "probe",
+        &[
+            "--track".as_ref(),
+            "Tr1".as_ref(),
+            "--from".as_ref(),
+            "source".as_ref(),
+            "--speaker".as_ref(),
+            speaker.as_ref(),
+            "--boundary-edge".as_ref(),
+            "start".as_ref(),
+            "--analysis".as_ref(),
+            out.as_os_str(),
+            "--range".as_ref(),
+            "0:96".as_ref(),
+        ],
+        0,
+    );
+    assert_eq!(report["speaker"], speaker);
+    let mapdir = root.join(format!("map-{speaker}"));
+    call(
+        "map",
+        &[
+            "--track".as_ref(),
+            "Tr1".as_ref(),
+            "--speaker".as_ref(),
+            speaker.as_ref(),
+            "--analysis".as_ref(),
+            out.as_os_str(),
+            "--out".as_ref(),
+            mapdir.as_os_str(),
+        ],
+        0,
+    );
+    let map = read_json(mapdir.join("map.json"));
+    let edit = keep_edit(&mapdir, &map);
+    (edit, map)
+}
+
+fn whole_speaker_line(id: &str) -> serde_json::Value {
+    json!([{"segment":"whole","utterance_id":id,"src_start":0,"src_end":FRAMES}])
+}
+
+#[test]
+fn speaker_analysis_probe_and_map() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("script.yaml"), "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}, b: {}}\ntimeline:\n  - {id: b0001, kind: utterance, speaker: a, text: おはよう}\n  - {id: b0002, kind: utterance, speaker: b, text: こんにちは}\n").unwrap();
+
+    write_wav(&root.join("a.wav"), 2000., 48000);
+    write_wav(&root.join("b.wav"), 2400., 48000);
+    let settings = speaker_inputs(root, Path::new("unused"), [0, 0]);
+    write_json(root.join("recording.json"), &settings);
+    probe_and_map_speakers(root, |_, id, _, _| whole_speaker_line(id));
+    recording_report(
+        root,
+        root,
+        "check",
+        &os_args![
+            "--edit",
+            root.join("edit.json"),
+            "--map",
+            root.join("map-{speaker}/map.json"),
+            "--analysis",
+            root.join("analysis")
+        ],
+        0,
+    );
+}
+
+#[test]
+#[ignore = "requires the real SoundCraft CLI"]
+fn two_speaker_product_build_verify_review_probe_and_excerpt() {
+    use std::process::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for (i, speaker) in ["a", "b"].into_iter().enumerate() {
+        let wav = root.join(format!("{speaker}.wav"));
+        super::support::write_wav_samples(&wav, |frame| {
+            let seconds = frame as f64 / 48000.;
+            let phase = std::f64::consts::TAU
+                * ((340. + 120. * i as f64) * seconds + 135. * seconds * seconds);
+            let level = if speaker == "a" {
+                ((96000 - frame).max(frame - 120000) as f64 / 960.).clamp(0., 1.)
+            } else {
+                1.
+            };
+            (2200. * level * (0.2 + 0.8 * ((seconds - 1.5) / 0.05).clamp(0., 1.)) * phase.sin())
+                as i16
+        });
+        if speaker == "a" {
+            let mut bytes = fs::read(&wav).unwrap();
+            let data = bytes.windows(4).position(|s| s == b"data").unwrap() + 8;
+            for frame in bytes[data..].as_chunks_mut::<4>().0.iter_mut().take(960) {
+                frame[2..].fill(0);
+            }
+            fs::write(&wav, bytes).unwrap();
+        }
+    }
+    let mut settings = speaker_inputs(root, &binary(), [9600, 0]);
+    let config = root.join("recording.json");
+    let work = root.join("otohane.yaml");
     fs::write(
-        &edit,
-        json!({"schema":"otohane.edit.v4","work_id":"synthetic","track":"Tr1","voices":voices})
-            .to_string(),
+        &work,
+        format!(
+            "{}se: {{labels: labels.yaml}}\n",
+            fs::read_to_string(&work).unwrap()
+        ),
     )
     .unwrap();
+    fs::write(root.join("labels.yaml"),"pulse: {spatial_role: follow_actor, asset: effect, source_start_s: 0, source_end_s: 0.3}\n").unwrap();
+    let script = root.join("script.yaml");
+    fs::write(&script, "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}, b: {}}\ntimeline:\n  - id: b0003\n    kind: unison\n    sync: per_line_speech_onset\n    lines:\n      - id: b0004\n        voices:\n          a: {id: b0001, text: おはよう, binaural: {angle: 90, distance_m: 0.1, voice: normal}, se_events: [{id: se0001, label: pulse, at: start, owner: a}]}\n          b: {id: b0002, text: こんにちは}\n").unwrap();
+    write_wav(&root.join("effect.wav"), 100., 48000);
+    fs::write(root.join("catalog.json"), "synthetic").unwrap();
+
+    settings["catalog"] = json!("catalog.json");
+    settings["assets"] = json!([recorded_asset(
+        root,
+        "effect",
+        Path::new("effect.wav"),
+        FRAMES
+    )]);
+    let catalog = [asset(root, "effect", FRAMES)];
+    for name in ["Tr1:a", "Tr1:b"] {
+        let lane = prepare_catalog(root, name, Some(&catalog));
+        record_source_ctc(root, &mut settings, name, &lane);
+    }
+    write_json(&config, &settings);
+    probe_and_map_speakers(root, |speaker, id, edit, map| {
+        if speaker != "a" {
+            return whole_speaker_line(id);
+        }
+        let first = edit["segments"][0]["start"].clone();
+        let last = edit["segments"][0]["end"].clone();
+        let [left, right] = [96000, 120000].map(|frame| edit.mint(frame));
+        edit["segments"] = json!([
+            {"id":"head","kind":"use","start":first,"end":left,"lines":[id]},
+            {"id":"pause","kind":"drop","start":left,"end":right,"reason":"wait","content":"silence","heard":covering_clip(map, 96000, 120000)},
+            {"id":"tail","kind":"use","start":right,"end":last}
+        ]);
+        edit["seam_crossfades"] =
+            json!([{"left_segment":"head","right_segment":"tail","before_ms":5,"after_ms":5}]);
+        json!([{"segment":"head","utterance_id":id,"src_start":0,"src_end":96000},{"segment":"tail","utterance_id":id,"src_start":120000,"src_end":FRAMES}])
+    });
+    let call = |verb: &str, args: &[&OsStr], code| recording_report(root, root, verb, args, code);
+    let edit = root.join("edit.json");
     let maps = root.join("map-{speaker}/map.json");
+    let out = root.join("analysis");
     let facts = root.join("drop-facts.json");
+    owner_confirm_drops(root, "Tr1", Some("a"), &edit, &facts);
     let mut args = vec![
         OsStr::new("--edit"),
         edit.as_os_str(),
@@ -647,219 +691,213 @@ fn speaker_workflow(soundcraft: Option<std::path::PathBuf>) {
         maps.as_os_str(),
         "--analysis".as_ref(),
         out.as_os_str(),
+        "--drop-heard".as_ref(),
+        facts.as_os_str(),
     ];
-    if soundcraft.is_some() {
-        owner_confirm_drops(root, "Tr1", Some("a"), &edit, &facts);
-        args.extend(os_args!["--drop-heard", facts]);
-    }
     call("check", &args, 0);
-    if soundcraft.is_some() {
-        args.push("--draft".as_ref());
-        let report = call("build", &args, 0);
-        let mix = artifact_path(&report);
-        assert_eq!(
-            report["tracks"][0]["draft_mix_sha256"],
-            otohane_io::snapshot::hash_path(&mix).unwrap().to_hex()
-        );
-        let mut reader = otohane_io::audio::open_audio(&mix).unwrap();
-        let mut samples = vec![0.; 16384];
-        let mut peak = 0_f64;
-        loop {
-            let n = reader.read_frames(&mut samples).unwrap();
-            if n == 0 {
-                break;
-            }
-            for s in &samples[..2 * n] {
-                peak = peak.max(s.abs());
-            }
-        }
-        assert!((-1.11..=-0.995).contains(&(20. * peak.log10())), "{peak}");
-        assert!(
-            report["tracks"][0]["reasons"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(
-                    |r| r["detail"]["finding"]["kind"] == "se_pan_voice_mismatch"
-                        && r["detail"]["finding"]["speaker"] == "a"
-                ),
-            "{report}"
-        );
-        assert!(
-            report["tracks"][0]["reasons"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|r| r["detail"]["finding"]["kind"] == "se_word_gain_default"),
-            "{report}"
-        );
-        args.pop();
-        let production = call("build", &args, 0);
-        let published = artifact_path(&production);
-        let timeline: serde_json::Value =
-            serde_json::from_slice(&fs::read(published.join("timeline.json")).unwrap()).unwrap();
-        let onset = |s: &str| {
-            let c = &timeline["lanes"][s]["clips"][0];
-            c["program"][0].as_i64().unwrap() + c["speech"][0][0].as_i64().unwrap()
-                - c["source"][0].as_i64().unwrap()
-        };
-        assert_eq!(timeline["lanes"]["a"]["clips"][0]["program"][0], 0);
-        assert_eq!(timeline["lanes"]["b"]["clips"][0]["program"][0], 9600);
-        assert_eq!(onset("a"), 9600);
-        assert_eq!(onset("b"), 9600);
-        assert_eq!(timeline["se"][0]["pan"], 0.75);
-        let sealed = published.join("build-report.json");
-        let production_doc: serde_json::Value =
-            serde_json::from_slice(&fs::read(&sealed).unwrap()).unwrap();
 
-        assert_eq!(
-            production_doc["speakers"]["measurements"]
-                .as_object()
-                .unwrap()
-                .len(),
-            2
-        );
-        let boundary = &production_doc["speakers"]["measurements"]["a"]["checks"]
-            ["voice.cutcheck.source-ctc-boundary"];
-        assert_eq!(boundary["state"], "measured");
-        assert_eq!(
-            boundary["value"]["edges"],
-            json!([{"source_frame":96000,"crossing":null},{"source_frame":120000,"crossing":null}])
-        );
-        call("status", &[], 0);
-        call("check", &["--build-report".as_ref(), sealed.as_os_str()], 0);
-        let mut settings: serde_json::Value =
-            serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
-        for (speaker, text) in [("a", "おはよう"), ("b", "こんにちは")] {
-            let qa = &production_doc["speakers"]["measurements"][speaker];
-            let mut script = otohane_io::script::Script::load(&root.join("script.yaml")).unwrap();
-            script.retain_voice(speaker).unwrap();
-            let (line, _) = script.dialogue().next().unwrap();
-            let transcript = json!({"text":text,"times":(0..text.chars().count()).map(|i|0.2+i as f64*0.05).collect::<Vec<_>>()});
-            use otohane_render::cutcheck::script::{
-                PARAKEET_MODEL_SHA256, PARAKEET_VOCABULARY_SHA256,
-            };
-            use otohane_render::cutcheck::script::{
-                PARAKEET_NORMALIZATION_VERSION, PARAKEET_PROVIDER_NAME, PREPROCESSING_VERSION,
-            };
-            let evidence = json!({"schema":"otohane.cutcheck-transcript-evidence.v1","snapshot_sha256":timeline["lanes"][speaker]["snapshot_sha256"],"timeline_sha256":production_doc["timeline_sha256"],"script_sha256":script.sha256,"edit_sha256":timeline["lanes"][speaker]["sha256"],"voice_pcm_sha256":qa["checks"]["voice.geometry"]["pcm_sha256"],"provider":PARAKEET_PROVIDER_NAME,"provider_model_sha256":PARAKEET_MODEL_SHA256,"provider_vocabulary_sha256":PARAKEET_VOCABULARY_SHA256,"provider_conditions_sha256":"c".repeat(64),"normalization":PARAKEET_NORMALIZATION_VERSION,"preprocessing":PREPROCESSING_VERSION,"output_tail_padding_frames":0,"script_kana":{line.line_number.to_string():text},"raw":transcript,"output":transcript});
-            let name = format!("match-{speaker}.json");
-            fs::write(root.join(&name), evidence.to_string()).unwrap();
-            settings["tracks"][format!("Tr1:{speaker}")]["script_match"] = json!(name);
+    args.push("--draft".as_ref());
+    let report = call("build", &args, 0);
+    let mix = artifact_path(&report);
+    assert_eq!(
+        report["tracks"][0]["draft_mix_sha256"],
+        otohane_io::snapshot::hash_path(&mix).unwrap().to_hex()
+    );
+    let mut reader = otohane_io::audio::open_audio(&mix).unwrap();
+    let mut samples = vec![0.; 16384];
+    let mut peak = 0_f64;
+    loop {
+        let n = reader.read_frames(&mut samples).unwrap();
+        if n == 0 {
+            break;
         }
-        fs::write(&config, settings.to_string()).unwrap();
-        let complete = call("build", &args, 0);
-        let published = artifact_path(&complete);
-        let sealed = published.join("build-report.json");
-        call("status", &[], 0);
-        call("check", &["--build-report".as_ref(), sealed.as_os_str()], 0);
-        let mix_pack = root.join("mix-pack");
-        let packed = Command::new(env!("CARGO_BIN_EXE_otohane"))
-            .env("OTOHANE_HOME", root.join(".otohane"))
-            .args(["pack", "mix", "--json", "--build-report"])
-            .arg(&sealed)
-            .arg("--out")
-            .arg(&mix_pack)
-            .output()
-            .unwrap();
-        assert!(packed.status.success(), "{packed:?}");
-        let packed_doc: serde_json::Value = serde_json::from_slice(&packed.stdout).unwrap();
-        assert_eq!(packed_doc["schema"], "otohane.pack.mix.v1");
-        assert!(packed_doc["sections"].as_u64().unwrap() >= 1);
-        let draft = &sealed;
-        let mapping = call(
-            "probe",
-            &[
-                "--from".as_ref(),
-                "build".as_ref(),
-                "--track".as_ref(),
-                "Tr1".as_ref(),
-                "--build-report".as_ref(),
-                draft.as_os_str(),
-                "--range".as_ref(),
-                "96000:96001".as_ref(),
-            ],
-            0,
-        );
-        let segments = mapping["mapping"]["segments"].as_array().unwrap();
-        assert_eq!(segments.len(), 3);
-        assert_eq!(segments[0]["source"], json!([96000, 96001]));
-        assert_eq!(segments[1]["source"], json!([120000, 120001]));
-        assert_eq!(segments[2]["speaker"], "b");
-        let probe_source = |edge: &str| {
-            call(
-                "probe",
-                &[
-                    "--track".as_ref(),
-                    "Tr1".as_ref(),
-                    "--from".as_ref(),
-                    "source".as_ref(),
-                    "--speaker".as_ref(),
-                    "a".as_ref(),
-                    "--boundary-edge".as_ref(),
-                    edge.as_ref(),
-                    "--build-report".as_ref(),
-                    sealed.as_os_str(),
-                    "--analysis".as_ref(),
-                    out.as_os_str(),
-                    "--range".as_ref(),
-                    "120000:140000".as_ref(),
-                ],
-                0,
-            )
-        };
-        let start_probe = probe_source("start");
-        let end_probe = probe_source("end");
-        assert_eq!(start_probe["boundary_edge"], "start");
-        assert_eq!(start_probe["boundary_range"], json!([120000, 120001]));
-        assert_eq!(end_probe["boundary_edge"], "end");
-        assert_eq!(end_probe["boundary_range"], json!([139999, 140000]));
-        assert_ne!(start_probe["boundary_window"], end_probe["boundary_window"]);
-        assert_ne!(
-            start_probe["boundary_segments"],
-            end_probe["boundary_segments"]
-        );
-        assert!(start_probe["mapping"]["segments"]
+        for s in &samples[..2 * n] {
+            peak = peak.max(s.abs());
+        }
+    }
+    assert!((-1.11..=-0.995).contains(&(20. * peak.log10())), "{peak}");
+    assert!(
+        report["tracks"][0]["reasons"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|s| s["speaker"] == "a" && s["program"] == json!([96000, 116000])));
-        let excerpts = root.join("excerpt");
+            .any(
+                |r| r["detail"]["finding"]["kind"] == "se_pan_voice_mismatch"
+                    && r["detail"]["finding"]["speaker"] == "a"
+            ),
+        "{report}"
+    );
+    assert!(
+        report["tracks"][0]["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["detail"]["finding"]["kind"] == "se_word_gain_default"),
+        "{report}"
+    );
+    args.pop();
+    let production = call("build", &args, 0);
+    let published = artifact_path(&production);
+    let timeline = read_json(published.join("timeline.json"));
+    let onset = |s: &str| {
+        let c = &timeline["lanes"][s]["clips"][0];
+        c["program"][0].as_i64().unwrap() + c["speech"][0][0].as_i64().unwrap()
+            - c["source"][0].as_i64().unwrap()
+    };
+    assert_eq!(timeline["lanes"]["a"]["clips"][0]["program"][0], 0);
+    assert_eq!(timeline["lanes"]["b"]["clips"][0]["program"][0], 9600);
+    assert_eq!(onset("a"), 9600);
+    assert_eq!(onset("b"), 9600);
+    assert_eq!(timeline["se"][0]["pan"], 0.75);
+    let sealed = published.join("build-report.json");
+    let production_doc = read_json(&sealed);
+
+    assert_eq!(
+        production_doc["speakers"]["measurements"]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+    let boundary = &production_doc["speakers"]["measurements"]["a"]["checks"]
+        ["voice.cutcheck.source-ctc-boundary"];
+    assert_eq!(boundary["state"], "measured");
+    assert_eq!(
+        boundary["value"]["edges"],
+        json!([{"source_frame":96000,"crossing":null},{"source_frame":120000,"crossing":null}])
+    );
+    call("status", &[], 0);
+    call("check", &["--build-report".as_ref(), sealed.as_os_str()], 0);
+    let mut settings = read_json(&config);
+    for (speaker, text) in [("a", "おはよう"), ("b", "こんにちは")] {
+        let qa = &production_doc["speakers"]["measurements"][speaker];
+        let lane = prepare_catalog(root, &format!("Tr1:{speaker}"), Some(&catalog));
+        let (line, _) = lane.script.dialogue().next().unwrap();
+        let transcript = json!({"text":text,"times":(0..text.chars().count()).map(|i|0.2+i as f64*0.05).collect::<Vec<_>>()});
+        let (evidence, _) = script_match_evidence(
+            &lane.snapshot,
+            production_doc["timeline_sha256"].text(),
+            qa["checks"]["voice.geometry"]["pcm_sha256"].text(),
+            &[(line.line_number, text)],
+            transcript.clone(),
+            transcript,
+        );
+        let name = format!("match-{speaker}.json");
+        fs::write(root.join(&name), evidence).unwrap();
+        settings["tracks"][format!("Tr1:{speaker}")]["script_match"] = json!(name);
+    }
+    fs::write(&config, settings.to_string()).unwrap();
+    let complete = call("build", &args, 0);
+    let published = artifact_path(&complete);
+    let sealed = published.join("build-report.json");
+    call("status", &[], 0);
+    call("check", &["--build-report".as_ref(), sealed.as_os_str()], 0);
+    let mix_pack = root.join("mix-pack");
+    let packed = Command::new(env!("CARGO_BIN_EXE_otohane"))
+        .env("OTOHANE_HOME", root.join(".otohane"))
+        .args(["pack", "mix", "--json", "--build-report"])
+        .arg(&sealed)
+        .arg("--out")
+        .arg(&mix_pack)
+        .output()
+        .unwrap();
+    assert!(packed.status.success(), "{packed:?}");
+    let packed_doc: serde_json::Value = serde_json::from_slice(&packed.stdout).unwrap();
+    assert_eq!(packed_doc["schema"], "otohane.pack.mix.v1");
+    assert!(packed_doc["sections"].as_u64().unwrap() >= 1);
+    let draft = &sealed;
+    let mapping = call(
+        "probe",
+        &[
+            "--from".as_ref(),
+            "build".as_ref(),
+            "--track".as_ref(),
+            "Tr1".as_ref(),
+            "--build-report".as_ref(),
+            draft.as_os_str(),
+            "--range".as_ref(),
+            "96000:96001".as_ref(),
+        ],
+        0,
+    );
+    let segments = mapping["mapping"]["segments"].as_array().unwrap();
+    assert_eq!(segments.len(), 3);
+    assert_eq!(segments[0]["source"], json!([96000, 96001]));
+    assert_eq!(segments[1]["source"], json!([120000, 120001]));
+    assert_eq!(segments[2]["speaker"], "b");
+    let probe_source = |edge: &str| {
         call(
-            "excerpt",
+            "probe",
             &[
-                "--from".as_ref(),
-                "build".as_ref(),
                 "--track".as_ref(),
                 "Tr1".as_ref(),
+                "--from".as_ref(),
+                "source".as_ref(),
+                "--speaker".as_ref(),
+                "a".as_ref(),
+                "--boundary-edge".as_ref(),
+                edge.as_ref(),
                 "--build-report".as_ref(),
-                draft.as_os_str(),
-                "--lines".as_ref(),
-                "b0001-b0002".as_ref(),
-                "--out".as_ref(),
-                excerpts.as_os_str(),
+                sealed.as_os_str(),
+                "--analysis".as_ref(),
+                out.as_os_str(),
+                "--range".as_ref(),
+                "120000:140000".as_ref(),
             ],
             0,
-        );
-        assert!(excerpts.join("Lb0001-b0002.wav").is_file());
-        let rejected = call(
-            "excerpt",
-            &[
-                "--from".as_ref(),
-                "build".as_ref(),
-                "--track".as_ref(),
-                "Tr1".as_ref(),
-                "--build-report".as_ref(),
-                draft.as_os_str(),
-                "--lines".as_ref(),
-                "b0001-b0001".as_ref(),
-                "--out".as_ref(),
-                root.join("unsafe").as_os_str(),
-            ],
-            4,
-        );
-        assert!(rejected
-            .to_string()
-            .contains("excerpt cuts an active voice"));
-    }
+        )
+    };
+    let start_probe = probe_source("start");
+    let end_probe = probe_source("end");
+    assert_eq!(start_probe["boundary_edge"], "start");
+    assert_eq!(start_probe["boundary_range"], json!([120000, 120001]));
+    assert_eq!(end_probe["boundary_edge"], "end");
+    assert_eq!(end_probe["boundary_range"], json!([139999, 140000]));
+    assert_ne!(start_probe["boundary_window"], end_probe["boundary_window"]);
+    assert_ne!(
+        start_probe["boundary_segments"],
+        end_probe["boundary_segments"]
+    );
+    assert!(start_probe["mapping"]["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["speaker"] == "a" && s["program"] == json!([96000, 116000])));
+    let excerpts = root.join("excerpt");
+    call(
+        "excerpt",
+        &[
+            "--from".as_ref(),
+            "build".as_ref(),
+            "--track".as_ref(),
+            "Tr1".as_ref(),
+            "--build-report".as_ref(),
+            draft.as_os_str(),
+            "--lines".as_ref(),
+            "b0001-b0002".as_ref(),
+            "--out".as_ref(),
+            excerpts.as_os_str(),
+        ],
+        0,
+    );
+    assert!(excerpts.join("Lb0001-b0002.wav").is_file());
+    let rejected = call(
+        "excerpt",
+        &[
+            "--from".as_ref(),
+            "build".as_ref(),
+            "--track".as_ref(),
+            "Tr1".as_ref(),
+            "--build-report".as_ref(),
+            draft.as_os_str(),
+            "--lines".as_ref(),
+            "b0001-b0001".as_ref(),
+            "--out".as_ref(),
+            root.join("unsafe").as_os_str(),
+        ],
+        4,
+    );
+    assert!(rejected
+        .to_string()
+        .contains("excerpt cuts an active voice"));
 }

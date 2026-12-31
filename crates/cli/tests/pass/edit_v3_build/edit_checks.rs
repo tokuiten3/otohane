@@ -87,9 +87,7 @@ fn check_warns_about_unconfigured_marker_audio() {
     fs::write(root.join("script.txt"), FIRST).unwrap();
     write(
         root.join("recording.json"),
-        &json!({
-            "schema": "otohane.v2-recorded-inputs.v1", "soundcraft": "unused", "tracks": {},
-        }),
+        &crate::support::recording_inputs("unused", json!({})),
     );
     let configure = |tracks: &str, marker: Option<&str>| {
         let marker = marker.map_or(String::new(), |name| format!(", marker: {name}"));

@@ -1,6 +1,7 @@
 use super::support::{
-    artifact_path, binary, covering_clip, keep_edit, os_args, owner_confirm_drops, recorded_cli,
-    write_frames,
+    artifact_path, binary, covering_clip, keep_edit, os_args, owner_confirm_drops,
+    recorded_asr_frames, recorded_asset, recorded_cli, recorded_segments, recording_inputs,
+    write_frames, write_json,
 };
 use serde_json::{json, Value};
 use std::{
@@ -85,8 +86,7 @@ impl Scene {
         };
         let script = json!({"schema":"otohane.script.v1","variant":"recording","cast":cast,"timeline":blocks});
         fs::write(path.join("script.yaml"), script.to_string()).unwrap();
-        let mut settings =
-            json!({"schema":"otohane.v2-recorded-inputs.v1","soundcraft":renderer,"tracks":{}});
+        let mut settings = recording_inputs(renderer, json!({}));
         if path.join("labels.yaml").is_file() {
             let wav = path.join("pulse.wav");
             write_frames(&wav, 2, END, |f| {
@@ -94,7 +94,8 @@ impl Scene {
             });
             fs::write(path.join("catalog.json"), "synthetic").unwrap();
             settings["catalog"] = json!("catalog.json");
-            settings["assets"] = json!([{"id":"effect","rate":48000,"channels":2,"frames":END,"path":"pulse.wav","sha256":otohane_io::snapshot::hash_path(&wav).unwrap().to_hex()}]);
+            settings["assets"] =
+                json!([recorded_asset(path, "effect", Path::new("pulse.wav"), END)]);
         }
         for (idx, rows) in turns.iter().enumerate() {
             let speaker = ["a", "b"][idx];
@@ -119,7 +120,14 @@ impl Scene {
             }
             let sha = otohane_io::snapshot::hash_path(&wav).unwrap().to_hex();
             let asr = format!("asr-{speaker}.json");
-            fs::write(path.join(&asr),json!({"schema":"otohane.v2-recorded-asr.v1","edit_sha256":sha,"coverage":[[0,END]],"segments":rows.iter().map(|(id,text,r,_)|json!({"text":text,"range":r,"position_verified":!unverified.contains(id)})).collect::<Vec<_>>()}).to_string()).unwrap();
+            let segments = rows
+                .iter()
+                .map(|(id, text, r, _)| (*text, r[0], r[1], !unverified.contains(id)))
+                .collect::<Vec<_>>();
+            write_json(
+                path.join(&asr),
+                &recorded_asr_frames(sha, END, recorded_segments(&segments)),
+            );
             settings["tracks"][format!("Tr1:{speaker}")] = json!({"asr":asr});
         }
         fs::write(path.join("recording.json"), settings.to_string()).unwrap();
@@ -154,8 +162,7 @@ impl Scene {
                 ],
                 0,
             );
-            let map: Value =
-                serde_json::from_slice(&fs::read(mapdir.join("map.json")).unwrap()).unwrap();
+            let map: Value = crate::support::read_json(mapdir.join("map.json"));
             let edit = keep_edit(&mapdir, &map);
             let mut start = 0;
             let allocations = rows.iter().map(|(id, _, _, end)| {
@@ -207,8 +214,7 @@ impl Scene {
     fn published_with(&self, expected: i32) -> (PathBuf, Value) {
         let build = self.run("build", expected);
         let dir = artifact_path(&build);
-        let report =
-            serde_json::from_slice(&fs::read(dir.join("build-report.json")).unwrap()).unwrap();
+        let report = crate::support::read_json(dir.join("build-report.json"));
         (dir, report)
     }
 }
@@ -486,9 +492,7 @@ fn standalone_spacing_preserves_stems_and_refuses_an_active_anchor() {
     let left_cut = find_or_mint(48000);
     let right_cut = find_or_mint(84000);
     let b_end = find_or_mint(END);
-    let map: Value =
-        serde_json::from_slice(&fs::read(split_pause.root.path().join("map-a/map.json")).unwrap())
-            .unwrap();
+    let map: Value = crate::support::read_json(split_pause.root.path().join("map-a/map.json"));
     split_pause.edit["voices"]["a"]["edit"]["segments"] = json!([
         {"id":"u0","kind":"use","start":b0,"end":left_cut,"lines":["b0001"]},
         {"id":"drop0","kind":"drop","start":left_cut,"end":right_cut,"reason":"wait","content":"silence","heard":covering_clip(&map, 48000, 84000)},
