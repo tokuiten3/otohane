@@ -5,9 +5,10 @@ use otohane_foundation::config::{
     machine::gemini_accepts_thinking_level, AsrProviderEntry, AsrProviderKind,
 };
 use reqwest::{
-    header::HeaderValue,
+    header::{HeaderMap, HeaderValue},
     multipart::{Form, Part},
     redirect::Policy,
+    RequestBuilder, Response,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -315,13 +316,13 @@ impl Client {
         Err(unavailable())
     }
 
-    async fn request(
+    fn build_request(
         &self,
         http: &reqwest::Client,
         key: Option<&str>,
         wav: &[u8],
-    ) -> Result<Reply> {
-        let mut req = http.post(&self.endpoint);
+    ) -> Result<RequestBuilder> {
+        let req = http.post(&self.endpoint);
         match &self.api {
             Api::Gemini {
                 prompt,
@@ -336,12 +337,9 @@ impl Client {
                 if let Some(level) = thinking_level {
                     body["generationConfig"] = json!({"thinkingConfig":{"thinkingLevel":level}});
                 }
-                req = req.header("x-goog-api-key", key).json(&body);
+                Ok(req.header("x-goog-api-key", key).json(&body))
             }
             Api::Transcriptions { model, prompt } => {
-                if let Some(key) = key {
-                    req = req.bearer_auth(key)
-                }
                 let language = if model == "gpt-transcribe" {
                     "languages[]"
                 } else {
@@ -358,10 +356,23 @@ impl Client {
                     .file_name("window.wav")
                     .mime_str("audio/wav")
                     .map_err(|_| invalid())?;
-                req = req.multipart(form.part("file", file));
+                let req = match key {
+                    Some(key) => req.bearer_auth(key),
+                    None => req,
+                };
+                Ok(req.multipart(form.part("file", file)))
             }
         }
-        let mut response = req.send().await.map_err(|e| {
+    }
+
+    async fn request(
+        &self,
+        http: &reqwest::Client,
+        key: Option<&str>,
+        wav: &[u8],
+    ) -> Result<Reply> {
+        let request = self.build_request(http, key, wav)?;
+        let response = request.send().await.map_err(|e| {
             if is_tls_failure(&e) {
                 Error::runtime("ASR TLS validation failed")
             } else {
@@ -371,55 +382,17 @@ impl Client {
         if response.status().is_redirection() {
             return Err(Error::runtime("ASR redirect rejected"));
         }
-        let delay = response
-            .headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| {
-                v.parse::<u64>().ok().map(Duration::from_secs).or_else(|| {
-                    httpdate::parse_http_date(v)
-                        .ok()?
-                        .duration_since(SystemTime::now())
-                        .ok()
-                })
-            })
-            .unwrap_or_default()
-            .min(Duration::from_secs(600));
+        let delay = retry_after(response.headers());
         let status = response.status().as_u16();
+        let body = read_body(response).await;
         if status != 200 {
-            let mut bytes = Vec::new();
-            let mut complete = true;
-            loop {
-                match response.chunk().await {
-                    Ok(Some(chunk)) => {
-                        if bytes.len().saturating_add(chunk.len()) > LIMIT {
-                            complete = false;
-                            break;
-                        }
-                        bytes.extend_from_slice(&chunk);
-                    }
-                    Ok(None) => break,
-                    Err(_) => {
-                        complete = false;
-                        break;
-                    }
-                }
-            }
-            let body: Value = if complete {
-                serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-            } else {
-                Value::Null
-            };
+            let body = body
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default();
             return failure(status, &body, delay);
         }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
-            if bytes.len().saturating_add(chunk.len()) > LIMIT {
-                return Err(request_error("cloud ASR response exceeded size limit"));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        let body: Value = serde_json::from_slice(&body?).unwrap_or_default();
         if !body["error"].is_null() {
             if is_quota_error(&body) {
                 return Err(rejected("cloud ASR quota exceeded"));
@@ -429,33 +402,42 @@ impl Client {
         if !body["refusal"].is_null() {
             return Err(rejected("cloud ASR refused the request"));
         }
-        let text = if matches!(self.api, Api::Gemini { .. }) {
-            if !body["promptFeedback"]["blockReason"].is_null() {
-                return Err(rejected("cloud ASR blocked prompt due to safety policy"));
-            }
-            let candidate = &body["candidates"][0];
-            match candidate["finishReason"].as_str() {
-                Some("STOP") => {
-                    let content = &candidate["content"];
-                    if !content.is_null() && !content.is_object() {
-                        return Err(request_error("cloud ASR returned malformed content"));
-                    }
-                    texts(&content["parts"])?
-                }
-                Some(
-                    "SAFETY" | "RECITATION" | "PROHIBITED_CONTENT" | "BLOCKLIST" | "SPII"
-                    | "IMAGE_SAFETY",
-                ) => return Err(rejected("cloud ASR output rejected by safety policy")),
-                _ => return Err(request_error("cloud ASR returned an incomplete response")),
-            }
-        } else {
-            body["text"]
+        let text = match self.api {
+            Api::Gemini { .. } => gemini_text(&body)?,
+            Api::Transcriptions { .. } => body["text"]
                 .as_str()
                 .ok_or_else(|| request_error("cloud ASR returned a malformed response"))?
-                .to_owned()
+                .to_owned(),
         };
         Ok(Reply::Text(text))
     }
+}
+
+fn retry_after(headers: &HeaderMap) -> Duration {
+    headers
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| {
+            v.parse::<u64>().ok().map(Duration::from_secs).or_else(|| {
+                httpdate::parse_http_date(v)
+                    .ok()?
+                    .duration_since(SystemTime::now())
+                    .ok()
+            })
+        })
+        .unwrap_or_default()
+        .min(Duration::from_secs(600))
+}
+
+async fn read_body(mut response: Response) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
+        if bytes.len().saturating_add(chunk.len()) > LIMIT {
+            return Err(request_error("cloud ASR response exceeded size limit"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 enum Reply {
@@ -496,25 +478,36 @@ fn failure(status: u16, body: &Value, delay: Duration) -> Result<Reply> {
     }
 }
 
-fn texts(parts: &Value) -> Result<String> {
-    if parts.is_null() {
+fn gemini_text(body: &Value) -> Result<String> {
+    if !body["promptFeedback"]["blockReason"].is_null() {
+        return Err(rejected("cloud ASR blocked prompt due to safety policy"));
+    }
+    let candidate = &body["candidates"][0];
+    match candidate["finishReason"].as_str() {
+        Some("STOP") => {}
+        Some(
+            "SAFETY" | "RECITATION" | "PROHIBITED_CONTENT" | "BLOCKLIST" | "SPII" | "IMAGE_SAFETY",
+        ) => return Err(rejected("cloud ASR output rejected by safety policy")),
+        _ => return Err(request_error("cloud ASR returned an incomplete response")),
+    }
+    let content = &candidate["content"];
+    if !content.is_null() && !content.is_object() {
+        return Err(request_error("cloud ASR returned malformed content"));
+    }
+    if content["parts"].is_null() {
         return Ok(String::new());
     }
-    let mut result = String::new();
-    for part in parts
+    content["parts"]
         .as_array()
         .ok_or_else(|| request_error("cloud ASR returned malformed content parts"))?
-    {
-        if part["thought"] == true {
-            continue;
-        }
-        result.push_str(
+        .iter()
+        .filter(|part| part["thought"] != true)
+        .map(|part| {
             part["text"]
                 .as_str()
-                .ok_or_else(|| request_error("cloud ASR returned non-text content part"))?,
-        );
-    }
-    Ok(result)
+                .ok_or_else(|| request_error("cloud ASR returned non-text content part"))
+        })
+        .collect()
 }
 
 #[cfg(test)]
