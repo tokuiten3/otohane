@@ -20,7 +20,9 @@ use otohane_plan::{
     observation::{AsrTranscript, Observation},
     snapshot::{AudioRole, ContentHash, InputSnapshot},
     time::Source,
+    timeline::TimelineIr,
 };
+use otohane_render::dialogue_qc::DialogueEvidence;
 
 use super::{
     acoustics, dialogue, dialogue_gaps, line_coverage, read, se_boundaries, GapInputs,
@@ -546,6 +548,16 @@ pub(super) struct LoadedAnalysis {
 }
 
 impl LoadedAnalysis {
+    pub(super) fn dialogue_evidence(
+        &self,
+        ir: &TimelineIr,
+    ) -> io::Result<Option<DialogueEvidence<'_>>> {
+        self.dialogue_gaps
+            .as_ref()
+            .map(|gaps| gaps.evidence(ir))
+            .transpose()
+    }
+
     pub(super) fn cue_candidates(&self) -> Option<&BTreeMap<String, Vec<i64>>> {
         self.coverage.as_ref().map(|c| &c.document.cue_candidates)
     }

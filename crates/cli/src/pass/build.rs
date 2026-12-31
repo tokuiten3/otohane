@@ -418,12 +418,7 @@ fn render_voice_pass(
     let path = scratch.path().join("voice");
     let takes = script_match_takes(options, track, edit, &archived.analysis).map_err(not_run)?;
     let script_match = script_match_inputs(options, &track.script, &takes, &archived.analysis);
-    let dialogue = archived
-        .dialogue_gaps
-        .as_ref()
-        .map(|gaps| gaps.evidence(&program.ir))
-        .transpose()
-        .map_err(not_run)?;
+    let dialogue = archived.dialogue_evidence(&program.ir).map_err(not_run)?;
     let active = edit::ActiveEdit::load(options.work_root, &track.snapshot, edit.ledger())
         .map_err(not_run)?;
     let edit_sha256 = active.identity.to_hex();

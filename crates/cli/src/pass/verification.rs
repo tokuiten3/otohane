@@ -306,11 +306,7 @@ fn verify_publication(
     if !required_checks_current(&report, ir, enabled) {
         return Ok(VoicePassOutcome::stale());
     }
-    let dialogue = archived
-        .dialogue_gaps
-        .as_ref()
-        .map(|gaps| gaps.evidence(ir))
-        .transpose()?;
+    let dialogue = archived.dialogue_evidence(ir)?;
     if !dialogue_checks_current(&report, dialogue.as_ref()) {
         return Ok(VoicePassOutcome::stale());
     }

@@ -305,11 +305,7 @@ pub(crate) fn measure(input: LaneQa<'_>) -> io::Result<(LaneMeasurement, Vec<Out
     .map_err(invalid)?;
     let takes =
         script_match::script_match_takes(options, track, &evidence.ledger, &archive.analysis)?;
-    let dialogue = archive
-        .dialogue_gaps
-        .as_ref()
-        .map(|gaps| gaps.evidence(&ir))
-        .transpose()?;
+    let dialogue = archive.dialogue_evidence(&ir)?;
     let script =
         script_match::script_match_inputs(options, &track.script, &takes, &archive.analysis);
     let stem = &render.wavs[&format!("voice_{speaker}")];
