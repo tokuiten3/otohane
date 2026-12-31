@@ -1302,6 +1302,9 @@ fn run_mix(args: &[String]) -> io::Result<Value> {
             info = cur_reader.info();
             let total_frames = info.frames as i64;
             let section_frames = (section_sec * f64::from(info.sample_rate)).round() as i64;
+            if section_frames == 0 {
+                return Err(invalid("--section-sec must round to at least one frame"));
+            }
             let overlap_frames = (overlap_sec * f64::from(info.sample_rate)).round() as i64;
             let context_frames = (context_sec * f64::from(info.sample_rate)).round() as i64;
 
@@ -1490,7 +1493,7 @@ mod tests {
     fn write_sealed_build(dir: &Path, build_id: &str, timeline: &Value) -> PathBuf {
         fs::create_dir_all(dir).expect("create build dir");
         let mix_path = dir.join("mix.wav");
-        let frames = 48_000i64;
+        let frames = timeline["program_frames"].as_i64().unwrap_or(48_000);
         let mut wav = otohane_audio::output::wav::float_wave_header(2, 48_000, frames)
             .expect("float_wave_header");
         wav.resize(wav.len() + (frames as usize) * 2 * 4, 0);
@@ -1517,6 +1520,30 @@ mod tests {
         fs::write(&report_path, &report_bytes).expect("write report");
         fs::write(dir.join("build-report.sha256"), &report_sha).expect("write report sha");
         report_path
+    }
+
+    #[test]
+    fn regression_mix_rejects_subframe_sections() {
+        let root = tempfile::tempdir().unwrap();
+        let id = "ab".repeat(32);
+        let report = write_sealed_build(&root.path().join(&id), &id, &json!({"program_frames": 4}));
+        let out = root.path().join("pack");
+        let error = run_mix(&[
+            "--build-report".into(),
+            report.display().to_string(),
+            "--out".into(),
+            out.display().to_string(),
+            "--section-sec".into(),
+            "0.000001".into(),
+            "--overlap-sec".into(),
+            "0".into(),
+        ])
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "--section-sec must round to at least one frame"
+        );
+        assert!(!out.exists());
     }
 
     #[test]

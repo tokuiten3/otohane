@@ -15,6 +15,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `se audition` now finds library assets when a label is named `labels` or a gain is non-finite.
 - `se resolve` no longer overwrites a file created concurrently after the output check.
 - Reject inline switch values such as `--draft=--final-asr` and `--mp4=--json` instead of interpreting them as additional flags.
+- Reject mix pack sections that round to zero frames instead of writing empty audio files.
+- Use the sealed final ASR provider identity when checking a published build without live credentials.
+- Classify performed dialogue such as laughter as performance or reading in acceptance findings.
 
 ## [0.2.0] - 2026-12-27
 

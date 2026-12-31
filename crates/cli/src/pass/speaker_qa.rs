@@ -1045,12 +1045,10 @@ pub(crate) struct VerifiedPublication {
 }
 
 impl VerifiedPublication {
-    pub(crate) fn sealed_final_asr_provider(&self, speaker: &str) -> Option<&str> {
+    pub(crate) fn sealed_final_asr_provider(&self, speaker: &str) -> Option<Value> {
         let speakers = self.report.speakers.as_ref()?;
         let qa = speakers.measurements.get(speaker)?;
-        qa.checks
-            .get(checks::SCRIPT_MATCH_CHECK)
-            .and_then(checks::CheckReceipt::final_asr_provider)
+        checks::final_asr_provider(&qa.checks)
     }
 
     pub(crate) fn verify_and_update_acceptance(

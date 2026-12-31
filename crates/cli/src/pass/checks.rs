@@ -50,12 +50,12 @@ pub(super) struct CheckFinding {
     pub(super) reason: String,
 }
 
-impl CheckReceipt {
-    pub(super) fn final_asr_provider(&self) -> Option<&str> {
-        (self.conditions.get("contract")? == FINAL_ASR_CONTRACT)
-            .then(|| self.conditions.get("provider").map(String::as_str))
-            .flatten()
+pub(super) fn final_asr_provider(checks: &BTreeMap<String, CheckReceipt>) -> Option<Value> {
+    let conditions = &checks.get(SCRIPT_MATCH_CHECK)?.conditions;
+    if conditions.get("contract")? != FINAL_ASR_CONTRACT {
+        return None;
     }
+    serde_json::from_str(conditions.get("provider")?).ok()
 }
 
 pub(super) fn required_names() -> [&'static str; 7] {
@@ -382,4 +382,32 @@ pub(super) fn mix_review<'a>(
         MeasurementResult::new(context, MeasurementState::Measured(value), vec![finding])
             .or_invalid()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn regression_sealed_provider_preserves_final_asr_identity() {
+        let provider = json!({"name":"cloud","options":{"locale":"ja"}});
+        let receipt: CheckReceipt = serde_json::from_value(json!({
+            "check_id": SCRIPT_MATCH_CHECK, "target": "voice", "snapshot_sha256": "a".repeat(64),
+            "timeline_sha256": "b".repeat(64), "pcm_sha256": "c".repeat(64),
+            "method": {}, "required": false, "state": "measured", "findings": [],
+            "conditions": {"contract":FINAL_ASR_CONTRACT, "provider":provider.to_string()}
+        }))
+        .unwrap();
+        let sealed =
+            final_asr_provider(&BTreeMap::from([(SCRIPT_MATCH_CHECK.to_owned(), receipt)]))
+                .unwrap();
+        assert_eq!(
+            serde_json::to_vec(&sealed).unwrap(),
+            serde_json::to_vec(&provider).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_vec(&(required_names(), sealed, Some("offline"))).unwrap(),
+            serde_json::to_vec(&(required_names(), provider, Some("offline"))).unwrap()
+        );
+    }
 }

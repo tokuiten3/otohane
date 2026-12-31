@@ -200,7 +200,10 @@ fn row_verdict(
         (SpokenKind::Performance, _)
         | (
             SpokenKind::Dialogue,
-            Reason::PerformedUnmeasured | Reason::ReadingUnavailable | Reason::CtcReadingFound,
+            Reason::PerformedUnmeasured
+            | Reason::PerformanceUnmeasured
+            | Reason::ReadingUnavailable
+            | Reason::CtcReadingFound,
         ) => (Recommendation::ProducerReview, "performance_or_reading"),
         (
             SpokenKind::Dialogue,
@@ -214,8 +217,7 @@ fn row_verdict(
         ) => (Recommendation::Unknown, "no_unique_usable_binding"),
         (
             SpokenKind::Dialogue,
-            Reason::PerformanceUnmeasured
-            | Reason::MatchingTake
+            Reason::MatchingTake
             | Reason::PartialTake
             | Reason::MisreadTake
             | Reason::MarkerCtcRecovered
@@ -358,6 +360,14 @@ mod tests {
             source_frames: source,
             voice_frames: voice,
         }
+    }
+
+    #[test]
+    fn regression_performed_dialogue_needs_performance_review() {
+        let row = CoverageRow::new(1, "L1", SpokenKind::Dialogue, "ふふふ", 1);
+        let (_, reason, recommendation, _) = row_verdict(&row, &[], true).1.unwrap();
+        assert_eq!(reason, "performance_or_reading");
+        assert_eq!(recommendation, Recommendation::ProducerReview);
     }
 
     #[test]

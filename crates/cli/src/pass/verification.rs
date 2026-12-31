@@ -24,7 +24,7 @@ use super::{
     acceptance,
     analysis::{load_analysis, LoadedAnalysis},
     build_report::{verify_report, BuildReceipt, REPORT_DIGEST, REPORT_FILE},
-    checks::{check_receipts, required_names, CheckReceipt, SCRIPT_MATCH_CHECK},
+    checks::{check_receipts, required_names, SCRIPT_MATCH_CHECK},
     edit::{self, CheckedEdit, EDIT_FILE},
     gain_reference,
     identity::{script_match_contract, VoiceBuildIdentity},
@@ -278,14 +278,11 @@ fn verify_publication(
         .filter(|check| check.state == "unmeasured")
         .and_then(|check| check.reason.as_deref());
     let sealed_final_asr_provider = if !reusing && options.script_match.is_none() {
-        report
-            .checks
-            .get(SCRIPT_MATCH_CHECK)
-            .and_then(CheckReceipt::final_asr_provider)
+        super::checks::final_asr_provider(&report.checks)
     } else {
         None
     };
-    let script_match = match sealed_final_asr_provider {
+    let script_match = match &sealed_final_asr_provider {
         Some(provider) => ContentHash::of(
             serde_json::to_vec(&(required_names(), provider, unmeasured)).or_invalid()?,
         ),
