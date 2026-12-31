@@ -7,6 +7,7 @@ pub mod g2p;
 pub use error::{Error, ErrorKind, Result};
 pub mod conditions;
 pub mod dialogue;
+pub mod doctor;
 pub mod local;
 pub mod observation;
 pub mod replay;

@@ -1,6 +1,6 @@
 use super::cli_args::DoctorArgs;
 use crate::util::invalid;
-use otohane_perception::{setup::machine_home_candidate, setup_machine::diagnose_machine};
+use otohane_perception::{doctor::diagnose_machine, setup::machine_home_candidate};
 use serde_json::Value;
 use std::io;
 
@@ -16,7 +16,7 @@ pub fn run(args: &[String]) -> io::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use otohane_perception::setup_machine::DOCTOR_SCHEMA_VERSION;
+    use otohane_perception::doctor::DOCTOR_SCHEMA_VERSION;
 
     fn words(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()

@@ -16,7 +16,7 @@ use otohane_io::{
     script::{txt::SCRIPT_INSPECT_SCHEMA_VERSION, LineKind, Script},
     se::Labels,
 };
-use otohane_perception::setup_machine::DOCTOR_SCHEMA_VERSION;
+use otohane_perception::doctor::DOCTOR_SCHEMA_VERSION;
 use otohane_plan::{
     bundle::{ChannelBundle, Channels, MediaAsset, MediaId, SourceMaterial},
     decisions::{BindingInput, SourceBinding},

@@ -1,6 +1,9 @@
 mod archive;
 mod assets;
 mod preflight;
+#[cfg(test)]
+#[cfg(unix)]
+pub(crate) mod test_machine;
 pub use crate::digest::path_sha256 as digest;
 use crate::{Error, ErrorKind, Result};
 pub(crate) use assets::{find_executable, local_ffmpeg_for_home};
@@ -138,6 +141,36 @@ pub(crate) fn default_model_source_exists() -> bool {
         || text_var("OTOHANE_CTC_ONNX_URL").is_some()
         || pinned_runtime_release(PLATFORM).is_complete()
 }
+pub(crate) fn require_private_directory(path: &Path, label: &str) -> Result<()> {
+    let info = std::fs::symlink_metadata(path)?;
+    if !info.is_dir() || otohane_foundation::platform::link(&info) {
+        return Err(Error::new(
+            ErrorKind::UnsafePermissions,
+            format!("{label} must be a non-symlink directory"),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if info.uid() != rustix::process::geteuid().as_raw() {
+            return Err(Error::new(
+                ErrorKind::UnsafePermissions,
+                format!("{label} must be owned by the current user"),
+            ));
+        }
+        if info.permissions().mode() & 0o077 != 0 {
+            return Err(Error::new(
+                ErrorKind::UnsafePermissions,
+                format!(
+                    "{label} must be private; run: chmod 700 '{}'",
+                    path.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn machine_home_candidate(value: Option<&Path>) -> Result<PathBuf> {
     let raw = match value {
         Some(value) => value.to_path_buf(),
