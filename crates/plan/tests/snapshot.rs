@@ -27,7 +27,7 @@ fn snapshot_producer_reaches_source_binding_and_optional_marker_consumers() {
     assert_eq!(snapshot.source_binding().track_id().as_str(), "Tr1");
     assert_eq!(snapshot.source_binding().source_id().as_str(), "edit");
     assert_eq!(
-        snapshot.audio(AudioRole::Edit).unwrap().sha256().to_hex(),
+        snapshot.audio(AudioRole::Edit).unwrap().sha256(),
         snapshot.source_binding().sha256()
     );
     assert_eq!(

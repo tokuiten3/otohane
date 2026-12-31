@@ -98,7 +98,7 @@ pub(crate) fn edit_evidence(
         || map.snapshot_sha256 != snapshot.identity().to_hex()
         || map.analysis_id != analysis_id.to_hex()
         || map.source.source_id != source.source_id().as_str()
-        || map.source.sha256 != source.sha256()
+        || map.source.sha256 != source.sha256().to_hex()
         || map.source.clock_id != clock.id()
         || map.source.sample_rate != clock.rate().hz()
         || map.source.frame_count != frames
@@ -278,7 +278,7 @@ pub(super) fn splice_edge_hints(
         .collect();
     SpliceEdgeHints {
         schema: SPLICE_HINTS_SCHEMA,
-        source_sha256: source.sha256().to_owned(),
+        source_sha256: source.sha256().to_hex(),
         analysis_id: archive.analysis_id.to_hex(),
         sample_rate: rate,
         frame_count: frames,

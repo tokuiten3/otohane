@@ -468,7 +468,11 @@ mod single_speaker_pan_override_tests {
         let clock = binding.clock();
         let frames = binding.frame_count();
         let boundary = |frame: i64| {
-            Id::parse(format!("mint:{}:{frame}", binding.sha256())).expect("boundary id")
+            Id::parse(otohane_plan::edit_v3::minted_boundary_id(
+                binding.sha256(),
+                frame,
+            ))
+            .expect("boundary id")
         };
         let mut points_set = std::collections::BTreeSet::from([0_i64, frames]);
         for &(_, frame, _) in anchors {

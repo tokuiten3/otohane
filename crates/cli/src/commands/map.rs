@@ -12,7 +12,7 @@ use otohane_io::{
     script::Script,
     work::Work,
 };
-use otohane_plan::{decisions::Id, snapshot::ContentHash};
+use otohane_plan::decisions::Id;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -162,7 +162,7 @@ pub(crate) fn propose_lane(
     let analysis = fs::canonicalize(analysis_dir)?;
     let archive = Archive::load(&analysis, &work.work_id, lane, &script)?;
     let source = &archive.source;
-    let sha256 = ContentHash::parse_hex(source.sha256()).or_invalid()?;
+    let sha256 = source.sha256();
     let rate = source.clock().rate().hz();
     let frames = source.frame_count();
     let activity_boundaries = if let Some(path) = map_path {
@@ -183,7 +183,7 @@ pub(crate) fn propose_lane(
         true
     };
     let recorded = cache_path
-        .map(|path| crate::pass::facts::reusable_facts(path, &lane.audio.edit, &sha256.to_hex()))
+        .map(|path| crate::pass::facts::reusable_facts(path, &lane.audio.edit, sha256))
         .transpose()?
         .unwrap_or_default();
     let cache = ObservationCache::discover();
@@ -243,7 +243,7 @@ fn render_lane_into(
     Option<std::sync::Arc<otohane_io::envelope_levels::EnvelopeLevels>>,
 )> {
     let source = &archive.source;
-    let sha256 = ContentHash::parse_hex(source.sha256()).or_invalid()?;
+    let sha256 = source.sha256();
     let clock = source.clock();
     let rate = clock.rate().hz();
     let frames = source.frame_count();
@@ -295,7 +295,7 @@ fn render_lane_into(
             },
             marker: archive.marker.as_ref().map(|marker| Marker {
                 media_id: marker.media_id().as_str().into(),
-                sha256: marker.sha256().into(),
+                sha256: marker.sha256().to_hex(),
                 clock_id: clock.id(),
                 sample_rate: rate,
                 frame_count: frames,

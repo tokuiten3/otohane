@@ -149,7 +149,7 @@ impl Timeline {
                 speaker.clone(),
                 Lane {
                     source: binding.source_id().as_str().into(),
-                    sha256: binding.sha256().into(),
+                    sha256: binding.sha256().to_hex(),
                     snapshot_sha256: input.snapshot.to_hex(),
                     analysis_id: input.analysis_id.to_hex(),
                     frames: binding.frame_count(),

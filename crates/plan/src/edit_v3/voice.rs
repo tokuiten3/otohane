@@ -234,7 +234,7 @@ fn check_marker_binding(snapshot: &InputSnapshot, marker: Option<&MarkerBinding>
         (None, None) => Ok(()),
         (Some(bound), Some(audio))
             if bound.media_id().as_str() == audio.media().id().as_str()
-                && bound.sha256() == audio.sha256().to_hex() =>
+                && bound.sha256() == audio.sha256() =>
         {
             Ok(())
         }

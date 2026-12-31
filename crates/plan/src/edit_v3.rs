@@ -13,6 +13,7 @@ pub use voice::{plan_voice_v3, ReadyEditLedgerV3, VoicePlanInput};
 use crate::{
     decisions::{Id, MarkerBinding, SourceBinding},
     interval::SourceRange,
+    snapshot::ContentHash,
     time::{Clock, Source, SourceFrame},
     timeline::SeamCrossfadeOverride,
     Error, Result,
@@ -96,8 +97,8 @@ pub struct BoundaryCatalog {
     points: BTreeMap<Id, BoundaryPoint>,
 }
 
-pub fn minted_boundary_id(sha256: &str, frame: i64) -> String {
-    format!("mint:{sha256}:{frame}")
+pub fn minted_boundary_id(sha256: ContentHash, frame: i64) -> String {
+    format!("mint:{}:{frame}", sha256.to_hex())
 }
 
 impl BoundaryCatalog {

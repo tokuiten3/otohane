@@ -210,8 +210,7 @@ impl Archive {
                 if marker.media_id().as_str() != format!("{}:marker", track.project_id) {
                     return Err(invalid("解析が指定トラックの Marker を参照していません"));
                 }
-                let hash = ContentHash::parse_hex(marker.sha256()).or_invalid()?;
-                with_verified_audio(path, hash, |reader| {
+                with_verified_audio(path, marker.sha256(), |reader| {
                     let info = reader.info();
                     if info.sample_rate != rate || info.frames != frame_count as u64 {
                         return Err(invalid("Marker の形式が解析の音声時計と一致しません"));

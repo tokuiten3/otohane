@@ -1,4 +1,4 @@
-use crate::util::{dbfs, intersects, invalid, InvalidResultExt};
+use crate::util::{dbfs, intersects, invalid};
 use otohane_audio::output::wav::{append_pcm24, pcm24_wave_header};
 use std::{fs::File, io, io::Write, path::Path};
 
@@ -84,9 +84,8 @@ impl Envelope {
     }
 
     pub(crate) fn read_source(path: &Path, source: &SourceBinding) -> io::Result<Self> {
-        let sha = ContentHash::parse_hex(source.sha256()).or_invalid()?;
         let cache = ObservationCache::discover();
-        let levels = read_verified_levels(path, sha, &cache)?;
+        let levels = read_verified_levels(path, source.sha256(), &cache)?;
         let key = levels.key();
         if key.sample_rate != source.clock().rate().hz()
             || key.frames != source.frame_count() as u64

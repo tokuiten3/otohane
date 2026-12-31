@@ -223,7 +223,7 @@ impl InputSnapshot {
                 return Err(Error::Invalid("audio roles do not match channel bundle"));
             }
         }
-        if audio[&AudioRole::Edit].sha256 != ContentHash::parse_hex(raw.source.sha256())? {
+        if audio[&AudioRole::Edit].sha256 != raw.source.sha256() {
             return Err(Error::Invalid("source binding content mismatch"));
         }
         if let Some(marker) = audio.get(&AudioRole::Marker) {

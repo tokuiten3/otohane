@@ -705,7 +705,7 @@ impl Plan {
         let boundaries: Vec<_> = points
             .into_iter()
             .map(|(frame, origin)| Boundary {
-                id: format!("b:{}:{}:{frame}", source.sha256(), origin.name()),
+                id: format!("b:{}:{}:{frame}", source.sha256().to_hex(), origin.name()),
                 frame,
                 origin,
             })
@@ -1101,7 +1101,7 @@ pub(super) mod recovery_tests {
         let retained = archive.refined[0].retained.unwrap();
         let snapshot_sha256 = archive.snapshot.to_hex();
         let script_sha256 = "cd".repeat(32);
-        let source_sha256 = archive.source.sha256().to_owned();
+        let source_sha256 = archive.source.sha256().to_hex();
         let coverage = |status, reason| {
             let document = serde_json::json!({
                 "schema": "otohane.line-coverage.v1",

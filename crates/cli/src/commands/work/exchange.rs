@@ -41,14 +41,14 @@ impl Runner<'_> {
         let script_sha = hash_path(&track.script)?;
         let binding = prepared.snapshot.source_binding();
         crate::util::ensure!(
-            source_sha.to_hex() == binding.sha256()
+            source_sha == binding.sha256()
                 && script_sha.to_hex() == prepared.script.sha256
                 && prepared.script.sha256 == prepared.snapshot.script().to_hex(),
             "finished transcript inputs changed during preparation"
         );
         let (asr, local) = self.final_dialogue_observations(track, &prepared)?;
         let document = pass::transcript::build(&prepared, audio, &asr, local.as_ref())?;
-        if document.source.sha256 != binding.sha256()
+        if document.source.sha256 != binding.sha256().to_hex()
             || document.script.sha256 != prepared.script.sha256
             || hash_path(audio)? != source_sha
             || hash_path(&track.script)? != script_sha
@@ -214,8 +214,7 @@ impl Runner<'_> {
                 excerpt::Target {
                     from,
                     audio: track.audio.edit.clone(),
-                    sha256: ContentHash::parse_hex(prepared.snapshot.source_binding().sha256())
-                        .or_invalid()?,
+                    sha256: prepared.snapshot.source_binding().sha256(),
                     build_id: None,
                     analysis_id: id,
                     voice: None,

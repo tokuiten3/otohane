@@ -369,7 +369,7 @@ fn measure_drop_powers(
     if ranges.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let hash = ContentHash::parse_hex(snapshot.source_binding().sha256()).or_invalid()?;
+    let hash = snapshot.source_binding().sha256();
     with_verified_audio(&track.audio.edit, hash, |reader| {
         let mut powers = BTreeMap::new();
         for (id, range) in ranges {

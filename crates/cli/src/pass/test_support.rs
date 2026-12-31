@@ -204,7 +204,12 @@ pub(super) fn edit_with_cues(
         SegmentV3,
     };
     let binding = snapshot.source_binding();
-    let boundary = |frame| id(format!("mint:{}:{frame}", binding.sha256()));
+    let boundary = |frame| {
+        id(otohane_plan::edit_v3::minted_boundary_id(
+            binding.sha256(),
+            frame,
+        ))
+    };
     let edges = parts
         .iter()
         .flat_map(|&(a, b, _, _)| [a, b])

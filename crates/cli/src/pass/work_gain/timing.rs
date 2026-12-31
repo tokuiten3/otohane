@@ -57,7 +57,7 @@ fn pause_quiet_key(snapshot: &InputSnapshot) -> io::Result<PauseQuietKey> {
     let source = snapshot.source_binding();
     let extent = snapshot.bundle().extent();
     Ok(PauseQuietKey {
-        source_sha256: ContentHash::parse_hex(source.sha256()).map_err(invalid)?,
+        source_sha256: source.sha256(),
         clock_id: source.clock().id(),
         sample_rate: source.clock().rate().hz(),
         window_frames: pause_window_frames(source.clock().rate().hz())?,

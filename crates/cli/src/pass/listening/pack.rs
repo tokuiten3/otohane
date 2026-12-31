@@ -646,7 +646,7 @@ fn run_drop(args: &[String]) -> io::Result<Value> {
         return Err(invalid("pack output directory must be new"));
     }
 
-    let source_sha = ContentHash::parse_hex(binding.sha256()).map_err(invalid)?;
+    let source_sha = binding.sha256();
     let source_sha_hex = source_sha.to_hex();
     let sample_rate = binding.clock().rate().hz();
     let total_frames = binding.frame_count();

@@ -24,7 +24,7 @@ fn unreviewed() -> SegmentKindV3 {
 
 fn boundary_id(binding: &SourceBinding, frame: i64, origin: BoundaryOrigin) -> Id {
     if origin == BoundaryOrigin::Minted {
-        id(format!("mint:{}:{frame}", binding.sha256()))
+        id(format!("mint:{}:{frame}", binding.sha256().to_hex()))
     } else {
         id(format!("b{frame}"))
     }

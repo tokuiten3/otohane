@@ -275,7 +275,7 @@ pub fn from_observations(
         track_id: binding.track_id().as_str().into(),
         source: SourceFile {
             source_id: binding.source_id().as_str().into(),
-            sha256: binding.sha256().into(),
+            sha256: binding.sha256().to_hex(),
             sample_rate: binding.clock().rate().hz(),
             frame_count: binding.frame_count(),
         },

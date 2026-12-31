@@ -504,9 +504,8 @@ fn mint_boundary(range: [i64; 2], envelope: &Envelope, sha256: ContentHash) -> i
         .min_by(|(a, x), (b, y)| x.total_cmp(y).then_with(|| a.cmp(b)))
         .ok_or_else(|| invalid("--mint の検索範囲に静かな 20 ms 窓がありません"))?;
     let frame = start + (end - start) / 2;
-    let sha256 = sha256.to_hex();
     Ok(json!({
-        "id": minted_boundary_id(&sha256, frame), "source_sha256": sha256,
+        "id": minted_boundary_id(sha256, frame), "source_sha256": sha256,
         "frame": frame, "search_range": range, "window": [start, end],
         "louder_channel_rms_dbfs": level,
     }))

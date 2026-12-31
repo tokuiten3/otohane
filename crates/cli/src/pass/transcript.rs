@@ -304,7 +304,7 @@ pub(crate) fn build(
         schema: SCHEMA.into(),
         source: TranscriptSource {
             role: SOURCE_ROLE.into(),
-            sha256: source.sha256().to_owned(),
+            sha256: source.sha256().to_hex(),
             sample_rate: source.clock().rate().hz(),
             channels: match track.snapshot.bundle().edit().channels() {
                 Channels::Mono => 1,

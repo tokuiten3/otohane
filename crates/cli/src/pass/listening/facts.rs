@@ -315,8 +315,8 @@ pub(crate) fn apply_to_ledger(
     let ledger = decode_edit_v3(std::str::from_utf8(ledger_bytes).map_err(invalid)?)?;
     let store = load_store(facts_path)?.1;
     let receipts = receipt::root_for(facts_path);
-    let source_sha = ledger.binding().sha256().to_owned();
-    let expected_hash = ContentHash::parse_hex(&source_sha).map_err(invalid)?;
+    let expected_hash = ledger.binding().sha256();
+    let source_sha = expected_hash.to_hex();
     let mut by_range: BTreeMap<[i64; 2], Vec<&DropFact>> = BTreeMap::new();
     for fact in store.facts.iter().filter(|f| f.source_sha256 == source_sha) {
         by_range.entry(fact.source_range).or_default().push(fact);
@@ -425,10 +425,10 @@ fn by_clip<'a>(store: &'a FactStore, source_sha256: &str) -> ClipFacts<'a> {
 pub(crate) fn reusable_facts(
     path: &Path,
     source_audio: &Path,
-    source_sha256: &str,
+    source_sha256: ContentHash,
 ) -> io::Result<BTreeMap<FactKey, FactClass>> {
     let store = load_store(path)?.1;
-    let source_sha256 = normalized_hash(source_sha256)?;
+    let source_sha256 = source_sha256.to_hex();
     let receipts = receipt::root_for(path);
     let mut opened = BTreeMap::new();
     let mut proven = |fact: &DropFact| {

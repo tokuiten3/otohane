@@ -434,8 +434,7 @@ impl Document {
             || self.source.source_id != expected.source_id().as_str()
             || self.source.sample_rate != clock.rate().hz()
             || self.source.frame_count != expected.frame_count()
-            || ContentHash::parse_hex(&self.source.sha256).map_err(invalid)?
-                != ContentHash::parse_hex(expected.sha256()).map_err(invalid)?
+            || ContentHash::parse_hex(&self.source.sha256).map_err(invalid)? != expected.sha256()
         {
             return Err(invalid("analysis source does not match the input snapshot"));
         }

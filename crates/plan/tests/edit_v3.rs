@@ -468,7 +468,7 @@ fn boundary_catalog_checks_clock_extent_and_mint_provenance() {
         frame: clock.at(50).unwrap(),
         origin,
     };
-    let valid = format!("mint:{}:50", binding.sha256());
+    let valid = format!("mint:{}:50", binding.sha256().to_hex());
     assert!(BoundaryCatalog::new(&binding, vec![point(&valid, BoundaryOrigin::Minted)]).is_ok());
     assert_eq!(
         BoundaryCatalog::new(&binding, vec![point(&valid, BoundaryOrigin::CandidateEdge)]),
@@ -476,7 +476,7 @@ fn boundary_catalog_checks_clock_extent_and_mint_provenance() {
     );
     for bad in [
         "bad".to_string(),
-        format!("mint:{}:51", binding.sha256()),
+        format!("mint:{}:51", binding.sha256().to_hex()),
         format!("mint:{}:50", "00".repeat(32)),
     ] {
         assert!(BoundaryCatalog::new(&binding, vec![point(&bad, BoundaryOrigin::Minted)]).is_err());
@@ -1092,7 +1092,7 @@ fn evidence_clocks_and_snapshot_marker_binding_are_checked() {
     let mismatch = Error::Invalid("marker snapshot binding mismatch");
     for (digest, expected) in [
         (None, Some(mismatch.clone())),
-        (Some(binding.sha256().to_owned()), None),
+        (Some(binding.sha256().to_hex()), None),
         (Some("b".repeat(64)), Some(mismatch)),
     ] {
         let marker = digest

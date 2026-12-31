@@ -109,7 +109,7 @@ fn pcm24_preparation_hashes_once_without_full_decode_and_reuse_rechecks_source()
     assert_eq!(stats.decoded_frames, 0, "PCM24 fast path: {stats:?}");
     assert_eq!(
         prepared.snapshot.source_binding().sha256(),
-        hash_path(&root.join("voice1.wav")).unwrap().to_hex()
+        hash_path(&root.join("voice1.wav")).unwrap()
     );
     prepared
         .verify_reusable_inputs(&work, &work.tracks[0], &profile, None)
@@ -157,7 +157,7 @@ fn rf64_pcm24_and_riff_pcm16_report_format_specific_io() {
         assert_eq!(stats.decoded_frames, decoded);
         assert_eq!(
             track.snapshot.source_binding().sha256(),
-            hash_path(&path).unwrap().to_hex()
+            hash_path(&path).unwrap()
         );
     }
 }

@@ -189,14 +189,14 @@ pub(crate) fn document<'a>(
             .map(|id| id.as_str().to_owned()),
         source: SourceDocument {
             source_id: binding.source_id().as_str().to_owned(),
-            sha256: binding.sha256().to_owned(),
+            sha256: binding.sha256().to_hex(),
             clock_id: clock.id(),
             sample_rate: clock.rate().hz(),
             frame_count: binding.frame_count(),
         },
         marker: ledger.marker().map(|marker| MarkerDocument {
             media_id: marker.media_id().as_str().to_owned(),
-            sha256: marker.sha256().to_owned(),
+            sha256: marker.sha256().to_hex(),
             clock_id: clock.id(),
             sample_rate: clock.rate().hz(),
             frame_count: binding.frame_count(),

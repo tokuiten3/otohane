@@ -1,5 +1,6 @@
 use crate::{
     interval::{DisjointSpans, SourceRange},
+    snapshot::ContentHash,
     time::{Clock, Source, SourceFrame},
 };
 use std::{
@@ -69,18 +70,16 @@ pub struct SourceBinding {
     work_id: Id,
     voice: VoiceKey,
     source_id: Id,
-    sha256: String,
+    sha256: ContentHash,
     clock: Clock<Source>,
     frame_count: i64,
 }
 impl SourceBinding {
     pub fn parse(raw: BindingInput) -> Result<Self, DecisionError> {
-        if raw.frame_count <= 0
-            || raw.sha256.len() != 64
-            || !raw.sha256.bytes().all(|c| c.is_ascii_hexdigit())
-        {
-            return Err(DecisionError::Invalid("source extent or sha256"));
-        }
+        let sha256 = ContentHash::parse_hex(&raw.sha256)
+            .ok()
+            .filter(|_| raw.frame_count > 0)
+            .ok_or(DecisionError::Invalid("source extent or sha256"))?;
         let speaker = raw
             .source_id
             .strip_prefix(&format!("{}_{}:voice:", raw.work_id, raw.track_id))
@@ -94,7 +93,7 @@ impl SourceBinding {
                 speaker,
             },
             source_id: Id::parse(raw.source_id)?,
-            sha256: raw.sha256.to_ascii_lowercase(),
+            sha256,
             clock: raw.clock,
             frame_count: raw.frame_count,
         })
@@ -127,15 +126,15 @@ impl SourceBinding {
     pub fn source_id(&self) -> &Id {
         &self.source_id
     }
-    pub fn sha256(&self) -> &str {
-        &self.sha256
+    pub fn sha256(&self) -> ContentHash {
+        self.sha256
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkerBinding {
     media_id: Id,
-    sha256: String,
+    sha256: ContentHash,
     clock: Clock<Source>,
     frame_count: i64,
 }
@@ -147,18 +146,15 @@ impl MarkerBinding {
         frame_count: i64,
         source: &SourceBinding,
     ) -> Result<Self, DecisionError> {
-        if clock != source.clock
-            || frame_count != source.frame_count
-            || sha256.len() != 64
-            || !sha256.bytes().all(|c| c.is_ascii_hexdigit())
-        {
-            return Err(DecisionError::Invalid(
+        let sha256 = ContentHash::parse_hex(&sha256)
+            .ok()
+            .filter(|_| clock == source.clock && frame_count == source.frame_count)
+            .ok_or(DecisionError::Invalid(
                 "marker binding must match source clock and extent",
-            ));
-        }
+            ))?;
         Ok(Self {
             media_id: Id::parse(media_id)?,
-            sha256: sha256.to_ascii_lowercase(),
+            sha256,
             clock,
             frame_count,
         })
@@ -166,8 +162,8 @@ impl MarkerBinding {
     pub fn media_id(&self) -> &Id {
         &self.media_id
     }
-    pub fn sha256(&self) -> &str {
-        &self.sha256
+    pub fn sha256(&self) -> ContentHash {
+        self.sha256
     }
     pub(crate) fn matches_source(&self, source: &SourceBinding) -> bool {
         self.clock == source.clock && self.frame_count == source.frame_count
