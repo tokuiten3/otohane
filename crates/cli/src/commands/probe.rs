@@ -20,10 +20,10 @@ use super::{arguments::Arguments, excerpt, map::audio::Envelope};
 use crate::pass::{read, ProbeBuild};
 use crate::wav;
 
-pub(crate) mod timeline;
+mod timeline;
 
 enum BuildTimeline {
-    Single(timeline::Timeline),
+    Single(otohane_io::timeline::TimelineDocument<'static>),
     Voices(otohane_io::timeline_v3::Timeline),
 }
 
@@ -126,7 +126,7 @@ pub(super) fn run(args: Arguments) -> io::Result<Value> {
                 }
                 BuildTimeline::Voices(timeline)
             } else {
-                BuildTimeline::Single(timeline::Timeline::decode(&bytes, &report, &project)?)
+                BuildTimeline::Single(timeline::decode(&bytes, &report, &project)?)
             };
             Ok::<_, io::Error>((artifacts.join("mix.wav"), report, timeline))
         })
@@ -145,7 +145,7 @@ pub(super) fn run(args: Arguments) -> io::Result<Value> {
         if let Some((_, _, timeline)) = &build {
             match timeline {
                 BuildTimeline::Single(t) => {
-                    t.check_source(target.sha256, target.sample_rate, target.frames)?
+                    timeline::check_source(t, target.sha256, target.sample_rate, target.frames)?
                 }
                 BuildTimeline::Voices(t) => {
                     let lane = args
@@ -169,7 +169,7 @@ pub(super) fn run(args: Arguments) -> io::Result<Value> {
             .as_ref()
             .ok_or_else(|| invalid("--build-report が必要です"))?;
         let (sample_rate, frames) = match timeline {
-            BuildTimeline::Single(t) => t.program_geometry(),
+            BuildTimeline::Single(t) => (t.program.sample_rate, t.program_frames),
             BuildTimeline::Voices(t) => (t.program_clock, t.program_frames),
         };
         (
@@ -192,7 +192,7 @@ pub(super) fn run(args: Arguments) -> io::Result<Value> {
     let mapping = build
         .as_ref()
         .map(|(_, report, timeline)| match timeline {
-            BuildTimeline::Single(t) => t.project(range, from_source, report),
+            BuildTimeline::Single(t) => timeline::project(t, range, from_source, report),
             BuildTimeline::Voices(t) => {
                 Ok(json!({"segments": t.project(range, args.speaker.as_deref())?}))
             }

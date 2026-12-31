@@ -4,7 +4,10 @@ use super::{
 };
 use crate::commands::{excerpt, transcript};
 use crate::util::{invalid, InvalidResultExt};
-use otohane_io::excerpt::Endpoint;
+use otohane_io::{
+    excerpt::Endpoint,
+    timeline::{self, Item},
+};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -158,22 +161,16 @@ impl Runner<'_> {
                 return Err(invalid("抜粋の timeline が build と一致しません").into());
             }
             protected.extend([report_path, timeline_path]);
-            let timeline: serde_json::Value =
-                serde_json::from_slice(&timeline_bytes).or_invalid()?;
-            let voice = timeline["items"]
-                .as_array()
-                .ok_or_else(|| invalid("timeline に items がありません"))?
+            let voice = timeline::decode(&timeline_bytes)?
+                .items
                 .iter()
-                .filter(|item| item["kind"] == "voice")
-                .map(|item| {
-                    let at = |key: &str, i: usize| {
-                        item[key][i]
-                            .as_i64()
-                            .ok_or_else(|| invalid("timeline の声の片が不正です"))
-                    };
-                    Ok((at("program", 0)?, at("program", 1)?, at("source", 0)?))
+                .filter_map(|item| match item {
+                    Item::Voice {
+                        source, program, ..
+                    } => Some((program[0], program[1], source[0])),
+                    Item::Silence { .. } => None,
                 })
-                .collect::<io::Result<Vec<_>>>()?;
+                .collect();
             let mut evidence = gaps(&published.analysis_root, id)?;
             if selection.clips.iter().any(|clip| {
                 matches!(clip.from, Endpoint::Line(_)) || matches!(clip.to, Endpoint::Line(_))

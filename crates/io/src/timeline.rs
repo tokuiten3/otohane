@@ -86,6 +86,15 @@ pub struct TimelineDocument<'a> {
     pub se: Vec<Effect<'a>>,
 }
 
+impl<'a> TimelineDocument<'a> {
+    pub fn edit_audio(&self) -> io::Result<&Audio<'a>> {
+        self.audio
+            .iter()
+            .find(|audio| audio.role == "edit")
+            .ok_or_else(|| crate::invalid("timeline に原音の参照がありません"))
+    }
+}
+
 pub type Span = [i64; 2];
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -287,14 +296,10 @@ pub fn decode(bytes: &[u8]) -> io::Result<TimelineDocument<'static>> {
     };
     let timeline: TimelineDocument<'static> =
         serde_json::from_slice(bytes).map_err(crate::invalid)?;
-    let geometry = || crate::invalid("invalid timeline geometry");
+    let geometry = || crate::invalid("timeline のフレーム範囲が不正です");
     let within = |[start, end]: Span, frames| 0 <= start && start < end && end <= frames;
     let len = |[start, end]: Span| end - start;
-    let source = timeline
-        .audio
-        .iter()
-        .find(|audio| audio.role == "edit")
-        .ok_or_else(geometry)?;
+    let source = timeline.edit_audio()?;
     if timeline.schema != SCHEMA
         || timeline.source.id == 0
         || timeline.program.id == 0

@@ -13,8 +13,8 @@ use otohane_plan::{
     snapshot::{InputSnapshot, InputSnapshotInput, VersionedContent},
     time::{Clock, SampleRate},
     timeline::{
-        ClipRequest, FadeLaw, GapPurpose, ItemRequest, SeamRequest, SilentGap, TimelineIr,
-        TransitionRequest,
+        ClipRequest, FadeBranch, FadeChoice, FadeLaw, GapPurpose, ItemRequest, RequestedFade,
+        SeamRequest, SilentGap, TimelineIr, TransitionRequest,
     },
 };
 use serde_json::{json, Value};
@@ -78,13 +78,20 @@ fn canonical_timeline_bytes_bind_voice_silence_crossfade_and_finite_se() {
                 clip("second", 960, 1440),
                 ItemRequest::Silence(SilentGap::new(96, GapPurpose::Tail, "effect-tail").unwrap()),
             ],
-            vec![SeamRequest::new(
+            vec![SeamRequest::cal10(
                 0,
-                TransitionRequest::Crossfade {
+                Some(TransitionRequest::Crossfade {
                     before: 96,
                     after: 48,
                     law: FadeLaw::EqualPower,
-                },
+                }),
+                FadeChoice::new(
+                    FadeBranch::QuietHandles,
+                    RequestedFade::Crossfade { frames: 144 },
+                    None,
+                    false,
+                )
+                .unwrap(),
             )],
             vec![SePlacement::repeat(
                 SePlacementId::new("se-1").unwrap(),
@@ -129,6 +136,10 @@ fn canonical_timeline_bytes_bind_voice_silence_crossfade_and_finite_se() {
     assert_eq!(
         timeline["seams"][0]["transition"]["right_read"],
         json!([864, 1008])
+    );
+    assert_eq!(
+        timeline["seams"][0]["fade_choice"]["branch"],
+        "quiet_handles"
     );
     assert_eq!(timeline["seams"][1]["transition"]["kind"], "none");
     assert_eq!(timeline["se"][0]["source"], json!([24, 48]));

@@ -321,6 +321,41 @@ fn probe_connects_pcm_and_sealed_timeline_in_both_directions() {
         *at(3750)
     );
 
+    let sealed_report = fs::read(&build_report).unwrap();
+    for (pointer, value, message) in [
+        (
+            "/program_frames",
+            json!(4151),
+            "timeline のフレーム範囲が不正です",
+        ),
+        (
+            "/audio/0/role",
+            json!("delivery"),
+            "timeline に原音の参照がありません",
+        ),
+        (
+            "/audio/0/media_id",
+            json!("another:edit"),
+            "timeline.json が指定の build とトラックに一致しません",
+        ),
+    ] {
+        let mut document: Value = serde_json::from_slice(&published.bytes).unwrap();
+        *document.pointer_mut(pointer).unwrap() = value;
+        save_pretty_json(&timeline_file, &document);
+        assert_eq!(
+            run_build("0:4", 4)["error"],
+            "timeline.json が build-report の SHA-256 と一致しません"
+        );
+        let mut report: Value = serde_json::from_slice(&sealed_report).unwrap();
+        report["timeline_sha256"] = json!(hash_path(&timeline_file).unwrap().to_hex());
+        save_pretty_json(&build_report, &report);
+        fs::write(&seal, hash_path(&build_report).unwrap().to_hex()).unwrap();
+        assert_eq!(run_build("0:4", 4)["error"], message);
+        fs::write(&build_report, &sealed_report).unwrap();
+        fs::write(&seal, hash_path(&build_report).unwrap().to_hex()).unwrap();
+    }
+    fs::write(&timeline_file, &published.bytes).unwrap();
+
     fs::write(&seal, "0".repeat(64)).unwrap();
     run_build("0:4", 4);
     fs::write(&seal, hash_path(&build_report).unwrap().to_hex()).unwrap();
