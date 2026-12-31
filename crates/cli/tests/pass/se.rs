@@ -7,4 +7,4 @@ mod label_gain;
 mod spacing;
 mod track_gain;
 
-pub(super) use fixtures::{se_fixture_with_labels, se_prepared, SE_LABELS};
+pub(super) use fixtures::{se_fixture, se_prepared, SeSpec};

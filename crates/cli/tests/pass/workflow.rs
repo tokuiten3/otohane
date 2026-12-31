@@ -2,7 +2,7 @@ use super::support::{
     analyze_and_map, binary, build_report, keep_edit, mutate_json, os_args, prepared, public_cli,
     public_report, read_json, recorded_asr, recorded_script_match, recording_command,
     recording_inputs, standard_script_match, voice_edit, write_continuous_wav, write_json,
-    write_wav, Fixture, JsonFields,
+    write_stepped_wav, Fixture, FixtureSpec, JsonFields,
 };
 use std::{fs, path::Path};
 
@@ -215,7 +215,10 @@ fn status_rejects_a_previous_build_when_the_current_choices_change() {
 #[ignore = "requires the real headless SoundCraft CLI"]
 fn build_referral_is_bound_to_a_real_review_and_survives_in_the_report() {
     let binary = binary();
-    let fixture = Fixture::with_prepared(true, false, 48_960, write_wav, prepared);
+    let fixture = Fixture::with(FixtureSpec {
+        write_edit: &write_stepped_wav,
+        ..Default::default()
+    });
     let mut options = fixture.options(&binary);
     let id = |value: &str| Id::parse(value.into()).unwrap();
     options.referrals.push(Referral {
@@ -328,7 +331,10 @@ fn synthetic_recorded_work_completes_one_workflow_pass() {
             .to_hex()
     );
     assert_eq!(identity["source_commit"].is_string(), attested.is_some());
-    let fixture = Fixture::with_prepared(false, false, 48_960, write_continuous_wav, prepared);
+    let fixture = Fixture::with(FixtureSpec {
+        write_edit: &|path, _| write_continuous_wav(path),
+        ..Default::default()
+    });
     let root = fixture.root.path();
     let snapshot = &fixture.track.snapshot;
     assert!(snapshot.audio(AudioRole::Marker).is_none());

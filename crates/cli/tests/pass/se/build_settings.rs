@@ -1,5 +1,5 @@
 use super::fixtures::{
-    archive_selected_se, se_fixture_inner, se_prepared, selected_edit, set_placement_gain,
+    archive_selected_se, se_fixture, se_prepared, selected_edit, set_placement_gain, SeSpec,
     SE_ANCHORS,
 };
 use crate::support::{binary, build_report, load_edit, replace_text, JsonFields};
@@ -13,7 +13,10 @@ use std::path::Path;
 #[ignore = "requires the real SoundCraft CLI"]
 fn build_only_settings_reuse_analysis_but_rebuild_and_stale_the_previous_build() {
     let binary = binary();
-    let fixture = se_fixture_inner(false, None, true);
+    let fixture = se_fixture(SeSpec {
+        delivery: true,
+        ..Default::default()
+    });
     let work = fixture.root.path();
     let (analysis_id, archive, ids) = archive_selected_se(&fixture, &fixture.asr);
     let ready = selected_edit(&fixture.track, &archive, true, &SE_ANCHORS);

@@ -16,12 +16,9 @@ use std::{collections::BTreeMap, fs};
 #[ignore = "requires the real headless SoundCraft CLI"]
 fn declared_post_edge_crossfade_replaces_protected_audio_fallback_and_renders() {
     let binary = binary();
-    let fixture = Fixture::with_prepared(
-        false,
-        false,
-        48_960,
-        |path, stepped, amplitude, head| {
-            write_wav_with_carrier(path, stepped, amplitude, head, |frame| {
+    let fixture = Fixture::with(FixtureSpec {
+        write_edit: &|path, head| {
+            write_wav_with_carrier(path, 2_000.0, head, |frame| {
                 let time = frame as f64 / f64::from(RATE);
                 let edge = [(0, head), (144_000, 146_400), (335_040, FRAMES)]
                     .into_iter()
@@ -33,8 +30,8 @@ fn declared_post_edge_crossfade_replaces_protected_audio_fallback_and_renders() 
                 (std::f64::consts::TAU * (350.0 * time + 108.0 * time * time)).sin() * edge * level
             });
         },
-        prepared,
-    );
+        ..Default::default()
+    });
     let archive = fixture
         .analyze_asr(
             &fixture.asr,
@@ -298,7 +295,10 @@ fn assert_quiet_handles(timeline: &serde_json::Value) {
 #[ignore = "requires the real headless SoundCraft CLI"]
 fn sealed_clean_observations_select_the_real_cal10_crossfade() {
     let binary = binary();
-    let fixture = Fixture::with_prepared(false, false, 52_800, write_wav, prepared);
+    let fixture = Fixture::with(FixtureSpec {
+        audible_head: 52_800,
+        ..Default::default()
+    });
     let confirmed = fixture.spans(&[(52_800, 55_104), (141_696, 144_000)]);
     let archive = fixture.analyze_asr(&fixture.asr, Some(&confirmed)).unwrap();
     assert_ne!(archive, fixture.analysis_id);
@@ -335,7 +335,10 @@ fn sealed_clean_observations_select_the_real_cal10_crossfade() {
 #[ignore = "requires the real headless SoundCraft CLI"]
 fn generated_clean_handles_reach_cal10_and_render() {
     let binary = binary();
-    let fixture = Fixture::with_prepared(false, false, 52_800, write_wav, prepared);
+    let fixture = Fixture::with(FixtureSpec {
+        audible_head: 52_800,
+        ..Default::default()
+    });
     let clock = fixture.audible.clock();
     let mut transcript = fixture.transcript();
     transcript.unplaced_ranges = Some(DisjointSpans::empty(clock));

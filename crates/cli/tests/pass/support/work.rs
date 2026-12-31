@@ -68,66 +68,43 @@ pub(crate) struct Fixture {
     pub(crate) analysis_id: ContentHash,
     pub(crate) output: PathBuf,
 }
+
+pub(crate) struct FixtureSpec<'a> {
+    pub(crate) audible_head: i64,
+    pub(crate) companion: bool,
+    pub(crate) text: [&'a str; 2],
+    pub(crate) performance: &'a [(i64, i64)],
+    pub(crate) write_edit: &'a dyn Fn(&Path, i64),
+    pub(crate) prepare: &'a dyn Fn(&Path) -> PreparedTrack,
+}
+
+impl Default for FixtureSpec<'_> {
+    fn default() -> Self {
+        Self {
+            audible_head: 48_960,
+            companion: false,
+            text: ["声"; 2],
+            performance: &[(144_000, 146_400)],
+            write_edit: &|path, audible_head| write_wav(path, 2_000.0, audible_head),
+            prepare: &prepared,
+        }
+    }
+}
+
 impl Fixture {
     pub(crate) fn new() -> Self {
-        Self::with_prepared(false, false, 48_960, write_wav, prepared)
+        Self::with(FixtureSpec::default())
     }
 
-    pub(crate) fn with_prepared(
-        stepped_joins: bool,
-        companion: bool,
-        audible_head: i64,
-        write_edit: impl FnOnce(&Path, bool, f64, i64),
-        prepare: impl FnOnce(&Path) -> PreparedTrack,
-    ) -> Self {
-        Self::with_transcript(
-            stepped_joins,
-            companion,
+    pub(crate) fn with(spec: FixtureSpec<'_>) -> Self {
+        let FixtureSpec {
             audible_head,
-            write_edit,
-            prepare,
-            ["声"; 2],
-            &[(144_000, 146_400)],
-        )
-    }
-
-    pub(crate) fn with_transcript(
-        stepped_joins: bool,
-        companion: bool,
-        audible_head: i64,
-        write_edit: impl FnOnce(&Path, bool, f64, i64),
-        prepare: impl FnOnce(&Path) -> PreparedTrack,
-        text: [&str; 2],
-        performance: &[(i64, i64)],
-    ) -> Self {
-        Self::with_audio(
-            stepped_joins,
             companion,
-            audible_head,
-            write_edit,
-            |_| {},
-            "{edit: edit.wav}",
-            prepare,
             text,
             performance,
-        )
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "The fixture declares independent media, script and timeline inputs"
-    )]
-    pub(crate) fn with_audio(
-        stepped_joins: bool,
-        companion: bool,
-        audible_head: i64,
-        write_edit: impl FnOnce(&Path, bool, f64, i64),
-        write_extra: impl FnOnce(&Path),
-        audio: &str,
-        prepare: impl FnOnce(&Path) -> PreparedTrack,
-        text: [&str; 2],
-        performance: &[(i64, i64)],
-    ) -> Self {
+            write_edit,
+            prepare,
+        } = spec;
         let temporary = tempfile::tempdir().unwrap();
         let work = temporary.path();
         let track_list = if companion {
@@ -135,12 +112,11 @@ impl Fixture {
         } else {
             "tracks: [Tr1]"
         };
-        write_config(work, track_list, audio, "");
+        write_config(work, track_list, "{edit: edit.wav}", "");
         fs::write(work.join("script.txt"), "台詞です\n別の台詞です\n").unwrap();
-        write_edit(&work.join("edit.wav"), stepped_joins, 2_000.0, audible_head);
-        write_extra(work);
+        write_edit(&work.join("edit.wav"), audible_head);
         if companion {
-            write_wav(&work.join("second.wav"), false, 4_000.0, audible_head);
+            write_wav(&work.join("second.wav"), 4_000.0, audible_head);
         }
         let track = prepare(work);
         let clock = track.snapshot.bundle().clock();
@@ -400,7 +376,7 @@ pub(crate) fn recorded_work(root: &Path, script: &str, segments: Value) -> PathB
     synthetic_work(&work, "raw.wav");
     fs::write(work.join("script.txt"), script).unwrap();
     let wav = work.join("raw.wav");
-    write_wav(&wav, false, 2_000.0, 48_000);
+    write_wav(&wav, 2_000.0, 48_000);
     save_json(
         root.join("asr.json"),
         &recorded_asr_frames(file_sha(&wav), FRAMES, segments),

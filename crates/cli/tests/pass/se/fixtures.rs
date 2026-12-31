@@ -1,6 +1,6 @@
 use crate::support::{
     asset, gap_drops, os_args, prepare_catalog, recorded_asset, recorded_tracks, script_line,
-    voice_edit, write_config, write_json, write_wav, Fixture, JsonFields, FRAMES,
+    voice_edit, write_config, write_json, write_wav, Fixture, FixtureSpec, JsonFields, FRAMES,
 };
 use otohane_io::work::PreparedTrack;
 use otohane_plan::edit_v3::{DropReasonV3, ReadyEditLedgerV3, SeAnchorRole};
@@ -11,7 +11,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 
-pub(crate) const SE_LABELS: &str = "loop: {asset: effect, object: bell, source_start_s: 0, source_end_s: 0.4, gain_db: -25, after_voice_gap_s: 0.05, end_post_roll_s: 0.2}
+const SE_LABELS: &str = "loop: {asset: effect, object: bell, source_start_s: 0, source_end_s: 0.4, gain_db: -25, after_voice_gap_s: 0.05, end_post_roll_s: 0.2}
 fast: {asset: effect, source_start_s: 0, source_end_s: 0.4, gain_db: -25, end_post_roll_s: 0.2}
 accent:
   object: bell
@@ -44,10 +44,6 @@ pub(super) fn write_se_recording(
     inputs["catalog"] = json!("catalog.json");
     inputs["assets"] = json!(assets);
     write_json(work.join("recording.json"), &inputs);
-}
-
-pub(super) fn se_fixture(switch: bool) -> Fixture {
-    se_fixture_inner(switch, None, false)
 }
 
 pub(super) fn se_catalog(work: &Path) -> Vec<otohane_io::se::CatalogEntry> {
@@ -104,35 +100,42 @@ pub(super) fn write_se_config(work: &Path, tracks: &str, delivery: bool) {
     write_config(work, tracks, audio, "se: {labels: labels.yaml}\n");
 }
 
-pub(super) fn se_fixture_inner(
-    switch: bool,
-    gain: Option<(usize, f64)>,
-    delivery: bool,
-) -> Fixture {
-    se_fixture_with_labels(
+pub(crate) struct SeSpec<'a> {
+    pub(crate) switch: bool,
+    pub(crate) gain: Option<(usize, f64)>,
+    pub(crate) delivery: bool,
+    pub(crate) labels: &'a str,
+    pub(crate) one_shots: &'a str,
+    pub(crate) write_edit: &'a dyn Fn(&Path, i64),
+}
+
+impl Default for SeSpec<'_> {
+    fn default() -> Self {
+        Self {
+            switch: false,
+            gain: None,
+            delivery: false,
+            labels: SE_LABELS,
+            one_shots: "[SE: accent]\n",
+            write_edit: FixtureSpec::default().write_edit,
+        }
+    }
+}
+
+pub(crate) fn se_fixture(spec: SeSpec<'_>) -> Fixture {
+    let SeSpec {
         switch,
         gain,
         delivery,
-        write_wav,
-        SE_LABELS,
-        "[SE: accent]\n",
-    )
-}
-
-pub(crate) fn se_fixture_with_labels(
-    switch: bool,
-    gain: Option<(usize, f64)>,
-    delivery: bool,
-    write_edit: impl FnOnce(&Path, bool, f64, i64),
-    labels: &str,
-    one_shots: &str,
-) -> Fixture {
-    Fixture::with_transcript(
-        false,
-        false,
-        48_960,
+        labels,
+        one_shots,
         write_edit,
-        move |work| {
+    } = spec;
+    Fixture::with(FixtureSpec {
+        text: ["はじめのことばです", "おわりのしらせです"],
+        performance: &[(144_000, 146_400), (147_360, 148_320), (149_280, 150_240)],
+        write_edit,
+        prepare: &|work| {
             write_se_config(work, "tracks: [Tr1]", delivery);
             if delivery {
                 crate::support::write_frames(&work.join("center.wav"), 1, FRAMES, |frame| {
@@ -160,13 +163,12 @@ pub(crate) fn se_fixture_with_labels(
             fs::write(work.join("labels.yaml"), labels).unwrap();
             fs::write(work.join("catalog.json"), "local synthetic catalog").unwrap();
             for (id, amplitude) in [("effect", 2_000.0), ("accent", 2_001.0)] {
-                write_wav(&work.join(format!("{id}.wav")), false, amplitude, 48_960);
+                write_wav(&work.join(format!("{id}.wav")), amplitude, 48_960);
             }
             se_prepared(work)
         },
-        ["はじめのことばです", "おわりのしらせです"],
-        &[(144_000, 146_400), (147_360, 148_320), (149_280, 150_240)],
-    )
+        ..Default::default()
+    })
 }
 
 pub(super) fn selected_edit(

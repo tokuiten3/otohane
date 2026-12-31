@@ -4,25 +4,28 @@ use std::path::Path;
 pub(crate) const FRAMES: i64 = 384_000;
 pub(crate) const RATE: u32 = 48_000;
 
-pub(crate) fn write_wav(
-    path: &Path,
-    stepped_joins: bool,
-    steady_amplitude: f64,
-    audible_head: i64,
-) {
-    write_wav_with_carrier(
-        path,
-        stepped_joins,
-        steady_amplitude,
-        audible_head,
-        |frame| ((frame % 48) as f64 / 48.0 * std::f64::consts::TAU).sin(),
-    );
+fn one_khz(frame: i64) -> f64 {
+    ((frame % 48) as f64 / 48.0 * std::f64::consts::TAU).sin()
+}
+
+pub(crate) fn write_wav(path: &Path, amplitude: f64, audible_head: i64) {
+    write_wav_with_carrier(path, amplitude, audible_head, one_khz);
+}
+
+pub(crate) fn write_stepped_wav(path: &Path, audible_head: i64) {
+    write_wav_with_carrier(path, 1.0, audible_head, |frame| {
+        let level = match frame {
+            144_000..146_400 => 24_000.0,
+            47_040..48_960 | 335_040..336_960 => 800.0,
+            _ => 20.0,
+        };
+        one_khz(frame) * level
+    });
 }
 
 pub(crate) fn write_wav_with_carrier(
     path: &Path,
-    stepped_joins: bool,
-    steady_amplitude: f64,
+    amplitude: f64,
     audible_head: i64,
     carrier: impl Fn(i64) -> f64,
 ) {
@@ -31,16 +34,7 @@ pub(crate) fn write_wav_with_carrier(
             .iter()
             .any(|range| range.contains(&frame))
         {
-            let level = if !stepped_joins {
-                steady_amplitude
-            } else if (144_000..146_400).contains(&frame) {
-                24_000.0
-            } else if (47_040..48_960).contains(&frame) || (335_040..336_960).contains(&frame) {
-                800.0
-            } else {
-                20.0
-            };
-            (carrier(frame) * level) as i16
+            (carrier(frame) * amplitude) as i16
         } else {
             0
         }
@@ -51,7 +45,7 @@ pub(crate) fn write_wav_samples(path: &Path, sample: impl Fn(i64) -> i16) {
     write_stereo_frames(path, FRAMES, sample);
 }
 
-pub(crate) fn write_continuous_wav(path: &Path, _: bool, _: f64, _: i64) {
+pub(crate) fn write_continuous_wav(path: &Path) {
     write_wav_samples(path, |frame| {
         let seconds = frame as f64 / f64::from(RATE);
         let duration = FRAMES as f64 / f64::from(RATE);

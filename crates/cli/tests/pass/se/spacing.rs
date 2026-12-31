@@ -40,7 +40,7 @@ fn after_se_gap_requires_a_safe_boundary_and_renders_both_one_sided_fades() {
         .unwrap();
     };
     set_gap("");
-    write_wav(&work.join("step.wav"), false, 2_000.0, 48_000);
+    write_wav(&work.join("step.wav"), 2_000.0, 48_000);
     write_wav_samples(&work.join("edit.wav"), |frame| {
         let level = match frame {
             48_000..50_880 => 20.0,
@@ -337,8 +337,8 @@ fn post_gap_requires_verified_following_but_not_for_terminal_cue() {
             "step: {asset: step, source_start_s: 0, source_end_s: 1.0, gain_db: -20, after_se_gap_s: 0}\n",
         )
         .unwrap();
-        write_wav(&work.join("edit.wav"), false, 2_000.0, 100_000);
-        write_wav(&work.join("step.wav"), false, 2_001.0, 48_000);
+        write_wav(&work.join("edit.wav"), 2_000.0, 100_000);
+        write_wav(&work.join("step.wav"), 2_001.0, 48_000);
         let track = prepare_catalog(work, "Tr1", Some(&[asset(work, "step", FRAMES)]));
         let mut segments = vec![("まえのせりふです", 20_000, 48_000, true)];
         if script.matches("あとのせりふです").count() == 1 {

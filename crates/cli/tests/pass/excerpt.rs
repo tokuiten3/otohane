@@ -23,7 +23,7 @@ fn excerpt_final_uses_original_script_and_only_the_master() {
     let audio = root.join("master.wav");
     let frames = 96_001;
     write_frames(&audio, 1, frames, |_| 2048);
-    write_wav(&work.join("marker.wav"), false, 2_000.0, 48_000);
+    write_wav(&work.join("marker.wav"), 2_000.0, 48_000);
 
     let save = |name: &str, value| save_json(root.join(name), &value);
     save(
@@ -185,9 +185,13 @@ fn excerpt_build_report_does_not_accept_review() {
     let binary = binary();
     let first = "あしたはいいてんきですね";
     let second = "それではまたあいましょう";
-    let fixture = Fixture::with_prepared(false, false, 48_960, write_continuous_wav, |work| {
-        fs::write(work.join("script.txt"), format!("{first}\n{second}\n")).unwrap();
-        prepared(work)
+    let fixture = Fixture::with(FixtureSpec {
+        write_edit: &|path, _| write_continuous_wav(path),
+        prepare: &|work| {
+            fs::write(work.join("script.txt"), format!("{first}\n{second}\n")).unwrap();
+            prepared(work)
+        },
+        ..Default::default()
     });
     let root = fixture.root.path();
     let snapshot = &fixture.track.snapshot;

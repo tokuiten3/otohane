@@ -60,7 +60,7 @@ fn build_renders_processed_repair_without_rerecord() {
         seed ^= seed >> 31;
         ((((seed >> 16) as u16) as i32 - 32_768) / 16) as i16
     }
-    fn write_raw(path: &Path, _: bool, _: f64, _: i64) {
+    fn write_raw(path: &Path, _: i64) {
         write_wav_samples(path, |frame| {
             if (12_000..15_000).contains(&frame) {
                 0
@@ -71,41 +71,48 @@ fn build_renders_processed_repair_without_rerecord() {
     }
 
     let binary = binary();
-    let raw = Fixture::with_prepared(false, false, 48_960, write_raw, prepared);
-    let processed = Fixture::with_prepared(false, false, 48_960, write_raw, |work| {
-        write_wav_samples(&work.join("repaired.wav"), noise_sample);
-        let yaml = work.join("otohane.yaml");
-        let text = fs::read_to_string(&yaml).unwrap();
-        fs::write(
-            &yaml,
-            text.replace(
-                "audio: {edit: edit.wav}",
-                "audio: {edit: edit.wav, processed: repaired.wav}",
-            ),
-        )
-        .unwrap();
-        let loaded = Work::load(work).unwrap();
-        let profile = ProfileInput::from_work(&loaded).unwrap();
-        loaded
-            .prepare_track_with_context(
-                "Tr1",
-                PrepareOptions {
-                    clock_id: 7,
-                    profile,
-                    catalog_path: None,
-                    catalog: &[],
-                    sync_profile: Some(SyncProfile {
-                        window_frames: 512,
-                        search_lag_frames: 12,
-                        min_ac_rms: 0.01,
-                        min_correlation: 0.8,
-                        min_phat_peak_margin: 0.04,
-                        min_correlation_margin: 0.04,
-                    }),
-                },
-                &otohane_io::work::PreparationContext::new(None),
+    let raw = Fixture::with(FixtureSpec {
+        write_edit: &write_raw,
+        ..Default::default()
+    });
+    let processed = Fixture::with(FixtureSpec {
+        write_edit: &write_raw,
+        prepare: &|work| {
+            write_wav_samples(&work.join("repaired.wav"), noise_sample);
+            let yaml = work.join("otohane.yaml");
+            let text = fs::read_to_string(&yaml).unwrap();
+            fs::write(
+                &yaml,
+                text.replace(
+                    "audio: {edit: edit.wav}",
+                    "audio: {edit: edit.wav, processed: repaired.wav}",
+                ),
             )
-            .unwrap()
+            .unwrap();
+            let loaded = Work::load(work).unwrap();
+            let profile = ProfileInput::from_work(&loaded).unwrap();
+            loaded
+                .prepare_track_with_context(
+                    "Tr1",
+                    PrepareOptions {
+                        clock_id: 7,
+                        profile,
+                        catalog_path: None,
+                        catalog: &[],
+                        sync_profile: Some(SyncProfile {
+                            window_frames: 512,
+                            search_lag_frames: 12,
+                            min_ac_rms: 0.01,
+                            min_correlation: 0.8,
+                            min_phat_peak_margin: 0.04,
+                            min_correlation_margin: 0.04,
+                        }),
+                    },
+                    &otohane_io::work::PreparationContext::new(None),
+                )
+                .unwrap()
+        },
+        ..Default::default()
     });
 
     let build = |fixture: &Fixture| {

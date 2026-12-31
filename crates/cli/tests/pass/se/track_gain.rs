@@ -35,8 +35,8 @@ impl MultiTrackWork {
             b"tap: {asset: effect, source_start_s: 0, source_end_s: 0.4, gain_db: -25}\n",
         )
         .unwrap();
-        write_wav(&work.join("edit.wav"), false, 2000.0, 48_960);
-        write_wav(&work.join("effect.wav"), false, 2000.0, 48_960);
+        write_wav(&work.join("edit.wav"), 2000.0, 48_960);
+        write_wav(&work.join("effect.wav"), 2000.0, 48_960);
         fixture.save_config(7.0);
         let segments = recorded_segments(&[
             ("はじめのことばです", 0, 48_000, true),

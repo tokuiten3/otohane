@@ -1,7 +1,6 @@
 use super::fixtures::{
-    analyze_selected_se, archive_selected_se, placement_cue, se_catalog, se_fixture,
-    se_fixture_with_labels, se_prepared, selected_edit, set_placement_gain,
-    write_track_se_overrides, SE_ANCHORS,
+    analyze_selected_se, archive_selected_se, placement_cue, se_catalog, se_fixture, se_prepared,
+    selected_edit, set_placement_gain, write_track_se_overrides, SeSpec, SE_ANCHORS,
 };
 use crate::support::{
     binary, load_edit, public_report, read_json, verified_pcm, write_wav, Fixture, JsonFields,
@@ -27,7 +26,10 @@ accent:
         - {asset: accent, source_start_s: 0.1, source_end_s: 0.15, at_s: 0.04, gain_db: -36}
 ";
     let binary = binary();
-    let fixture = se_fixture_with_labels(false, None, false, write_wav, LABELS, "[SE: accent]\n");
+    let fixture = se_fixture(SeSpec {
+        labels: LABELS,
+        ..Default::default()
+    });
     let work = fixture.root.path();
     let (analysis_id, archive, ids) = archive_selected_se(&fixture, &fixture.asr);
     let build = selection_renderer(&fixture, &binary, analysis_id, &archive, &SE_ANCHORS);
@@ -126,7 +128,10 @@ fn label_gain_applies_to_continuous_se() {
     ];
 
     let binary = binary();
-    let fixture = se_fixture(true);
+    let fixture = se_fixture(SeSpec {
+        switch: true,
+        ..Default::default()
+    });
     let work = fixture.root.path();
     let (analysis_id, archive) = analyze_selected_se(&fixture, &fixture.asr);
     let build = selection_renderer(&fixture, &binary, analysis_id, &archive, &ANCHORS);
@@ -200,12 +205,10 @@ accent:
         - {asset: accent, source_start_s: 0.10, source_end_s: 0.19, at_s: 0.08, gain_db: -2.23}
 ";
     let binary = binary();
-    let fixture = se_fixture_with_labels(
-        false,
-        None,
-        false,
-        |path, _, _, head| {
-            write_wav(path, false, 45.0, head);
+    let fixture = se_fixture(SeSpec {
+        labels: LABELS,
+        write_edit: &|path, head| {
+            write_wav(path, 45.0, head);
             let mut wav = fs::read(path).unwrap();
             let at = 44 + 24_000 * 4;
             for channel in wav[at..at + 4].as_chunks_mut::<2>().0 {
@@ -213,9 +216,8 @@ accent:
             }
             fs::write(path, wav).unwrap();
         },
-        LABELS,
-        "[SE: accent]\n",
-    );
+        ..Default::default()
+    });
     let work = fixture.root.path();
     let (analysis_id, archive, ids) = archive_selected_se(&fixture, &fixture.asr);
     let ready = selected_edit(&fixture.track, &archive, true, &SE_ANCHORS);

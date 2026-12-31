@@ -1,6 +1,6 @@
 use super::fixtures::{
-    archive_selected_se, mint_source_edge, se_fixture, se_fixture_inner, selected_edit,
-    write_se_recording, SE_ANCHORS,
+    archive_selected_se, mint_source_edge, se_fixture, selected_edit, write_se_recording, SeSpec,
+    SE_ANCHORS,
 };
 use crate::support::{
     analyze_and_map, binary, os_args, read_json, recorded_cli, recorded_segments, replace_text,
@@ -15,7 +15,7 @@ use std::path::Path;
 
 #[test]
 fn generated_se_boundaries_preserve_voice_and_performance_geometry() {
-    let fixture = se_fixture(false);
+    let fixture = se_fixture(SeSpec::default());
     let archive = fixture.archived_analysis();
     let edges = &archive.input.candidate_edges;
     for expected in [48_000, 144_000, 149_280, 150_240] {
@@ -30,7 +30,10 @@ fn generated_se_boundaries_preserve_voice_and_performance_geometry() {
 #[ignore = "requires the real SoundCraft CLI"]
 fn selected_se_anchors_reach_both_outputs_and_review_check() {
     let binary = binary();
-    let fixture = se_fixture_inner(false, Some((3, 9.0)), false);
+    let fixture = se_fixture(SeSpec {
+        gain: Some((3, 9.0)),
+        ..Default::default()
+    });
     let asr = verified_speech(
         &fixture.track,
         &[
@@ -166,7 +169,7 @@ fn selected_se_anchors_reach_both_outputs_and_review_check() {
 fn cli_check_rejects_reversed_continuous_se_and_identifies_deleted_se_point() {
     use otohane_io::script::LineKind;
 
-    let fixture = se_fixture(false);
+    let fixture = se_fixture(SeSpec::default());
     let work = fixture.root.path();
     write_se_recording(
         work,

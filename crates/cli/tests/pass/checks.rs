@@ -143,13 +143,16 @@ fn check_separates_edited_tracks_from_reference_audio_with_durations() {
 #[ignore = "requires the real headless SoundCraft CLI"]
 fn retained_source_script_reviews_are_published_and_acceptance_clears_them() {
     let binary = binary();
-    let fixture = Fixture::with_prepared(false, false, 48_960, write_wav, |work| {
-        fs::write(
-            work.join("script.txt"),
-            "あしたはいいてんきですね\nそれではまたあいましょう\n",
-        )
-        .unwrap();
-        prepared(work)
+    let fixture = Fixture::with(FixtureSpec {
+        prepare: &|work| {
+            fs::write(
+                work.join("script.txt"),
+                "あしたはいいてんきですね\nそれではまたあいましょう\n",
+            )
+            .unwrap();
+            prepared(work)
+        },
+        ..Default::default()
     });
     let asr = transcript_observation(
         &fixture.track,
@@ -517,21 +520,23 @@ fn cutcheck_m1_binds_recorded_transcripts_to_the_rendered_pcm() {
 #[ignore = "requires the real SoundCraft CLI"]
 fn published_true_peak_stop_rejects_acceptance() {
     let binary = binary();
-    let fixture = Fixture::with_prepared(
-        false,
-        false,
-        48_960,
-        |path, stepped, gain, head| {
-            write_wav_with_carrier(path, stepped, gain, head, |frame| {
-                if frame % 4 < 2 {
-                    1.0
-                } else {
-                    -1.0
-                }
-            });
+    let fixture = Fixture::with(FixtureSpec {
+        write_edit: &|path, head| {
+            write_wav_with_carrier(
+                path,
+                2_000.0,
+                head,
+                |frame| {
+                    if frame % 4 < 2 {
+                        1.0
+                    } else {
+                        -1.0
+                    }
+                },
+            );
         },
-        prepared,
-    );
+        ..Default::default()
+    });
     let built = fixture.finish(&binary);
     let id = built.build_id.unwrap();
     let path = built.artifact.unwrap();

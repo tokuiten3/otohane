@@ -1,4 +1,4 @@
-use super::fixtures::{analyze_selected_se, se_fixture_with_labels, se_prepared, selected_edit};
+use super::fixtures::{analyze_selected_se, se_fixture, se_prepared, selected_edit, SeSpec};
 use crate::support::{
     append_text, binary, build_report, recorded, script_line, verified_pcm, verified_speech,
     write_wav, JsonFields, FRAMES,
@@ -32,19 +32,18 @@ accent:
         - {asset: accent, source_start_s: 0, source_end_s: 0.01, at_s: 0.005, gain_db: -2}
 ";
     let binary = binary();
-    let mut fixture = se_fixture_with_labels(
-        true,
-        None,
-        false,
-        |path, stepped, level, head| {
-            write_wav(path, stepped, level, head);
+    let mut fixture = se_fixture(SeSpec {
+        switch: true,
+        labels: LABELS,
+        one_shots: "[SE: tap]\n[SE: accent]\n",
+        write_edit: &|path, head| {
+            write_wav(path, 2_000.0, head);
             let mut wav = fs::read(path).unwrap();
             wav[44 + QUIET.0 as usize * 4..44 + QUIET.1 as usize * 4].fill(0);
             fs::write(path, wav).unwrap();
         },
-        LABELS,
-        "[SE: tap]\n[SE: accent]\n",
-    );
+        ..Default::default()
+    });
     let work = fixture.root.path();
     let clock = fixture.track.snapshot.bundle().clock();
     let range = |start, end| SourceRange::from_values(clock, start, end).unwrap();

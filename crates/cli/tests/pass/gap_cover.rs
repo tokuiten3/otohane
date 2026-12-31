@@ -55,11 +55,10 @@ fn digital_zeros_are_retained_and_build_completes() {
     };
 
     let binary = binary();
-    let fixture = Fixture::with_audio(
-        false,
-        false,
-        48_960,
-        move |path, _, _, _| {
+    let fixture = Fixture::with(FixtureSpec {
+        text: ["台詞です", "別の台詞です"],
+        performance: &[],
+        write_edit: &|path, _| {
             write_stereo_frames(path, FRAMES, |frame| {
                 if (20_017..48_313).contains(&frame) || (80_017..108_313).contains(&frame) {
                     0
@@ -81,12 +80,8 @@ fn digital_zeros_are_retained_and_build_completes() {
                 }
             })
         },
-        |_| {},
-        "{edit: edit.wav}",
-        prepared,
-        ["台詞です", "別の台詞です"],
-        &[],
-    );
+        ..Default::default()
+    });
     let (analysis_root, analysis_id, receipt) = measured_analysis(&fixture);
     assert!(receipt.get("digital_zero_cuts").is_none());
     let snapshot = &fixture.track.snapshot;
@@ -203,11 +198,11 @@ fn rendered_gap_checks_report_the_defects_and_clear_after_cutting_them() {
     };
 
     let binary = binary();
-    let fixture = Fixture::with_transcript(
-        false,
-        false,
-        48_000,
-        |path, _, _, _| {
+    let fixture = Fixture::with(FixtureSpec {
+        audible_head: 48_000,
+        text: ["台詞です", "別の台詞です"],
+        performance: &[],
+        write_edit: &|path, _| {
             write_stereo_frames(path, FRAMES, |frame| {
                 let seconds = frame as f64 / f64::from(RATE);
                 let carrier =
@@ -227,10 +222,8 @@ fn rendered_gap_checks_report_the_defects_and_clear_after_cutting_them() {
                 }
             });
         },
-        prepared,
-        ["台詞です", "別の台詞です"],
-        &[],
-    );
+        ..Default::default()
+    });
     let archive = fixture.archived(fixture.analysis_id);
     let build = |drops: &[_], with_quiet_line: bool| {
         let mut ready = voice_edit(&archive, drops, &[]);
@@ -346,11 +339,11 @@ fn rendered_pause_noise_is_found_inside_a_vocal_span_without_a_reading() {
 
     let binary = binary();
     let noise = 72_000..312_000;
-    let fixture = Fixture::with_transcript(
-        false,
-        false,
-        48_000,
-        |path, _, _, _| {
+    let fixture = Fixture::with(FixtureSpec {
+        audible_head: 48_000,
+        text: ["台詞です", "別の台詞です"],
+        performance: &[],
+        write_edit: &|path, _| {
             write_stereo_frames(path, FRAMES, |frame| {
                 let seconds = frame as f64 / f64::from(RATE);
                 let carrier =
@@ -365,7 +358,7 @@ fn rendered_pause_noise_is_found_inside_a_vocal_span_without_a_reading() {
                 (carrier * amplitude) as i16
             });
         },
-        |work| {
+        prepare: &|work| {
             fs::write(
                 work.join("script.txt"),
                 "台詞です\n窓を開けます\n別の台詞です\n",
@@ -373,9 +366,8 @@ fn rendered_pause_noise_is_found_inside_a_vocal_span_without_a_reading() {
             .unwrap();
             prepared(work)
         },
-        ["台詞です", "別の台詞です"],
-        &[],
-    );
+        ..Default::default()
+    });
     let analyze = |segments: [(&str, i64, i64); 3]| {
         let asr = transcript_observation(
             &fixture.track,
@@ -444,11 +436,11 @@ fn rendered_tail_floor_is_reviewed_with_its_position_until_trimmed() {
 
     let binary = binary();
     let build = |tail_amplitude: f64, drops: &[(i64, i64, otohane_plan::edit_v3::DropReasonV3)]| {
-        let fixture = Fixture::with_transcript(
-            false,
-            false,
-            48_000,
-            |path, _, _, _| {
+        let fixture = Fixture::with(FixtureSpec {
+            audible_head: 48_000,
+            text: ["台詞です", "別の台詞です"],
+            performance: &[],
+            write_edit: &|path, _| {
                 write_stereo_frames(path, FRAMES, |frame| {
                     let seconds = frame as f64 / f64::from(RATE);
                     let carrier = (std::f64::consts::TAU
@@ -462,10 +454,8 @@ fn rendered_tail_floor_is_reviewed_with_its_position_until_trimmed() {
                     (carrier * amplitude) as i16
                 });
             },
-            prepared,
-            ["台詞です", "別の台詞です"],
-            &[],
-        );
+            ..Default::default()
+        });
         let asr = transcript_observation(
             &fixture.track,
             verified_transcript(

@@ -250,13 +250,16 @@ fn analysis_reuses_identical_output_and_commits_changed_evidence_under_a_new_id(
 fn ordinary_dialogue_bindings_are_archived_from_the_same_observations() {
     use otohane_plan::observation::{ObservationProvenance, ObservationProvenanceInput};
 
-    let fixture = Fixture::with_prepared(false, false, 48_960, write_wav, |root| {
-        fs::write(
-            root.join("script.txt"),
-            "はじめのことばです\nここでよるがあけます\n",
-        )
-        .unwrap();
-        prepared(root)
+    let fixture = Fixture::with(FixtureSpec {
+        prepare: &|root| {
+            fs::write(
+                root.join("script.txt"),
+                "はじめのことばです\nここでよるがあけます\n",
+            )
+            .unwrap();
+            prepared(root)
+        },
+        ..Default::default()
     });
     let snapshot = &fixture.track.snapshot;
     let clock = snapshot.bundle().clock();
@@ -520,7 +523,7 @@ fn speaker_workflow(soundcraft: Option<std::path::PathBuf>) {
         .enumerate()
     {
         let wav = root.join(format!("{speaker}.wav"));
-        write_wav(&wav, false, 2000. + i as f64 * 400., 48000);
+        write_wav(&wav, 2000. + i as f64 * 400., 48000);
         if soundcraft.is_some() {
             super::support::write_wav_samples(&wav, |frame| {
                 let seconds = frame as f64 / 48000.;
@@ -566,7 +569,7 @@ fn speaker_workflow(soundcraft: Option<std::path::PathBuf>) {
         fs::write(root.join("labels.yaml"),"pulse: {spatial_role: follow_actor, asset: effect, source_start_s: 0, source_end_s: 0.3}\n").unwrap();
         let script = root.join("script.yaml");
         fs::write(&script, "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}, b: {}}\ntimeline:\n  - id: b0003\n    kind: unison\n    sync: per_line_speech_onset\n    lines:\n      - id: b0004\n        voices:\n          a: {id: b0001, text: おはよう, binaural: {angle: 90, distance_m: 0.1, voice: normal}, se_events: [{id: se0001, label: pulse, at: start, owner: a}]}\n          b: {id: b0002, text: こんにちは}\n").unwrap();
-        write_wav(&root.join("effect.wav"), false, 100., 48000);
+        write_wav(&root.join("effect.wav"), 100., 48000);
         fs::write(root.join("catalog.json"), "synthetic").unwrap();
         let mut settings: serde_json::Value =
             serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();

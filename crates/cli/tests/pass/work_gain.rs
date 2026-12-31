@@ -17,7 +17,10 @@ fn selected_track_build_uses_all_tracks_and_binds_their_edits() {
     use otohane_cli::pass::WorkGainTrack;
     use otohane_plan::edit_v3::DropReasonV3;
     let binary = binary();
-    let fixture = Fixture::with_prepared(false, true, 48_960, write_wav, prepared);
+    let fixture = Fixture::with(FixtureSpec {
+        companion: true,
+        ..Default::default()
+    });
     let companion = prepared_track(fixture.root.path(), "Tr2");
     let rebind = |observation: &Observation| {
         let ObservationState::Observed(value) = observation.state() else {
@@ -255,7 +258,10 @@ fn selected_track_build_uses_all_tracks_and_binds_their_edits() {
 #[test]
 #[ignore = "requires the real SoundCraft CLI"]
 fn public_build_binds_companion_edits_and_measures_all_tracks() {
-    let fixture = Fixture::with_prepared(false, true, 48_960, write_wav, prepared);
+    let fixture = Fixture::with(FixtureSpec {
+        companion: true,
+        ..Default::default()
+    });
     let work = fixture.root.path();
     let second = prepared_track(work, "Tr2");
     let analysis = work.join("public-analysis");

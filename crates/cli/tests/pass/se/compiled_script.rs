@@ -1,5 +1,5 @@
 use super::fixtures::se_catalog;
-use crate::support::{binary, write_wav, Fixture, FRAMES};
+use crate::support::{binary, write_wav, Fixture, FixtureSpec, FRAMES};
 use otohane_cli::pass;
 use otohane_plan::edit_v3::ReadyEditLedgerV3;
 use serde_json::json;
@@ -11,12 +11,11 @@ fn compiled_script_places_simultaneous_se_and_bakes_the_session_media() {
     use crate::support::write_frames;
     use otohane_io::snapshot::ProfileInput;
     use otohane_io::work::{PrepareOptions, Work};
-    let fixture = Fixture::with_transcript(
-        false,
-        false,
-        48_960,
-        |path, step, amplitude, head| {
-            write_wav(path, step, amplitude, head);
+    let fixture = Fixture::with(FixtureSpec {
+        text: ["はじめのことばです", "おわりのしらせです"],
+        performance: &[],
+        write_edit: &|path, head| {
+            write_wav(path, 2_000.0, head);
             let mut bytes = fs::read(path).unwrap();
             let start = bytes.windows(4).position(|v| v == b"data").unwrap() + 8;
             for frame in bytes[start..].as_chunks_mut::<4>().0.iter_mut().take(960) {
@@ -24,7 +23,7 @@ fn compiled_script_places_simultaneous_se_and_bakes_the_session_media() {
             }
             fs::write(path, bytes).unwrap();
         },
-        |work| {
+        prepare: &|work| {
             let config = work.join("otohane.yaml");
             let yaml = fs::read_to_string(&config)
                 .unwrap()
@@ -87,9 +86,8 @@ timeline:
                 )
                 .unwrap()
         },
-        ["はじめのことばです", "おわりのしらせです"],
-        &[],
-    );
+        ..Default::default()
+    });
     let mut ledger: serde_json::Value = serde_json::from_str(
         &otohane_io::edit_v3::encode_edit_v3(fixture.edit(true).ledger()).unwrap(),
     )

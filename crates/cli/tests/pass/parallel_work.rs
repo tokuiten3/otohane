@@ -51,7 +51,6 @@ impl ParallelFixture {
             .unwrap();
             write_wav(
                 &work.join(format!("recording/{track}.wav")),
-                false,
                 2_000.0,
                 48_960,
             );

@@ -5,7 +5,7 @@ use otohane_io::{audio::AudioReader, edit_v3::decode_edit_v3, snapshot::hash_pat
 use otohane_plan::edit_v3::{DropReasonV3, SegmentKindV3};
 use serde_json::{json, Value};
 
-use super::se::{se_fixture_with_labels, SE_LABELS};
+use super::se::{se_fixture, SeSpec};
 
 fn seconds(seconds: i64) -> i64 {
     seconds * i64::from(RATE)
@@ -17,12 +17,9 @@ fn range(value: &Value) -> [i64; 2] {
 
 #[test]
 fn map_preserves_quiet_valley_inside_an_archived_se_observation_range() {
-    let fixture = se_fixture_with_labels(
-        false,
-        None,
-        false,
-        |path, stepped, amplitude, head| {
-            write_wav_with_carrier(path, stepped, amplitude, head, |frame| {
+    let fixture = se_fixture(SeSpec {
+        write_edit: &|path, head| {
+            write_wav_with_carrier(path, 2_000.0, head, |frame| {
                 if (15_360..18_240).contains(&frame) {
                     0.0
                 } else {
@@ -30,9 +27,8 @@ fn map_preserves_quiet_valley_inside_an_archived_se_observation_range() {
                 }
             });
         },
-        SE_LABELS,
-        "[SE: accent]\n",
-    );
+        ..Default::default()
+    });
     let work = fixture.root.path();
     let analysis_file = fixture.analysis_path();
     let archive = load_json(&analysis_file);

@@ -54,16 +54,13 @@ fn probe_connects_pcm_and_sealed_timeline_in_both_directions() {
         (8000.0 * (std::f64::consts::TAU * frequency * offset as f64 / f64::from(RATE)).sin())
             .round() as i16
     };
-    let fixture = Fixture::with_prepared(
-        false,
-        false,
-        48_960,
-        |path, _, _, _| {
+    let fixture = Fixture::with(FixtureSpec {
+        write_edit: &|path, _| {
             write_stereo_frames(path, FRAMES, sample);
             set_right_channel(path, |_, left| left / 2);
         },
-        prepared,
-    );
+        ..Default::default()
+    });
     let root = fixture.root.path();
     let snapshot = &fixture.track.snapshot;
     let bundle = snapshot.bundle();
@@ -447,13 +444,10 @@ fn probe_mint_accepts_pause_valley_up_to_spike_margin_and_rejects_speech() {
         };
         amplitude * polarity
     };
-    let fixture = Fixture::with_prepared(
-        false,
-        false,
-        48_960,
-        |path, _, _, _| write_stereo_frames(path, FRAMES, sample),
-        prepared,
-    );
+    let fixture = Fixture::with(FixtureSpec {
+        write_edit: &|path, _| write_stereo_frames(path, FRAMES, sample),
+        ..Default::default()
+    });
     let root = fixture.root.path();
     let analysis = fixture.analysis.join(fixture.analysis_id.to_hex());
     let run_mint = |range: &str, exit| {
