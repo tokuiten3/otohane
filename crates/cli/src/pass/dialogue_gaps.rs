@@ -1,9 +1,6 @@
 use super::source_frames as frames;
 use crate::util::{invalid, InvalidResultExt};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    io,
-};
+use std::{collections::BTreeSet, io};
 
 use otohane_io::work::PreparedTrack;
 use otohane_perception::observation::dialogue::DialogueRead;
@@ -18,7 +15,7 @@ use otohane_plan::{
 use otohane_render::dialogue_qc::{DialogueEvidence, DialoguePair};
 use serde::{Deserialize, Serialize};
 
-use super::dialogue::looks_nonverbal;
+use super::dialogue::{looks_nonverbal, CoarseAlignment};
 
 pub(crate) const FILE: &str = "dialogue-gap-inputs.json";
 const SCHEMA: &str = "otohane.dialogue-gap-inputs.v1";
@@ -46,7 +43,7 @@ pub(super) struct ReadingEvidence {
 
 pub(super) fn collect_readings(
     asr: &AsrTranscript,
-    positions: &BTreeMap<usize, String>,
+    coarse: &CoarseAlignment,
     refined: &[DialogueRead],
 ) -> Vec<ReadingEvidence> {
     let refined_segments = refined
@@ -56,10 +53,10 @@ pub(super) fn collect_readings(
         .collect::<BTreeSet<_>>();
     let mut readings = Vec::new();
     for (index, segment) in asr.segments.iter().enumerate() {
-        if let Some(line) = positions.get(&index) {
+        if let Some(line) = coarse.position(index) {
             if !refined_segments.contains(&index) {
                 readings.push(ReadingEvidence {
-                    dialogue_id: line.clone(),
+                    dialogue_id: line.to_owned(),
                     range: frames(segment.range),
                     basis: ReadingBasis::CoarseAsr,
                     asr_indices: vec![index],
@@ -107,13 +104,13 @@ impl Receipt {
     pub(super) fn from_asr(
         track: &PreparedTrack,
         asr: &AsrTranscript,
-        positions: &BTreeMap<usize, String>,
+        coarse: &CoarseAlignment,
         refined: &[DialogueRead],
     ) -> io::Result<Self> {
         let snapshot = &track.snapshot;
         let clock = snapshot.source_binding().clock();
         let rate = i64::from(clock.rate().hz());
-        let reading_evidence = collect_readings(asr, positions, refined);
+        let reading_evidence = collect_readings(asr, coarse, refined);
         let readings = reading_evidence
             .into_iter()
             .map(|evidence| Reading {
@@ -124,7 +121,7 @@ impl Receipt {
         let mut vocal = Vec::new();
         let mut nonlexical = Vec::new();
         for (index, segment) in asr.segments.iter().enumerate() {
-            let unbound = !positions.contains_key(&index);
+            let unbound = coarse.position(index).is_none();
             if unbound && looks_nonverbal(&segment.text, segment.range.len(), rate, &track.project)
             {
                 nonlexical.push(segment.range);
@@ -286,6 +283,7 @@ pub(super) fn merge_source_spans(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pass::dialogue::{BindingPlace, LineBinding};
     use otohane_io::analysis::MarkerRecoveryKind;
     use otohane_perception::observation::dialogue::MarkerRecoveryEvidence;
     use otohane_plan::{
@@ -309,7 +307,18 @@ mod tests {
             unaligned: Vec::new(),
             unplaced_ranges: None,
         };
-        let positions = BTreeMap::from([(0, "L2".to_owned()), (1, "L2".to_owned())]);
+        let coarse = CoarseAlignment {
+            bindings: [0, 1]
+                .map(|index| {
+                    let binding = LineBinding {
+                        line: "L2".into(),
+                        place: BindingPlace::Positioned,
+                    };
+                    (index, binding)
+                })
+                .into(),
+            ..Default::default()
+        };
         let lexical = range(336_000, 504_000);
         let evidence = MarkerRecoveryEvidence {
             kind: MarkerRecoveryKind::Prefix,
@@ -339,7 +348,7 @@ mod tests {
             evidence,
         );
         let ranges = |refined: &[DialogueRead]| -> Vec<_> {
-            collect_readings(&asr, &positions, refined)
+            collect_readings(&asr, &coarse, refined)
                 .into_iter()
                 .map(|reading| (reading.range, reading.basis))
                 .collect()

@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     analysis::{finished_dialogue, FinishedDialogue},
-    dialogue::RecordedDialogue,
+    dialogue::{BindingPlace, RecordedDialogue},
     dialogue_gaps::{collect_readings, frame_list, ReadingBasis},
     source_frames as frames,
 };
@@ -200,11 +200,12 @@ pub(crate) fn build(
             confirmed.entry(index).or_default().insert(line.to_owned());
         }
     };
-    for (&index, line) in &coarse.positions {
-        claim(index, line, true);
-    }
-    for (&index, line) in &coarse.lines {
-        claim(index, line, false);
+    for (&index, binding) in &coarse.bindings {
+        claim(
+            index,
+            &binding.line,
+            binding.place == BindingPlace::Positioned,
+        );
     }
     for (line, groups) in &coarse.occurrences {
         for group in groups {
@@ -270,7 +271,7 @@ pub(crate) fn build(
     unplaced.sort_by_key(|item| (item.window_frames[0], item.window_frames[1], item.asr_index));
 
     let mut readings = BTreeMap::<String, Vec<PositionedReading>>::new();
-    for read in collect_readings(transcript, &coarse.positions, &refined) {
+    for read in collect_readings(transcript, &coarse, &refined) {
         readings
             .entry(read.dialogue_id)
             .or_default()

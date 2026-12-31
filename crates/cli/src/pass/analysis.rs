@@ -83,7 +83,7 @@ pub(crate) fn excerpt_observations(
     GapInputs::from_asr(
         track,
         finished.transcript,
-        &finished.coarse.positions,
+        &finished.coarse,
         &finished.refined,
     )
 }
@@ -296,7 +296,7 @@ fn publish_analysis(
     let gap_inputs = dialogue_gaps::Receipt::from_asr(
         track,
         transcript,
-        &coarse.positions,
+        &coarse,
         refinement
             .as_ref()
             .map_or(&[], |value| value.result.reads.as_slice()),
@@ -304,7 +304,7 @@ fn publish_analysis(
     let candidate_geometry = se_boundaries::measure(
         track,
         &gap_inputs.readings,
-        &coarse.positions,
+        &coarse,
         transcript,
         audible,
         levels,
@@ -344,7 +344,7 @@ fn publish_analysis(
         protected,
         marker,
         candidate_geometry,
-        &coarse.lines,
+        &coarse.lines(),
         evidence,
     )?;
     let extra = confirmed_clean

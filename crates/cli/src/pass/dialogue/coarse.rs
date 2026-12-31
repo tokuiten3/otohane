@@ -12,7 +12,7 @@ use otohane_perception::dialogue::{
 };
 use otohane_plan::observation::{AsrPositionEvidence, Observation};
 
-use super::{CoarseAlignment, RecordedDialogue};
+use super::{BindingPlace, CoarseAlignment, LineBinding, RecordedDialogue};
 
 pub(in crate::pass) fn aligned_positions(
     track: &PreparedTrack,
@@ -58,36 +58,24 @@ pub(in crate::pass) fn aligned_positions(
         .map(|item| item.script_node_id.as_str())
         .collect();
     let mut lines = BTreeMap::new();
-    let mut ambiguous = BTreeSet::new();
     for (observation_id, script_node_id) in aligned.bindings {
         let index: usize = observation_id.parse().or_invalid()?;
         transcript
             .segments
             .get(index)
             .ok_or_else(|| invalid("dialogue alignment returned an unknown ASR segment"))?;
-        if repeats.contains(script_node_id.as_str()) {
-            continue;
-        }
-        if let Some(previous) = lines.insert(index, script_node_id.clone()) {
-            if previous != script_node_id {
-                ambiguous.insert(index);
-            }
+        if !repeats.contains(script_node_id.as_str()) {
+            lines.insert(index, script_node_id);
         }
     }
-    lines.retain(|index, _| !ambiguous.contains(index));
-    let positions: BTreeMap<_, _> = lines
-        .iter()
-        .filter(|(&index, _)| {
-            transcript.segments[index].position == AsrPositionEvidence::ProviderVerified
-        })
-        .map(|(&index, line)| (index, line.clone()))
-        .collect();
+    let verified =
+        |index: usize| transcript.segments[index].position == AsrPositionEvidence::ProviderVerified;
     let mut occurrences: BTreeMap<String, Vec<Vec<usize>>> = BTreeMap::new();
-    for (index, line) in &positions {
+    for (&index, line) in lines.iter().filter(|(&index, _)| verified(index)) {
         let groups = occurrences
             .entry(line.clone())
             .or_insert_with(|| vec![Vec::new()]);
-        groups[0].push(*index);
+        groups[0].push(index);
     }
     let repeated: BTreeSet<usize> = aligned
         .repeated_matches
@@ -168,10 +156,19 @@ pub(in crate::pass) fn aligned_positions(
             groups.push(vec![index]);
         }
     }
+    let bindings = lines
+        .into_iter()
+        .map(|(index, line)| {
+            let place = if verified(index) {
+                BindingPlace::Positioned
+            } else {
+                BindingPlace::Unverified
+            };
+            (index, LineBinding { line, place })
+        })
+        .collect();
     Ok(CoarseAlignment {
-        positions,
-        lines,
+        bindings,
         occurrences,
-        pickup_segments: Vec::new(),
     })
 }

@@ -13,7 +13,7 @@ use otohane_plan::{
     time::{Source, SourceFrame},
 };
 
-use super::dialogue_gaps::Reading;
+use super::{dialogue::CoarseAlignment, dialogue_gaps::Reading};
 
 const CAL_42_MAX_INTER_FRAGMENT_GAP_MS: i64 = 120;
 
@@ -121,7 +121,7 @@ fn on_through(ranges: &[SourceRange], mut edge: i64) -> i64 {
 pub(super) fn measure(
     track: &PreparedTrack,
     readings: &[Reading],
-    positions: &BTreeMap<usize, String>,
+    coarse: &CoarseAlignment,
     asr: &AsrTranscript,
     audible: &DisjointSpans<Source>,
     envelope: &AcousticEnvelope,
@@ -131,16 +131,18 @@ pub(super) fn measure(
     let script = &track.script.lines;
     let extent = track.snapshot.bundle().extent();
     let mut by_line = BTreeMap::<_, Vec<_>>::new();
-    for (index, line) in positions {
-        by_line
-            .entry(line)
-            .or_default()
-            .push(asr.segments[*index].range);
+    for (index, segment) in asr.segments.iter().enumerate() {
+        if let Some(line) = coarse.position(index) {
+            by_line.entry(line).or_default().push(segment.range);
+        }
     }
     for read in readings {
         let [start, end] = read.range;
         let range = SourceRange::from_values(extent.clock(), start, end).or_invalid()?;
-        by_line.entry(&read.dialogue_id).or_default().push(range);
+        by_line
+            .entry(read.dialogue_id.as_str())
+            .or_default()
+            .push(range);
     }
     for (index, line) in script.iter().enumerate() {
         let LineKind::Se { label, .. } = &line.kind else {
@@ -154,11 +156,13 @@ pub(super) fn measure(
         let previous = script[..index]
             .iter()
             .rev()
-            .find_map(|l| by_line.get(&l.id))
+            .find_map(|l| by_line.get(l.id.as_str()))
             .map_or(&[][..], Vec::as_slice);
-        let mut following = script[index + 1..]
-            .iter()
-            .filter_map(|l| by_line.get(&l.id).map(|ranges| (l, ranges.as_slice())));
+        let mut following = script[index + 1..].iter().filter_map(|l| {
+            by_line
+                .get(l.id.as_str())
+                .map(|ranges| (l, ranges.as_slice()))
+        });
         let next = following
             .clone()
             .next()

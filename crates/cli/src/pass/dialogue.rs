@@ -80,12 +80,38 @@ pub(crate) struct RecordedWord {
     pub phones: Vec<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BindingPlace {
+    Positioned,
+    Unverified,
+    Pickup,
+}
+
+pub(super) struct LineBinding {
+    pub line: String,
+    pub place: BindingPlace,
+}
+
 #[derive(Default)]
 pub(super) struct CoarseAlignment {
-    pub positions: BTreeMap<usize, String>,
-    pub lines: BTreeMap<usize, String>,
-    pub(super) occurrences: BTreeMap<String, Vec<Vec<usize>>>,
-    pub(super) pickup_segments: Vec<usize>,
+    pub bindings: BTreeMap<usize, LineBinding>,
+    pub occurrences: BTreeMap<String, Vec<Vec<usize>>>,
+}
+
+impl CoarseAlignment {
+    pub(super) fn position(&self, segment: usize) -> Option<&str> {
+        self.bindings
+            .get(&segment)
+            .filter(|binding| binding.place == BindingPlace::Positioned)
+            .map(|binding| binding.line.as_str())
+    }
+
+    pub(super) fn lines(&self) -> BTreeMap<usize, String> {
+        self.bindings
+            .iter()
+            .map(|(&segment, binding)| (segment, binding.line.clone()))
+            .collect()
+    }
 }
 
 pub(super) struct RefinedDialogue {
@@ -169,6 +195,12 @@ fn with_local_input<T>(
             )
         })
         .collect();
+    let pickup_segments: Vec<_> = coarse
+        .bindings
+        .iter()
+        .filter(|(_, binding)| binding.place == BindingPlace::Pickup)
+        .map(|(&segment, _)| segment)
+        .collect();
     analyze(DialogueInput {
         snapshot: &track.snapshot,
         asr,
@@ -182,7 +214,7 @@ fn with_local_input<T>(
         script: &script.iter().map(|&(_, text)| text).collect::<Vec<_>>(),
         script_readings: &script_readings,
         script_kana_counts: &script_kana_counts,
-        pickup_segments: coarse.pickup_segments.as_slice(),
+        pickup_segments: &pickup_segments,
     })
 }
 
@@ -287,7 +319,7 @@ fn scripted_gap_segments(
     let mut scripted = BTreeSet::new();
     for (index, segment) in transcript.segments.iter().enumerate() {
         if segment.position == AsrPositionEvidence::Unverified {
-            if let Some(line) = coarse.lines.get(&index) {
+            if let Some(LineBinding { line, .. }) = coarse.bindings.get(&index) {
                 let restarts = transcript.segments.get(index + 1).is_some_and(|next| {
                     let text = fold_text(&segment.text);
                     let prefix: String = text
@@ -296,7 +328,7 @@ fn scripted_gap_segments(
                         .collect();
                     prefix.chars().count() >= 2
                         && segment.range.end().value() <= next.range.start().value()
-                        && coarse.positions.get(&(index + 1)) == Some(line)
+                        && coarse.position(index + 1) == Some(line)
                         && fold_text(&next.text).contains(&prefix)
                         && script_readings
                             .iter()
@@ -309,16 +341,14 @@ fn scripted_gap_segments(
             }
             continue;
         }
-        if coarse.lines.contains_key(&index) {
+        if coarse.bindings.contains_key(&index) {
             continue;
         }
         let Some(previous) = index.checked_sub(1) else {
             continue;
         };
-        let (Some(line), Some(next)) = (
-            coarse.positions.get(&previous),
-            coarse.positions.get(&(index + 1)),
-        ) else {
+        let (Some(line), Some(next)) = (coarse.position(previous), coarse.position(index + 1))
+        else {
             continue;
         };
         if line == next {

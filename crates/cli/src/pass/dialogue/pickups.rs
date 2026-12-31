@@ -12,7 +12,7 @@ use otohane_perception::observation::dialogue::DialogueSourceRange;
 use otohane_plan::observation::{AsrPositionEvidence, AsrTranscript};
 use serde::Serialize;
 
-use super::CoarseAlignment;
+use super::{BindingPlace, CoarseAlignment, LineBinding};
 
 fn segment_start(transcript: &AsrTranscript, index: usize) -> i64 {
     transcript.segments[index].range.start().value()
@@ -142,7 +142,7 @@ impl TailPickupDiscovery<'_> {
             .map(|(line, text)| (line.id.as_str(), text))
             .collect();
         let mut claimed: BTreeSet<_> = coarse
-            .lines
+            .bindings
             .keys()
             .copied()
             .chain(coarse.occurrences.values().flatten().flatten().copied())
@@ -150,7 +150,10 @@ impl TailPickupDiscovery<'_> {
         for pickup in &self.matches {
             let index = pickup.asr_index;
             let line = pickup.dialogue_id;
-            if coarse.lines.get(&index).is_some_and(|bound| bound != line)
+            if coarse
+                .bindings
+                .get(&index)
+                .is_some_and(|bound| bound.line != line)
                 || coarse.occurrences.iter().any(|(owner, groups)| {
                     groups.iter().any(|group| {
                         group.contains(&index) && (owner != line || group.as_slice() != [index])
@@ -182,8 +185,13 @@ impl TailPickupDiscovery<'_> {
                         .or_default()
                         .push(vec![body]);
                     claimed.insert(body);
-                    coarse.lines.insert(body, line.to_owned());
-                    coarse.positions.insert(body, line.to_owned());
+                    coarse.bindings.insert(
+                        body,
+                        LineBinding {
+                            line: line.to_owned(),
+                            place: BindingPlace::Positioned,
+                        },
+                    );
                 }
             }
 
@@ -193,9 +201,13 @@ impl TailPickupDiscovery<'_> {
             }
             groups.sort_by_key(|group| (group_start(transcript, group), group.first().copied()));
             claimed.insert(index);
-            coarse.lines.insert(index, line.to_owned());
-            coarse.positions.remove(&index);
-            coarse.pickup_segments.push(index);
+            coarse.bindings.insert(
+                index,
+                LineBinding {
+                    line: line.to_owned(),
+                    place: BindingPlace::Pickup,
+                },
+            );
         }
     }
 

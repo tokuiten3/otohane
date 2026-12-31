@@ -380,7 +380,7 @@ pub(super) fn wave_asset(
     }
 }
 
-use super::dialogue::{self, CoarseAlignment, RecordedDialogue};
+use super::dialogue::{self, BindingPlace, CoarseAlignment, LineBinding, RecordedDialogue};
 use otohane_plan::observation::{
     AsrPositionEvidence, CtcEmissions, CtcFrame, MarkerPulse, MarkerPulses,
 };
@@ -488,11 +488,14 @@ impl DialogueFixture {
                 .entry(line.into())
                 .or_default()
                 .push(indices.to_vec());
-            coarse
-                .positions
-                .extend(indices.iter().map(|&i| (i, line.into())));
+            coarse.bindings.extend(indices.iter().map(|&i| {
+                let binding = LineBinding {
+                    line: line.into(),
+                    place: BindingPlace::Positioned,
+                };
+                (i, binding)
+            }));
         }
-        coarse.lines.clone_from(&coarse.positions);
         Self {
             track: dialogue_track(snapshot, texts),
             asr,
@@ -547,7 +550,7 @@ impl DialogueFixture {
             &result.protected,
             self.marker.as_ref(),
             Default::default(),
-            &self.coarse.lines,
+            &self.coarse.lines(),
             GapEvidence::Refined(Box::new(evidence)),
         )
         .unwrap()

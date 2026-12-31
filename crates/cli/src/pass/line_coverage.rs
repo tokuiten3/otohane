@@ -12,7 +12,7 @@ use otohane_plan::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    dialogue::{CoarseAlignment, RecordedDialogue},
+    dialogue::{BindingPlace, CoarseAlignment, LineBinding, RecordedDialogue},
     source_frames,
 };
 
@@ -371,7 +371,7 @@ pub(super) fn measure(
         }
     }
     let mut bound_segments: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-    for (&index, line) in &coarse.lines {
+    for (&index, LineBinding { line, .. }) in &coarse.bindings {
         claims.entry(index).or_default().insert(line.as_str());
         bound_segments.entry(line.as_str()).or_default().push(index);
     }
@@ -440,12 +440,10 @@ pub(super) fn measure(
             .map(|(index, method)| SegmentObservation {
                 asr_index: index,
                 asr_id: asr_id.clone(),
-                binding: if coarse.positions.contains_key(&index) {
-                    "coarse"
-                } else if coarse.lines.contains_key(&index) {
-                    "coarse_unverified"
-                } else {
-                    "occurrence"
+                binding: match coarse.bindings.get(&index).map(|binding| binding.place) {
+                    Some(BindingPlace::Positioned) => "coarse",
+                    Some(BindingPlace::Unverified | BindingPlace::Pickup) => "coarse_unverified",
+                    None => "occurrence",
                 }
                 .into(),
                 position: if segments[index].position == AsrPositionEvidence::ProviderVerified {
