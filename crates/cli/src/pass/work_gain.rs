@@ -160,19 +160,12 @@ fn retained_track<'a>(
     work_root: &Path,
 ) -> io::Result<RetainedPlan<'a>> {
     let voice = planner.retained_plan()?;
-    let decisions = otohane_io::work::load_track_decisions(
-        work_root,
-        snapshot.source_binding().track_id().as_str(),
-    )?;
-    let ledger = otohane_io::edit_v3::merge_track_decisions_heard_lines(
-        planner.ready.ledger().clone(),
-        decisions.as_ref(),
-    )?;
+    let active = edit::ActiveEdit::load(work_root, snapshot, planner.ready.ledger())?;
     Ok(RetainedPlan {
         snapshot,
         voice,
         analysis: planner.archive.analysis_id,
-        decisions: edit::identity(&ledger)?,
+        decisions: active.identity,
     })
 }
 

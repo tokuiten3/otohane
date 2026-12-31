@@ -191,19 +191,17 @@ impl Delivery<'_> {
             options,
             work,
             archived,
-            definition,
+            ..
         } = self;
         let snapshot = &track.snapshot;
         let evidence = &staged.files.evidence;
         let renderer =
             ContentHash::parse_hex(&evidence.soundcraft.soundcraft.binary_sha256).or_invalid()?;
-        let track_decisions =
-            otohane_io::work::load_track_decisions(options.work_root, &definition.name)?;
-        let ledger = otohane_io::edit_v3::merge_track_decisions_heard_lines(
-            ledger.clone(),
-            track_decisions.as_ref(),
-        )?;
-        let decisions = edit::identity(&ledger)?;
+        let edit::ActiveEdit {
+            ledger,
+            decisions: track_decisions,
+            identity: decisions,
+        } = edit::ActiveEdit::load(options.work_root, snapshot, ledger)?;
         let unmeasured = match evidence.qc.cutcheck_script.state() {
             MeasurementState::Unmeasured { reason } => Some(reason.as_str()),
             _ => None,
@@ -434,17 +432,9 @@ fn render_voice_pass(
         .map(|gaps| gaps.evidence(&program.ir))
         .transpose()
         .map_err(not_run)?;
-    let track_decisions = otohane_io::work::load_track_decisions(
-        options.work_root,
-        track.snapshot.source_binding().track_id().as_str(),
-    )
-    .map_err(not_run)?;
-    let merged_ledger = otohane_io::edit_v3::merge_track_decisions_heard_lines(
-        edit.ledger().clone(),
-        track_decisions.as_ref(),
-    )
-    .map_err(not_run)?;
-    let edit_sha256 = edit::identity(&merged_ledger).map_err(not_run)?.to_hex();
+    let active = edit::ActiveEdit::load(options.work_root, &track.snapshot, edit.ledger())
+        .map_err(not_run)?;
+    let edit_sha256 = active.identity.to_hex();
     let labels = track.labels.as_ref().map(|labels| labels.sha256.to_hex());
     let voice_input_sha256 = voice_input_identity_with_fade(
         &edit_sha256,
@@ -467,7 +457,7 @@ fn render_voice_pass(
         script_match,
         VoiceQcInputs {
             dialogue: dialogue.as_ref(),
-            ledger: Some(&merged_ledger),
+            ledger: Some(&active.ledger),
         },
         Some(&runtime),
     )?;

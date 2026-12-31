@@ -215,16 +215,10 @@ fn verify_publication(
     let snapshot = &track.snapshot;
     let analysis_id = archived.analysis_id;
     let ir = &program.ir;
-    let track_decisions = otohane_io::work::load_track_decisions(
-        options.work_root,
-        snapshot.source_binding().track_id().as_str(),
-    )?;
-    let merged_ledger = otohane_io::edit_v3::merge_track_decisions_heard_lines(
-        ready.ledger().clone(),
-        track_decisions.as_ref(),
-    )?;
-    let ledger = &merged_ledger;
-    let decisions_hash = edit::identity(ledger)?;
+    let active = edit::ActiveEdit::load(options.work_root, snapshot, ready.ledger())?;
+    let ledger = &active.ledger;
+    let track_decisions = active.decisions;
+    let decisions_hash = active.identity;
     let settings = track.build_settings_sha256;
     let identity = VoiceBuildIdentity {
         snapshot: snapshot.identity(),

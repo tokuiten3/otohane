@@ -477,6 +477,32 @@ pub(crate) fn identity(ledger: &EditLedgerV3) -> io::Result<ContentHash> {
     Ok(ContentHash::of(encode(ledger)?))
 }
 
+pub(super) struct ActiveEdit {
+    pub ledger: EditLedgerV3,
+    pub decisions: Option<otohane_plan::edit::TrackDecisions>,
+    pub identity: ContentHash,
+}
+
+impl ActiveEdit {
+    pub fn load(
+        work_root: &Path,
+        snapshot: &InputSnapshot,
+        ledger: &EditLedgerV3,
+    ) -> io::Result<Self> {
+        let track = snapshot.source_binding().track_id().as_str();
+        let decisions = otohane_io::work::load_track_decisions(work_root, track)?;
+        let ledger = otohane_io::edit_v3::merge_track_decisions_heard_lines(
+            ledger.clone(),
+            decisions.as_ref(),
+        )?;
+        Ok(Self {
+            identity: identity(&ledger)?,
+            ledger,
+            decisions,
+        })
+    }
+}
+
 pub(super) fn dialogue_lines(
     ledger: &EditLedgerV3,
 ) -> impl Iterator<Item = (&Id, &Id, SourceRange)> {
