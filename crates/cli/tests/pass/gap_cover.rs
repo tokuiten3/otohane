@@ -23,9 +23,7 @@ fn measured_analysis(fixture: &Fixture) -> (ContentHash, serde_json::Value) {
         window: range(0, FRAMES),
     });
     let asr = transcript_observation(&fixture.track, transcript);
-    let analysis_id = fixture
-        .measure(&asr, &empty, &[], &fixture.analysis)
-        .unwrap();
+    let analysis_id = fixture.measure(&asr, &empty, &fixture.analysis).unwrap();
     let receipt = read_json(
         fixture
             .analysis

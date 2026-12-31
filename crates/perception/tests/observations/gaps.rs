@@ -70,7 +70,6 @@ fn hidden_retake_span_decisions_remove_tail_and_call_but_keep_the_reading() {
                 &protected,
             )
         },
-        &[],
         &Default::default(),
         &Default::default(),
     )
@@ -235,7 +234,6 @@ fn analyze_gap_fixture(
                 &protected,
             )
         },
-        &[],
         &Default::default(),
         project_config,
     )

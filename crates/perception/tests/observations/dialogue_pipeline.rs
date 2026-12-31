@@ -140,20 +140,15 @@ fn ordinary_observations_produce_dialogue_take_and_independent_gap_evidence() {
                 &protected,
             )
         };
-        let (output, gaps) = observation::gaps::analyze_with_gaps(
-            input,
-            &[],
-            &Default::default(),
-            &Default::default(),
-        )
-        .unwrap();
+        let (output, gaps) =
+            observation::gaps::analyze_with_gaps(input, &Default::default(), &Default::default())
+                .unwrap();
         if with_marker && with_wrong_marker && phonetic_gap && origin == ObservationOrigin::Live {
             let (without_ctc, gaps) = observation::gaps::analyze_with_gaps(
                 DialogueInput {
                     emissions: None,
                     ..input
                 },
-                &[],
                 &Default::default(),
                 &Default::default(),
             )
@@ -175,7 +170,6 @@ fn ordinary_observations_produce_dialogue_take_and_independent_gap_evidence() {
                     audible: &limited_audible,
                     ..input
                 },
-                &[],
                 &Default::default(),
                 &Default::default(),
             )
@@ -242,7 +236,6 @@ fn ordinary_observations_produce_dialogue_take_and_independent_gap_evidence() {
                 independent.observation_id.as_str(),
                 "ctc-gap-emission-1-81600-82560"
             );
-            assert_eq!(independent.snapshot_id, snapshot.identity());
             assert_eq!(independent.origin, origin);
             assert_eq!(
                 reason.candidates[0].independent_observations.as_slice(),

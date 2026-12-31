@@ -123,7 +123,6 @@ pub(super) fn analyze_scene_with_pickups(
                 &scene.protected,
             )
         },
-        &[],
         &Default::default(),
         &Default::default(),
     )

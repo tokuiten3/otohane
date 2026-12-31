@@ -4,9 +4,7 @@ use std::collections::BTreeSet;
 use otohane_plan::{
     decisions::Id,
     discovery::{CandidateInput, DiscoveryGroupKindInput, EvidenceState, SpanGroupEvidence},
-    gap_discovery::{
-        self, AdditionalEvidenceKind, DialogueGapRange, GapDiscovery, IndependentGapEvidence,
-    },
+    gap_discovery::{self, DialogueGapRange, GapDiscovery, IndependentGapEvidence},
     interval::{DisjointSpans, SourceRange},
     observation::{
         AcousticEnvelope, AsrPositionEvidence, AsrTranscript, CtcEmissions, CtcFrame, Observation,
@@ -25,27 +23,23 @@ mod tail;
 
 pub fn analyze_with_gaps(
     input: DialogueInput<'_>,
-    recorded_evidence: &[IndependentGapEvidence],
     scripted_segments: &BTreeSet<usize>,
     project_config: &ProjectConfig,
 ) -> Result<(DialogueAnalysis, GapDiscovery)> {
     let mut dialogue = analyze_dialogue(input, project_config)?;
     let gap_protected = gap_only_protection(&input, &dialogue, scripted_segments)?;
-    let mut evidence = recorded_evidence.to_vec();
     let emission = input.emission_data();
     let use_winners = emission
         .and_then(|(observation, _)| observation.method())
         .map(crate::conditions::framewise_gap_evidence)
         .transpose()?
         .unwrap_or(false);
-    if let Some((observation, frames)) = emission.filter(|_| use_winners) {
-        evidence.extend(detect_ctc_conflicts(
-            &input,
-            &gap_protected,
-            observation,
-            frames,
-        )?);
-    }
+    let conflicts = match emission.filter(|_| use_winners) {
+        Some((observation, frames)) => {
+            detect_ctc_conflicts(&input, &gap_protected, observation, frames)?
+        }
+        None => Vec::new(),
+    };
     let script_segments = input.has_local_script_bindings().then(|| {
         dialogue
             .reads
@@ -91,7 +85,7 @@ pub fn analyze_with_gaps(
         input.audible,
         &gap_protected,
         gap_discovery::GapOptions {
-            additional: &evidence,
+            conflicts: &conflicts,
             script_segments: script_segments.as_ref(),
             unbound_unverified: unbound_unverified.as_ref(),
             dialogue_ranges: &parts,
@@ -350,10 +344,8 @@ fn detect_ctc_conflicts(
             range.end().value()
         );
         Ok(IndependentGapEvidence {
-            snapshot_id: input.snapshot.identity(),
             observation_id: Id::parse(id).map_err(|error| Error::value(error.to_string()))?,
             range,
-            kind: AdditionalEvidenceKind::ConflictingAlignment,
             method: method.clone(),
             origin: observation.origin().expect("observed emissions have an origin"),
             reason: format!(

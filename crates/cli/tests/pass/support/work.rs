@@ -419,7 +419,6 @@ impl Fixture {
         &self,
         asr: &Observation,
         protected: &DisjointSpans<Source>,
-        evidence: &[otohane_plan::gap_discovery::IndependentGapEvidence],
         out: &Path,
     ) -> std::io::Result<ContentHash> {
         pass::analyze_measured_pcm(
@@ -430,7 +429,6 @@ impl Fixture {
                 protected,
                 confirmed_clean: Some(&DisjointSpans::empty(protected.clock())),
                 local: None,
-                additional: evidence,
             },
             out,
         )

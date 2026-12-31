@@ -561,7 +561,6 @@ impl RecordedInput {
                 protected: &protected,
                 confirmed_clean: Some(&confirmed_clean),
                 local: local.as_ref(),
-                additional: &[],
             },
             analysis_root,
         )

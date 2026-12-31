@@ -36,9 +36,19 @@ fn public_replay_links_local_ctc_marker_protection_and_take_groups() {
             .any(|item| item["kind"] == "take"),
         "{document}"
     );
-    assert!(array(&document["independent_gap_evidence"])
+    let conflict = array(&document["independent_gap_evidence"])
         .iter()
-        .any(|item| item["range"] == json!({"start":144000,"end":144960})));
+        .find(|item| item["range"] == json!({"start":144000,"end":144960}))
+        .unwrap();
+    assert_eq!(conflict["kind"], "conflicting_alignment");
+    let asked = array(&conflict["candidate_ids"]);
+    assert!(!asked.is_empty());
+    assert!(array(&document["candidate_groups"]).iter().any(|group| {
+        group["kind"] == "span_group"
+            && asked
+                .iter()
+                .all(|id| array(&group["candidate_ids"]).contains(id))
+    }));
     for relation in ["possible_slate", "uncorroborated", "corroborated_restart"] {
         evidence["marker"].row("relation", &json!(relation));
     }

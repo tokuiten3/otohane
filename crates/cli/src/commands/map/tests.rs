@@ -437,7 +437,6 @@ pub(in crate::commands) fn multi_speaker_fixture(
                 protected: &DisjointSpans::empty(clock),
                 confirmed_clean: None,
                 local: None,
-                additional: &[],
             },
             &lane_dir,
         )?;

@@ -1,7 +1,6 @@
 use super::support::*;
 use otohane_cli::workflow::OutcomeReason;
 use otohane_plan::{
-    decisions::Id,
     discovery::DiscoveryGroupKindInput,
     interval::{DisjointSpans, SourceRange},
     observation::{
@@ -299,7 +298,7 @@ fn ordinary_dialogue_bindings_are_archived_from_the_same_observations() {
         )
         .unwrap();
         let id = if acquisition == "local" {
-            fixture.measure(&asr, &fixture.protected, &[], &fixture.analysis)
+            fixture.measure(&asr, &fixture.protected, &fixture.analysis)
         } else {
             fixture.analyze_asr(&asr, None)
         }
@@ -311,50 +310,15 @@ fn ordinary_dialogue_bindings_are_archived_from_the_same_observations() {
 }
 
 #[test]
-fn gap_evidence_reaches_the_analysis_report_with_one_protected_edge() {
-    use otohane_plan::gap_discovery::{AdditionalEvidenceKind, IndependentGapEvidence};
-
+fn a_gap_with_one_protected_edge_reaches_the_analysis_report() {
     let fixture = Fixture::new();
-    let snapshot = &fixture.track.snapshot;
-    let clock = snapshot.bundle().clock();
-    let range = |start, end| SourceRange::from_values(clock, start, end).unwrap();
-    let left_only = DisjointSpans::new(clock, vec![range(47_520, 48_960)]).unwrap();
-    let analyze = |asr: &Observation, evidence: &[IndependentGapEvidence]| {
-        let id = fixture
-            .measure(asr, &left_only, evidence, &fixture.analysis)
-            .unwrap();
-        read_json(fixture.analysis.join(id.to_hex()).join("analysis.json"))
-    };
-    let document = analyze(&fixture.asr, &[]);
+    let left_only = fixture.spans(&[(47_520, 48_960)]);
+    let id = fixture
+        .measure(&fixture.asr, &left_only, &fixture.analysis)
+        .unwrap();
+    let document = read_json(fixture.analysis.join(id.to_hex()).join("analysis.json"));
     assert!(document.get("unprotected_gaps").is_none());
     assert_eq!(array(&document["candidate_groups"]).len(), 1);
-    let mut short = fixture.transcript();
-    short.segments[1].range = range(200_000, FRAMES);
-    let asr = recorded(
-        &fixture.track,
-        "short-asr",
-        ObservationValue::Asr(short),
-        BTreeMap::new(),
-    );
-    let evidence = IndependentGapEvidence {
-        snapshot_id: snapshot.identity(),
-        observation_id: Id::parse("detector".into()).unwrap(),
-        range: range(144_000, 145_920),
-        kind: AdditionalEvidenceKind::IndependentNonPerformance,
-        method: snapshot.profile().clone(),
-        origin: ObservationOrigin::Live,
-        reason: "別の観測で収録外の音を検出".into(),
-    };
-    let document = analyze(&asr, &[evidence]);
-    assert_eq!(array(&document["candidate_groups"]).len(), 1);
-    assert_eq!(
-        document["independent_gap_evidence"][0]["observation_id"],
-        "detector"
-    );
-    assert_eq!(
-        document["independent_gap_evidence"][0]["candidate_ids"],
-        document["candidate_groups"][0]["candidate_ids"],
-    );
 }
 
 #[test]
@@ -403,7 +367,7 @@ fn verified_wav_analysis_derives_envelope_and_stereo_marker_pulses() {
     fixture.track = prepared(work);
     let asr = transcript_observation(&fixture.track, fixture.transcript());
     let output = work.join("measured");
-    let analyze = || fixture.measure(&asr, &fixture.protected, &[], &output);
+    let analyze = || fixture.measure(&asr, &fixture.protected, &output);
     let id = analyze().unwrap();
     let archive = output.join(id.to_hex());
     let archived = read_archive(&archive, &fixture.track.snapshot);

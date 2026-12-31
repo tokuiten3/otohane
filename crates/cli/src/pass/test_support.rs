@@ -520,7 +520,6 @@ impl DialogueFixture {
                 coarse: &self.coarse,
                 recorded: &self.local,
             },
-            &[],
             None,
         )
         .unwrap()

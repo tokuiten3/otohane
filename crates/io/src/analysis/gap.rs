@@ -5,9 +5,7 @@ use std::{
 
 use otohane_plan::{
     discovery::{CandidateInput, DiscoveryGroupInput, DiscoveryGroupKindInput},
-    gap_discovery::{
-        self, AdditionalEvidenceKind, GapDiscovery, GapReasonKind, IndependentGapEvidence,
-    },
+    gap_discovery::{self, GapDiscovery, GapReasonKind},
     interval::{DisjointSpans, Interval},
     observation::{
         AsrPositionEvidence, MethodIdentity, Observation as MeasuredObservation,
@@ -36,7 +34,7 @@ pub struct AnalysisRefinements<'a> {
 }
 
 pub enum GapEvidence<'a> {
-    Independent(&'a [IndependentGapEvidence]),
+    Direct,
     Refined(Box<AnalysisRefinements<'a>>),
 }
 
@@ -56,7 +54,7 @@ pub fn from_observations(
     evidence: GapEvidence<'_>,
 ) -> io::Result<AnalysisArtifact> {
     let (output, refinements, recovered_dialogue_positions) = match evidence {
-        GapEvidence::Independent(additional) => (
+        GapEvidence::Direct => (
             gap_discovery::build(
                 &track.snapshot,
                 asr,
@@ -64,7 +62,6 @@ pub fn from_observations(
                 audible,
                 protected,
                 gap_discovery::GapOptions {
-                    additional,
                     long_wait_s: Some(track.project.analysis.long_wait_s),
                     ..Default::default()
                 },
@@ -107,10 +104,6 @@ pub fn from_observations(
                 if candidate_ids.is_empty() {
                     return None;
                 }
-                let kind = match item.kind {
-                    AdditionalEvidenceKind::IndependentNonPerformance => "non_performance",
-                    AdditionalEvidenceKind::ConflictingAlignment => "conflicting_alignment",
-                };
                 let (origin, cache_key) = match item.origin {
                     ObservationOrigin::Live => (Origin::Live, None),
                     ObservationOrigin::Replay { cache_key } => {
@@ -120,7 +113,7 @@ pub fn from_observations(
                 Some(IndependentEvidence {
                     observation_id: item.observation_id.as_str().into(),
                     range: interval(item.range),
-                    kind: kind.into(),
+                    kind: "conflicting_alignment".into(),
                     reason: item.reason.clone(),
                     candidate_ids,
                     method: item.method.clone(),
@@ -680,7 +673,7 @@ mod tests {
                 None,
                 CandidateGeometry::default(),
                 &BTreeMap::new(),
-                GapEvidence::Independent(&[]),
+                GapEvidence::Direct,
             )
             .expect("from_observations");
             crate::analysis::decode(artifact.bytes, &track.snapshot).expect("decode analysis")

@@ -16,7 +16,6 @@ use otohane_io::{
 };
 use otohane_perception::observation::dialogue::DialogueRead;
 use otohane_plan::{
-    gap_discovery::IndependentGapEvidence,
     interval::DisjointSpans,
     observation::{AsrTranscript, Observation},
     snapshot::{AudioRole, ContentHash, InputSnapshot},
@@ -93,7 +92,6 @@ pub struct AnalysisInputs<'a> {
     pub protected: &'a DisjointSpans<Source>,
     pub confirmed_clean: Option<&'a DisjointSpans<Source>>,
     pub local: Option<&'a dialogue::RecordedDialogue>,
-    pub additional: &'a [IndependentGapEvidence],
 }
 
 pub fn analyze_measured_pcm(
@@ -216,7 +214,6 @@ pub fn analyze_recorded(
             protected,
             confirmed_clean,
             local: None,
-            additional: &[],
         },
         output,
     )
@@ -259,7 +256,6 @@ fn publish_analysis(
         protected,
         confirmed_clean,
         local,
-        additional,
     } = inputs;
     let Some(levels) = envelope.envelope() else {
         return Err(invalid("voice analysis needs an envelope observation"));
@@ -288,7 +284,6 @@ fn publish_analysis(
                     coarse: &coarse,
                     recorded: local,
                 },
-                additional,
                 tail_pickups.as_ref(),
             )
         })
@@ -334,7 +329,7 @@ fn publish_analysis(
             analysis::GapEvidence::Refined(Box::new(evidence)),
         )
     } else {
-        (protected, analysis::GapEvidence::Independent(additional))
+        (protected, analysis::GapEvidence::Direct)
     };
     let document = analysis::from_observations(
         track,

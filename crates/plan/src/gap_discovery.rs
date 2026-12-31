@@ -7,11 +7,8 @@ use crate::{
         SpanGroupEvidence,
     },
     interval::{DisjointSpans, SourceRange},
-    observation::{
-        AsrPositionEvidence, AsrTranscript, Observation, ObservationKind, ObservationOrigin,
-        ObservationState, ObservationValue,
-    },
-    snapshot::{AudioRole, ContentHash, InputSnapshot, VersionedContent},
+    observation::{AsrPositionEvidence, Observation, ObservationKind, ObservationOrigin},
+    snapshot::{AudioRole, InputSnapshot, VersionedContent},
     time::{Clock, Source},
     Error, Result,
 };
@@ -88,34 +85,13 @@ pub struct GapReason {
     pub independent: Vec<IndependentGapEvidence>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AdditionalEvidenceKind {
-    IndependentNonPerformance,
-    ConflictingAlignment,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndependentGapEvidence {
-    pub snapshot_id: ContentHash,
     pub observation_id: Id,
     pub range: SourceRange,
-    pub kind: AdditionalEvidenceKind,
     pub method: VersionedContent,
     pub origin: ObservationOrigin,
     pub reason: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnverifiedSpeechKind {
-    Segment(usize),
-    UnalignedWindow(usize),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnverifiedSpeechEvidence {
-    pub asr_id: Id,
-    pub range: SourceRange,
-    pub kind: UnverifiedSpeechKind,
 }
 
 #[derive(Debug, Clone)]
@@ -123,9 +99,6 @@ pub struct GapDiscovery {
     pub candidates: Vec<CandidateInput>,
     pub candidate_groups: Vec<DiscoveryGroupInput>,
     pub reasons: Vec<GapReason>,
-    pub unverified_speech: Vec<UnverifiedSpeechEvidence>,
-    pub asr_coverage: ObservationState<DisjointSpans<Source>>,
-    pub envelope_coverage: ObservationState<DisjointSpans<Source>>,
 }
 
 pub struct DialogueGapRange {
@@ -136,7 +109,7 @@ pub struct DialogueGapRange {
 
 #[derive(Default)]
 pub struct GapOptions<'a> {
-    pub additional: &'a [IndependentGapEvidence],
+    pub conflicts: &'a [IndependentGapEvidence],
     pub script_segments: Option<&'a BTreeSet<usize>>,
     pub unbound_unverified: Option<&'a BTreeSet<usize>>,
     pub dialogue_ranges: &'a [DialogueGapRange],
@@ -152,7 +125,7 @@ pub fn build(
     options: GapOptions<'_>,
 ) -> Result<GapDiscovery> {
     let GapOptions {
-        additional,
+        conflicts,
         script_segments,
         unbound_unverified,
         dialogue_ranges,
@@ -187,14 +160,11 @@ pub fn build(
         }
     }
     let mut evidence_ids = BTreeSet::new();
-    for evidence in additional {
-        if evidence.snapshot_id != snapshot.identity() || !extent.contains(evidence.range)? {
+    for evidence in conflicts {
+        if !extent.contains(evidence.range)? {
             return Err(Error::Invalid(
                 "gap evidence does not bind this source snapshot",
             ));
-        }
-        if evidence.reason.trim().is_empty() {
-            return Err(Error::Invalid("gap evidence requires a reason"));
         }
         if !evidence_ids.insert(&evidence.observation_id)
             || [asr.id(), envelope.id()].contains(&&evidence.observation_id)
@@ -204,17 +174,18 @@ pub fn build(
             ));
         }
     }
-    let mut independent_by_start: Vec<_> = additional.iter().collect();
+    let mut independent_by_start: Vec<_> = conflicts.iter().collect();
     independent_by_start.sort_by_key(|evidence| evidence.range.start().value());
 
-    let asr_coverage = evidence_coverage(asr, clock)?;
-    let envelope_coverage = evidence_coverage(envelope, clock)?;
-    let empty = DisjointSpans::empty(clock);
-    let measured = match &envelope_coverage {
-        ObservationState::Observed(coverage) => coverage,
-        ObservationState::NotObserved { .. } | ObservationState::Failed { .. } => &empty,
-    };
-    if !audible.difference(measured)?.spans().is_empty() {
+    let measured = coverage_from_ranges(
+        clock,
+        envelope
+            .envelope()
+            .into_iter()
+            .flat_map(|acoustics| &acoustics.windows)
+            .map(|window| window.range),
+    )?;
+    if !audible.difference(&measured)?.spans().is_empty() {
         return Err(Error::Invalid("audible range lacks envelope measurements"));
     }
 
@@ -222,22 +193,12 @@ pub fn build(
         candidates: Vec::new(),
         candidate_groups: Vec::new(),
         reasons: Vec::new(),
-        unverified_speech: Vec::new(),
-        asr_coverage,
-        envelope_coverage,
     };
-    let Some(transcript) = asr.asr() else {
-        return Ok(output);
-    };
-    output.unverified_speech = unverified_speech(transcript, asr.id());
-    let Some(acoustics) = envelope.envelope() else {
-        return Ok(output);
-    };
-    let ObservationState::Observed(measured) = &output.envelope_coverage else {
+    let (Some(transcript), Some(acoustics)) = (asr.asr(), envelope.envelope()) else {
         return Ok(output);
     };
     let present = present_sound(acoustics, clock)?;
-    let known = transcript.coverage.intersection(measured)?;
+    let known = transcript.coverage.intersection(&measured)?;
     let (verified, mut unbound): (Vec<_>, Vec<_>) = transcript
         .segments
         .iter()
@@ -303,11 +264,11 @@ pub fn build(
     let unbound = coverage_from_ranges(clock, ranges(&unbound, false))?;
     let uncertain = coverage_from_ranges(
         clock,
-        output
-            .unverified_speech
+        transcript
+            .segments
             .iter()
-            .filter(|item| matches!(item.kind, UnverifiedSpeechKind::Segment(_)))
-            .map(|item| item.range),
+            .filter(|segment| segment.position == AsrPositionEvidence::Unverified)
+            .map(|segment| segment.range),
     )?;
     let has_verified_read = !known.intersection(&verified_coverage)?.spans().is_empty();
     let has_unbound_speech = !known.intersection(&unbound)?.spans().is_empty();
@@ -472,13 +433,10 @@ pub fn build(
             left_asr,
             right_asr,
             marker: EvidenceState::Unavailable,
-            alignment: if independent
-                .iter()
-                .any(|item| item.kind == AdditionalEvidenceKind::ConflictingAlignment)
-            {
-                EvidenceState::Disagree
-            } else {
+            alignment: if independent.is_empty() {
                 EvidenceState::Unavailable
+            } else {
+                EvidenceState::Disagree
             },
             acoustic,
         };
@@ -486,31 +444,6 @@ pub fn build(
         add_group(&mut output, evidence, pieces, independent);
     }
     Ok(output)
-}
-
-fn unverified_speech(transcript: &AsrTranscript, id: &Id) -> Vec<UnverifiedSpeechEvidence> {
-    let segments = transcript
-        .segments
-        .iter()
-        .enumerate()
-        .filter(|(_, segment)| segment.position == AsrPositionEvidence::Unverified)
-        .map(|(index, segment)| UnverifiedSpeechEvidence {
-            asr_id: id.clone(),
-            range: segment.range,
-            kind: UnverifiedSpeechKind::Segment(index),
-        });
-    let windows = transcript
-        .unaligned
-        .iter()
-        .enumerate()
-        .map(|(index, text)| UnverifiedSpeechEvidence {
-            asr_id: id.clone(),
-            range: text.window,
-            kind: UnverifiedSpeechKind::UnalignedWindow(index),
-        });
-    let mut items: Vec<_> = segments.chain(windows).collect();
-    items.sort_by_key(|item| item.range.start().value());
-    items
 }
 
 fn split_unbound_piece(
@@ -715,34 +648,6 @@ fn check_observation(
         return Err(Error::OutOfBounds);
     }
     Ok(())
-}
-
-fn evidence_coverage(
-    observation: &Observation,
-    clock: Clock<Source>,
-) -> Result<ObservationState<DisjointSpans<Source>>> {
-    Ok(match observation.state() {
-        ObservationState::Observed(ObservationValue::Asr(transcript)) => {
-            ObservationState::Observed(transcript.coverage.clone())
-        }
-        ObservationState::Observed(ObservationValue::Envelope(envelope)) => {
-            ObservationState::Observed(coverage_from_ranges(
-                clock,
-                envelope.windows.iter().map(|window| window.range),
-            )?)
-        }
-        ObservationState::NotObserved { requested, reason } => ObservationState::NotObserved {
-            requested: *requested,
-            reason: reason.clone(),
-        },
-        ObservationState::Failed { requested, failure } => ObservationState::Failed {
-            requested: *requested,
-            failure: failure.clone(),
-        },
-        ObservationState::Observed(_) => {
-            return Err(Error::Invalid("gap evidence requires ASR or envelope"))
-        }
-    })
 }
 
 fn coverage_from_ranges(

@@ -274,7 +274,7 @@ fn bound_gap_observations_write_and_read_the_analysis_file() {
             None,
             Default::default(),
             &BTreeMap::new(),
-            analysis::GapEvidence::Independent(&[]),
+            analysis::GapEvidence::Direct,
         )
         .unwrap()
     };

@@ -593,7 +593,6 @@ pub(crate) mod regression_tests {
                     protected: &otohane_plan::interval::DisjointSpans::empty(clock),
                     confirmed_clean: None,
                     local: None,
-                    additional: &[],
                 },
                 &lane_dir,
             )?;

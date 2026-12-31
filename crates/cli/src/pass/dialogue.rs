@@ -17,7 +17,7 @@ use otohane_perception::observation::{
     gaps::analyze_with_gaps,
 };
 use otohane_plan::{
-    gap_discovery::{GapDiscovery, IndependentGapEvidence},
+    gap_discovery::GapDiscovery,
     interval::DisjointSpans,
     observation::{AsrPositionEvidence, AsrTranscript, Observation},
     snapshot::ContentHash,
@@ -221,7 +221,6 @@ fn with_local_input<T>(
 fn analyze_edits(
     input: DialogueInput<'_>,
     inputs: &ObservationInputs<'_>,
-    additional: &[IndependentGapEvidence],
 ) -> io::Result<(DialogueAnalysis, GapDiscovery)> {
     let ObservationInputs {
         coarse, recorded, ..
@@ -297,7 +296,6 @@ fn analyze_edits(
             restart_targets: &restart_targets,
             ..input
         },
-        additional,
         &scripted,
         project,
     )
@@ -395,11 +393,9 @@ pub(super) fn excerpt_reads(
 
 pub(super) fn refine(
     inputs: ObservationInputs<'_>,
-    additional: &[IndependentGapEvidence],
     pickups: Option<&TailPickupDiscovery<'_>>,
 ) -> io::Result<RefinedDialogue> {
-    let (mut result, gaps) =
-        with_local_input(&inputs, |input| analyze_edits(input, &inputs, additional))?;
+    let (mut result, gaps) = with_local_input(&inputs, |input| analyze_edits(input, &inputs))?;
     if let Some(pickups) = pickups {
         result.source_ranges.extend(pickups.source_ranges());
         result
