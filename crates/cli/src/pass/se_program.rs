@@ -9,25 +9,18 @@ use crate::util::{ensure, invalid, InvalidResultExt};
 pub(super) use bindings::bind_ledger_anchors;
 use bindings::{active_cues, bind_se_anchors, pan_voice_mismatch};
 use layers::{cue_physical, select_layers, validated_binding, GainAdjustments};
-use otohane_io::{
-    script::{CueMode, Line},
-    work::PreparedTrack,
-};
+use otohane_io::script::{CueMode, Line};
 use otohane_plan::decisions::Severity;
 use otohane_plan::{
     decisions::{PointEdge, SourcePoint},
-    edit_v3::ReadyEditLedgerV3,
     gain_plan::GainPlan,
-    interval::SourceRange,
     se::{GainDb, Pan, SePlacementId},
     se_plan::{self, Anchor, Cue, Duration, SpacingReview},
     timeline::TimelineIr,
 };
 use serde::{Deserialize, Serialize};
 use spacing::{cue_spaces, silence_insertion_is_safe, CueSpace};
-pub(super) use spacing::{
-    interior_se_splits, needs_spacing_activity, se_split_points, SeTimingEvidence,
-};
+pub(super) use spacing::{interior_se_splits, needs_spacing_activity, se_split_points, SeInputs};
 pub(crate) use speaker::{speaker_effects, standalone_lengths, SeRawGain, SpeakerEffects};
 use std::{collections::BTreeMap, io};
 
@@ -69,14 +62,9 @@ struct LinkedStop<'a> {
     switch_to: Option<&'a Line>,
 }
 
-pub(super) fn validate_for_check(
-    track: &PreparedTrack,
-    ready: &ReadyEditLedgerV3,
-    ir: &TimelineIr,
-    dialogue_positions: &BTreeMap<String, Vec<SourceRange>>,
-    evidence: SeTimingEvidence<'_>,
-) -> io::Result<()> {
-    let bindings = bind_se_anchors(track, ready, evidence, dialogue_positions)?;
+pub(super) fn validate_for_check(inputs: SeInputs<'_>, ir: &TimelineIr) -> io::Result<()> {
+    let track = inputs.track;
+    let bindings = bind_se_anchors(inputs)?;
     let mut adjustments = GainAdjustments::new(track);
     if bindings.bound.is_empty() {
         return adjustments.finish();
@@ -85,7 +73,7 @@ pub(super) fn validate_for_check(
         .labels
         .as_ref()
         .ok_or_else(|| invalid("script SE has no bound labels"))?;
-    let spaces = cue_spaces(track, &bindings, ready, ir, dialogue_positions, evidence)?;
+    let spaces = cue_spaces(inputs, &bindings, ir)?;
     let mut verified_assets = std::collections::BTreeSet::new();
     let mut assets = BTreeMap::new();
     for (index, line, label, mode) in active_cues(&track.script.lines) {
@@ -116,14 +104,12 @@ fn validate_cue_order(line: &Line, space: Option<&CueSpace<'_>>) -> io::Result<(
 }
 
 pub(super) fn plan(
-    track: &PreparedTrack,
-    ready: &ReadyEditLedgerV3,
+    inputs: SeInputs<'_>,
     ir: TimelineIr,
     gain: Option<&GainPlan>,
-    dialogue_positions: &BTreeMap<String, Vec<SourceRange>>,
-    evidence: SeTimingEvidence<'_>,
 ) -> io::Result<PlannedSe> {
-    let bindings = bind_se_anchors(track, ready, evidence, dialogue_positions)?;
+    let track = inputs.track;
+    let bindings = bind_se_anchors(inputs)?;
     let mut adjustments = GainAdjustments::new(track);
     if bindings.bound.is_empty() {
         adjustments.finish()?;
@@ -141,7 +127,7 @@ pub(super) fn plan(
         .labels
         .as_ref()
         .ok_or_else(|| invalid("script SE has no bound labels"))?;
-    let spaces = cue_spaces(track, &bindings, ready, &ir, dialogue_positions, evidence)?;
+    let spaces = cue_spaces(inputs, &bindings, &ir)?;
     let mut assets = BTreeMap::new();
     let mut cues = Vec::new();
     let mut stops = BTreeMap::new();
@@ -255,7 +241,7 @@ pub(super) fn plan(
     adjustments.finish()?;
 
     let can_insert =
-        |at| silence_insertion_is_safe(&ir, at, evidence.acoustics, evidence.spacing_audible);
+        |at| silence_insertion_is_safe(&ir, at, inputs.acoustics, inputs.spacing_audible);
     let common_gain = gain.map_or(GainDb::unity(), |gain| gain.common_gain);
     let placed = se_plan::plan(&ir, &cues, common_gain, &timing, can_insert).or_invalid()?;
     let by_id: BTreeMap<_, _> = placed
@@ -378,7 +364,7 @@ pub(super) fn check_plan(
 mod single_speaker_pan_override_tests {
     use super::*;
     use crate::pass::acoustics::LoadedAcoustics;
-    use otohane_io::work::{save_track_decisions, PrepareOptions, Work};
+    use otohane_io::work::{save_track_decisions, PrepareOptions, PreparedTrack, Work};
     use otohane_plan::{
         decisions::Id,
         edit::{SeOverride, TrackDecisions},
@@ -386,7 +372,7 @@ mod single_speaker_pan_override_tests {
             BoundaryCatalog, BoundaryOrigin, BoundaryPoint, EditLedgerV3, ReadyEditLedgerV3,
             SeAnchorRole, SeAnchorV3, SegmentKindV3, SegmentV3,
         },
-        interval::DisjointSpans,
+        interval::{DisjointSpans, SourceRange},
         time::{Clock, Program, Source},
         timeline::{ClipRequest, ItemRequest},
     };
@@ -666,13 +652,16 @@ mod single_speaker_pan_override_tests {
                 ),
             ],
         );
-        let evidence = SeTimingEvidence {
+        let positions = BTreeMap::new();
+        let inputs = SeInputs {
+            track: &prepared,
+            ready: &ready,
+            dialogue_positions: &positions,
             acoustics: Some(&acoustics),
             spacing_audible: Some(&empty),
             cue_candidates: None,
         };
-        let planned =
-            plan(&prepared, &ready, ir, None, &BTreeMap::new(), evidence).expect("plan se");
+        let planned = plan(inputs, ir, None).expect("plan se");
         let by_id: BTreeMap<_, _> = planned
             .ir
             .se()
@@ -721,13 +710,16 @@ mod single_speaker_pan_override_tests {
                 .clone();
             let (ready, ir, acoustics, empty) =
                 ready_ledger_and_ir(&prepared, &[(se_id.as_str(), 12_000, None)]);
-            let evidence = SeTimingEvidence {
+            let positions = BTreeMap::new();
+            let inputs = SeInputs {
+                track: &prepared,
+                ready: &ready,
+                dialogue_positions: &positions,
                 acoustics: Some(&acoustics),
                 spacing_audible: Some(&empty),
                 cue_candidates: None,
             };
-            let planned =
-                plan(&prepared, &ready, ir, None, &BTreeMap::new(), evidence).expect("plan se");
+            let planned = plan(inputs, ir, None).expect("plan se");
             assert_eq!(planned.ir.se()[0].pan().value(), pan_val);
 
             let mut project = SessionProjection {

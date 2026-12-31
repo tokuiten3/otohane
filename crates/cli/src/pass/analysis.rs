@@ -627,6 +627,12 @@ pub(super) struct LoadedAnalysis {
     pub(super) coverage: Option<BoundCoverage>,
 }
 
+impl LoadedAnalysis {
+    pub(super) fn cue_candidates(&self) -> Option<&BTreeMap<String, Vec<i64>>> {
+        self.coverage.as_ref().map(|c| &c.document.cue_candidates)
+    }
+}
+
 pub(super) fn load_analysis(
     root: &Path,
     current: &InputSnapshot,

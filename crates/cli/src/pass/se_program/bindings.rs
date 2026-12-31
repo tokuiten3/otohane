@@ -1,4 +1,4 @@
-use super::spacing::SeTimingEvidence;
+use super::spacing::SeInputs;
 use super::{continuous::stop_before_start, resolve_program_point};
 use crate::util::invalid;
 use otohane_io::{
@@ -7,7 +7,7 @@ use otohane_io::{
 };
 use otohane_plan::{
     decisions::SourcePoint,
-    edit_v3::{EditLedgerV3, ReadyEditLedgerV3, SeAnchorRole},
+    edit_v3::{EditLedgerV3, SeAnchorRole},
     interval::SourceRange,
     se::Pan,
     timeline::TimelineIr,
@@ -20,13 +20,18 @@ pub(super) struct SeBindings<'a> {
     pub(super) linked_stops: BTreeMap<&'a str, (usize, &'a Line)>,
 }
 
+pub(in crate::pass) struct LedgerAnchors<'a> {
+    pub(in crate::pass) bound: BTreeMap<&'a str, SourcePoint>,
+    pans: BTreeMap<&'a str, Pan>,
+}
+
 pub(in crate::pass) fn bind_ledger_anchors<'a>(
     track: &'a PreparedTrack,
     ledger: &EditLedgerV3,
     candidates: Option<&BTreeMap<String, Vec<i64>>>,
     positions: &BTreeMap<String, Vec<SourceRange>>,
-    pans: &mut BTreeMap<&'a str, Pan>,
-) -> io::Result<BTreeMap<&'a str, SourcePoint>> {
+) -> io::Result<LedgerAnchors<'a>> {
+    let mut pans = BTreeMap::new();
     let mut keys = BTreeMap::new();
     for cue in track.script.se_cues() {
         let role = match cue.mode {
@@ -135,22 +140,16 @@ pub(in crate::pass) fn bind_ledger_anchors<'a>(
             SourcePoint::on_range(sample, segment.id.clone(), range).map_err(invalid)?,
         );
     }
-    Ok(bound)
+    Ok(LedgerAnchors { bound, pans })
 }
 
-pub(super) fn bind_se_anchors<'a>(
-    track: &'a PreparedTrack,
-    ready: &'a ReadyEditLedgerV3,
-    evidence: SeTimingEvidence<'_>,
-    positions: &BTreeMap<String, Vec<SourceRange>>,
-) -> io::Result<SeBindings<'a>> {
-    let mut pans = BTreeMap::new();
-    let bound = bind_ledger_anchors(
+pub(super) fn bind_se_anchors(inputs: SeInputs<'_>) -> io::Result<SeBindings<'_>> {
+    let track = inputs.track;
+    let LedgerAnchors { bound, mut pans } = bind_ledger_anchors(
         track,
-        ready.ledger(),
-        evidence.cue_candidates,
-        positions,
-        &mut pans,
+        inputs.ready.ledger(),
+        inputs.cue_candidates,
+        inputs.dialogue_positions,
     )?;
     let cues = track
         .script

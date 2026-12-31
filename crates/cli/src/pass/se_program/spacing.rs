@@ -22,7 +22,10 @@ use otohane_plan::{
 use std::{collections::BTreeMap, io};
 
 #[derive(Clone, Copy)]
-pub(in crate::pass) struct SeTimingEvidence<'a> {
+pub(in crate::pass) struct SeInputs<'a> {
+    pub track: &'a PreparedTrack,
+    pub ready: &'a ReadyEditLedgerV3,
+    pub dialogue_positions: &'a BTreeMap<String, Vec<SourceRange>>,
     pub cue_candidates: Option<&'a BTreeMap<String, Vec<i64>>>,
     pub acoustics: Option<&'a LoadedAcoustics>,
     pub spacing_audible: Option<&'a DisjointSpans<Source>>,
@@ -180,26 +183,30 @@ pub(super) struct CueSpace<'a> {
 }
 
 pub(super) fn cue_spaces<'a>(
-    track: &'a PreparedTrack,
+    inputs: SeInputs<'a>,
     bindings: &'a SeBindings<'_>,
-    ready: &ReadyEditLedgerV3,
     ir: &TimelineIr,
-    dialogue_positions: &BTreeMap<String, Vec<SourceRange>>,
-    evidence: SeTimingEvidence<'_>,
 ) -> io::Result<BTreeMap<usize, CueSpace<'a>>> {
+    let SeInputs {
+        track,
+        ready,
+        dialogue_positions,
+        acoustics,
+        spacing_audible,
+        ..
+    } = inputs;
     let labels = track
         .labels
         .as_ref()
         .ok_or_else(|| invalid("script SE has no bound labels"))?;
     if needs_spacing_activity(track, ir.clock().rate())?
-        && evidence.acoustics.is_some()
-        && evidence.spacing_audible.is_none()
+        && acoustics.is_some()
+        && spacing_audible.is_none()
     {
         return Err(invalid(
             "SE spacing activity was not prepared for audio.edit",
         ));
     }
-    let spacing_audible = evidence.spacing_audible;
     let script = &track.script.lines;
     let switches = switch_plans(script, &labels.bindings, bindings, ir)?;
     let mut linked_stops = bindings.linked_stops.clone();
@@ -300,7 +307,7 @@ pub(super) fn cue_spaces<'a>(
                     dialogue_positions,
                     ir,
                     audible: spacing_audible,
-                    acoustics: evidence.acoustics,
+                    acoustics,
                 },
                 &mut planned,
             )?
@@ -527,33 +534,25 @@ fn cue_end(
 }
 
 pub(in crate::pass) fn se_split_points(
-    track: &PreparedTrack,
-    ready: &ReadyEditLedgerV3,
+    inputs: SeInputs<'_>,
     ir: &TimelineIr,
-    dialogue_positions: &BTreeMap<String, Vec<SourceRange>>,
-    evidence: SeTimingEvidence<'_>,
 ) -> io::Result<Vec<SourceFrame>> {
-    let bindings = bind_se_anchors(track, ready, evidence, dialogue_positions)?;
+    let bindings = bind_se_anchors(inputs)?;
     if bindings.bound.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(
-        cue_spaces(track, &bindings, ready, ir, dialogue_positions, evidence)?
-            .into_values()
-            .flat_map(|space| space.splits)
-            .collect(),
-    )
+    Ok(cue_spaces(inputs, &bindings, ir)?
+        .into_values()
+        .flat_map(|space| space.splits)
+        .collect())
 }
 
 pub(in crate::pass) fn interior_se_splits(
-    track: &PreparedTrack,
-    ready: &ReadyEditLedgerV3,
+    inputs: SeInputs<'_>,
     ir: &TimelineIr,
-    dialogue_positions: &BTreeMap<String, Vec<SourceRange>>,
-    evidence: SeTimingEvidence<'_>,
 ) -> io::Result<Vec<SourceFrame>> {
     let mut interior = Vec::new();
-    for point in se_split_points(track, ready, ir, dialogue_positions, evidence)? {
+    for point in se_split_points(inputs, ir)? {
         if interior.contains(&point) {
             continue;
         }

@@ -182,13 +182,10 @@ impl VoicePlanner<'_> {
             se_program::bind_ledger_anchors(
                 track,
                 ready.ledger(),
-                archive
-                    .coverage
-                    .as_ref()
-                    .map(|c| &c.document.cue_candidates),
+                archive.cue_candidates(),
                 positioned,
-                &mut BTreeMap::new(),
             )?
+            .bound
         };
         let continuous = if multi {
             vec![]

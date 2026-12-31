@@ -1,7 +1,7 @@
 use super::VoicePlanner;
 use crate::pass::{
     dialogue_gaps::merge_source_spans,
-    se_program::{self, SeTimingEvidence},
+    se_program::{self, SeInputs},
     se_spacing_activity::{channel_active_from_levels, derive_spacing_activity},
 };
 use crate::util::invalid;
@@ -135,16 +135,15 @@ impl VoicePlanner<'_> {
         .map(Some)
     }
 
-    pub(super) fn se_evidence<'s>(
+    pub(super) fn se_inputs<'s>(
         &'s self,
         spacing_audible: Option<&'s DisjointSpans<Source>>,
-    ) -> SeTimingEvidence<'s> {
-        SeTimingEvidence {
-            cue_candidates: self
-                .archive
-                .coverage
-                .as_ref()
-                .map(|c| &c.document.cue_candidates),
+    ) -> SeInputs<'s> {
+        SeInputs {
+            track: self.track,
+            ready: self.ready,
+            dialogue_positions: &self.archive.analysis.dialogue_positions,
+            cue_candidates: self.archive.cue_candidates(),
             acoustics: self.archive.acoustics.as_ref(),
             spacing_audible,
         }

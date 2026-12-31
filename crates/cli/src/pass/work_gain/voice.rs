@@ -91,19 +91,15 @@ impl VoicePlanner<'_> {
         let not_run = VoiceBuildError::NotRun;
         let voice = self.plan_track(voice_gain).map_err(stopped)?;
         let spacing_audible = self.spacing_audible().map_err(not_run)?;
-        let evidence = self.se_evidence(spacing_audible.as_ref());
-        let positions = &self.archive.analysis.dialogue_positions;
+        let inputs = self.se_inputs(spacing_audible.as_ref());
         let mut ir = voice.pauses.ir;
         if !voice.se_splits_done {
-            let splits =
-                se_program::interior_se_splits(self.track, self.ready, &ir, positions, evidence)
-                    .map_err(not_run)?;
+            let splits = se_program::interior_se_splits(inputs, &ir).map_err(not_run)?;
             if !splits.is_empty() {
                 ir = self.voice_ir(voice_gain, splits).map_err(stopped)?;
             }
         }
-        let mut program = se_program::plan(self.track, self.ready, ir, gain, positions, evidence)
-            .map_err(not_run)?;
+        let mut program = se_program::plan(inputs, ir, gain).map_err(not_run)?;
         program.ir = self
             .with_fades(program.ir, &voice.overlap)
             .map_err(|error| {
@@ -118,8 +114,7 @@ impl VoicePlanner<'_> {
 
     pub(in crate::pass) fn check_se(self) -> io::Result<()> {
         let spacing_audible = self.spacing_audible()?;
-        let evidence = self.se_evidence(spacing_audible.as_ref());
-        let positions = &self.archive.analysis.dialogue_positions;
+        let inputs = self.se_inputs(spacing_audible.as_ref());
         let plan = |split_points| {
             let input = VoicePlanInput {
                 split_points,
@@ -128,12 +123,11 @@ impl VoicePlanner<'_> {
             plan_voice_v3(&self.track.snapshot, self.ready, input).map_err(invalid)
         };
         let mut ir = plan(vec![])?;
-        let splits =
-            se_program::interior_se_splits(self.track, self.ready, &ir, positions, evidence)?;
+        let splits = se_program::interior_se_splits(inputs, &ir)?;
         if !splits.is_empty() {
             ir = plan(splits)?;
         }
-        se_program::validate_for_check(self.track, self.ready, &ir, positions, evidence)
+        se_program::validate_for_check(inputs, &ir)
     }
 
     pub(super) fn plan_track(self, gain: GainDb) -> io::Result<PlannedVoice> {
@@ -196,13 +190,8 @@ impl VoicePlanner<'_> {
         let mut pauses =
             self.plan_pauses(&ir, &source_targets, &pause_quiet, &acoustics.protected)?;
         if ready.ledger().binding().voice().speaker.is_none() {
-            let splits = se_program::se_split_points(
-                track,
-                ready,
-                &pauses.ir,
-                positions,
-                self.se_evidence(spacing_audible.as_ref()),
-            )?;
+            let splits =
+                se_program::se_split_points(self.se_inputs(spacing_audible.as_ref()), &pauses.ir)?;
             pauses.split_voice_at(&splits).map_err(invalid)?;
         }
         Ok(PlannedVoice {
