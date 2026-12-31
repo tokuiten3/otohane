@@ -1,4 +1,4 @@
-use super::{align_ctc, plan_error, DialogueInput, RestartTarget};
+use super::{align_ctc, DialogueInput, RestartTarget};
 use crate::{Error, Result};
 use otohane_plan::interval::{DisjointSpans, SourceRange};
 use otohane_plan::observation::{
@@ -43,13 +43,7 @@ pub(in crate::observation) fn ctc_labels_supported(
     range: SourceRange,
     labels: &[&str],
 ) -> Result<bool> {
-    if labels.is_empty()
-        || !emission
-            .subject()
-            .range
-            .contains(range)
-            .map_err(plan_error)?
-    {
+    if labels.is_empty() || !emission.subject().range.contains(range)? {
         return Ok(false);
     }
     if let Some(value) = emission.ctc_emissions() {
@@ -141,12 +135,10 @@ pub(super) fn refine_restart(
         &words,
         input.script,
         veto,
-    )
-    .map_err(plan_error)?;
+    )?;
     if let Some(split) = &proposal {
-        let omitted = SourceRange::new(split.first_source.end(), split.restart_source.start())
-            .map_err(plan_error)?;
-        if !measured.contains(omitted).map_err(plan_error)? {
+        let omitted = SourceRange::new(split.first_source.end(), split.restart_source.start())?;
+        if !measured.contains(omitted)? {
             return Ok(None);
         }
     }

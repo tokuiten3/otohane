@@ -5,9 +5,7 @@ use super::{
     alignment::refine_restart, markers::compare_marker, occurrences::ReadDiscovery,
     recovered_reads::apply_recoveries,
 };
-use super::{
-    envelope_coverage, marker_recovery, merged, plan_error, DialogueAnalysis, DialogueInput,
-};
+use super::{envelope_coverage, marker_recovery, merged, DialogueAnalysis, DialogueInput};
 use crate::{Error, Result};
 use otohane_foundation::config::ProjectConfig;
 use otohane_plan::observation::ObservationKind;
@@ -20,18 +18,12 @@ pub fn analyze_dialogue(
     let extent = input.snapshot.bundle().extent();
     check_input(&input)?;
     let measured = envelope_coverage(input.envelope)?;
-    if !input
-        .audible
-        .difference(&measured)
-        .map_err(plan_error)?
-        .spans()
-        .is_empty()
-    {
+    if !input.audible.difference(&measured)?.spans().is_empty() {
         return Err(Error::value(
             "audible ranges lack measured envelope coverage",
         ));
     }
-    let quiet = measured.difference(input.audible).map_err(plan_error)?;
+    let quiet = measured.difference(input.audible)?;
     let transcript = input.asr.asr();
     if transcript.is_none() && !(input.occurrences.is_empty() && input.restart_targets.is_empty()) {
         return Err(Error::value("dialogue targets require observed ASR"));
@@ -67,7 +59,7 @@ pub fn analyze_dialogue(
                 proposals,
             )?;
         }
-        let veto = input.protected.union(input.audible).map_err(plan_error)?;
+        let veto = input.protected.union(input.audible)?;
         for (index, target) in input.restart_targets.iter().enumerate() {
             if let Some(split) = refine_restart(
                 &input,
@@ -85,14 +77,9 @@ pub fn analyze_dialogue(
     let mut dialogue_protected = merged(extent, reads.protections)?;
     if !reads.unbound_ranges.is_empty() {
         let unbound_merged = merged(extent, reads.unbound_ranges)?;
-        dialogue_protected = dialogue_protected
-            .difference(&unbound_merged)
-            .map_err(plan_error)?;
+        dialogue_protected = dialogue_protected.difference(&unbound_merged)?;
     }
-    output.protected = input
-        .protected
-        .union(&dialogue_protected)
-        .map_err(plan_error)?;
+    output.protected = input.protected.union(&dialogue_protected)?;
     output.markers = compare_marker(&input, &output, &measured, transcript)?;
     make_take_groups(
         &mut output,
@@ -142,7 +129,7 @@ fn check_input(input: &DialogueInput<'_>) -> Result<()> {
             ));
         }
         for &span in spans.spans() {
-            if !extent.contains(span).map_err(plan_error)? {
+            if !extent.contains(span)? {
                 return Err(Error::value("dialogue ranges are outside original audio"));
             }
         }

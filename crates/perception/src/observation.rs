@@ -47,11 +47,6 @@ pub enum Attempt<T> {
     },
 }
 
-impl<T> Attempt<T> {}
-
-fn plan_error(error: otohane_plan::Error) -> Error {
-    Error::value(error.to_string())
-}
 fn bind(
     snapshot: &InputSnapshot,
     binding: Binding,
@@ -117,7 +112,7 @@ fn bind(
         },
         snapshot,
     )
-    .map_err(plan_error)
+    .map_err(Error::from)
 }
 
 pub enum AsrResponse<'a> {
@@ -177,10 +172,7 @@ fn worker_provenance(identity: &Value) -> Result<ObservationProvenance> {
             let digest = value
                 .as_str()
                 .ok_or_else(|| Error::value("invalid output digest"))?;
-            output_hashes.insert(
-                name.into(),
-                ContentHash::parse_hex(digest).map_err(plan_error)?,
-            );
+            output_hashes.insert(name.into(), ContentHash::parse_hex(digest)?);
         }
     }
     ObservationProvenance::new(ObservationProvenanceInput {
@@ -188,7 +180,7 @@ fn worker_provenance(identity: &Value) -> Result<ObservationProvenance> {
         output_hashes,
         raw_identity: Some(serde_json::to_string(identity)?),
     })
-    .map_err(plan_error)
+    .map_err(Error::from)
 }
 fn worker_document<'a>(response: &'a AsrResponse<'a>, source_hash: &str) -> Result<&'a Value> {
     match response {
@@ -217,7 +209,7 @@ fn range(raw: &Value, subject: SourceRange) -> Result<SourceRange> {
         number("start_frame")?,
         number("end_frame")?,
     )
-    .map_err(plan_error)
+    .map_err(Error::from)
 }
 fn text(raw: &Value, key: &str) -> Result<String> {
     raw[key]
@@ -393,8 +385,7 @@ pub fn asr(
                     .map_err(|_| Error::value("transcript window overflow"))?;
                 let end = i64::try_from(source_end)
                     .map_err(|_| Error::value("transcript window overflow"))?;
-                let window =
-                    SourceRange::from_values(audio.clock(), start, end).map_err(plan_error)?;
+                let window = SourceRange::from_values(audio.clock(), start, end)?;
                 observed_windows.push(window);
                 if !value.trim().is_empty() {
                     unaligned.push(UnalignedText {
@@ -412,19 +403,18 @@ pub fn asr(
                             audio.clock(),
                             last.start().value(),
                             last.end().value().max(window.end().value()),
-                        )
-                        .map_err(plan_error)?;
+                        )?;
                         continue;
                     }
                 }
                 union.push(window);
             }
-            let coverage = DisjointSpans::new(audio.clock(), union).map_err(plan_error)?;
+            let coverage = DisjointSpans::new(audio.clock(), union)?;
             let bounds: Vec<[i64; 2]> = serde_json::from_value(doc["unplaced_ranges"].clone())?;
             let unplaced = bounds
                 .into_iter()
                 .map(|[start, end]| {
-                    SourceRange::from_values(audio.clock(), start, end).map_err(plan_error)
+                    SourceRange::from_values(audio.clock(), start, end).map_err(Error::from)
                 })
                 .collect::<Result<Vec<_>>>()?;
             Attempt::Succeeded {
@@ -434,9 +424,7 @@ pub fn asr(
                     coverage,
                     segments,
                     unaligned,
-                    unplaced_ranges: Some(
-                        DisjointSpans::new(audio.clock(), unplaced).map_err(plan_error)?,
-                    ),
+                    unplaced_ranges: Some(DisjointSpans::new(audio.clock(), unplaced)?),
                 }),
             }
         }
@@ -506,17 +494,13 @@ fn scoped_replay_key(
         .audio(binding.subject.role)
         .ok_or_else(|| Error::value("source audio missing"))?;
     if binding.subject.media_id.as_ref() != Some(audio.media().id())
-        || !snapshot
-            .bundle()
-            .extent()
-            .contains(binding.subject.range)
-            .map_err(plan_error)?
+        || !snapshot.bundle().extent().contains(binding.subject.range)?
     {
         return Err(Error::value("source binding mismatch"));
     }
     let identity = serde_json::json!({"schema":schema, "source_sha256":audio.sha256().to_hex(), "source_range":[binding.subject.range.start().value(),binding.subject.range.end().value()], "sample_rate":audio.clock().rate().hz(), "method":method_projection});
     let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&identity)?));
-    Ok(Some(ContentHash::parse_hex(&digest).map_err(plan_error)?))
+    Ok(Some(ContentHash::parse_hex(&digest)?))
 }
 
 pub fn publish_replay(

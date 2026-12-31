@@ -22,7 +22,7 @@ use crate::{
 
 use super::{
     inside::{supported_line_range, MIN_LOCATED_LABELS},
-    local_alignment, plan_error, point_span,
+    local_alignment, point_span,
     words::{FlatWord, WordTimeline},
     DialogueInput, DialogueRead, InsideRead,
 };
@@ -184,11 +184,8 @@ pub(super) fn resolve(
             continue;
         };
         if segment.position != AsrPositionEvidence::ProviderVerified
-            || !measured.contains(segment.range).map_err(plan_error)?
-            || input
-                .protected
-                .intersects(segment.range)
-                .map_err(plan_error)?
+            || !measured.contains(segment.range)?
+            || input.protected.intersects(segment.range)?
             || transcript.segments.iter().enumerate().any(|(other, item)| {
                 other != index && item.range.intersects(segment.range).unwrap_or(true)
             })
@@ -285,9 +282,7 @@ pub(super) fn resolve(
         let Ok(range) = SourceRange::new(pair[0].range.end(), pair[1].range.start()) else {
             continue;
         };
-        if measured.contains(range).map_err(plan_error)?
-            && input.audible.intersects(range).map_err(plan_error)?
-        {
+        if measured.contains(range)? && input.audible.intersects(range)? {
             result.parts.push(DialogueSourceRange {
                 asr_index: None,
                 text: None,
@@ -561,11 +556,11 @@ fn lay_out(
     let clock = source.clock();
     let mut parts = Vec::new();
     for (group, bound) in groups.into_iter().zip(edges.windows(2)) {
-        let range = SourceRange::from_values(clock, bound[0], bound[1]).map_err(plan_error)?;
+        let range = SourceRange::from_values(clock, bound[0], bound[1])?;
         let dialogue_id = group
             .phrase
             .map(|phrase| input.script_readings[phrase.line].0.to_owned());
-        if dialogue_id.is_some() && !input.audible.intersects(range).map_err(plan_error)? {
+        if dialogue_id.is_some() && !input.audible.intersects(range)? {
             return Ok(None);
         }
         parts.push(DialogueSourceRange {
@@ -614,8 +609,7 @@ pub(super) fn attach_performed_head(
             .map_or(0, |segment| segment.range.end().value());
         let start = point_span(input.audible, start)
             .map_or(start, |range| range.start().value().max(floor));
-        let held = SourceRange::from_values(read.coarse.clock(), start, read.coarse.end().value())
-            .map_err(plan_error)?;
+        let held = SourceRange::from_values(read.coarse.clock(), start, read.coarse.end().value())?;
         read.retained = Some(held);
     }
     Ok(())
@@ -662,9 +656,8 @@ pub(super) fn reread_onset(
         return Ok(None);
     }
     let extension =
-        SourceRange::from_values(retained.clock(), first.frame, retained.start().value())
-            .map_err(plan_error)?;
-    if input.protected.intersects(extension).map_err(plan_error)? {
+        SourceRange::from_values(retained.clock(), first.frame, retained.start().value())?;
+    if input.protected.intersects(extension)? {
         return Ok(None);
     }
     Ok(Some(DialogueBoundary {

@@ -1,7 +1,7 @@
 use super::super::cover;
 use super::{
-    audible_frames, plan_error, rate_frames, source_range, DialogueInput, DialogueRead,
-    MarkerMatch, MarkerRecoveryEvidence, MarkerRecoveryKind, RecoveryProposal, ANCHOR_TOLERANCE_MS,
+    audible_frames, rate_frames, source_range, DialogueInput, DialogueRead, MarkerMatch,
+    MarkerRecoveryEvidence, MarkerRecoveryKind, RecoveryProposal, ANCHOR_TOLERANCE_MS,
     MIN_SOUND_MS,
 };
 use crate::observation::line_reading;
@@ -138,7 +138,7 @@ pub(super) fn score_proposal(
     let Some(retained) = retained else {
         return Ok(None);
     };
-    if !retained.contains(full.range).map_err(plan_error)? {
+    if !retained.contains(full.range)? {
         return Ok(None);
     }
     Ok(Some(RecoveryProposal {

@@ -15,11 +15,8 @@ use otohane_plan::{
 };
 use sha2::{Digest, Sha256};
 
-use super::{
-    dialogue::{
-        analyze_dialogue, merged, DialogueAnalysis, DialogueInput, DialogueMarkers, MarkerRelation,
-    },
-    plan_error,
+use super::dialogue::{
+    analyze_dialogue, merged, DialogueAnalysis, DialogueInput, DialogueMarkers, MarkerRelation,
 };
 use crate::{Error, Result};
 
@@ -99,8 +96,7 @@ pub fn analyze_with_gaps(
             dialogue_ranges: &parts,
             long_wait_s: Some(project_config.analysis.long_wait_s),
         },
-    )
-    .map_err(plan_error)?;
+    )?;
     split_long_waits(&mut gaps)?;
     drop_outside_asked_by_gaps(&mut dialogue, &gaps);
     ask_between_takes(&mut dialogue, &gaps, input.audible)?;
@@ -139,7 +135,7 @@ fn gap_only_protection(
         .iter()
         .filter_map(|candidate| match candidate {
             CandidateInput { id, start, end } if ids.contains(id) => {
-                Some(SourceRange::from_values(extent.clock(), *start, *end).map_err(plan_error))
+                Some(SourceRange::from_values(extent.clock(), *start, *end).map_err(Error::from))
             }
             _ => None,
         })
@@ -160,7 +156,7 @@ fn gap_only_protection(
     dialogue
         .protected
         .union(&merged(extent, exclusions)?)
-        .map_err(plan_error)
+        .map_err(Error::from)
 }
 
 fn drop_outside_asked_by_gaps(dialogue: &mut DialogueAnalysis, gaps: &GapDiscovery) {
@@ -235,9 +231,8 @@ fn ask_between_takes(
             if start >= end || other_read || asked.iter().any(|&(a, b)| a < end && start < b) {
                 continue;
             }
-            let between =
-                SourceRange::from_values(audible.clock(), start, end).map_err(plan_error)?;
-            if audible.intersects(between).map_err(plan_error)? {
+            let between = SourceRange::from_values(audible.clock(), start, end)?;
+            if audible.intersects(between)? {
                 added.push((dialogue_id.clone(), start, end));
             }
         }
@@ -390,7 +385,7 @@ fn eligible_audio(
         .intersection(&asr.coverage)
         .and_then(|covered| covered.difference(&verified))
         .and_then(|outside_speech| outside_speech.difference(protected))
-        .map_err(plan_error)
+        .map_err(Error::from)
 }
 
 fn conflicting_windows(
@@ -431,8 +426,7 @@ fn conflicting_windows(
             .filter(|r| r.end().value() >= window.range.start().value())
         {
             if window.range.end().value() > previous.end().value() {
-                *previous =
-                    SourceRange::new(previous.start(), window.range.end()).map_err(plan_error)?;
+                *previous = SourceRange::new(previous.start(), window.range.end())?;
             }
         } else {
             ranges.push(window.range);
@@ -478,8 +472,8 @@ fn detector_identity(observation: &Observation) -> Result<VersionedContent> {
             }
         }
     }
-    let digest = ContentHash::parse_hex(&format!("{:x}", hash.finalize())).map_err(plan_error)?;
-    VersionedContent::new("ctc-gap-conflict".into(), "v1".into(), digest).map_err(plan_error)
+    let digest = ContentHash::parse_hex(&format!("{:x}", hash.finalize()))?;
+    VersionedContent::new("ctc-gap-conflict".into(), "v1".into(), digest).map_err(Error::from)
 }
 
 fn compare_gap(
@@ -515,10 +509,7 @@ fn compare_gap(
                 && right.is_some()
                 && emissions
                     .is_some_and(|frames| covered_frames(frames, marker.pulse.range).is_some())
-                && group
-                    .range
-                    .contains(marker.pulse.range)
-                    .map_err(plan_error)?
+                && group.range.contains(marker.pulse.range)?
             {
                 group.marker = EvidenceState::Disagree;
                 break;

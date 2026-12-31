@@ -12,8 +12,7 @@ use crate::Result;
 
 use super::words::{slice_text, timed_words, WordTimeline};
 use super::{
-    cover, extend_sound, is_tail_pickup, plan_error, point_span, DialogueInput, DialogueRead,
-    InsideRead,
+    cover, extend_sound, is_tail_pickup, point_span, DialogueInput, DialogueRead, InsideRead,
 };
 
 pub(super) struct PreparedRead {
@@ -198,8 +197,8 @@ impl Context<'_> {
         .range;
         let coarse = cover(first, last)?;
         let held = extend_sound(coarse, self.input.audible)?;
-        let usable = self.measured.contains(held).map_err(plan_error)?
-            && !self.input.protected.intersects(held).map_err(plan_error)?
+        let usable = self.measured.contains(held)?
+            && !self.input.protected.intersects(held)?
             && self
                 .transcript
                 .segments
@@ -228,9 +227,8 @@ impl Context<'_> {
             held.clock(),
             spans[0].start().value(),
             spans[spans.len() - 1].end().value(),
-        )
-        .map_err(plan_error)?;
-        if !self.input.audible.intersects(lexical).map_err(plan_error)? {
+        )?;
+        if !self.input.audible.intersects(lexical)? {
             return Ok(None);
         }
         let evidence = scratch.pop().expect("timed words record one alignment");
@@ -261,8 +259,7 @@ impl Timed {
         alignment_index: Option<usize>,
     ) -> Result<DialogueRead> {
         let clock = self.held.clock();
-        let range =
-            |start: i64, end: i64| SourceRange::from_values(clock, start, end).map_err(plan_error);
+        let range = |start: i64, end: i64| SourceRange::from_values(clock, start, end);
         Ok(DialogueRead {
             dialogue_id: line.to_owned(),
             segments: segments.to_vec(),
@@ -313,11 +310,8 @@ fn verified(
         return Ok(false);
     };
     Ok(segment.position == AsrPositionEvidence::ProviderVerified
-        && transcript
-            .coverage
-            .contains(segment.range)
-            .map_err(plan_error)?
-        && measured.contains(segment.range).map_err(plan_error)?)
+        && transcript.coverage.contains(segment.range)?
+        && measured.contains(segment.range)?)
 }
 
 #[expect(
@@ -484,9 +478,8 @@ fn extra_onset(ctx: &Context<'_>, spans: &[SourceRange], word: usize) -> Result<
         return Ok(None);
     }
     let quiet =
-        SourceRange::from_values(run.clock(), previous_run.end().value(), run.start().value())
-            .map_err(plan_error)?;
-    if !ctx.measured.contains(quiet).map_err(plan_error)? {
+        SourceRange::from_values(run.clock(), previous_run.end().value(), run.start().value())?;
+    if !ctx.measured.contains(quiet)? {
         return Ok(None);
     }
     Ok(Some(run.start().value()))
@@ -574,7 +567,7 @@ fn assemble_reread<'a>(
     let Some(reread_t) = ctx.time(reread)? else {
         return Ok(None);
     };
-    if first_t.held.intersects(reread_t.held).map_err(plan_error)? {
+    if first_t.held.intersects(reread_t.held)? {
         return Ok(None);
     }
     let trim = staff_trim(

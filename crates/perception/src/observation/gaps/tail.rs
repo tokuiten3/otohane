@@ -11,7 +11,6 @@ use super::super::{
         ctc_labels_supported, envelope_coverage, merged, DialogueAnalysis, DialogueInput,
         DialogueRead,
     },
-    plan_error,
 };
 use crate::Result;
 
@@ -99,8 +98,8 @@ pub(super) fn ask_hidden_retake(
             continue;
         };
         if tail.len() < min_tail_frames
-            || !input.audible.contains(tail).map_err(plan_error)?
-            || input.protected.intersects(tail).map_err(plan_error)?
+            || !input.audible.contains(tail)?
+            || input.protected.intersects(tail)?
             || asked
                 .iter()
                 .any(|&(a, b)| a < tail.end().value() && tail.start().value() < b)
@@ -179,17 +178,18 @@ pub(super) fn ask_hidden_retake(
         }
         let read = &mut dialogue.reads[item.read];
         if let (Some(retained), Some(lexical)) = (read.retained, read.lexical) {
-            read.retained = Some(
-                SourceRange::from_values(clock, retained.start().value(), lexical.end().value())
-                    .map_err(plan_error)?,
-            );
+            read.retained = Some(SourceRange::from_values(
+                clock,
+                retained.start().value(),
+                lexical.end().value(),
+            )?);
         }
     }
     if tails.is_empty() {
         return Ok(());
     }
     let tails = merged(extent, tails)?;
-    dialogue.protected = dialogue.protected.difference(&tails).map_err(plan_error)?;
+    dialogue.protected = dialogue.protected.difference(&tails)?;
     Ok(())
 }
 
@@ -204,15 +204,15 @@ fn push_group(
 }
 
 fn read_overlaps(read: &DialogueRead, tail: SourceRange) -> Result<bool> {
-    if read.held_range().intersects(tail).map_err(plan_error)? {
+    if read.held_range().intersects(tail)? {
         return Ok(true);
     }
     if let Some(lexical) = read.lexical {
-        if lexical.intersects(tail).map_err(plan_error)? {
+        if lexical.intersects(tail)? {
             return Ok(true);
         }
     }
-    read.coarse.intersects(tail).map_err(plan_error)
+    read.coarse.intersects(tail).map_err(Into::into)
 }
 
 fn retake_call(
@@ -237,11 +237,11 @@ fn retake_call(
         return Ok(None);
     };
     if gap.len() > rate * 5
-        || !context.measured.contains(gap).map_err(plan_error)?
-        || !transcript.coverage.contains(gap).map_err(plan_error)?
-        || context.protected.intersects(gap).map_err(plan_error)?
-        || input.protected.intersects(gap).map_err(plan_error)?
-        || !input.audible.intersects(gap).map_err(plan_error)?
+        || !context.measured.contains(gap)?
+        || !transcript.coverage.contains(gap)?
+        || context.protected.intersects(gap)?
+        || input.protected.intersects(gap)?
+        || !input.audible.intersects(gap)?
         || asked
             .iter()
             .any(|&(a, b)| a < gap.end().value() && gap.start().value() < b)
@@ -249,7 +249,7 @@ fn retake_call(
         return Ok(None);
     }
     for segment in &transcript.segments {
-        if segment.range.intersects(gap).map_err(plan_error)? {
+        if segment.range.intersects(gap)? {
             return Ok(None);
         }
     }

@@ -1,6 +1,6 @@
 use super::{
-    cover, plan_error, point_span, DialogueInput, DialogueOccurrence, DialogueRead,
-    TakeBoundaryIssue, TakeBoundaryReason,
+    cover, point_span, DialogueInput, DialogueOccurrence, DialogueRead, TakeBoundaryIssue,
+    TakeBoundaryReason,
 };
 use crate::{Error, Result};
 use otohane_plan::decisions::Id;
@@ -59,15 +59,15 @@ pub(super) fn held_boundary_issues(
         ),
         (
             TakeBoundaryReason::UnmeasuredAudio,
-            !measured.contains(held).map_err(plan_error)?,
+            !measured.contains(held)?,
         ),
         (
             TakeBoundaryReason::NoAudibleRead,
-            !input.audible.intersects(lexical).map_err(plan_error)?,
+            !input.audible.intersects(lexical)?,
         ),
         (
             TakeBoundaryReason::ProtectedAudio,
-            input.protected.intersects(held).map_err(plan_error)?,
+            input.protected.intersects(held)?,
         ),
         (
             TakeBoundaryReason::MissingQuietBefore,
@@ -90,7 +90,7 @@ pub(super) fn held_boundary_issues(
         if segments.contains(&index) {
             continue;
         }
-        if let Some(range) = held.intersection(segment.range).map_err(plan_error)? {
+        if let Some(range) = held.intersection(segment.range)? {
             issues.push(TakeBoundaryIssue {
                 range,
                 reason: TakeBoundaryReason::OverlapsOtherSpeech,

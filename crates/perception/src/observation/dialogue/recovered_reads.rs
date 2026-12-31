@@ -1,7 +1,7 @@
 use super::occurrences::ReadDiscovery;
 use super::{
-    boundaries::recovered_boundary_issues, marker_recovery, plan_error, DialogueAnalysis,
-    DialogueInput, DialogueRead, DialogueSourceRange, TakeBoundaryIssue, TakeBoundaryReason,
+    boundaries::recovered_boundary_issues, marker_recovery, DialogueAnalysis, DialogueInput,
+    DialogueRead, DialogueSourceRange, TakeBoundaryIssue, TakeBoundaryReason,
 };
 use crate::{Error, Result};
 use otohane_plan::interval::DisjointSpans;
@@ -67,7 +67,7 @@ pub(super) fn apply_recoveries(
         discovery.protections.push(proposal.retained);
         let mut still_unbound = Vec::with_capacity(discovery.unbound_ranges.len());
         for range in discovery.unbound_ranges.drain(..) {
-            if !range.intersects(proposal.missing).map_err(plan_error)? {
+            if !range.intersects(proposal.missing)? {
                 still_unbound.push(range);
             }
         }

@@ -4,7 +4,6 @@ use otohane_plan::{
     snapshot::InputSnapshot,
 };
 
-use super::plan_error;
 use crate::{Error, Result};
 
 #[derive(Debug)]
@@ -89,7 +88,7 @@ pub(super) fn lexical_score(
             let rounded_frame_weighted_mean =
                 (sum / count as f64 * 10_000.0).round_ties_even() / 10_000.0;
             Ok(Some(LineReadingMatch {
-                range: SourceRange::new(first, last).map_err(plan_error)?,
+                range: SourceRange::new(first, last)?,
                 mean_probability: rounded_frame_weighted_mean,
                 supported_tokens: supported,
                 total_tokens: total,

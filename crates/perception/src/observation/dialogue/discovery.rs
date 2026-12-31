@@ -8,7 +8,7 @@ use otohane_plan::{
 };
 
 use super::{
-    cover, is_tail_pickup, plan_error, DialogueAnalysis, DialogueRead, InsideEditKind, InsideRead,
+    cover, is_tail_pickup, DialogueAnalysis, DialogueRead, InsideEditKind, InsideRead,
     MidlinePiece, TakeBoundaryReason,
 };
 use crate::{
@@ -33,16 +33,16 @@ pub(super) fn words_and_outside(
     let least = (rate + 5) / 10;
     let mut outside = Vec::new();
     if start - coarse_start >= least {
-        outside.push(SourceRange::from_values(clock, coarse_start, start).map_err(plan_error)?);
+        outside.push(SourceRange::from_values(clock, coarse_start, start)?);
     }
     if coarse_end - end >= least {
-        outside.push(SourceRange::from_values(clock, end, coarse_end).map_err(plan_error)?);
+        outside.push(SourceRange::from_values(clock, end, coarse_end)?);
     }
     if outside.is_empty() || start >= end {
         return Ok(None);
     }
     Ok(Some((
-        SourceRange::from_values(clock, start, end).map_err(plan_error)?,
+        SourceRange::from_values(clock, start, end)?,
         outside,
     )))
 }
@@ -200,8 +200,7 @@ pub(super) fn make_take_groups(
                     (None, Some(retained), _) => Ok(retained),
                     (None, None, lexical) => {
                         let (low, high) = reach(read, &output.reads);
-                        let around = SourceRange::from_values(read.coarse.clock(), low, high)
-                            .map_err(plan_error)?;
+                        let around = SourceRange::from_values(read.coarse.clock(), low, high)?;
                         cover(
                             lexical
                                 .map_or(Ok(read.coarse), |lexical| cover(read.coarse, lexical))?,
@@ -222,7 +221,7 @@ pub(super) fn make_take_groups(
             .collect::<Result<_>>()?;
         let mut overlap = false;
         for pair in ranges.windows(2) {
-            overlap |= pair[0].1.intersects(pair[1].1).map_err(plan_error)?;
+            overlap |= pair[0].1.intersects(pair[1].1)?;
         }
         let protected = reads
             .iter()
@@ -324,7 +323,7 @@ fn clip_take(
     }
     SourceRange::from_values(clock, start, end)
         .map(Some)
-        .map_err(plan_error)
+        .map_err(Into::into)
 }
 
 pub(super) fn make_inside_groups(output: &mut DialogueAnalysis) -> Result<()> {
@@ -383,8 +382,7 @@ pub(super) fn make_inside_groups(output: &mut DialogueAnalysis) -> Result<()> {
                     take_candidate_id: None,
                 },
                 [(take_id, take_range)]
-                    if take_range.contains(edit.range).map_err(plan_error)?
-                        && *take_range != edit.range =>
+                    if take_range.contains(edit.range)? && *take_range != edit.range =>
                 {
                     DiscoveryGroupKindInput::Span {
                         candidate_id: id.clone(),

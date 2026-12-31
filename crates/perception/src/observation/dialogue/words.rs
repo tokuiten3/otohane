@@ -5,7 +5,7 @@ use otohane_plan::{
     observation::{AsrTranscript, CtcEmissions, Observation},
 };
 
-use super::{lexical_range, local_alignment, plan_error, DialogueInput};
+use super::{lexical_range, local_alignment, DialogueInput};
 use crate::Result;
 
 pub(super) struct FlatWord {
@@ -114,10 +114,7 @@ pub(super) fn timed_words(
         let Some(range) = lexical_range(tokens, emissions)? else {
             return Ok(None);
         };
-        let Some(range) = range
-            .intersection(transcript.segments[word.segment].range)
-            .map_err(plan_error)?
-        else {
+        let Some(range) = range.intersection(transcript.segments[word.segment].range)? else {
             return Ok(None);
         };
         spans.push(range);

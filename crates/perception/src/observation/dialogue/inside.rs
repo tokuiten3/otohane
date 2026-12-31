@@ -13,8 +13,8 @@ use crate::observation::{align_ctc, line_reading};
 
 use super::words::{slice_text, timed_words, WordTimeline};
 use super::{
-    ctc_labels_supported, plan_error, DialogueAnalysis, DialogueInput, DialogueOccurrence,
-    DialogueRead, InsideEdit, InsideEditKind, InsideRead,
+    ctc_labels_supported, DialogueAnalysis, DialogueInput, DialogueOccurrence, DialogueRead,
+    InsideEdit, InsideEditKind, InsideRead,
 };
 use crate::Result;
 
@@ -124,25 +124,18 @@ pub(super) fn analyze(
                 word_spans[0].clock(),
                 word_spans[i].start().value(),
                 word_spans[j - 1].end().value(),
-            )
-            .map_err(plan_error)?;
+            )?;
             let mut kept: Vec<usize> = (0..words.len()).collect();
             kept.retain(|w| !(*w >= i && *w < j));
             let kept_ranges: Vec<SourceRange> = kept.iter().map(|&w| word_spans[w]).collect();
-            let endpoints = input
-                .audible
-                .intersects(word_spans[i])
-                .map_err(plan_error)?
-                && input
-                    .audible
-                    .intersects(word_spans[j - 1])
-                    .map_err(plan_error)?;
+            let endpoints = input.audible.intersects(word_spans[i])?
+                && input.audible.intersects(word_spans[j - 1])?;
             let range = extend_over_audible(span, &kept_ranges, input.audible);
             let mut safe = endpoints;
             for candidate in [span, range] {
-                safe &= coarse.contains(candidate).map_err(plan_error)?
-                    && measured.contains(candidate).map_err(plan_error)?
-                    && input.audible.intersects(candidate).map_err(plan_error)?
+                safe &= coarse.contains(candidate)?
+                    && measured.contains(candidate)?
+                    && input.audible.intersects(candidate)?
                     && !vetoed(input, transcript, occurrence, reads, candidate)?;
             }
             if safe {
@@ -338,8 +331,8 @@ fn inside_edit_safe(
     measured: &DisjointSpans<Source>,
     range: SourceRange,
 ) -> Result<bool> {
-    Ok(coarse.contains(range).map_err(plan_error)?
-        && measured.contains(range).map_err(plan_error)?
+    Ok(coarse.contains(range)?
+        && measured.contains(range)?
         && !vetoed(input, transcript, occurrence, reads, range)?)
 }
 
@@ -527,9 +520,7 @@ fn head_cue(
                 }
                 (cue, kept)
             };
-            if !input.audible.intersects(cue).map_err(plan_error)?
-                || !input.audible.intersects(kept).map_err(plan_error)?
-            {
+            if !input.audible.intersects(cue)? || !input.audible.intersects(kept)? {
                 continue;
             }
             let extended = extend_over_audible(cue, &[kept], input.audible);
@@ -545,8 +536,7 @@ fn head_cue(
                 <= transcript.segments[words[j].segment].range.start().value()
             && input
                 .audible
-                .intersects(transcript.segments[words[j].segment].range)
-                .map_err(plan_error)?
+                .intersects(transcript.segments[words[j].segment].range)?
         {
             segment.range
         } else {
@@ -634,20 +624,16 @@ fn vetoed(
     reads: &[DialogueRead],
     range: SourceRange,
 ) -> Result<bool> {
-    if !input.audible.intersects(range).map_err(plan_error)?
-        || input.protected.intersects(range).map_err(plan_error)?
-    {
+    if !input.audible.intersects(range)? || input.protected.intersects(range)? {
         return Ok(true);
     }
     for (index, segment) in transcript.segments.iter().enumerate() {
-        if !occurrence.segments.contains(&index)
-            && segment.range.intersects(range).map_err(plan_error)?
-        {
+        if !occurrence.segments.contains(&index) && segment.range.intersects(range)? {
             return Ok(true);
         }
     }
     for read in reads {
-        if read.held_range().intersects(range).map_err(plan_error)?
+        if read.held_range().intersects(range)?
             || read
                 .lexical
                 .is_some_and(|lexical| lexical.intersects(range).unwrap_or(false))

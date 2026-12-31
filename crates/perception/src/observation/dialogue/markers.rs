@@ -1,6 +1,5 @@
 use super::{
-    plan_error, point_span, DialogueAnalysis, DialogueInput, DialogueMarkers, MarkerMatch,
-    MarkerRelation,
+    point_span, DialogueAnalysis, DialogueInput, DialogueMarkers, MarkerMatch, MarkerRelation,
 };
 use crate::Result;
 use otohane_plan::interval::DisjointSpans;
@@ -56,7 +55,7 @@ pub(super) fn compare_marker(
     }
     let mut matches = Vec::new();
     for &pulse in &marker.pulses {
-        let measured_pulse = measured.contains(pulse.range).map_err(plan_error)?;
+        let measured_pulse = measured.contains(pulse.range)?;
         let mut matching = restart_edges
             .iter()
             .filter(|(edge, retained)| {
@@ -67,7 +66,7 @@ pub(super) fn compare_marker(
             .map(|(edge, _)| edge.value());
         let edge = matching.next();
         let unique = edge.filter(|edge| matching.all(|other| other == *edge));
-        let sounding = input.audible.intersects(pulse.range).map_err(plan_error)?;
+        let sounding = input.audible.intersects(pulse.range)?;
         let (relation, restart_at) = match (measured_pulse, unique) {
             (false, _) => (MarkerRelation::Unmeasured, None),
             (true, Some(at)) => (MarkerRelation::CorroboratedRestart, Some(at)),

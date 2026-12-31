@@ -12,8 +12,8 @@ use otohane_plan::{
 };
 
 use super::{
-    plan_error, point_span, DialogueAnalysis, DialogueInput, DialogueMarkers, DialogueRead,
-    MarkerMatch, MarkerRelation,
+    point_span, DialogueAnalysis, DialogueInput, DialogueMarkers, DialogueRead, MarkerMatch,
+    MarkerRelation,
 };
 use crate::Result;
 
@@ -73,7 +73,7 @@ fn source_range(input: &DialogueInput<'_>, start: i64, end: i64) -> Option<Sourc
 fn audible_frames(input: &DialogueInput<'_>, window: SourceRange) -> Result<i64> {
     let mut heard = 0_i64;
     for span in input.audible.spans() {
-        if let Some(part) = window.intersection(*span).map_err(plan_error)? {
+        if let Some(part) = window.intersection(*span)? {
             heard += part.len();
         }
     }
@@ -122,20 +122,16 @@ fn window_clear(
     allowed_read: Option<usize>,
 ) -> Result<bool> {
     let extent = input.snapshot.bundle().extent();
-    if !extent.contains(window).map_err(plan_error)?
-        || !emission
-            .subject()
-            .range
-            .contains(window)
-            .map_err(plan_error)?
+    if !extent.contains(window)?
+        || !emission.subject().range.contains(window)?
         || crate::observation::gaps::covered_frames(emissions, window).is_none()
-        || !measured.contains(window).map_err(plan_error)?
+        || !measured.contains(window)?
         || audible_frames(input, window)? < rate_frames(input, MIN_SOUND_MS)
     {
         return Ok(false);
     }
     for barrier in barriers(input, transcript, baseline, allowed_segments, allowed_read) {
-        if barrier.intersects(window).map_err(plan_error)? {
+        if barrier.intersects(window)? {
             return Ok(false);
         }
     }
@@ -213,13 +209,10 @@ pub(super) fn recover(
                 lines.extend(low..=high);
             }
         }
-        let free = DisjointSpans::new(clock, vec![search_window])
-            .map_err(plan_error)?
-            .difference(&super::merged(
-                extent,
-                barriers(input, transcript, baseline, &[], None),
-            )?)
-            .map_err(plan_error)?;
+        let free = DisjointSpans::new(clock, vec![search_window])?.difference(&super::merged(
+            extent,
+            barriers(input, transcript, baseline, &[], None),
+        )?)?;
         for &position in &lines {
             let (line_id, labels) = input.script_readings[position];
             let Some(kana_count) = input.script_kana_counts.get(position).copied().flatten() else {

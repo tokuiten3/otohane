@@ -1,9 +1,9 @@
 use super::boundaries::{dialogue_limits, held_boundary_issues, neighbor_limits, occurrence_range};
 use super::discovery::words_and_outside;
 use super::{
-    cover, extend_sound, inside, is_tail_pickup, local_alignment, midline, plan_error, point_span,
-    ranges, DialogueAnalysis, DialogueInput, DialogueOccurrence, DialogueRead, InsideRead,
-    MidlinePiece, TakeBoundaryReason,
+    cover, extend_sound, inside, is_tail_pickup, local_alignment, midline, point_span, ranges,
+    DialogueAnalysis, DialogueInput, DialogueOccurrence, DialogueRead, InsideRead, MidlinePiece,
+    TakeBoundaryReason,
 };
 use crate::Result;
 use otohane_foundation::config::ProjectConfig;
@@ -208,7 +208,7 @@ impl ReadDiscovery {
             self.unbound_ranges.push(coarse);
             return Ok(());
         }
-        let verified = transcript.coverage.contains(coarse).map_err(plan_error)?
+        let verified = transcript.coverage.contains(coarse)?
             && occurrence.segments.iter().all(|&index| {
                 transcript.segments[index].position == AsrPositionEvidence::ProviderVerified
             });
@@ -254,8 +254,7 @@ impl ReadDiscovery {
                         .saturating_add((rate + 2) / 5)
                         .min(measured.end().value())
                         .min(right),
-                )
-                .map_err(plan_error)?;
+                )?;
                 cover(coarse, padded)?
             }
             _ => coarse,
@@ -266,8 +265,7 @@ impl ReadDiscovery {
                 clock,
                 held.start().value().max(left),
                 held.end().value().min(right),
-            )
-            .map_err(plan_error)?
+            )?
         } else {
             held
         };
@@ -306,7 +304,7 @@ impl ReadDiscovery {
             return Ok(());
         }
         self.protections
-            .push(SourceRange::from_values(clock, prot_start, prot_end).map_err(plan_error)?);
+            .push(SourceRange::from_values(clock, prot_start, prot_end)?);
         let mut read = DialogueRead {
             dialogue_id: occurrence.dialogue_id.to_owned(),
             segments: occurrence.segments.to_vec(),
@@ -333,8 +331,7 @@ impl ReadDiscovery {
         };
         if let Some(boundary) = reread_onset {
             let range =
-                SourceRange::from_values(clock, boundary.frame, read.held_range().end().value())
-                    .map_err(plan_error)?;
+                SourceRange::from_values(clock, boundary.frame, read.held_range().end().value())?;
             read.retained = Some(range);
             self.protections.push(range);
             output.source_boundaries.push(boundary);
@@ -355,13 +352,11 @@ impl ReadDiscovery {
                     } else {
                         end
                     };
-                    SourceRange::from_values(clock, start, end).map_err(plan_error)
+                    SourceRange::from_values(clock, start, end).map_err(Into::into)
                 })
                 .collect::<Result<_>>()?;
-            let kept = DisjointSpans::new(clock, vec![held])
-                .map_err(plan_error)?
-                .difference(&DisjointSpans::new(clock, outside).map_err(plan_error)?)
-                .map_err(plan_error)?;
+            let kept = DisjointSpans::new(clock, vec![held])?
+                .difference(&DisjointSpans::new(clock, outside)?)?;
             self.protections.extend(kept.spans().iter().copied());
         }
         output.reads.push(read);

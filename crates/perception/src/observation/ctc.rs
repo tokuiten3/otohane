@@ -1,4 +1,4 @@
-use super::{bind, plan_error, scoped_replay_key, worker_provenance, Attempt, Binding};
+use super::{bind, scoped_replay_key, worker_provenance, Attempt, Binding};
 use crate::{conditions, replay::ReplayStore, Error, Result};
 use otohane_plan::{
     interval::SourceRange,
@@ -98,7 +98,7 @@ fn bind_emission(
         let start = crate::asr_alignment::source_frame(raw, index, false)?;
         let end = crate::asr_alignment::source_frame(raw, index + 1, false)?;
         frames.push(CtcFrame {
-            range: SourceRange::from_values(audio.clock(), start, end).map_err(plan_error)?,
+            range: SourceRange::from_values(audio.clock(), start, end)?,
             log_probs: row.iter().copied().map(f64::from).collect(),
         });
     }

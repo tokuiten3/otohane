@@ -1,4 +1,4 @@
-use super::{bind, plan_error, Attempt, Binding};
+use super::{bind, Attempt, Binding};
 use crate::{
     asr_alignment::{wildcard_index, STAR_LOGP},
     Error, Result,
@@ -24,11 +24,7 @@ pub fn align_ctc(
 ) -> Result<Observation> {
     if emission.kind() != ObservationKind::CtcEmissions
         || emission.snapshot_id() != snapshot.identity()
-        || !emission
-            .subject()
-            .range
-            .contains(window)
-            .map_err(plan_error)?
+        || !emission.subject().range.contains(window)?
     {
         return Err(Error::value(
             "CTC input does not bind this snapshot and window",
@@ -123,8 +119,7 @@ pub fn align_ctc(
                         range: SourceRange::new(
                             frames[span.start].range.start(),
                             frames[span.end - 1].range.end(),
-                        )
-                        .map_err(plan_error)?,
+                        )?,
                         log_probability: probability.ln(),
                     });
                 }
@@ -167,7 +162,7 @@ fn alignment_provenance(emission: &Observation) -> Result<ObservationProvenance>
         output_hashes: std::collections::BTreeMap::new(),
         raw_identity: Some(raw.to_string()),
     })
-    .map_err(plan_error)
+    .map_err(Error::from)
 }
 
 fn infeasible(method: MethodIdentity, reason: impl Into<String>) -> Attempt<ObservationValue> {
@@ -200,24 +195,19 @@ fn alignment_method(
             "alignment_window".into(),
             format!("{}..{}", window.start().value(), window.end().value()),
         ),
-        (
-            "alignment_labels".into(),
-            serde_json::to_string(labels).map_err(|err| Error::value(err.to_string()))?,
-        ),
+        ("alignment_labels".into(), serde_json::to_string(labels)?),
         ("alignment_star_logp".into(), STAR_LOGP.to_string()),
     ]);
-    let parameters_json =
-        serde_json::to_vec(&parameters).map_err(|err| Error::value(err.to_string()))?;
+    let parameters_json = serde_json::to_vec(&parameters)?;
     let parameters_hash = ContentHash::from(<[u8; 32]>::from(Sha256::digest(parameters_json)));
     let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
     MethodIdentity::new(MethodIdentityInput {
-        implementation: VersionedContent::contract("native-ctc-alignment", "v1")
-            .map_err(plan_error)?,
+        implementation: VersionedContent::contract("native-ctc-alignment", "v1")?,
         parameters_hash,
         parameters,
         models: parent.models.clone(),
-        runtime: VersionedContent::contract("native", &platform).map_err(plan_error)?,
+        runtime: VersionedContent::contract("native", &platform)?,
         provider: "otohane-dsp".into(),
     })
-    .map_err(plan_error)
+    .map_err(Error::from)
 }

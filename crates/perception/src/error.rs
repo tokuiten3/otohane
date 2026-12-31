@@ -52,6 +52,12 @@ impl From<serde_json::Error> for Error {
     }
 }
 
+impl From<otohane_plan::Error> for Error {
+    fn from(e: otohane_plan::Error) -> Self {
+        Self::value(e.to_string())
+    }
+}
+
 impl From<otohane_persistence::Error> for Error {
     fn from(e: otohane_persistence::Error) -> Self {
         Self::new(

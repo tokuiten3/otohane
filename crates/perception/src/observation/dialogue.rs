@@ -1,4 +1,4 @@
-use super::{align_ctc, plan_error};
+use super::align_ctc;
 use crate::Result;
 use otohane_plan::decisions::{CandidateInput, DiscoveryGroupInput};
 use otohane_plan::interval::{DisjointSpans, SourceRange};
@@ -274,7 +274,7 @@ fn cover(a: SourceRange, b: SourceRange) -> Result<SourceRange> {
         a.start().value().min(b.start().value()),
         a.end().value().max(b.end().value()),
     )
-    .map_err(plan_error)
+    .map_err(Into::into)
 }
 
 pub(super) fn envelope_coverage(envelope: &Observation) -> Result<DisjointSpans<Source>> {
@@ -301,7 +301,7 @@ pub(super) fn merged(
             spans.push(range);
         }
     }
-    DisjointSpans::new(extent.clock(), spans).map_err(plan_error)
+    DisjointSpans::new(extent.clock(), spans).map_err(Into::into)
 }
 
 #[cfg(test)]
