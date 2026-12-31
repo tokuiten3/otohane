@@ -30,23 +30,46 @@ enum PlaybackItem {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpanAction {
+    Keep,
+    Delete { borrowable: bool },
+}
+
+impl SpanAction {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Keep => "keep",
+            Self::Delete { .. } => "delete",
+        }
+    }
+
+    pub fn borrowable(self) -> bool {
+        matches!(self, Self::Delete { borrowable: true })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedSpan {
+    pub range: SourceRange,
+    pub action: SpanAction,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PlaybackPlan {
     items: Vec<PlaybackItem>,
-    deleted: Vec<SourceRange>,
-    borrowable: Vec<SourceRange>,
+    spans: Vec<ResolvedSpan>,
 }
 
 impl PlaybackPlan {
     fn from_ledger(ledger: &EditLedgerV3) -> Result<Self> {
         let mut voice = Vec::new();
         let mut in_place = Vec::new();
-        let mut deleted = Vec::new();
-        let mut borrowable = Vec::new();
+        let mut spans = Vec::new();
         let mut has_in_place = false;
         let mut has_order = false;
         for (segment, range) in ledger.resolved_segments() {
-            match segment.kind {
+            let action = match segment.kind {
                 SegmentKindV3::Use {
                     order,
                     attenuation_db,
@@ -59,27 +82,29 @@ impl PlaybackPlan {
                     in_place.push(item.clone());
                     voice.push((order, item));
                     has_order |= order.is_some();
+                    SpanAction::Keep
                 }
                 SegmentKindV3::Drop {
                     reason,
                     in_place: stays,
                     ..
                 } => {
-                    deleted.push(range);
                     if stays {
                         has_in_place = true;
                         in_place.push(PlaybackItem::Silence {
                             range,
                             id: segment.id.clone(),
                         });
-                    } else if reason == DropReasonV3::Wait {
-                        borrowable.push(range);
+                    }
+                    SpanAction::Delete {
+                        borrowable: !stays && reason == DropReasonV3::Wait,
                     }
                 }
                 SegmentKindV3::Unreviewed { .. } => {
                     return Err(Error::Invalid("unreviewed edit segment"))
                 }
-            }
+            };
+            spans.push(ResolvedSpan { range, action });
         }
         let items = if has_in_place {
             if has_order {
@@ -92,11 +117,7 @@ impl PlaybackPlan {
             }
             voice.into_iter().map(|(_, item)| item).collect()
         };
-        Ok(Self {
-            items,
-            deleted,
-            borrowable,
-        })
+        Ok(Self { items, spans })
     }
 }
 
@@ -109,6 +130,10 @@ pub struct ReadyEditLedgerV3 {
 }
 
 impl ReadyEditLedgerV3 {
+    pub fn resolved_spans(&self) -> &[ResolvedSpan] {
+        &self.playback.spans
+    }
+
     pub fn ledger(&self) -> &EditLedgerV3 {
         &self.ledger
     }
@@ -176,10 +201,15 @@ pub fn plan_voice_v3(
     }
     check_marker_binding(snapshot, ledger.marker())?;
     let clock = ledger.binding.clock();
+    let deleted = ready
+        .resolved_spans()
+        .iter()
+        .filter(|span| matches!(span.action, SpanAction::Delete { .. }));
+    let borrowable = deleted.clone().filter(|span| span.action.borrowable());
     let material = Arc::new(SourceMaterial::new_with_borrowable_deletions(
         snapshot.bundle().clone(),
-        DisjointSpans::new(clock, ready.playback.deleted.clone())?,
-        DisjointSpans::new(clock, ready.playback.borrowable.clone())?,
+        DisjointSpans::new(clock, deleted.map(|span| span.range).collect())?,
+        DisjointSpans::new(clock, borrowable.map(|span| span.range).collect())?,
         input.clean,
     )?);
     let mut splits = BTreeSet::new();

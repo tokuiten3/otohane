@@ -1,4 +1,4 @@
-use super::{checks, edit, script_match, script_review, ScriptMatchSource, VoicePassOptions};
+use super::{checks, script_match, script_review, ScriptMatchSource, VoicePassOptions};
 use crate::util::invalid;
 use otohane_io::{
     timeline_v3::{Lane, Timeline},
@@ -247,14 +247,13 @@ pub(crate) fn measure(input: LaneQa<'_>) -> io::Result<(LaneMeasurement, Vec<Out
             dialogue: dialogue.as_ref(),
         },
     )?;
-    let spans = edit::ledger_spans(evidence.ledger.ledger())
-        .ok_or_else(|| invalid("unresolved speaker ledger"))?;
+
     let reviews = script_review::measure(
         track,
         &archive.analysis,
         &ir,
         qc.cutcheck.context().target(),
-        &spans,
+        evidence.ledger.resolved_spans(),
     )?;
     let boundary = otohane_render::cutcheck::ctc_boundary::measure(
         qc.cutcheck.context().target(),

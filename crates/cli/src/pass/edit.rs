@@ -17,7 +17,7 @@ use otohane_perception::{
     dialogue::performed_sound::has_non_lexical_performance, g2p::hiragana as text_to_hiragana,
 };
 use otohane_plan::{
-    decisions::{Id, ResolvedSpan, SpanAction},
+    decisions::Id,
     edit_v3::{
         non_lexical_drops, DropProof, DropReasonV3, EditLedgerV3, NonLexicalDrop,
         ReadyEditLedgerV3, ScriptLineCheck, SegmentKindV3,
@@ -413,25 +413,6 @@ pub(crate) fn validate_edit_plan(
         planner.check_se()?;
     }
     Ok(())
-}
-
-pub(super) fn ledger_spans(ledger: &EditLedgerV3) -> Option<Vec<ResolvedSpan>> {
-    ledger
-        .resolved_segments()
-        .map(|(segment, range)| {
-            let (action, borrowable) = match segment.kind {
-                SegmentKindV3::Use { .. } => (SpanAction::Keep, false),
-                SegmentKindV3::Drop {
-                    reason, in_place, ..
-                } => (
-                    SpanAction::Delete,
-                    reason == DropReasonV3::Wait && !in_place,
-                ),
-                SegmentKindV3::Unreviewed { .. } => return None,
-            };
-            Some(ResolvedSpan::new(range, action, borrowable))
-        })
-        .collect()
 }
 
 pub(crate) const EDIT_FILE: &str = "edit.json";

@@ -455,9 +455,9 @@ fn render_voice_pass(
         stage: BuildStage::Quality,
         source,
     };
-    let resolved = edit::ledger_spans(edit.ledger()).expect("validated ready ledger");
+    let resolved = edit.resolved_spans();
     let reviews =
-        super::checks::review_edit(track, archived, &resolved, &program, &gain, &evidence.qc)
+        super::checks::review_edit(track, archived, resolved, &program, &gain, &evidence.qc)
             .map_err(quality_failure)?;
     let qc = &evidence.qc;
     let measurements = qc
@@ -488,7 +488,7 @@ fn render_voice_pass(
                 _scratch: scratch,
                 path,
                 evidence,
-                resolved_edits: publication::resolved_edits(&resolved),
+                resolved_edits: publication::resolved_edits(resolved),
                 se_stops: program.stops,
             },
             ir: program.ir,

@@ -8,7 +8,7 @@ pub use checks::{
     PerformanceAttribution, ScriptLineCheck,
 };
 pub use non_lexical::non_lexical_drops;
-pub use voice::{plan_voice_v3, ReadyEditLedgerV3, VoicePlanInput};
+pub use voice::{plan_voice_v3, ReadyEditLedgerV3, ResolvedSpan, SpanAction, VoicePlanInput};
 
 use crate::{
     decisions::{Id, MarkerBinding, SourceBinding},

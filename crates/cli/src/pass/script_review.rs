@@ -7,7 +7,7 @@ use otohane_perception::dialogue::{
     retake::{fold_markers, fold_text, is_lexical, is_speechlike, strip_stage_notes},
 };
 use otohane_plan::{
-    decisions::ResolvedSpan,
+    edit_v3::ResolvedSpan,
     measurement::{MeasurementResult, MeasurementTarget},
     snapshot::ContentHash,
     timeline::TimelineIr,
@@ -192,14 +192,7 @@ mod tests {
             let hash = hash('f');
             let target =
                 MeasurementTarget::rendered(snapshot, &ir, hash, hash, RenderScope::Voice).unwrap();
-            measure(
-                track,
-                &artifact,
-                &ir,
-                &target,
-                &crate::pass::edit::ledger_spans(ready.ledger()).unwrap(),
-            )
-            .unwrap()
+            measure(track, &artifact, &ir, &target, ready.resolved_spans()).unwrap()
         };
 
         for (delete, expected) in [

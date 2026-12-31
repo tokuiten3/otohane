@@ -556,7 +556,7 @@ fn remeasured_checks_match(
     let reviews = super::checks::review_edit(
         track,
         archived,
-        &edit::ledger_spans(ledger).expect("validated ready ledger"),
+        ready.resolved_spans(),
         program,
         gain,
         &measured,

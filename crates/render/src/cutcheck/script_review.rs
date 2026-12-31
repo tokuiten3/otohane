@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use otohane_plan::{
-    decisions::{ResolvedSpan, Severity, SpanAction},
+    decisions::Severity,
+    edit_v3::ResolvedSpan,
     measurement::{MeasurementResult, MeasurementTarget, RenderScope},
     timeline::TimelineIr,
     Error, Result,
@@ -81,7 +82,7 @@ pub struct ScriptObservation {
 #[derive(Debug, Serialize)]
 pub struct ScriptSpan {
     source: [i64; 2],
-    action: SpanAction,
+    action: &'static str,
 }
 
 pub fn measurement(
@@ -118,7 +119,7 @@ pub fn measurement(
                         })
                         .then_some(ScriptSpan {
                             source,
-                            action: span.action,
+                            action: span.action.name(),
                         })
                 })
                 .collect();

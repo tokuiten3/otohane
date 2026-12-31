@@ -9,7 +9,7 @@ use otohane_io::{
     work::{Track, Work},
 };
 use otohane_plan::{
-    decisions::{ResolvedSpan, SpanAction},
+    edit_v3::ResolvedSpan,
     measurement::MeasurementState,
     snapshot::{ContentHash, InputSnapshot},
 };
@@ -89,7 +89,7 @@ pub(crate) fn replace_draft_mix(
 #[derive(Serialize)]
 pub(super) struct ResolvedEdit {
     source: [i64; 2],
-    action: SpanAction,
+    action: &'static str,
     borrowable_deletion: bool,
 }
 
@@ -100,8 +100,8 @@ pub(super) fn resolved_edits(spans: &[ResolvedSpan]) -> Vec<ResolvedEdit> {
             let range = span.range;
             ResolvedEdit {
                 source: [range.start().value(), range.end().value()],
-                action: span.action,
-                borrowable_deletion: span.borrowable_deletion,
+                action: span.action.name(),
+                borrowable_deletion: span.action.borrowable(),
             }
         })
         .collect()

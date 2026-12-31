@@ -114,7 +114,7 @@ pub(super) struct EditReviews {
 pub(super) fn review_edit(
     track: &otohane_io::work::PreparedTrack,
     archived: &super::analysis::LoadedAnalysis,
-    resolved: &[otohane_plan::decisions::ResolvedSpan],
+    resolved: &[otohane_plan::edit_v3::ResolvedSpan],
     program: &super::se_program::PlannedSe,
     gain: &super::work_gain::GainReceipt,
     qc: &VoiceMeasurements,

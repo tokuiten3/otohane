@@ -217,13 +217,7 @@ impl SourcePoint {
         self.edge
     }
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SpanAction {
-    Keep,
-    Delete,
-    Review,
-}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
     Review,
@@ -264,21 +258,6 @@ impl FindingRegistry {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedSpan {
-    pub range: SourceRange,
-    pub action: SpanAction,
-    pub borrowable_deletion: bool,
-}
-impl ResolvedSpan {
-    pub fn new(range: SourceRange, action: SpanAction, borrowable_deletion: bool) -> Self {
-        Self {
-            range,
-            action,
-            borrowable_deletion,
-        }
-    }
-}
 fn nonempty(text: &str, error: &'static str) -> Result<(), DecisionError> {
     if text.trim().is_empty() {
         Err(DecisionError::Invalid(error))
