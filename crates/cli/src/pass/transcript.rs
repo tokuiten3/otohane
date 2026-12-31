@@ -8,7 +8,7 @@ use std::{
 use otohane_io::work::PreparedTrack;
 use otohane_perception::observation::dialogue::DialogueRead;
 use otohane_plan::observation::{AsrPositionEvidence, AsrTranscript, Observation};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::{
     analysis::{finished_dialogue, FinishedDialogue},
@@ -22,8 +22,7 @@ pub(crate) const FILE: &str = "transcript.json";
 const METHOD: &str = "otohane.finished-dialogue.v1";
 const SOURCE_ROLE: &str = "finished_audio";
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct TranscriptDocument {
     pub(crate) schema: String,
     pub(crate) source: TranscriptSource,
@@ -37,8 +36,7 @@ pub(crate) struct TranscriptDocument {
     pub(crate) summary: TranscriptSummary,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct TranscriptSource {
     pub(crate) role: String,
     pub(crate) sha256: String,
@@ -47,35 +45,33 @@ pub(crate) struct TranscriptSource {
     pub(crate) frames: i64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct TranscriptScript {
     pub(crate) sha256: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct TranscriptProvenance {
     pub(crate) method: String,
     pub(crate) snapshot_sha256: String,
     pub(crate) asr_observation_id: String,
     pub(crate) alignment_mode: AlignmentMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) asr_method_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) asr_method_sha256: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) g2p_dictionary_sha256: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AlignmentMode {
     CoarseOnly,
     CoarseAndLocal,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum BindingStatus {
     Matched,
@@ -83,8 +79,7 @@ pub(crate) enum BindingStatus {
     Ambiguous,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct TranscriptRow {
     pub(crate) asr_index: usize,
     pub(crate) text: String,
@@ -94,7 +89,7 @@ pub(crate) struct TranscriptRow {
     pub(crate) confidence: Option<f64>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PositionStatus {
     Positioned,
@@ -102,8 +97,7 @@ pub(crate) enum PositionStatus {
     Unpositioned,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct ScriptLinePosition {
     pub(crate) line_id: String,
     pub(crate) line_number: usize,
@@ -112,23 +106,21 @@ pub(crate) struct ScriptLinePosition {
     pub(crate) readings: Vec<PositionedReading>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct PositionedReading {
     pub(crate) frames: [i64; 2],
     pub(crate) basis: ReadingBasis,
     pub(crate) asr_indices: Vec<usize>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum UnplacedReason {
     PositionUnverified,
     Unaligned,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct UnplacedText {
     pub(crate) asr_index: Option<usize>,
     pub(crate) text: String,
@@ -136,8 +128,7 @@ pub(crate) struct UnplacedText {
     pub(crate) reason: UnplacedReason,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct TranscriptSummary {
     pub(crate) timed_rows: usize,
     pub(crate) matched_rows: usize,
@@ -189,32 +180,28 @@ pub(crate) fn build(
     } = finished_dialogue(track, audio, asr, local)?;
     let refined = verified_reads(transcript, refined);
 
-    let mut confirmed: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
-    let mut candidates: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
-    let mut claim = |index: usize, line: &str, verified: bool| {
-        candidates.entry(index).or_default().insert(line.to_owned());
-        if verified {
-            confirmed.entry(index).or_default().insert(line.to_owned());
-        }
+    let mut claims: BTreeMap<usize, BTreeMap<&str, bool>> = BTreeMap::new();
+    let mut claim = |index: usize, line, verified: bool| {
+        *claims.entry(index).or_default().entry(line).or_default() |= verified;
     };
     for (&index, binding) in &coarse.bindings {
         claim(
             index,
-            &binding.line,
+            binding.line.as_str(),
             binding.place == BindingPlace::Positioned,
         );
     }
     for (line, groups) in &coarse.occurrences {
         for group in groups {
             for &index in group {
-                claim(index, line, false);
+                claim(index, line.as_str(), false);
             }
         }
     }
     for read in &refined {
         if read.retained.is_some() {
             for &index in &read.segments {
-                claim(index, &read.dialogue_id, true);
+                claim(index, read.dialogue_id.as_str(), true);
             }
         }
     }
@@ -232,20 +219,16 @@ pub(crate) fn build(
             });
             continue;
         }
-        let verified = confirmed.get(&index);
-        let options = candidates.get(&index);
-        let conflict = verified.is_some_and(|lines| lines.len() > 1)
-            || options.is_some_and(|lines| lines.len() > 1);
-        let (line_id, binding) = if conflict {
-            if let Some(lines) = options {
-                ambiguous_lines.extend(lines.iter().cloned());
+        let (line_id, binding) = match claims.get(&index) {
+            Some(lines) if lines.len() > 1 => {
+                ambiguous_lines.extend(lines.keys().copied());
+                (None, BindingStatus::Ambiguous)
             }
-            (None, BindingStatus::Ambiguous)
-        } else {
-            match verified.and_then(|lines| lines.iter().next()) {
-                Some(line) => (Some(line.clone()), BindingStatus::Matched),
-                None => (None, BindingStatus::Unbound),
-            }
+            Some(lines) => match lines.first_key_value() {
+                Some((&line, true)) => (Some(line.to_owned()), BindingStatus::Matched),
+                _ => (None, BindingStatus::Unbound),
+            },
+            None => (None, BindingStatus::Unbound),
         };
         rows.push(TranscriptRow {
             asr_index: index,
@@ -285,7 +268,7 @@ pub(crate) fn build(
             line_id: line.id.clone(),
             line_number: line.line_number,
             expected_text: expected_text.to_owned(),
-            position_status: if ambiguous_lines.contains(&line.id) {
+            position_status: if ambiguous_lines.contains(line.id.as_str()) {
                 PositionStatus::Ambiguous
             } else if readings.contains_key(&line.id) {
                 PositionStatus::Positioned
@@ -586,15 +569,14 @@ mod tests {
     }
 
     #[test]
-    fn valid_document_round_trips_without_extra_fields() {
-        let document = document();
-        let bytes = document.to_bytes().unwrap();
-        let decoded: TranscriptDocument = serde_json::from_slice(&bytes).unwrap();
-        validate(&decoded).unwrap();
-        assert_eq!(decoded.to_bytes().unwrap(), bytes);
-        assert!(String::from_utf8(bytes)
-            .unwrap()
-            .contains("otohane.transcript.v1"));
+    fn transcript_wire_format_includes_null_confidence() {
+        let doc: serde_json::Value =
+            serde_json::from_slice(&document().to_bytes().unwrap()).unwrap();
+        assert_eq!(doc["schema"], SCHEMA);
+        assert_eq!(
+            doc["rows"][0].get("confidence"),
+            Some(&serde_json::Value::Null)
+        );
     }
 
     #[test]

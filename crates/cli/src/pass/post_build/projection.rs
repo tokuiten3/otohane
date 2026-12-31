@@ -56,34 +56,16 @@ fn fully_adopted([start, end]: [i64; 2], spans: &[ProjectedSpan]) -> bool {
         })
 }
 
-struct Mapping {
-    editing_line_number: Option<usize>,
-    editing_line_id: Option<String>,
-}
-
-fn archive_mappings(document: &line_coverage::Document) -> Vec<Mapping> {
-    document
-        .rows
-        .iter()
-        .map(|row| Mapping {
-            editing_line_number: Some(row.line.line_number),
-            editing_line_id: Some(row.line.line_id.clone()),
-        })
-        .collect()
-}
-
 fn line_finding(
     row: &InspectionRow,
-    status: RowVoice,
     reason: &str,
     recommendation: Recommendation,
     alternatives: &[&str],
 ) -> Finding {
     Finding::Line {
-        recording_line_number: row.recording_line_number,
         editing_line_number: row.editing_line_number,
         line_id: row.editing_line_id.clone(),
-        status,
+        status: row.final_voice,
         reason: reason.to_owned(),
         recommendation,
         alternatives: alternatives
@@ -93,12 +75,7 @@ fn line_finding(
     }
 }
 
-type RowFinding = (
-    RowVoice,
-    &'static str,
-    Recommendation,
-    &'static [&'static str],
-);
+type RowFinding = (&'static str, Recommendation, &'static [&'static str]);
 
 fn row_verdict(
     coverage: &CoverageRow,
@@ -109,7 +86,7 @@ fn row_verdict(
         return (RowVoice::Unmeasured, None);
     }
     let finding = |status, reason, action, alternatives: &'static [&'static str]| {
-        (status, Some((status, reason, action, alternatives)))
+        (status, Some((reason, action, alternatives)))
     };
     let mut adopted_matching = BTreeSet::new();
     let mut adopted_verified = BTreeSet::new();
@@ -224,10 +201,7 @@ fn row_verdict(
             | Reason::AsrUnboundCtcNoMatch,
         ) => (Recommendation::ProducerReview, "insufficient_evidence"),
     };
-    (
-        RowVoice::Uncertain,
-        Some((RowVoice::Uncertain, reason, recommendation, &[])),
-    )
+    (RowVoice::Uncertain, Some((reason, recommendation, &[])))
 }
 
 fn adopted_program(row: &InspectionRow) -> Option<[i64; 2]> {
@@ -258,7 +232,6 @@ fn order_findings(rows: &[InspectionRow]) -> Vec<Finding> {
             for row in [left, right] {
                 findings.push(line_finding(
                     row,
-                    row.final_voice,
                     "line_out_of_order",
                     Recommendation::EditorFix,
                     &["move_before"],
@@ -274,11 +247,10 @@ pub(super) fn build_rows(
     ir: Option<&TimelineIr>,
     trusted: bool,
 ) -> (Vec<InspectionRow>, Vec<Finding>) {
-    let mappings = archive_mappings(document);
     let mut rows: Vec<InspectionRow> = Vec::with_capacity(document.rows.len());
     let mut findings = Vec::new();
     let voice = ir.map(VoiceClips::new);
-    for (coverage, mapping) in document.rows.iter().zip(mappings) {
+    for coverage in &document.rows {
         let projections: Vec<Vec<ProjectedSpan>> = coverage
             .takes
             .iter()
@@ -290,7 +262,7 @@ pub(super) fn build_rows(
                     .unwrap_or_default()
             })
             .collect();
-        let (status, verdict) = row_verdict(coverage, &projections, trusted && ir.is_some());
+        let (status, verdict) = row_verdict(coverage, &projections, trusted);
         let takes = coverage
             .takes
             .iter()
@@ -301,9 +273,8 @@ pub(super) fn build_rows(
             })
             .collect();
         let row = InspectionRow {
-            recording_line_number: None,
-            editing_line_number: mapping.editing_line_number,
-            editing_line_id: mapping.editing_line_id,
+            editing_line_number: Some(coverage.line.line_number),
+            editing_line_id: Some(coverage.line.line_id.clone()),
             line: coverage.line.clone(),
             status: coverage.status,
             reason: coverage.reason,
@@ -313,18 +284,12 @@ pub(super) fn build_rows(
             observations: coverage.observations.clone(),
             ctc: coverage.ctc.clone(),
         };
-        if let Some((status, reason, recommendation, alternatives)) = verdict {
-            findings.push(line_finding(
-                &row,
-                status,
-                reason,
-                recommendation,
-                alternatives,
-            ));
+        if let Some((reason, recommendation, alternatives)) = verdict {
+            findings.push(line_finding(&row, reason, recommendation, alternatives));
         }
         rows.push(row);
     }
-    if ir.is_some() && trusted {
+    if trusted {
         findings.extend(order_findings(&rows));
     }
     (rows, findings)
@@ -365,7 +330,7 @@ mod tests {
     #[test]
     fn regression_performed_dialogue_needs_performance_review() {
         let row = CoverageRow::new(1, "L1", SpokenKind::Dialogue, "ふふふ", 1);
-        let (_, reason, recommendation, _) = row_verdict(&row, &[], true).1.unwrap();
+        let (reason, recommendation, _) = row_verdict(&row, &[], true).1.unwrap();
         assert_eq!(reason, "performance_or_reading");
         assert_eq!(recommendation, Recommendation::ProducerReview);
     }
@@ -376,7 +341,7 @@ mod tests {
         row.takes = vec![take([100, 200], CoverageStatus::Covered)];
         let (status, verdict) = row_verdict(&row, &[vec![]], true);
         assert_eq!(status, RowVoice::Missing);
-        let (_, reason, recommendation, alternatives) = verdict.unwrap();
+        let (reason, recommendation, alternatives) = verdict.unwrap();
         assert_eq!(reason, "matching_take_not_adopted");
         assert_eq!(recommendation, Recommendation::EditorFix);
         assert_eq!(
@@ -388,7 +353,7 @@ mod tests {
 
         let partial = row_verdict(&row, &[vec![span([100, 150], [0, 50])]], true);
         assert_eq!(partial.0, RowVoice::Partial);
-        assert_eq!(partial.1.unwrap().2, Recommendation::EditorFix);
+        assert_eq!(partial.1.unwrap().1, Recommendation::EditorFix);
 
         let adopted = row_verdict(&row, &[vec![span([100, 200], [0, 100])]], true);
         assert_eq!(adopted, (RowVoice::Covered, None));
@@ -404,7 +369,7 @@ mod tests {
         let projections = vec![vec![span([0, 50], [0, 50])], vec![]];
         let (status, verdict) = row_verdict(&row, &projections, true);
         assert_eq!(status, RowVoice::Mismatch);
-        let (_, reason, recommendation, _) = verdict.unwrap();
+        let (reason, recommendation, _) = verdict.unwrap();
         assert_eq!(reason, "matching_take_not_adopted");
         assert_eq!(recommendation, Recommendation::EditorFix);
     }
@@ -429,12 +394,12 @@ mod tests {
         missing_reading(&mut row, None);
         let (status, verdict) = row_verdict(&row, &[], true);
         assert_eq!(status, RowVoice::Missing);
-        assert_eq!(verdict.unwrap().2, Recommendation::Rerecord);
+        assert_eq!(verdict.unwrap().1, Recommendation::Rerecord);
 
         row.ctc = None;
         let (_, verdict) = row_verdict(&row, &[], true);
         assert_ne!(
-            verdict.map(|(_, _, recommendation, _)| recommendation),
+            verdict.map(|(_, recommendation, _)| recommendation),
             Some(Recommendation::Rerecord),
             "a missing CTC receipt can never yield rerecord"
         );
@@ -442,7 +407,7 @@ mod tests {
         row.takes = vec![take([100, 200], CoverageStatus::Covered)];
         row.reason = Reason::MatchingTake;
         let (_, verdict) = row_verdict(&row, &[vec![]], true);
-        assert_eq!(verdict.unwrap().2, Recommendation::EditorFix);
+        assert_eq!(verdict.unwrap().1, Recommendation::EditorFix);
     }
 
     fn document(rows: Vec<CoverageRow>) -> line_coverage::Document {
@@ -461,9 +426,9 @@ mod tests {
     #[test]
     fn archive_rows_keep_their_editing_lines() {
         let document = document(vec![coverage_row(7, "既存")]);
-        let mappings = archive_mappings(&document);
-        assert_eq!(mappings[0].editing_line_number, Some(7));
-        assert_eq!(mappings[0].editing_line_id.as_deref(), Some("L7"));
+        let (rows, _) = build_rows(&document, None, false);
+        assert_eq!(rows[0].editing_line_number, Some(7));
+        assert_eq!(rows[0].editing_line_id.as_deref(), Some("L7"));
     }
 
     #[test]
@@ -472,7 +437,7 @@ mod tests {
         missing_reading(&mut ctc_row, Some([10, 90]));
         let (status, verdict) = row_verdict(&ctc_row, &[], true);
         assert_ne!(
-            verdict.map(|(_, _, recommendation, _)| recommendation),
+            verdict.map(|(_, recommendation, _)| recommendation),
             Some(Recommendation::Rerecord)
         );
         assert_ne!(status, RowVoice::Missing);

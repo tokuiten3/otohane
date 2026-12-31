@@ -1,12 +1,10 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-
-use otohane_io::script::Script;
 use otohane_plan::{
     snapshot::{AudioRole, ContentHash, InputSnapshot},
     timeline::TimelineIr,
 };
+use serde::{Deserialize, Serialize};
 
 use super::{
     analysis::BoundCoverage,
@@ -104,8 +102,6 @@ pub(super) struct TakeProjection {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct InspectionRow {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub recording_line_number: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub editing_line_number: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub editing_line_id: Option<String>,
@@ -126,8 +122,6 @@ pub(super) struct InspectionRow {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum Finding {
     Line {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        recording_line_number: Option<usize>,
         #[serde(skip_serializing_if = "Option::is_none")]
         editing_line_number: Option<usize>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -208,7 +202,6 @@ fn geometry_trusted(checks: &BTreeMap<String, CheckReceipt>) -> bool {
 
 pub(crate) struct InspectionContext<'a> {
     pub coverage: Option<&'a BoundCoverage>,
-    pub script: Option<&'a Script>,
     pub snapshot: Option<&'a InputSnapshot>,
     pub reasons: &'a [OutcomeReason],
     pub diagnostics: &'a [InputDiagnostic],
@@ -221,23 +214,17 @@ pub(super) struct RenderEvidence<'a> {
     pub timeline: ContentHash,
 }
 
-enum FinalEvidence<'a> {
+pub(super) enum FinalEvidence<'a> {
     Rendered(RenderEvidence<'a>),
     Unmeasured(&'a str),
 }
 
-pub(super) fn measured(context: InspectionContext<'_>, render: RenderEvidence<'_>) -> Inspection {
-    inspect(context, FinalEvidence::Rendered(render))
-}
-
-pub(crate) fn unmeasured(context: InspectionContext<'_>, reason: &str) -> Inspection {
-    inspect(context, FinalEvidence::Unmeasured(reason))
-}
-
-fn inspect(context: InspectionContext<'_>, final_evidence: FinalEvidence<'_>) -> Inspection {
+pub(super) fn inspect(
+    context: InspectionContext<'_>,
+    final_evidence: FinalEvidence<'_>,
+) -> Inspection {
     let InspectionContext {
         coverage,
-        script: _script,
         snapshot,
         reasons,
         diagnostics,

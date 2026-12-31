@@ -27,7 +27,7 @@ pub(crate) struct Reading {
     pub range: [i64; 2],
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ReadingBasis {
     CoarseAsr,

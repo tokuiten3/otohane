@@ -250,20 +250,18 @@ pub(crate) fn archived_coverage(
 
 pub(crate) fn unmeasured_fallback(
     coverage: Option<&BoundCoverage>,
-    script: Option<&otohane_io::script::Script>,
     snapshot: Option<&otohane_plan::snapshot::InputSnapshot>,
     reasons: &[OutcomeReason],
     reason: &str,
 ) -> io::Result<serde_json::Value> {
-    let inspection = post_build::unmeasured(
+    let inspection = post_build::inspect(
         post_build::InspectionContext {
             coverage,
-            script,
             snapshot,
             reasons,
             diagnostics: &[],
         },
-        reason,
+        post_build::FinalEvidence::Unmeasured(reason),
     );
     serde_json::to_value(&inspection).map_err(invalid)
 }

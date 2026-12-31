@@ -1,4 +1,4 @@
-use crate::util::{invalid, InvalidResultExt};
+use crate::util::invalid;
 use std::{collections::BTreeMap, io};
 
 use otohane_io::{analysis::AnalysisArtifact, script::Script, work::PreparedTrack};
@@ -10,7 +10,11 @@ use otohane_render::{
     TakeBaseline,
 };
 
-use super::{dialogue_positions::v3_dialogue_positions, edit::dialogue_lines, VoicePassOptions};
+use super::{
+    dialogue_positions::v3_dialogue_positions,
+    edit::{dialogue_lines, readings_in_take},
+    VoicePassOptions,
+};
 
 pub enum ScriptMatchSource<'a> {
     Recorded(&'a RecordedScriptMatch),
@@ -82,12 +86,10 @@ fn take_baselines(
                 dialogue.as_str()
             ))
         })?;
-        let mut overlap = Vec::new();
-        if let Some(readings) = dialogue_positions.get(dialogue.as_str()) {
-            for &reading in readings {
-                overlap.extend(adopted.intersection(reading).or_invalid()?);
-            }
-        }
+        let Some(readings) = dialogue_positions.get(dialogue.as_str()) else {
+            continue;
+        };
+        let overlap = readings_in_take(adopted, readings)?;
         if overlap.is_empty() {
             continue;
         }

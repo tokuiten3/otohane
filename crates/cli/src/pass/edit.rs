@@ -482,7 +482,7 @@ pub(super) fn dialogue_lines(
     })
 }
 
-fn readings_in_take(
+pub(super) fn readings_in_take(
     adopted: SourceRange,
     readings: &[SourceRange],
 ) -> io::Result<Vec<SourceRange>> {

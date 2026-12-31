@@ -217,7 +217,6 @@ impl Runner<'_> {
         track: &Track,
         reasons: &[OutcomeReason],
     ) -> Option<serde_json::Value> {
-        let script = Script::load_without_se(&track.script).ok();
         let prepared = self
             .prepared
             .get_ready(&track.project_id)
@@ -228,14 +227,7 @@ impl Runner<'_> {
             let archive = self.edit_analysis(track, reference.paths(&ledger)).ok()?;
             pass::archived_coverage(&archive.root, snapshot, archive.id)
         });
-        pass::unmeasured_fallback(
-            coverage.as_ref(),
-            script.as_ref(),
-            snapshot,
-            reasons,
-            "build_not_completed",
-        )
-        .ok()
+        pass::unmeasured_fallback(coverage.as_ref(), snapshot, reasons, "build_not_completed").ok()
     }
 
     pub(super) fn options<'a>(
@@ -264,15 +256,8 @@ pub(super) fn build_input_failure(args: &Arguments, work: &Work, error: &VoicePa
         .map(|track| {
             let reasons = vec![error.outcome_reason()];
             let mut result = TrackResult::failed(track, args.command, error);
-            let script = Script::load_without_se(&track.script).ok();
-            result.acceptance_inspection = pass::unmeasured_fallback(
-                None,
-                script.as_ref(),
-                None,
-                &reasons,
-                "build_input_failed",
-            )
-            .ok();
+            result.acceptance_inspection =
+                pass::unmeasured_fallback(None, None, &reasons, "build_input_failed").ok();
             result
         })
         .collect();

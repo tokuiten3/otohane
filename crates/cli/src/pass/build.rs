@@ -221,20 +221,19 @@ impl Delivery<'_> {
             unmeasured,
         )?)?;
         let checks = check_receipts(&evidence.qc, &staged.reviews);
-        let inspection = post_build::measured(
+        let inspection = post_build::inspect(
             post_build::InspectionContext {
                 snapshot: Some(snapshot),
                 coverage: archived.coverage.as_ref(),
-                script: Some(&track.script),
                 reasons: &reasons,
                 diagnostics: &staged.input_diagnostics,
             },
-            post_build::RenderEvidence {
+            post_build::FinalEvidence::Rendered(post_build::RenderEvidence {
                 ir: &staged.ir,
                 checks: &checks,
                 decisions,
                 timeline: evidence.timeline_sha256,
-            },
+            }),
         );
         let checkout = executable.checkout();
         let receipt = BuildReceipt {
