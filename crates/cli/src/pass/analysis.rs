@@ -272,7 +272,7 @@ fn publish_analysis(
         dialogue::discover_tail_pickups(track, asr.id().as_str(), transcript, &coarse)
     });
     if let Some(discovery) = &tail_pickups {
-        discovery.bind(track, transcript, &mut coarse);
+        discovery.bind(track, &mut coarse);
     }
     let mut dialogue_extra = None;
     let refinement = local

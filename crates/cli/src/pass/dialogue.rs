@@ -354,20 +354,23 @@ pub(super) fn refine(
     additional: &[IndependentGapEvidence],
     pickups: Option<&TailPickupDiscovery<'_>>,
 ) -> io::Result<RefinedDialogue> {
-    let ObservationInputs {
-        track,
-        asr,
-        recorded,
-        ..
-    } = inputs;
     let (mut result, gaps) =
         with_local_input(&inputs, |input| analyze_edits(input, &inputs, additional))?;
     if let Some(pickups) = pickups {
-        result.source_ranges.extend(pickups.source_ranges(asr)?);
+        result.source_ranges.extend(pickups.source_ranges());
         result
             .source_ranges
             .sort_by_key(|part| part.range.start().value());
     }
+    let file = evidence_document(inputs.track, inputs.recorded, &result)?;
+    Ok(RefinedDialogue { result, gaps, file })
+}
+
+fn evidence_document(
+    track: &PreparedTrack,
+    recorded: &RecordedDialogue,
+    result: &DialogueAnalysis,
+) -> io::Result<Vec<u8>> {
     use super::source_frames as range;
     let markers =
         match &result.markers {
@@ -383,7 +386,7 @@ pub(super) fn refine(
             "restart_at": item.restart_at,
         })).collect::<Vec<_>>()),
         };
-    let file = serde_json::to_vec_pretty(&json!({
+    serde_json::to_vec_pretty(&json!({
         "schema": "otohane.dialogue-evidence.v2",
         "snapshot_sha256": track.snapshot.identity().to_hex(),
         "recording_sha256": recorded.recording_sha256.to_hex(),
@@ -437,8 +440,7 @@ pub(super) fn refine(
             "dialogue_id": part.dialogue_id, "pickup": part.pickup,
         })).collect::<Vec<_>>(),
         "protected": result.protected.spans().iter().copied().map(range).collect::<Vec<_>>(),
-    })).or_invalid()?;
-    Ok(RefinedDialogue { result, gaps, file })
+    })).or_invalid()
 }
 
 fn valid_phone(phone: &str) -> bool {

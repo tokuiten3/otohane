@@ -1,8 +1,5 @@
 use otohane_foundation::config::ProjectConfig;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    io,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use otohane_io::work::PreparedTrack;
 use otohane_perception::dialogue::{
@@ -12,11 +9,10 @@ use otohane_perception::dialogue::{
     text_alignment::{observed_text_distance, REPEAT_MAX_DISTANCE},
 };
 use otohane_perception::observation::dialogue::DialogueSourceRange;
-use otohane_plan::observation::{AsrPositionEvidence, AsrTranscript, Observation};
+use otohane_plan::observation::{AsrPositionEvidence, AsrTranscript};
 use serde::Serialize;
 
 use super::CoarseAlignment;
-use crate::util::invalid;
 
 fn segment_start(transcript: &AsrTranscript, index: usize) -> i64 {
     transcript.segments[index].range.start().value()
@@ -133,15 +129,13 @@ pub(in crate::pass) struct TailPickupDiscovery<'a> {
     asr_observation_id: &'a str,
     body_end_source_frame: i64,
     matches: Vec<TailPickup<'a>>,
+    #[serde(skip)]
+    transcript: &'a AsrTranscript,
 }
 
 impl TailPickupDiscovery<'_> {
-    pub(in crate::pass) fn bind(
-        &self,
-        track: &PreparedTrack,
-        transcript: &AsrTranscript,
-        coarse: &mut CoarseAlignment,
-    ) {
+    pub(in crate::pass) fn bind(&self, track: &PreparedTrack, coarse: &mut CoarseAlignment) {
+        let transcript = self.transcript;
         let script: Vec<_> = track
             .script
             .dialogue()
@@ -205,27 +199,18 @@ impl TailPickupDiscovery<'_> {
         }
     }
 
-    pub(super) fn source_ranges(&self, asr: &Observation) -> io::Result<Vec<DialogueSourceRange>> {
-        let Some(transcript) = asr.asr() else {
-            return Err(invalid("tail pickup range requires its observed ASR"));
-        };
-        self.matches
-            .iter()
-            .map(|pickup| {
-                let segment = transcript
-                    .segments
-                    .get(pickup.asr_index)
-                    .ok_or_else(|| invalid("tail pickup refers to an unknown ASR segment"))?;
-                Ok(DialogueSourceRange {
-                    asr_index: Some(pickup.asr_index),
-                    text: Some(0..segment.text.chars().count()),
-                    range: segment.range,
-                    dialogue_id: Some(pickup.dialogue_id.to_owned()),
-                    lexical: None,
-                    pickup: true,
-                })
-            })
-            .collect()
+    pub(super) fn source_ranges(&self) -> impl Iterator<Item = DialogueSourceRange> + '_ {
+        self.matches.iter().map(|pickup| {
+            let segment = &self.transcript.segments[pickup.asr_index];
+            DialogueSourceRange {
+                asr_index: Some(pickup.asr_index),
+                text: Some(0..segment.text.chars().count()),
+                range: segment.range,
+                dialogue_id: Some(pickup.dialogue_id.to_owned()),
+                lexical: None,
+                pickup: true,
+            }
+        })
     }
 }
 
@@ -266,7 +251,7 @@ fn add_context<'a>(
 pub(in crate::pass) fn discover_tail_pickups<'a>(
     track: &'a PreparedTrack,
     asr_observation_id: &'a str,
-    transcript: &AsrTranscript,
+    transcript: &'a AsrTranscript,
     coarse: &CoarseAlignment,
 ) -> Option<TailPickupDiscovery<'a>> {
     let script: Vec<_> = track
@@ -349,5 +334,6 @@ pub(in crate::pass) fn discover_tail_pickups<'a>(
         asr_observation_id,
         body_end_source_frame: body_end,
         matches,
+        transcript,
     })
 }
