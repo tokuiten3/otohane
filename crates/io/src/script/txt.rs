@@ -17,6 +17,16 @@ pub enum ScriptMode {
     U2m,
 }
 
+impl ScriptMode {
+    pub(crate) fn for_speaker_count(count: usize) -> Self {
+        if count >= 2 {
+            Self::U2m
+        } else {
+            Self::U2
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct InspectCastMember {
     pub display_name: String,
@@ -51,21 +61,28 @@ pub struct InspectCue {
     pub codepoint_offset: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum SeAction {
+    Once,
+    StreamStart { stream: String },
+    StreamStop { stream: String },
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct InspectSeEvent {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub anchor_id: Option<String>,
     pub label: String,
-    pub action: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stream: Option<String>,
+    #[serde(flatten)]
+    pub action: SeAction,
     pub at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pan: Option<f64>,
-    pub mode: String,
+    pub mode: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -367,8 +384,7 @@ pub(crate) struct ParsedSe {
     pub(crate) is_gap: bool,
     pub(crate) anchor_id: Option<String>,
     pub(crate) label: String,
-    pub(crate) action: String,
-    pub(crate) stream: Option<String>,
+    pub(crate) action: SeAction,
     pub(crate) owner: Option<String>,
 }
 
@@ -406,31 +422,9 @@ pub(crate) fn is_valid_anchor_id(anchor: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-fn validate_anchor_id(anchor: &str, line_no: usize) -> io::Result<String> {
-    if !is_valid_anchor_id(anchor) {
-        return Err(line_err(
-            line_no,
-            format!("不正な SE アンカー ID: {anchor}"),
-        ));
-    }
-    Ok(anchor.to_owned())
-}
-
-fn resolve_actor_id(
-    raw: &str,
-    name_to_id: &BTreeMap<String, String>,
-    cast: &BTreeMap<String, InspectCastMember>,
-) -> Option<String> {
-    if let Some(id) = name_to_id.get(raw) {
-        return Some(id.clone());
-    }
-    cast.contains_key(raw).then(|| raw.to_owned())
-}
-
 pub(crate) fn parse_se_tag_prefix<'a>(
     input: &'a str,
-    name_to_id: &BTreeMap<String, String>,
-    cast: &BTreeMap<String, InspectCastMember>,
+    cast: &Cast,
     line_no: usize,
     validate_owner: bool,
 ) -> io::Result<Option<(ParsedSe, &'a str)>> {
@@ -474,18 +468,15 @@ pub(crate) fn parse_se_tag_prefix<'a>(
     if raw_stream.is_some_and(|s| s.is_empty() || s.chars().any(is_invalid_se_meta_char)) {
         return Err(line_err(line_no, "SE の #stream 指定が空または不正です"));
     }
-    let owner = match raw_owner {
-        Some(raw) if validate_owner => Some(
-            resolve_actor_id(raw, name_to_id, cast)
-                .ok_or_else(|| line_err(line_no, format!("未登録 SE owner: {raw}")))?,
-        ),
-        Some(raw) => {
-            Some(resolve_actor_id(raw, name_to_id, cast).unwrap_or_else(|| raw.to_owned()))
-        }
-        None => None,
-    };
-    let normalized_label = normalize_inline(trim_line(label_part));
-    if normalized_label.is_empty() {
+    let owner = raw_owner
+        .map(|raw| match cast.resolve(raw) {
+            Some(id) => Ok(id.to_owned()),
+            None if validate_owner => Err(line_err(line_no, format!("未登録 SE owner: {raw}"))),
+            None => Ok(raw.to_owned()),
+        })
+        .transpose()?;
+    let label = normalize_inline(trim_line(label_part));
+    if label.is_empty() {
         return Err(line_err(line_no, "SE ラベルが空です"));
     }
     let (anchor_id, rest) = if let Some(after_brace) = after_bracket.strip_prefix('{') {
@@ -498,62 +489,37 @@ pub(crate) fn parse_se_tag_prefix<'a>(
                 format!("未対応の SE 属性 {{{brace_inner}}}"),
             ));
         };
-        (Some(validate_anchor_id(anchor_raw, line_no)?), tail)
+        if !is_valid_anchor_id(anchor_raw) {
+            return Err(line_err(
+                line_no,
+                format!("不正な SE アンカー ID: {anchor_raw}"),
+            ));
+        }
+        (Some(anchor_raw.to_owned()), tail)
     } else {
         (None, after_bracket)
     };
-    let (action, label, stream) = if let Some(explicit_stream) = raw_stream {
-        if normalized_label == "停止" {
-            (
-                "stream_stop".to_owned(),
-                "停止".to_owned(),
-                Some(explicit_stream.to_owned()),
-            )
-        } else if let Some(base) = split_continuous_suffix(&normalized_label, "停止") {
-            if base.is_empty() {
-                return Err(line_err(line_no, "継続 SE のラベルが空です"));
-            }
-            (
-                "stream_stop".to_owned(),
-                base.to_owned(),
-                Some(explicit_stream.to_owned()),
-            )
-        } else if let Some(base) = split_continuous_suffix(&normalized_label, "以降") {
-            if base.is_empty() {
-                return Err(line_err(line_no, "継続 SE のラベルが空です"));
-            }
-            (
-                "stream_start".to_owned(),
-                base.to_owned(),
-                Some(explicit_stream.to_owned()),
-            )
-        } else {
-            (
-                "stream_start".to_owned(),
-                normalized_label,
-                Some(explicit_stream.to_owned()),
-            )
-        }
-    } else if let Some(base) = split_continuous_suffix(&normalized_label, "以降") {
-        if base.is_empty() {
-            return Err(line_err(line_no, "継続 SE のラベルが空です"));
-        }
-        (
-            "stream_start".to_owned(),
-            base.to_owned(),
-            Some(base.to_owned()),
-        )
-    } else if let Some(base) = split_continuous_suffix(&normalized_label, "停止") {
-        if base.is_empty() {
-            return Err(line_err(line_no, "継続 SE のラベルが空です"));
-        }
-        (
-            "stream_stop".to_owned(),
-            base.to_owned(),
-            Some(base.to_owned()),
-        )
+    let continued = if raw_stream.is_some() && label == "停止" {
+        Some((label.as_str(), true))
+    } else if let Some(base) = split_continuous_suffix(&label, "停止") {
+        Some((base, true))
+    } else if let Some(base) = split_continuous_suffix(&label, "以降") {
+        Some((base, false))
     } else {
-        ("once".to_owned(), normalized_label, None)
+        raw_stream.map(|_| (label.as_str(), false))
+    };
+    let (label, action) = match continued {
+        None => (label, SeAction::Once),
+        Some(("", _)) => return Err(line_err(line_no, "継続 SE のラベルが空です")),
+        Some((base, stops)) => {
+            let stream = raw_stream.unwrap_or(base).to_owned();
+            let action = if stops {
+                SeAction::StreamStop { stream }
+            } else {
+                SeAction::StreamStart { stream }
+            };
+            (base.to_owned(), action)
+        }
     };
     Ok(Some((
         ParsedSe {
@@ -561,7 +527,6 @@ pub(crate) fn parse_se_tag_prefix<'a>(
             anchor_id,
             label,
             action,
-            stream,
             owner,
         },
         rest,
@@ -596,8 +561,7 @@ fn is_speaker_like_header(header: &str) -> bool {
 
 fn parse_speaker_header(
     header_raw: &str,
-    name_to_id: &BTreeMap<String, String>,
-    cast_order: &[String],
+    cast: &Cast,
     line_no: usize,
 ) -> io::Result<Option<SpeakerHeader>> {
     let header = header_raw.trim_end();
@@ -660,7 +624,7 @@ fn parse_speaker_header(
     let name_expr = rest.trim_end();
     let has_header_syntax = prefix != HeaderPrefix::Normal || cue_number.is_some() || has_modifiers;
     let is_known =
-        name_to_id.contains_key(name_expr) || name_expr == "二人" || name_expr.contains('＆');
+        cast.id_by_name.contains_key(name_expr) || name_expr == "二人" || name_expr.contains('＆');
     if !is_known {
         if has_header_syntax || is_speaker_like_header(name_expr) {
             return Err(line_err(line_no, format!("未登録話者 {header}")));
@@ -668,15 +632,15 @@ fn parse_speaker_header(
         return Ok(None);
     }
     let speakers: Vec<String> = if name_expr == "二人" {
-        if cast_order.len() != 2 {
+        if cast.members.len() != 2 {
             return Err(line_err(line_no, "未登録のユニゾン話者"));
         }
-        cast_order.to_vec()
+        cast.members.keys().cloned().collect()
     } else {
         name_expr
             .split('＆')
             .map(|part| {
-                name_to_id
+                cast.id_by_name
                     .get(part)
                     .cloned()
                     .ok_or_else(|| line_err(line_no, "未登録のユニゾン話者"))
@@ -773,7 +737,7 @@ fn find_kanji_run_start(text: &str, min_start: usize) -> Option<usize> {
     (run > 0).then(|| total - run)
 }
 
-fn has_embedded_speaker_header(plain: &str, speaker_names: &[String]) -> bool {
+fn has_embedded_speaker_header(plain: &str, cast: &Cast) -> bool {
     for (idx, ch) in plain.char_indices() {
         if ch != ':' && ch != '：' {
             continue;
@@ -782,7 +746,7 @@ fn has_embedded_speaker_header(plain: &str, speaker_names: &[String]) -> bool {
             continue;
         };
         let trimmed = before.trim_end_matches(is_script_whitespace);
-        for name in speaker_names {
+        for name in cast.id_by_name.keys() {
             if let Some(prefix) = trimmed.strip_suffix(name.as_str()) {
                 if prefix.is_empty()
                     || prefix
@@ -842,10 +806,7 @@ pub(crate) fn build_reading_map(
 
 pub(crate) fn parse_speech(
     body: &str,
-    mode: ScriptMode,
-    name_to_id: &BTreeMap<String, String>,
-    cast: &BTreeMap<String, InspectCastMember>,
-    speaker_names: &[String],
+    cast: &Cast,
     line_no: usize,
     validate_se_owner: bool,
 ) -> io::Result<ParsedSpeech> {
@@ -921,7 +882,7 @@ pub(crate) fn parse_speech(
                 after_bracket
             } else {
                 let (parsed_se, rest) =
-                    parse_se_tag_prefix(cursor, name_to_id, cast, line_no, validate_se_owner)?
+                    parse_se_tag_prefix(cursor, cast, line_no, validate_se_owner)?
                         .ok_or_else(unknown_tag)?;
                 if parsed_se.is_gap {
                     return Err(line_err(line_no, "間は独立行で指定してください"));
@@ -938,7 +899,7 @@ pub(crate) fn parse_speech(
         cursor = cursor.get(ch.len_utf8()..).unwrap_or("");
     }
 
-    if mode == ScriptMode::U2m && has_embedded_speaker_header(&plain, speaker_names) {
+    if cast.mode() == ScriptMode::U2m && has_embedded_speaker_header(&plain, cast) {
         return Err(line_err(line_no, "台詞内の話者見出し"));
     }
     let normalized = normalize_inline(&text);
@@ -984,11 +945,10 @@ pub(crate) fn parse_speech(
             anchor_id: parsed.anchor_id,
             label: parsed.label,
             action: parsed.action,
-            stream: parsed.stream,
             at,
             owner: parsed.owner,
             pan: None,
-            mode: "inline".to_owned(),
+            mode: "inline",
         });
     }
     Ok(ParsedSpeech {
@@ -999,69 +959,49 @@ pub(crate) fn parse_speech(
     })
 }
 
-pub(crate) fn track_se_anchors(
-    events: &[InspectSeEvent],
-    seen_anchors: &mut BTreeSet<String>,
+pub(crate) fn track_se_anchors<'a>(
+    anchors: impl IntoIterator<Item = &'a String>,
+    seen: &mut BTreeSet<String>,
     line_no: usize,
 ) -> io::Result<()> {
-    for ev in events {
-        if let Some(anchor) = &ev.anchor_id {
-            if !seen_anchors.insert(anchor.clone()) {
-                return Err(line_err(
-                    line_no,
-                    format!("SE アンカー ID が重複しています: {anchor}"),
-                ));
-            }
+    for anchor in anchors {
+        if !seen.insert(anchor.clone()) {
+            return Err(line_err(
+                line_no,
+                format!("SE アンカー ID が重複しています: {anchor}"),
+            ));
         }
     }
     Ok(())
 }
 
-fn track_se_streams(
-    events: &[InspectSeEvent],
-    active_streams: &mut BTreeSet<String>,
+fn track_se_streams<'a>(
+    actions: impl IntoIterator<Item = &'a SeAction>,
+    active: &mut BTreeSet<String>,
     line_no: usize,
 ) -> io::Result<()> {
-    for ev in events {
-        match ev.action.as_str() {
-            "stream_start" => {
-                let stream = ev
-                    .stream
-                    .as_ref()
-                    .ok_or_else(|| line_err(line_no, "継続 SE に stream がありません"))?;
-                if !active_streams.insert(stream.clone()) {
+    for action in actions {
+        match action {
+            SeAction::Once => {}
+            SeAction::StreamStart { stream } => {
+                if !active.insert(stream.clone()) {
                     return Err(line_err(
                         line_no,
                         format!("継続 SE ストリームが既に開始されています: {stream}"),
                     ));
                 }
             }
-            "stream_stop" => {
-                let stream = ev
-                    .stream
-                    .as_ref()
-                    .ok_or_else(|| line_err(line_no, "継続 SE 停止に stream がありません"))?;
-                if !active_streams.remove(stream) {
+            SeAction::StreamStop { stream } => {
+                if !active.remove(stream) {
                     return Err(line_err(
                         line_no,
                         format!("未開始の継続 SE ストリーム停止: {stream}"),
                     ));
                 }
             }
-            _ => {}
         }
     }
     Ok(())
-}
-
-fn track_se_streams_and_anchors(
-    events: &[InspectSeEvent],
-    active_streams: &mut BTreeSet<String>,
-    seen_anchors: &mut BTreeSet<String>,
-    line_no: usize,
-) -> io::Result<()> {
-    track_se_anchors(events, seen_anchors, line_no)?;
-    track_se_streams(events, active_streams, line_no)
 }
 
 fn utterance_to_block(utt: &InspectUtterance, kind: Option<&str>) -> io::Result<Value> {
@@ -1246,81 +1186,67 @@ struct SimultaneousGroup {
     series: Vec<(String, Vec<(usize, InspectUtterance)>)>,
 }
 
-pub(crate) struct CastMaps {
-    pub(crate) cast: BTreeMap<String, InspectCastMember>,
-    pub(crate) name_to_id: BTreeMap<String, String>,
-    pub(crate) order: Vec<String>,
+#[derive(Default)]
+pub(crate) struct Cast {
+    members: BTreeMap<String, InspectCastMember>,
+    id_by_name: BTreeMap<String, String>,
 }
 
-pub(crate) fn build_cast_maps(
-    cast_input: Option<&BTreeMap<String, CastMember>>,
-) -> io::Result<CastMaps> {
-    let mut cast: BTreeMap<String, InspectCastMember> = BTreeMap::new();
-    let mut name_to_id: BTreeMap<String, String> = BTreeMap::new();
-    let mut order: Vec<String> = Vec::new();
-
-    match cast_input {
-        Some(map) if !map.is_empty() => {
-            for (id, member) in map {
-                if id.trim().is_empty() || member.name.trim().is_empty() {
-                    return Err(invalid("cast speaker ID and name must be non-empty"));
-                }
-                if name_to_id.insert(member.name.clone(), id.clone()).is_some() {
-                    return Err(invalid(format!(
-                        "duplicate cast speaker name: {}",
-                        member.name
-                    )));
-                }
-                cast.insert(
-                    id.clone(),
-                    InspectCastMember {
-                        display_name: member.name.clone(),
-                        acting: member.acting.clone(),
-                    },
-                );
-                order.push(id.clone());
+impl Cast {
+    pub(crate) fn parse(input: Option<&BTreeMap<String, CastMember>>) -> io::Result<Self> {
+        let mut cast = Self::default();
+        for (id, member) in input.into_iter().flatten() {
+            if id.trim().is_empty() || member.name.trim().is_empty() {
+                return Err(invalid("cast speaker ID and name must be non-empty"));
             }
+            cast.insert(id, &member.name, member.acting.clone())?;
         }
-        _ => {
-            cast.insert(
-                "solo".to_owned(),
-                InspectCastMember {
-                    display_name: "solo".to_owned(),
-                    acting: None,
-                },
-            );
-            name_to_id.insert("solo".to_owned(), "solo".to_owned());
-            order.push("solo".to_owned());
+        if cast.members.is_empty() {
+            cast.insert("solo", "solo", None)?;
         }
+        Ok(cast)
     }
-    Ok(CastMaps {
-        cast,
-        name_to_id,
-        order,
-    })
+
+    fn insert(&mut self, id: &str, name: &str, acting: Option<String>) -> io::Result<()> {
+        if self
+            .id_by_name
+            .insert(name.to_owned(), id.to_owned())
+            .is_some()
+        {
+            return Err(invalid(format!("duplicate cast speaker name: {name}")));
+        }
+        self.members.insert(
+            id.to_owned(),
+            InspectCastMember {
+                display_name: name.to_owned(),
+                acting,
+            },
+        );
+        Ok(())
+    }
+
+    fn mode(&self) -> ScriptMode {
+        ScriptMode::for_speaker_count(self.members.len())
+    }
+
+    pub(crate) fn resolve(&self, raw: &str) -> Option<&str> {
+        self.id_by_name
+            .get(raw)
+            .or_else(|| self.members.get_key_value(raw).map(|(id, _)| id))
+            .map(String::as_str)
+    }
+
+    pub(crate) fn first_id(&self) -> &str {
+        self.members.keys().next().map_or("solo", String::as_str)
+    }
 }
 
 pub fn parse_script_txt(
     text: &str,
     cast_input: Option<&BTreeMap<String, CastMember>>,
 ) -> io::Result<ScriptInspectDocument> {
-    let mode = match cast_input {
-        Some(map) if map.len() >= 2 => ScriptMode::U2m,
-        _ => ScriptMode::U2,
-    };
-
-    let CastMaps {
-        mut cast,
-        name_to_id,
-        order: cast_order,
-    } = build_cast_maps(cast_input)?;
-
-    let speaker_names: Vec<String> = cast.values().map(|m| m.display_name.clone()).collect();
-    let sole_speaker = cast_order
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "solo".to_owned());
-
+    let mut cast = Cast::parse(cast_input)?;
+    let mode = cast.mode();
     let mut raw_lines: Vec<InspectRawLine> = Vec::new();
     let mut timeline: Vec<Value> = Vec::new();
     let mut positions: BTreeMap<String, InspectBinaural> = BTreeMap::new();
@@ -1333,7 +1259,7 @@ pub fn parse_script_txt(
     let mut title: Option<String> = None;
     let mut direction: Option<String> = None;
     let mut active: Vec<String> = if mode == ScriptMode::U2 {
-        vec![sole_speaker.clone()]
+        vec![cast.first_id().to_owned()]
     } else {
         Vec::new()
     };
@@ -1427,7 +1353,11 @@ pub fn parse_script_txt(
                 }
                 for row_map in &zipped_with_lines {
                     for (utt_line_no, utt) in row_map.values() {
-                        track_se_streams(&utt.se_events, &mut active_streams, *utt_line_no)?;
+                        track_se_streams(
+                            utt.se_events.iter().map(|event| &event.action),
+                            &mut active_streams,
+                            *utt_line_no,
+                        )?;
                     }
                 }
                 let zipped: Vec<(BTreeMap<String, InspectUtterance>, Vec<InspectSeEvent>)> =
@@ -1457,10 +1387,11 @@ pub fn parse_script_txt(
                 return Err(line_err(line_no, "演技指示が空です"));
             }
             let actor = match acting_speaker {
-                Some(name) => resolve_actor_id(name, &name_to_id, &cast),
-                None if cast.len() == 1 => Some(sole_speaker.clone()),
+                Some(name) => cast.resolve(name),
+                None if mode == ScriptMode::U2 => Some(cast.first_id()),
                 None => None,
             }
+            .map(str::to_owned)
             .ok_or_else(|| {
                 line_err(
                     line_no,
@@ -1470,7 +1401,7 @@ pub fn parse_script_txt(
                     ),
                 )
             })?;
-            if let Some(member) = cast.get_mut(&actor) {
+            if let Some(member) = cast.members.get_mut(&actor) {
                 member.acting = Some(trimmed_body);
             }
             raw_lines.push(InspectRawLine {
@@ -1480,9 +1411,7 @@ pub fn parse_script_txt(
             });
             continue;
         }
-        if let Some((parsed_se, rest)) =
-            parse_se_tag_prefix(line, &name_to_id, &cast, line_no, true)?
-        {
+        if let Some((parsed_se, rest)) = parse_se_tag_prefix(line, &cast, line_no, true)? {
             if trim_line(rest).is_empty() {
                 if sim_group.is_some() {
                     return Err(line_err(line_no, "同時内の独立 SE"));
@@ -1497,18 +1426,13 @@ pub fn parse_script_txt(
                     anchor_id: parsed_se.anchor_id,
                     label: parsed_se.label,
                     action: parsed_se.action,
-                    stream: parsed_se.stream,
                     at: "start".to_owned(),
                     owner: parsed_se.owner,
                     pan: None,
-                    mode: se_mode.to_owned(),
+                    mode: se_mode,
                 };
-                track_se_streams_and_anchors(
-                    std::slice::from_ref(&se_event),
-                    &mut active_streams,
-                    &mut seen_anchors,
-                    line_no,
-                )?;
+                track_se_anchors(&se_event.anchor_id, &mut seen_anchors, line_no)?;
+                track_se_streams([&se_event.action], &mut active_streams, line_no)?;
                 timeline.push(json!({
                     "kind": "se_event",
                     "mode": se_mode,
@@ -1576,9 +1500,7 @@ pub fn parse_script_txt(
         let mut header_kind: Option<&'static str> = None;
         if mode == ScriptMode::U2m {
             if let Some((header_raw, body_raw)) = line.split_once('：') {
-                if let Some(header) =
-                    parse_speaker_header(header_raw, &name_to_id, &cast_order, line_no)?
-                {
+                if let Some(header) = parse_speaker_header(header_raw, &cast, line_no)? {
                     if pending {
                         return Err(line_err(line_no, "並走・ユニゾンの発話がありません"));
                     }
@@ -1720,22 +1642,19 @@ pub fn parse_script_txt(
             }
         }
 
-        let parsed = parse_speech(
-            line,
-            mode,
-            &name_to_id,
-            &cast,
-            &speaker_names,
+        let parsed = parse_speech(line, &cast, line_no, true)?;
+        track_se_anchors(
+            parsed
+                .se_events
+                .iter()
+                .filter_map(|event| event.anchor_id.as_ref()),
+            &mut seen_anchors,
             line_no,
-            true,
         )?;
-        if sim_group.is_some() {
-            track_se_anchors(&parsed.se_events, &mut seen_anchors, line_no)?;
-        } else {
-            track_se_streams_and_anchors(
-                &parsed.se_events,
+        if sim_group.is_none() {
+            track_se_streams(
+                parsed.se_events.iter().map(|event| &event.action),
                 &mut active_streams,
-                &mut seen_anchors,
                 line_no,
             )?;
         }
@@ -1932,7 +1851,7 @@ pub fn parse_script_txt(
         mode,
         track,
         title,
-        cast,
+        cast: cast.members,
         raw_lines,
         timeline,
     })

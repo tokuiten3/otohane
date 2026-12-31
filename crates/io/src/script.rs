@@ -60,10 +60,8 @@ fn norm(s: &str) -> String {
 
 fn is_standalone_se(s: &str) -> bool {
     let s = txt::trim_line(s);
-    let empty_map = BTreeMap::new();
-    let empty_cast = BTreeMap::new();
     matches!(
-        txt::parse_se_tag_prefix(s, &empty_map, &empty_cast, 1, false),
+        txt::parse_se_tag_prefix(s, &txt::Cast::default(), 1, false),
         Ok(Some((_, rest))) if txt::trim_line(rest).is_empty()
     )
 }
@@ -270,11 +268,7 @@ impl Script {
                     );
                 }
             }
-            let mode = if inspect_cast.len() >= 2 {
-                txt::ScriptMode::U2m
-            } else {
-                txt::ScriptMode::U2
-            };
+            let mode = txt::ScriptMode::for_speaker_count(inspect_cast.len());
             let raw_lines = text
                 .lines()
                 .enumerate()
@@ -321,19 +315,7 @@ impl Script {
         if Self::is_compiled(path) {
             return compiled::load(&text, sha256, interpret_cues);
         }
-        let txt::CastMaps {
-            cast: inspect_cast,
-            name_to_id,
-            order: cast_order,
-        } = txt::build_cast_maps(cast)?;
-        let sole_speaker = cast_order
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "solo".to_owned());
-        let speaker_names: Vec<String> = inspect_cast
-            .values()
-            .map(|m| m.display_name.clone())
-            .collect();
+        let cast = txt::Cast::parse(cast)?;
         let mut active: HashMap<String, (usize, String, String)> = HashMap::new();
         let mut seen_anchors: BTreeSet<String> = BTreeSet::new();
         let mut angles: BTreeMap<String, f64> = BTreeMap::new();
@@ -348,15 +330,14 @@ impl Script {
                             active: &mut HashMap<String, (usize, String, String)>,
                             line_number: usize,
                             pending_id: String,
-                            action: &str,
                             label: String,
-                            stream: Option<String>|
+                            action: txt::SeAction|
          -> io::Result<()> {
             let label = norm(&label);
-            let stream = stream.map(|s| norm(&s));
             let (mode, resolved_label, linked_start) = match action {
-                "stream_start" => {
-                    let stream_key = stream.unwrap_or_else(|| label.clone());
+                txt::SeAction::Once => (CueMode::OneShot, label, None),
+                txt::SeAction::StreamStart { stream } => {
+                    let stream_key = norm(&stream);
                     if let Some((first, _, _)) = active.insert(
                         stream_key.clone(),
                         (line_number, pending_id.clone(), label.clone()),
@@ -367,8 +348,8 @@ impl Script {
                     }
                     (CueMode::Start, label, None)
                 }
-                "stream_stop" => {
-                    let stream_key = stream.unwrap_or_else(|| label.clone());
+                txt::SeAction::StreamStop { stream } => {
+                    let stream_key = norm(&stream);
                     let (_, start_id, start_label) =
                         active.remove(&stream_key).ok_or_else(|| {
                             invalid(format!(
@@ -377,7 +358,6 @@ impl Script {
                         })?;
                     (CueMode::Stop, start_label, Some(start_id))
                 }
-                _ => (CueMode::OneShot, label, None),
             };
             lines.push(Line {
                 id: pending_id,
@@ -422,9 +402,7 @@ impl Script {
                     return Err(invalid("empty performance"));
                 }
                 if let Some(speaker_name) = acting_speaker {
-                    if !name_to_id.contains_key(speaker_name)
-                        && !inspect_cast.contains_key(speaker_name)
-                    {
+                    if cast.resolve(speaker_name).is_none() {
                         return Err(invalid(format!(
                             "{line_number}行: 演技対象が未登録または未指定です {speaker_name}"
                         )));
@@ -437,13 +415,9 @@ impl Script {
                 });
                 continue;
             }
-            if let Some((parsed_se, rest)) = txt::parse_se_tag_prefix(
-                trimmed,
-                &name_to_id,
-                &inspect_cast,
-                line_number,
-                interpret_cues,
-            )? {
+            if let Some((parsed_se, rest)) =
+                txt::parse_se_tag_prefix(trimmed, &cast, line_number, interpret_cues)?
+            {
                 if txt::trim_line(rest).is_empty() {
                     if !interpret_cues {
                         lines.push(Line {
@@ -453,22 +427,15 @@ impl Script {
                         });
                         continue;
                     }
-                    if let Some(anchor) = &parsed_se.anchor_id {
-                        if !seen_anchors.insert(anchor.clone()) {
-                            return Err(invalid(format!(
-                                "{line_number}行: SE アンカー ID が重複しています: {anchor}"
-                            )));
-                        }
-                    }
+                    txt::track_se_anchors(&parsed_se.anchor_id, &mut seen_anchors, line_number)?;
                     has_content = true;
                     push_se_line(
                         &mut lines,
                         &mut active,
                         line_number,
                         id,
-                        &parsed_se.action,
                         parsed_se.label,
-                        parsed_se.stream,
+                        parsed_se.action,
                     )?;
                     continue;
                 }
@@ -520,7 +487,7 @@ impl Script {
 
             let mut dialogue_slice = trimmed;
             if let Some((binaural, rest)) = txt::parse_japanese_binaural_prefix(trimmed) {
-                angles.insert(sole_speaker.clone(), f64::from(binaural.angle));
+                angles.insert(cast.first_id().to_owned(), f64::from(binaural.angle));
                 lines.push(Line {
                     id: format!("pending:{line_number}:binaural"),
                     line_number,
@@ -561,15 +528,7 @@ impl Script {
                 }
             }
 
-            let parsed = txt::parse_speech(
-                dialogue_slice,
-                txt::ScriptMode::U2,
-                &name_to_id,
-                &inspect_cast,
-                &speaker_names,
-                line_number,
-                interpret_cues,
-            )?;
+            let parsed = txt::parse_speech(dialogue_slice, &cast, line_number, interpret_cues)?;
             has_content = true;
             if let Some(reading) = txt::build_reading_map(&parsed.text, &parsed.ruby_spans) {
                 pending_readings.push((id.clone(), reading));
@@ -581,7 +540,14 @@ impl Script {
                 kind: LineKind::Dialogue(parsed.text),
             });
             if interpret_cues {
-                txt::track_se_anchors(&parsed.se_events, &mut seen_anchors, line_number)?;
+                txt::track_se_anchors(
+                    parsed
+                        .se_events
+                        .iter()
+                        .filter_map(|event| event.anchor_id.as_ref()),
+                    &mut seen_anchors,
+                    line_number,
+                )?;
                 for (se_idx, se_ev) in parsed.se_events.into_iter().enumerate() {
                     let se_pending_id = format!("pending:{line_number}:se:{se_idx}");
                     let offset = se_ev
@@ -596,9 +562,8 @@ impl Script {
                         &mut active,
                         line_number,
                         se_pending_id.clone(),
-                        &se_ev.action,
                         se_ev.label,
-                        se_ev.stream,
+                        se_ev.action,
                     )?;
                     pending_events.push((
                         se_pending_id,
