@@ -239,12 +239,14 @@ pub fn resolve_gain_reference_lufs(
 }
 
 impl LoadedSeLibrary {
-    pub fn load(manifest_path: &Path) -> io::Result<Self> {
-        Self::load_inner(manifest_path, true)
-    }
-
     pub fn load_for_work(manifest_path: &Path) -> io::Result<Self> {
-        Self::load_inner(manifest_path, false)
+        let outcome = inspect_library(manifest_path, false)?;
+        if !outcome.report.errors.is_empty() {
+            return Err(invalid(outcome.report.errors.join("; ")));
+        }
+        outcome
+            .loaded
+            .ok_or_else(|| invalid("failed to load SE library"))
     }
 
     pub fn contains_any_asset_id(
@@ -268,35 +270,6 @@ impl LoadedSeLibrary {
             }
         };
         Ok(raw_assets.iter().any(|asset| wanted.contains(&asset.id)))
-    }
-
-    fn load_inner(manifest_path: &Path, verify_asset_digests: bool) -> io::Result<Self> {
-        let outcome = inspect_library(manifest_path, verify_asset_digests)?;
-        if !outcome.report.errors.is_empty() {
-            return Err(invalid(outcome.report.errors.join("; ")));
-        }
-        outcome
-            .loaded
-            .ok_or_else(|| invalid("failed to load SE library"))
-    }
-
-    pub fn catalog_entries(&self) -> Vec<CatalogEntry> {
-        self.assets
-            .values()
-            .map(|resolved| CatalogEntry {
-                id: resolved.asset.id.clone(),
-                category_id: resolved.asset.category.clone(),
-                path: resolved.resolved_path.clone(),
-                sha256: resolved.asset.sha256.clone(),
-                rate: resolved.sample_rate,
-                channels: resolved.channels,
-                frames: resolved.frames,
-            })
-            .collect()
-    }
-
-    pub fn category_display<'a>(&'a self, category: &'a str) -> &'a str {
-        super::se_category_display(category, &self.manifest.categories)
     }
 }
 
@@ -1282,7 +1255,7 @@ fn relative_path(from_dir: &Path, to_file: &Path) -> io::Result<PathBuf> {
     Ok(result)
 }
 
-fn portable_path(path: &Path) -> io::Result<String> {
+pub(super) fn portable_path(path: &Path) -> io::Result<String> {
     let mut segments = Vec::new();
     for component in path.components() {
         match component {
@@ -1497,7 +1470,8 @@ mod tests {
         assert_eq!(first.preserved_categories, 0);
         assert_eq!(first.removed, 0);
 
-        let loaded = LoadedSeLibrary::load(&lib_path).expect("load library");
+        assert!(check_library(&lib_path).expect("check digests").valid);
+        let loaded = LoadedSeLibrary::load_for_work(&lib_path).expect("load library");
         assert_eq!(loaded.assets.len(), 2);
         assert_eq!(
             loaded.assets.keys().cloned().collect::<Vec<_>>(),
@@ -1521,7 +1495,8 @@ mod tests {
         assert_eq!(second.preserved_categories, 1);
         assert_eq!(second.removed, 0);
 
-        let reloaded = LoadedSeLibrary::load(&lib_path).expect("reload library");
+        assert!(check_library(&lib_path).expect("recheck digests").valid);
+        let reloaded = LoadedSeLibrary::load_for_work(&lib_path).expect("reload library");
         assert_eq!(
             reloaded.assets["a/rain"].asset.category.as_deref(),
             Some("ambient")
@@ -1608,9 +1583,6 @@ mod tests {
         assert!(report.errors.is_empty());
         assert_eq!(report.warnings.len(), 1);
 
-        let loaded = LoadedSeLibrary::load(&lib_path).expect("load");
-        assert_eq!(loaded.category_display("door"), "ドア");
-
         fs::write(
             root.join("assets.yaml"),
             format!(
@@ -1619,7 +1591,6 @@ mod tests {
             ),
         )
         .expect("write bad sha");
-        assert!(LoadedSeLibrary::load(&lib_path).is_err());
         let bad_sha = check_library(&lib_path).expect("check bad sha");
         assert!(!bad_sha.valid);
         assert!(bad_sha.errors.iter().any(|e| e.contains("sha256 mismatch")));
@@ -1647,7 +1618,7 @@ mod tests {
             "schema: otohane.se-library.v1\nid: studio\nunknown_key: 1\nassets: assets.yaml\n",
         )
         .expect("write unknown key");
-        assert!(LoadedSeLibrary::load(&lib_path).is_err());
+        assert!(LoadedSeLibrary::load_for_work(&lib_path).is_err());
         assert!(!check_library(&lib_path).expect("check unknown").valid);
 
         fs::write(
@@ -1655,7 +1626,7 @@ mod tests {
             "schema: otohane.se-library.v1\nid: studio\nloudness_reference_lufs: .nan\nassets: assets.yaml\n",
         )
         .expect("write nan");
-        assert!(LoadedSeLibrary::load(&lib_path).is_err());
+        assert!(LoadedSeLibrary::load_for_work(&lib_path).is_err());
 
         #[cfg(unix)]
         {
@@ -1678,7 +1649,7 @@ mod tests {
                 format!("- id: link\n  path: packs/link.wav\n  sha256: {sha}\n"),
             )
             .expect("write symlink asset");
-            assert!(LoadedSeLibrary::load(&lib_path).is_err());
+            assert!(LoadedSeLibrary::load_for_work(&lib_path).is_err());
             let sym_report = check_library(&lib_path).expect("check symlink");
             assert!(!sym_report.valid);
             assert!(sym_report.errors.iter().any(|e| e.contains("symlink")));
@@ -1734,7 +1705,7 @@ mod tests {
         )
         .expect("write sounds");
 
-        let lib = LoadedSeLibrary::load(&lib_path).expect("load lib");
+        let lib = LoadedSeLibrary::load_for_work(&lib_path).expect("load lib");
         let resolved = resolve_labels(
             &[
                 "ドア 開け".into(),
@@ -1937,8 +1908,8 @@ mod tests {
         )
         .expect("write lib_b");
 
-        let lib_a = LoadedSeLibrary::load(&lib_a_path).expect("load a");
-        let lib_b = LoadedSeLibrary::load(&lib_b_path).expect("load b");
+        let lib_a = LoadedSeLibrary::load_for_work(&lib_a_path).expect("load a");
+        let lib_b = LoadedSeLibrary::load_for_work(&lib_b_path).expect("load b");
         let err = resolve_labels(&["ドア".into()], &[lib_a, lib_b])
             .expect_err("conflicting asset id must error");
         assert!(err.to_string().contains("conflicting SE asset id"), "{err}");
@@ -1988,7 +1959,8 @@ mod tests {
         assert_eq!(report.preserved_categories, 2);
         assert_eq!(report.removed, 0);
 
-        let loaded = LoadedSeLibrary::load(&lib_path).expect("load reindexed");
+        assert!(check_library(&lib_path).expect("check digests").valid);
+        let loaded = LoadedSeLibrary::load_for_work(&lib_path).expect("load reindexed");
         assert!(loaded.assets.contains_key("a_new"));
         assert!(loaded.assets["a_new"]
             .asset

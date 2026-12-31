@@ -10,7 +10,10 @@ use otohane_io::{
     build_artifacts::BuildId,
     se::{library::LoadedSeLibrary, Binding, Labels, Layer, Material},
 };
-use otohane_plan::gain_plan::{quantize, se_mix_gain};
+use otohane_plan::{
+    gain_plan::{quantize, se_mix_gain},
+    snapshot::ContentHash,
+};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -229,8 +232,8 @@ impl<'a> Use<'a> {
         pattern_number: Option<usize>,
         layers: &'a [Layer],
     ) -> Self {
-        fn range(layer: &Layer) -> (&str, u64, u64) {
-            (&layer.asset.sha256, layer.start, layer.end)
+        fn range(layer: &Layer) -> (ContentHash, u64, u64) {
+            (layer.asset.sha256, layer.start, layer.end)
         }
         let key = if let Some(number) = pattern_number {
             let composition = layers
@@ -280,7 +283,7 @@ impl<'a> Use<'a> {
         label_gain_db: f64,
         converted_dir: Option<&Path>,
         offsets: &[f64],
-        assets: &mut BTreeMap<String, levels::AssetLevels>,
+        assets: &mut BTreeMap<ContentHash, levels::AssetLevels>,
     ) -> io::Result<Entry<'a>> {
         let mut sources = Vec::new();
         let mut pattern = Vec::new();
@@ -336,7 +339,7 @@ impl<'a> Use<'a> {
                 layer_number,
                 asset_id: &layer.asset.id,
                 asset_path: &layer.asset.path,
-                asset_sha256: &layer.asset.sha256,
+                asset_sha256: layer.asset.sha256,
                 source_start_frames: layer.start,
                 source_end_frames: layer.end,
                 source_sample_rate: layer.asset.rate,
@@ -387,7 +390,7 @@ struct Source<'a> {
     layer_number: Option<usize>,
     asset_id: &'a str,
     asset_path: &'a Path,
-    asset_sha256: &'a str,
+    asset_sha256: ContentHash,
     source_start_frames: u64,
     source_end_frames: u64,
     source_sample_rate: u32,

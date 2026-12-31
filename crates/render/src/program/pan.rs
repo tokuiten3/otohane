@@ -27,7 +27,7 @@ pub(super) fn bake(
 ) -> io::Result<(PathBuf, String)> {
     let name = format!(
         "{METHOD}-{}-{}-{}-{:016x}.wav",
-        asset.sha256,
+        asset.sha256.to_hex(),
         rate.hz(),
         asset.channels,
         pan.to_bits()

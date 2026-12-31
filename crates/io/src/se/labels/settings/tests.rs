@@ -29,7 +29,7 @@ fn binding() -> ParsedBinding {
 
 fn make_labels(hashes: &[(&str, ContentHash)]) -> Labels {
     Labels {
-        sha256: "unused".into(),
+        sha256: ContentHash::from([0; 32]),
         bindings: BTreeMap::new(),
         build_binding_hashes: hashes
             .iter()

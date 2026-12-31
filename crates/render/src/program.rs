@@ -383,10 +383,11 @@ fn source_media(
     )
     .map_err(invalid)?;
     let (path, hash, conversion) = if original_rate == target {
-        (asset.path.clone(), asset.sha256.clone(), None)
+        (asset.path.clone(), asset.sha256.to_hex(), None)
     } else {
-        let result = timeline_rate_media_native(&asset.path, &asset.sha256, target.hz(), converted)
-            .map_err(invalid)?;
+        let result =
+            timeline_rate_media_native(&asset.path, &asset.sha256.to_hex(), target.hz(), converted)
+                .map_err(invalid)?;
         if result.frame_count != frames
             || result.sample_rate != i64::from(target.hz())
             || result.channels != i64::from(asset.channels)

@@ -276,7 +276,7 @@ fn timing_binding(voice: Option<&str>, post: Option<&str>, tail: Option<&str>) -
         RATE,
         frames,
     )];
-    Labels::load(&labels, &catalog)
+    Labels::load_in_work(&labels, temp.path(), &catalog)
         .unwrap()
         .bindings
         .remove("test")

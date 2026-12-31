@@ -5,7 +5,7 @@ use otohane_io::se::CatalogEntry;
 use otohane_io::se::Labels;
 use otohane_io::se::Material;
 use otohane_io::snapshot::ProfileInput;
-use otohane_io::work::Work;
+use otohane_io::work::{PreparationContext, Work};
 use std::fs;
 
 use super::fixtures::{catalog_entry, prepare_options, prepare_track, project, wav, write};
@@ -47,8 +47,9 @@ pub(super) fn work_script_and_se_bindings() {
     assert!(
         matches!(&script.lines[4].kind, LineKind::Se { mode: CueMode::Stop, linked_start: Some(id), .. } if id == &script.lines[3].id)
     );
-    let labels = Labels::load(
+    let labels = Labels::load_in_work(
         work.se_labels.as_ref().unwrap(),
+        root,
         &[catalog_entry("wave", &root.join("asset.wav"))],
     )
     .unwrap();
@@ -75,10 +76,7 @@ pub(super) fn work_script_and_se_bindings() {
         prepared.snapshot.source_binding().source_id().as_str(),
         prepared.snapshot.bundle().edit().id().as_str()
     );
-    assert_eq!(
-        prepared.snapshot.se_labels().unwrap().to_hex(),
-        labels.sha256
-    );
+    assert_eq!(prepared.snapshot.se_labels().unwrap(), labels.sha256);
     assert_eq!(prepared.snapshot.script().to_hex(), script.sha256);
     use otohane_plan::{
         observation::{
@@ -190,8 +188,9 @@ pub(super) fn work_script_and_se_bindings() {
 
 pub(super) fn se_ranges_are_checked_in_source_frames() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("labels.yaml");
-    let audio = dir.path().join("asset.wav");
+    let root = dir.path();
+    let path = root.join("labels.yaml");
+    let audio = root.join("asset.wav");
     for (frames, start, end, accepted) in [
         (4800, "0", "0.1", true),
         (102905, "0", "2.143854166666667", true),
@@ -213,7 +212,7 @@ pub(super) fn se_ranges_are_checked_in_source_frames() {
             ),
         )
         .unwrap();
-        let result = Labels::load(&path, &[entry]);
+        let result = Labels::load_in_work(&path, root, &[entry]);
         if accepted {
             let labels = result.unwrap();
             let Material::Patterns(p) = &labels.bindings["wave"].material else {
@@ -269,7 +268,7 @@ pub(super) fn patterns_preserve_relative_seconds_and_validate_first_layer() {
     let path = root.join("labels.yaml");
     let yaml = "door:\n  patterns:\n    - layers:\n        - {asset: a, source_start_s: 0, source_end_s: 0.05, at_s: 0}\n        - {asset: a, source_start_s: 0.02, source_end_s: 0.05, at_s: 0.015, gain_db: -1}\n  default_length_s: 0.1\n  repeat_gap_s: 1.5\n  allow_nonverbal_overlap: true\n";
     fs::write(&path, yaml).unwrap();
-    let labels = Labels::load(&path, &cat).unwrap();
+    let labels = Labels::load_in_work(&path, root, &cat).unwrap();
     match &labels.bindings["door"].material {
         Material::Patterns(patterns) => {
             assert_eq!(patterns[0][1].at_s.as_str(), "0.015");
@@ -279,7 +278,7 @@ pub(super) fn patterns_preserve_relative_seconds_and_validate_first_layer() {
     }
     assert!(labels.bindings["door"].allow_nonverbal_overlap);
     fs::write(&path, yaml.replacen("at_s: 0}", "at_s: 0.001}", 1)).unwrap();
-    assert!(Labels::load(&path, &cat).is_err());
+    assert!(Labels::load_in_work(&path, root, &cat).is_err());
 }
 
 pub(super) fn yaml_decimal_seconds_keep_precision_before_ties_even_rounding() {
@@ -292,7 +291,7 @@ pub(super) fn yaml_decimal_seconds_keep_precision_before_ties_even_rounding() {
         "x: {asset: a, source_start_s: 0.000031249999999999999999999, source_end_s: 0.05}\n",
     )
     .unwrap();
-    let parsed = Labels::load(&labels, &[entry]).unwrap();
+    let parsed = Labels::load_in_work(&labels, root, &[entry]).unwrap();
     match &parsed.bindings["x"].material {
         Material::Asset(layer) => assert_eq!(layer.start, 1),
         Material::Patterns(_) => panic!("wrong material"),
@@ -311,7 +310,7 @@ pub(super) fn asset_labels_reject_pattern_only_duration_fields() {
         ("default_length_s: null", true),
     ] {
         fs::write(&path, format!("x: {{asset: a, {fields}}}\n")).unwrap();
-        let result = Labels::load(&path, std::slice::from_ref(&entry));
+        let result = Labels::load_in_work(&path, root, std::slice::from_ref(&entry));
         if valid {
             assert!(result.unwrap().bindings["x"].default_length_s.is_none());
         } else {
@@ -341,8 +340,9 @@ pub(super) fn gain_reference_fields_are_checked_when_loading_labels_and_catalog(
         "custom: {asset: a, gain_db: -4.5, gain_reference_lufs: -46}\ndirect: {asset: a, gain_db: -4.5}\nunset: {asset: a}\n",
     )
     .unwrap();
-    let assets = otohane_io::se::load_catalog(&catalog_path, &path).unwrap();
-    let labels = Labels::load(&path, &assets).unwrap();
+    let context = PreparationContext::new(None);
+    let assets = context.load_catalog(&catalog_path, &path).unwrap();
+    let labels = Labels::load_in_work(&path, root, &assets).unwrap();
     let bindings = &labels.bindings;
     assert_eq!(bindings["custom"].gain_reference_lufs, Some(-46.0));
     assert_eq!(bindings["custom"].word_gain_db(-56.0).unwrap(), Some(-14.5));
@@ -362,8 +362,8 @@ pub(super) fn gain_reference_fields_are_checked_when_loading_labels_and_catalog(
         ("vocabulary_gain_db: -1", "unknown field"),
     ] {
         fs::write(&path, format!("x: {{asset: a, {fields}}}\n")).unwrap();
-        let label_error = Labels::load(&path, &catalog).unwrap_err();
-        let catalog_error = otohane_io::se::load_catalog(&catalog_path, &path).unwrap_err();
+        let label_error = Labels::load_in_work(&path, root, &catalog).unwrap_err();
+        let catalog_error = context.load_catalog(&catalog_path, &path).unwrap_err();
         for error in [label_error, catalog_error] {
             assert!(error.to_string().contains(expected), "{error}");
         }
@@ -387,10 +387,7 @@ pub(super) fn empty_labels_bind_the_snapshot_without_a_catalog() {
     let prepared = prepare_track(&work, "Tr1", prepare_options(&work, None, &[])).unwrap();
     let labels = prepared.labels.unwrap();
     assert!(labels.bindings.is_empty());
-    assert_eq!(
-        prepared.snapshot.se_labels().unwrap().to_hex(),
-        labels.sha256
-    );
+    assert_eq!(prepared.snapshot.se_labels().unwrap(), labels.sha256);
 }
 
 pub(super) fn numeric_field_names_are_valid_se_labels() {
@@ -403,10 +400,10 @@ pub(super) fn numeric_field_names_are_valid_se_labels() {
         "gain_db: {asset: a, gain_db: -1}\nat_s: {asset: a}\nsource_start_s: {asset: a}\n",
     )
     .unwrap();
-    let labels = Labels::load(&path, std::slice::from_ref(&entry)).unwrap();
+    let labels = Labels::load_in_work(&path, root, std::slice::from_ref(&entry)).unwrap();
     assert_eq!(labels.bindings.len(), 3);
     fs::write(&path, "gain_db: {asset: a, gain_db: .nan}\n").unwrap();
-    assert!(Labels::load(&path, &[entry]).is_err());
+    assert!(Labels::load_in_work(&path, root, &[entry]).is_err());
 }
 
 pub(super) fn standalone_se_event_gap_override_validates_by_mode() {

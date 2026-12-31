@@ -10,7 +10,6 @@ use otohane_plan::{
     interval::AssetRange,
     se::{resampled_length, GainDb, Pan, SeAsset, SePlacementId},
     se_plan::Layer,
-    snapshot::ContentHash,
     time::{Clock, SampleRate},
 };
 use std::{
@@ -87,7 +86,7 @@ fn verify_se_asset<'a>(
     asset: &'a Asset,
 ) -> io::Result<()> {
     if verified.insert(asset.id.as_str())
-        && otohane_io::snapshot::hash_path(&asset.path)?.to_hex() != asset.sha256
+        && otohane_io::snapshot::hash_path(&asset.path)? != asset.sha256
     {
         let kind = if continuous { "継続SE" } else { "SE" };
         return Err(invalid(format!(
@@ -223,7 +222,6 @@ fn layer(
     };
     let from = i64::try_from(input.start).or_invalid()?;
     let to = i64::try_from(input.end).or_invalid()?;
-    let hash = ContentHash::parse_hex(&bound.sha256).or_invalid()?;
     Ok(Layer {
         id: SePlacementId::new(format!("se:{}:{index}", line.id)).or_invalid()?,
         source: AssetRange::from_values(asset.clock(), from, to).or_invalid()?,
@@ -232,7 +230,7 @@ fn layer(
         layer_offset: offset,
         gain: GainDb::new(input.gain_db.unwrap_or(0.0)).or_invalid()?,
         pan: Pan::center(),
-        content_hash: Some(hash),
+        content_hash: Some(bound.sha256),
     })
 }
 

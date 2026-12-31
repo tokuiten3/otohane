@@ -1,8 +1,6 @@
-use super::{
-    labels::parse_catalog_for_labels, Asset, CatalogEntry, Labels, Layer, VerifiedSeAsset,
-};
+use super::{labels::parse_catalog, Asset, CatalogEntry, Labels, Layer};
 use crate::{
-    audio::{AudioReader, StableSource, VerifiedFileStamp},
+    audio::{AudioInfo, AudioReader, StableSource, VerifiedFileStamp},
     filesystem::resolve_input,
     invalid,
 };
@@ -65,16 +63,16 @@ impl StableText {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct CachedCatalog {
+struct CachedCatalog {
     entries: Arc<Vec<CatalogEntry>>,
-    pub(crate) labels: Arc<StableText>,
-    stamp: VerifiedFileStamp,
+    catalog_stamp: VerifiedFileStamp,
+    labels_stamp: VerifiedFileStamp,
 }
 
 impl CachedCatalog {
-    pub(crate) fn verify_current(&self) -> io::Result<()> {
-        self.stamp.verify_current()?;
-        self.labels.stamp.verify_current()
+    fn verify_current(&self) -> io::Result<()> {
+        self.catalog_stamp.verify_current()?;
+        self.labels_stamp.verify_current()
     }
 }
 
@@ -82,7 +80,7 @@ impl CachedCatalog {
 struct LabelsKey {
     labels_sha256: ContentHash,
     catalog_identity: ContentHash,
-    work_root: Option<PathBuf>,
+    work_root: PathBuf,
 }
 
 #[derive(Debug, Default)]
@@ -106,20 +104,19 @@ impl SePreparationCache {
             digests: [catalog.sha256, labels.sha256],
         };
         let cached = self.catalogs.get_or_try_init(key, || -> io::Result<_> {
-            let entries =
-                parse_catalog_for_labels(catalog.stamp.path(), &catalog.text, &labels.text)?;
+            let entries = parse_catalog(catalog.stamp.path(), &catalog.text, &labels.text)?;
             Ok(CachedCatalog {
                 entries: Arc::new(entries),
-                stamp: catalog.stamp,
-                labels: Arc::new(labels),
+                catalog_stamp: catalog.stamp,
+                labels_stamp: labels.stamp,
             })
         })?;
         cached.verify_current()?;
         Ok(Arc::clone(&cached.entries))
     }
 
-    pub(crate) fn inspect_loop_or_cache(&self, layer: &Layer) -> io::Result<()> {
-        let key = loop_key(layer)?;
+    pub(crate) fn inspect_loop(&self, layer: &Layer) -> io::Result<()> {
+        let key = loop_key(layer);
         if let Ok(verified) = self.verified_asset(&layer.asset) {
             self.loops.get_or_try_init(key, || {
                 inspect_loop_uncached(layer)?;
@@ -135,7 +132,7 @@ impl SePreparationCache {
     pub(crate) fn verified_asset(&self, asset: &Asset) -> io::Result<Arc<VerifiedSeAsset>> {
         let key = AssetKey::new(
             &asset.path,
-            &asset.sha256,
+            &asset.sha256.to_hex(),
             asset.rate,
             asset.channels,
             asset.frames,
@@ -182,36 +179,43 @@ impl AssetKey {
         })
     }
 }
+
+#[derive(Debug, Clone)]
+pub(crate) struct VerifiedSeAsset {
+    path: PathBuf,
+    pub(crate) sha256: ContentHash,
+    pub(crate) info: AudioInfo,
+    pub(crate) stamp: VerifiedFileStamp,
+}
+
 impl VerifiedSeAsset {
     fn for_entry(&self, entry: &CatalogEntry) -> Asset {
         Asset {
             id: entry.id.clone(),
             category_id: entry.category_id.clone(),
-            ..self.asset.clone()
+            path: self.path.clone(),
+            sha256: self.sha256,
+            rate: self.info.sample_rate,
+            channels: self.info.channels,
+            frames: self.info.frames,
         }
     }
 }
 
-pub(crate) fn inspect_loop_cached(layer: &Layer, cache: &SePreparationCache) -> io::Result<()> {
-    cache.inspect_loop_or_cache(layer)
-}
-
-fn loop_key(layer: &Layer) -> io::Result<LoopInspectionKey> {
-    let sha = ContentHash::parse_hex(&layer.asset.sha256).map_err(invalid)?;
-    Ok(LoopInspectionKey {
-        sha256: sha,
+fn loop_key(layer: &Layer) -> LoopInspectionKey {
+    LoopInspectionKey {
+        sha256: layer.asset.sha256,
         start: layer.start,
         end: layer.end,
         rate: layer.asset.rate,
         channels: layer.asset.channels,
         frames: layer.asset.frames,
-    })
+    }
 }
 
 fn inspect_loop_uncached(layer: &Layer) -> io::Result<()> {
     let asset = &layer.asset;
-    let sha = ContentHash::parse_hex(&asset.sha256).map_err(invalid)?;
-    crate::audio::with_verified_audio(&asset.path, sha, |reader| {
+    crate::audio::with_verified_audio(&asset.path, asset.sha256, |reader| {
         let info = reader.info();
         if (info.sample_rate, info.channels, info.frames)
             != (asset.rate, asset.channels, asset.frames)
@@ -248,19 +252,6 @@ pub(super) fn asset(entry: &CatalogEntry, cache: &SePreparationCache) -> io::Res
         entry.channels,
         entry.frames,
     )?;
-    if let Some(cached) = cache.assets.get_ready(&key) {
-        cached.stamp.verify_current()?;
-        if cached.asset.sha256 != entry.sha256.to_ascii_lowercase()
-            || cached.asset.rate != entry.rate
-            || cached.asset.channels != entry.channels
-            || cached.asset.frames != entry.frames
-        {
-            return Err(invalid(
-                "SE asset differs from catalog identity or geometry",
-            ));
-        }
-        return Ok(cached.for_entry(entry));
-    }
     let verified = cache.assets.get_or_try_init(key, || {
         let mut source = StableSource::open(&entry.path)?;
         let mut reader = AudioReader::open_file(source.file().try_clone()?)?;
@@ -283,36 +274,18 @@ pub(super) fn asset(entry: &CatalogEntry, cache: &SePreparationCache) -> io::Res
             ));
         }
         let stamp = source.stamp()?;
-        let asset = Asset {
-            id: entry.id.clone(),
-            category_id: entry.category_id.clone(),
+        Ok(VerifiedSeAsset {
             path: entry.path.clone(),
-            sha256: digest.to_hex(),
-            rate: info.sample_rate,
-            channels: info.channels,
-            frames: info.frames,
-        };
-        Ok(VerifiedSeAsset { asset, info, stamp })
+            sha256: digest,
+            info,
+            stamp,
+        })
     })?;
     verified.stamp.verify_current()?;
     Ok(verified.for_entry(entry))
 }
 
 impl Labels {
-    pub fn load(path: &Path, catalog: &[CatalogEntry]) -> io::Result<Self> {
-        let cache = SePreparationCache::default();
-        Ok((*Self::load_with_cache(path, catalog, &cache)?).clone())
-    }
-
-    pub(crate) fn load_with_cache(
-        path: &Path,
-        catalog: &[CatalogEntry],
-        cache: &SePreparationCache,
-    ) -> io::Result<Arc<Self>> {
-        let input = StableText::read(path)?;
-        Self::load_verified(&input, catalog, cache)
-    }
-
     pub(crate) fn load_in_work_with_cache(
         path: &Path,
         work_root: &Path,
@@ -323,28 +296,11 @@ impl Labels {
         let key = LabelsKey {
             labels_sha256: input.sha256,
             catalog_identity: catalog_identity(catalog),
-            work_root: Some(work_root.to_path_buf()),
+            work_root: work_root.to_path_buf(),
         };
         let labels = cache.labels.get_or_try_init(key, || {
-            Self::from_text_in_root(&input.text, Some(work_root), catalog, cache)
+            Self::from_text(&input.text, work_root, catalog, cache)
         })?;
-        input.stamp.verify_current()?;
-        Ok(labels)
-    }
-
-    pub(crate) fn load_verified(
-        input: &StableText,
-        catalog: &[CatalogEntry],
-        cache: &SePreparationCache,
-    ) -> io::Result<Arc<Self>> {
-        let key = LabelsKey {
-            labels_sha256: input.sha256,
-            catalog_identity: catalog_identity(catalog),
-            work_root: None,
-        };
-        let labels = cache
-            .labels
-            .get_or_try_init(key, || Self::from_text(&input.text, catalog, cache))?;
         input.stamp.verify_current()?;
         Ok(labels)
     }

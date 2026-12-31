@@ -41,7 +41,10 @@ pub(super) fn input_errors_are_not_guessed() {
         "x: {asset: missing}",
     ] {
         fs::write(&labels, bad).unwrap();
-        assert!(Labels::load(&labels, &catalog).is_err(), "accepted {bad}");
+        assert!(
+            Labels::load_in_work(&labels, root, &catalog).is_err(),
+            "accepted {bad}"
+        );
     }
 }
 

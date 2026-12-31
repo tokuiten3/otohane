@@ -367,7 +367,7 @@ tracks:
         assert_eq!(report["unheard"].as_array().expect("unheard").len(), 1);
         assert_eq!(report["unheard"][0]["label"], "風");
 
-        let lib = LoadedSeLibrary::load(&lib_yaml).expect("load lib");
+        let lib = LoadedSeLibrary::load_for_work(&lib_yaml).expect("load lib");
         let reloaded =
             Labels::load_with_libraries(&out_labels, &work, &[lib]).expect("roundtrip labels");
         assert!(reloaded.bindings.contains_key("ドア開け"));
@@ -544,7 +544,7 @@ tracks:
             run(&words(&["resolve", &work_s, "--out", &out_s, "--json"])).expect("se resolve");
         assert_eq!(report["resolved_count"], 6);
 
-        let lib = LoadedSeLibrary::load(&lib_yaml).expect("load lib");
+        let lib = LoadedSeLibrary::load_for_work(&lib_yaml).expect("load lib");
         let reloaded = Labels::load_with_libraries(&out_labels, &work, &[lib])
             .expect("YAML 1.2 scalars must round-trip into Labels");
         for key in ["0x10", "0o10", ".inf", "+.inf", "-.inf", ".nan"] {

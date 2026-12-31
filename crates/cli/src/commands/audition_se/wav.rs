@@ -57,7 +57,7 @@ struct MixVersion {
 
 pub(super) fn read_source(
     layer: &Layer,
-    assets: &mut BTreeMap<String, AssetLevels>,
+    assets: &mut BTreeMap<ContentHash, AssetLevels>,
     label: &str,
     pattern_number: Option<usize>,
     layer_number: Option<usize>,
@@ -65,10 +65,10 @@ pub(super) fn read_source(
     let asset = &layer.asset;
     with_wav(
         &asset.path,
-        &asset.sha256,
+        asset.sha256,
         (asset.rate, asset.channels, asset.frames),
         |reader| {
-            let levels = match assets.entry(asset.sha256.clone()) {
+            let levels = match assets.entry(asset.sha256) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => entry.insert(AssetLevels::measure(reader)?),
             };
@@ -88,11 +88,10 @@ pub(super) fn read_source(
 
 fn with_wav<T>(
     path: &Path,
-    sha: &str,
+    sha: ContentHash,
     geometry: (u32, u32, u64),
     read: impl FnOnce(&mut AudioReader) -> io::Result<T>,
 ) -> io::Result<T> {
-    let sha = ContentHash::parse_hex(sha).map_err(invalid)?;
     with_verified_audio(path, sha, |reader| {
         let info = reader.info();
         if (info.sample_rate, info.channels, info.frames) != geometry {
@@ -138,14 +137,14 @@ fn read_converted_range(layer: &Layer, converted_dir: &Path) -> io::Result<Vec<f
         .map_err(invalid)? as u64;
     let media = se_rate::timeline_rate_media_native(
         &asset.path,
-        &asset.sha256,
+        &asset.sha256.to_hex(),
         PATTERN_RATE,
         converted_dir,
     )
     .map_err(invalid)?;
     with_wav(
         &media.path,
-        &media.content_sha256,
+        ContentHash::parse_hex(&media.content_sha256).map_err(invalid)?,
         (PATTERN_RATE, asset.channels, frames),
         |reader| read_frames(reader, start..start + length),
     )

@@ -485,11 +485,11 @@ fn render_voice_pass(
             .discontinuous_pause_s
             .map(|bounds| (bounds.min_s, bounds.max_s)),
     };
-    let labels = track.labels.as_ref().map(|labels| labels.sha256.as_str());
+    let labels = track.labels.as_ref().map(|labels| labels.sha256.to_hex());
     let voice_input_sha256 = voice_input_identity_with_fade(
         &edit_sha256,
         pause,
-        labels,
+        labels.as_deref(),
         work.resolved_settings.editing.fade,
     )
     .map_err(not_run)?;

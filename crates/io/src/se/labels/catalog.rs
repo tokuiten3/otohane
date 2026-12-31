@@ -1,4 +1,3 @@
-use super::super::cache::StableText;
 use super::parse_extended_labels;
 use crate::{audio::AudioReader, invalid};
 use serde::Deserialize;
@@ -18,16 +17,6 @@ pub struct CatalogEntry {
     pub rate: u32,
     pub channels: u32,
     pub frames: u64,
-}
-pub fn load_catalog(path: &Path, labels: &Path) -> io::Result<Vec<CatalogEntry>> {
-    let labels = StableText::read(labels)?;
-    let bindings = parse_extended_labels(&labels.text)?;
-    let material_ids = material_inputs(&bindings);
-    if material_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let catalog = StableText::read(path)?;
-    parse_catalog(catalog.stamp.path(), &catalog.text, material_ids)
 }
 
 fn material_inputs(
@@ -49,20 +38,13 @@ fn material_inputs(
     ids
 }
 
-pub(in crate::se) fn parse_catalog_for_labels(
+pub(in crate::se) fn parse_catalog(
     path: &Path,
     text: &str,
     labels: &str,
 ) -> io::Result<Vec<CatalogEntry>> {
     let bindings = parse_extended_labels(labels)?;
-    parse_catalog(path, text, material_inputs(&bindings))
-}
-
-fn parse_catalog(
-    path: &Path,
-    text: &str,
-    ids: BTreeMap<&str, super::AssetInput<'_>>,
-) -> io::Result<Vec<CatalogEntry>> {
+    let ids = material_inputs(&bindings);
     if ids.is_empty() {
         return Ok(Vec::new());
     }

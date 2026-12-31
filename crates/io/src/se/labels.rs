@@ -1,25 +1,27 @@
 mod catalog;
 mod settings;
 use super::{
-    cache::{asset, StableText},
+    cache::asset,
     label,
     library::{
-        collect_library_catalog_entries, probe_wav, resolve_gain_reference_lufs,
+        collect_library_catalog_entries, portable_path, probe_wav, resolve_gain_reference_lufs,
         resolve_relative_no_symlink, LoadedSeLibrary, SeReviewState, SE_LABELS_SCHEMA_VERSION,
     },
     time::{interval, positive},
     Asset, Binding, Labels, Layer, Material, SePreparationCache, Seconds, SpatialRole,
 };
 use crate::{audio::StableSource, invalid};
-pub(super) use catalog::parse_catalog_for_labels;
-pub use catalog::{load_catalog, CatalogEntry};
+pub(super) use catalog::parse_catalog;
+pub use catalog::CatalogEntry;
+use otohane_plan::snapshot::ContentHash;
 use serde::{Deserialize, Serialize};
 use settings::{analysis_parsed_labels_hash, build_parsed_binding_hash};
 pub(crate) use settings::{build_settings_hash, hash_analysis_labels};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
-    path::{Component, Path},
+    path::Path,
+    sync::Arc,
 };
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -242,10 +244,7 @@ fn classify_layer_origin<'a>(layer: &Layer, libraries: &'a [LoadedSeLibrary]) ->
         lib.assets
             .get(layer.asset.id.as_str())
             .is_some_and(|resolved| {
-                resolved
-                    .asset
-                    .sha256
-                    .eq_ignore_ascii_case(&layer.asset.sha256)
+                ContentHash::parse_hex(&resolved.asset.sha256).ok() == Some(layer.asset.sha256)
             })
     }) {
         AssetOrigin::Library(owner)
@@ -453,28 +452,11 @@ fn load_direct_path_asset(rel_path: &str, work_root: &Path) -> io::Result<Asset>
     let (rate, channels, frames) = probe_wav(&mut source)?;
     let digest = crate::snapshot::hash_file(source.file())?;
     source.verify()?;
-    let mut normalized = Vec::new();
-    for component in rel.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => normalized.push("..".to_owned()),
-            Component::Normal(part) => {
-                let s = part
-                    .to_str()
-                    .ok_or_else(|| invalid("SE path is not valid UTF-8"))?;
-                normalized.push(s.to_owned());
-            }
-            Component::RootDir | Component::Prefix(_) => {
-                return Err(invalid("SE direct path must be relative to work root"));
-            }
-        }
-    }
-    let id = format!("path:{}", normalized.join("/"));
     Ok(Asset {
-        id,
+        id: format!("path:{}", portable_path(rel)?),
         category_id: None,
         path: resolved_path,
-        sha256: digest.to_hex(),
+        sha256: digest,
         rate,
         channels,
         frames,
@@ -550,11 +532,8 @@ impl Labels {
         work_root: &Path,
         catalog: &[CatalogEntry],
     ) -> io::Result<Self> {
-        let input = StableText::read(path)?;
         let cache = SePreparationCache::default();
-        let labels = Self::from_text_in_root(&input.text, Some(work_root), catalog, &cache)?;
-        input.stamp.verify_current()?;
-        Ok(labels)
+        Self::load_in_work_with_cache(path, work_root, catalog, &cache).map(Arc::unwrap_or_clone)
     }
 
     pub fn apply_library_gain_references(
@@ -623,15 +602,7 @@ impl Labels {
 
     pub(super) fn from_text(
         text: &str,
-        catalog: &[CatalogEntry],
-        cache: &SePreparationCache,
-    ) -> io::Result<Self> {
-        Self::from_text_in_root(text, None, catalog, cache)
-    }
-
-    pub(super) fn from_text_in_root(
-        text: &str,
-        work_root: Option<&Path>,
+        work_root: &Path,
         catalog: &[CatalogEntry],
         cache: &SePreparationCache,
     ) -> io::Result<Self> {
@@ -686,16 +657,10 @@ impl Labels {
         };
 
         let mut resolve_path = |input: PathInput<'_>, at_s: String, gain_db| {
-            let root = work_root.ok_or_else(|| {
-                input.error(
-                    invalid("direct SE path requires work_root; use Labels::load_in_work"),
-                    None,
-                )
-            })?;
             let asset = match path_assets.get(input.path) {
                 Some(value) => value.clone(),
                 None => {
-                    let value = load_direct_path_asset(input.path, root)
+                    let value = load_direct_path_asset(input.path, work_root)
                         .map_err(|e| input.error(e, None))?;
                     path_assets.insert(input.path.to_owned(), value.clone());
                     value
@@ -817,7 +782,7 @@ impl Labels {
             );
         }
         Ok(Self {
-            sha256: analysis_parsed_labels_hash(&raw)?.to_hex(),
+            sha256: analysis_parsed_labels_hash(&raw)?,
             bindings,
             build_binding_hashes,
         })
@@ -838,7 +803,7 @@ mod tests {
         fs::create_dir_all(&se_dir).expect("mkdir");
         let wav = se_dir.join("door.wav");
         write_pcm24(&wav, &vec![0i32; 4_800], 48_000, 1).expect("write wav");
-        let expected_sha = crate::snapshot::hash_path(&wav).expect("hash").to_hex();
+        let expected_sha = crate::snapshot::hash_path(&wav).expect("hash");
 
         let labels_path = root.join("se_labels.yaml");
         fs::write(
@@ -1026,7 +991,7 @@ mod tests {
         let labels = Labels::load_in_work(&labels_path, root, &[]).expect("load");
         assert!(labels.bindings.contains_key("波"));
         let hash = hash_analysis_labels(&labels_path).expect("hash");
-        assert_eq!(hash.to_hex(), labels.sha256);
+        assert_eq!(hash, labels.sha256);
     }
 
     #[test]
@@ -1077,8 +1042,8 @@ mod tests {
         let labels_path = root.join("se_labels.yaml");
         fs::write(&labels_path, "音:\n  asset: dup\n").expect("write labels");
 
-        let lib_a = LoadedSeLibrary::load(&lib_a_path).expect("load a");
-        let lib_b = LoadedSeLibrary::load(&lib_b_path).expect("load b");
+        let lib_a = LoadedSeLibrary::load_for_work(&lib_a_path).expect("load a");
+        let lib_b = LoadedSeLibrary::load_for_work(&lib_b_path).expect("load b");
         let err = Labels::load_with_libraries(&labels_path, root, &[lib_a, lib_b])
             .expect_err("conflicting asset id must fail");
         assert!(err.to_string().contains("conflicting SE asset id"), "{err}");
@@ -1153,8 +1118,8 @@ mod tests {
         fs::write(&labels_path, "ドア:\n  asset: asset_b\n  gain_db: -6.0\n")
             .expect("write labels");
 
-        let lib_a = LoadedSeLibrary::load(&lib_a_path).expect("load a");
-        let lib_b = LoadedSeLibrary::load(&lib_b_path).expect("load b");
+        let lib_a = LoadedSeLibrary::load_for_work(&lib_a_path).expect("load a");
+        let lib_b = LoadedSeLibrary::load_for_work(&lib_b_path).expect("load b");
         let used = BTreeSet::from(["ドア".to_owned()]);
 
         let loaded = Labels::load_with_libraries(&labels_path, root, &[lib_a.clone(), lib_b])
@@ -1164,7 +1129,7 @@ mod tests {
 
         // Idempotent when called a second time.
         let mut loaded_again = loaded.clone();
-        let lib_b_same = LoadedSeLibrary::load(&lib_b_path).expect("load b again");
+        let lib_b_same = LoadedSeLibrary::load_for_work(&lib_b_path).expect("load b again");
         loaded_again
             .apply_library_gain_references(&[lib_a.clone(), lib_b_same])
             .expect("idempotent apply");
@@ -1190,7 +1155,7 @@ mod tests {
             ),
         )
         .expect("update lib_b");
-        let lib_b_updated = LoadedSeLibrary::load(&lib_b_path).expect("load updated b");
+        let lib_b_updated = LoadedSeLibrary::load_for_work(&lib_b_path).expect("load updated b");
         let loaded_28 = Labels::load_with_libraries(&labels_path, root, &[lib_a, lib_b_updated])
             .expect("load with updated b");
         assert_eq!(loaded_28.bindings["ドア"].gain_reference_lufs, Some(-28.0));

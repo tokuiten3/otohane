@@ -2,34 +2,23 @@ mod cache;
 mod labels;
 pub mod library;
 mod time;
-pub(crate) use cache::inspect_loop_cached;
 pub use cache::SePreparationCache;
+pub use labels::CatalogEntry;
 pub(crate) use labels::{build_settings_hash, hash_analysis_labels};
-pub use labels::{load_catalog, CatalogEntry};
 pub use time::seconds_to_frame;
 
-use crate::{
-    audio::{AudioInfo, VerifiedFileStamp},
-    invalid,
-};
+use crate::invalid;
 use otohane_plan::snapshot::ContentHash;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io, path::PathBuf};
 use unicode_normalization::UnicodeNormalization;
 
 #[derive(Debug, Clone)]
-pub(crate) struct VerifiedSeAsset {
-    pub(crate) asset: Asset,
-    pub(crate) info: AudioInfo,
-    pub(crate) stamp: VerifiedFileStamp,
-}
-
-#[derive(Debug, Clone)]
 pub struct Asset {
     pub id: String,
     pub category_id: Option<String>,
     pub path: PathBuf,
-    pub sha256: String,
+    pub sha256: ContentHash,
     pub rate: u32,
     pub channels: u32,
     pub frames: u64,
@@ -136,7 +125,7 @@ pub fn resolve_word_gain_db(
 }
 #[derive(Debug, Clone)]
 pub struct Labels {
-    pub sha256: String,
+    pub sha256: ContentHash,
     pub bindings: BTreeMap<String, Binding>,
     build_binding_hashes: BTreeMap<String, ContentHash>,
 }

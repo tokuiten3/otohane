@@ -484,10 +484,7 @@ impl PreparationContext {
         let mut seen = BTreeSet::new();
         for asset in prepared.labels.iter().flat_map(crate::se::Labels::assets) {
             if seen.insert((&asset.path, &asset.sha256)) {
-                self.audio_files.verify(
-                    &asset.path,
-                    ContentHash::parse_hex(&asset.sha256).map_err(invalid)?,
-                )?;
+                self.audio_files.verify(&asset.path, asset.sha256)?;
             }
         }
         Ok(())
@@ -804,7 +801,7 @@ impl Work {
                         )));
                     };
                     if checked_loops.insert((&layer.asset.id, layer.start, layer.end)) {
-                        crate::se::inspect_loop_cached(layer, &context.se).map_err(|e| {
+                        context.se.inspect_loop(layer).map_err(|e| {
                             invalid(format!("行 {} 継続SE「{label}」: {e}", line.line_number))
                         })?;
                     }
@@ -831,13 +828,13 @@ impl Work {
             .collect();
         for asset in bound_assets.values() {
             if let Ok(verified) = context.se.verified_asset(asset) {
-                let hash = ContentHash::parse_hex(&verified.asset.sha256).map_err(invalid)?;
-                context
-                    .audio_files
-                    .register_known(verified.info, hash, &verified.stamp)?;
+                context.audio_files.register_known(
+                    verified.info,
+                    verified.sha256,
+                    &verified.stamp,
+                )?;
             } else {
-                let hash = ContentHash::parse_hex(&asset.sha256).map_err(invalid)?;
-                context.audio_files.verify(&asset.path, hash)?;
+                context.audio_files.verify(&asset.path, asset.sha256)?;
             }
         }
         let LoadedSnapshot {
@@ -866,11 +863,7 @@ impl Work {
             },
             &context.audio_files,
             &context.observation_cache,
-            labels
-                .as_ref()
-                .map(|labels| ContentHash::parse_hex(&labels.sha256))
-                .transpose()
-                .map_err(invalid)?,
+            labels.as_ref().map(|labels| labels.sha256),
             catalog_hash,
         )?;
         let rate = snapshot.bundle().clock().rate();
@@ -892,17 +885,12 @@ impl Work {
         let expected_track_config = self.analysis_config_for_track(&track.name)?;
         if snapshot.config() != expected_track_config
             || snapshot.script().to_hex() != script.sha256
-            || snapshot.se_labels().map(|h| h.to_hex()) != labels.as_ref().map(|l| l.sha256.clone())
+            || snapshot.se_labels() != labels.as_ref().map(|l| l.sha256)
         {
             return Err(invalid("work input changed during loading"));
         }
         for asset in bound_assets.values() {
-            if se_asset_hashes
-                .get(&asset.id)
-                .map(|hash| hash.to_hex())
-                .as_deref()
-                != Some(asset.sha256.as_str())
-            {
+            if se_asset_hashes.get(&asset.id) != Some(&asset.sha256) {
                 return Err(invalid("SE asset changed during loading"));
             }
         }
