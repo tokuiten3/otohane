@@ -1,15 +1,70 @@
 use super::*;
+pub(super) const SCRIPT_SCHEMA_VERSION: &str = "otohane.script.v1";
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum EventAt {
+    Start,
+    End,
+    Cue { key: String, offset: usize },
+}
+
+impl std::fmt::Display for EventAt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Start => f.write_str("start"),
+            Self::End => f.write_str("end"),
+            Self::Cue { key, .. } => write!(f, "cue:{key}"),
+        }
+    }
+}
+
+impl EventAt {
+    pub(super) fn resolve(
+        at: EventAnchor,
+        offset: impl FnOnce(&str) -> Option<usize>,
+    ) -> io::Result<Self> {
+        Ok(match at {
+            EventAnchor::Start => Self::Start,
+            EventAnchor::End => Self::End,
+            EventAnchor::Cue(key) => Self::Cue {
+                offset: offset(&key).ok_or_else(|| invalid("unknown SE cue"))?,
+                key,
+            },
+        })
+    }
+}
+#[derive(Debug, Clone, PartialEq)]
+pub enum EventTarget {
+    Utterance(String),
+    Standalone {
+        block_id: String,
+        gap_override_s: Option<f64>,
+    },
+}
+impl EventPlacement {
+    pub fn utterance(&self) -> Option<&str> {
+        match &self.target {
+            EventTarget::Utterance(id) => Some(id),
+            EventTarget::Standalone { .. } => None,
+        }
+    }
+    pub fn is_standalone(&self) -> bool {
+        matches!(self.target, EventTarget::Standalone { .. })
+    }
+    pub fn gap_override_s(&self) -> Option<f64> {
+        match self.target {
+            EventTarget::Standalone { gap_override_s, .. } => gap_override_s,
+            EventTarget::Utterance(_) => None,
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq)]
 pub struct EventPlacement {
-    pub offset: Option<usize>,
-    pub standalone: bool,
-    pub gap_override_s: Option<f64>,
-    pub utterance: Option<String>,
-    pub at: EventAnchor,
+    pub target: EventTarget,
+    pub at: EventAt,
     pub owner: Option<String>,
     pub angle: Option<f64>,
     pub pan: Option<f64>,
@@ -64,15 +119,10 @@ enum UtteranceSource {
     Grouped(Value),
 }
 
-impl std::ops::Deref for CompiledScript {
-    type Target = Value;
-
-    fn deref(&self) -> &Value {
+impl CompiledScript {
+    pub(super) fn raw(&self) -> &Value {
         &self.raw
     }
-}
-
-impl CompiledScript {
     pub(crate) fn input_blocks(&self) -> impl Iterator<Item = (BlockKind, &Value)> {
         let timeline = &self.raw["timeline"];
         self.headers
@@ -630,7 +680,7 @@ fn id(
     Ok(value.into())
 }
 
-fn ruby_spans(spans: &Value, text: &str) -> io::Result<Vec<txt::InspectRubySpan>> {
+fn ruby_spans(spans: &Value, text: &str) -> io::Result<Vec<inspect::InspectRubySpan>> {
     let length = text.chars().count();
     let position = |span: &Value, key: &str, error: &'static str| {
         span[key]
@@ -656,7 +706,7 @@ fn ruby_spans(spans: &Value, text: &str) -> io::Result<Vec<txt::InspectRubySpan>
                 return Err(invalid("invalid ruby span"));
             }
             cursor = base_end;
-            Ok(txt::InspectRubySpan {
+            Ok(inspect::InspectRubySpan {
                 base_start,
                 base_end,
                 reading: reading.to_owned(),
@@ -673,7 +723,7 @@ pub(super) fn load(text: &str, sha256: String, interpret: bool) -> io::Result<Sc
 
 pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Result<Script> {
     let doc = Document::deserialize(&raw).map_err(invalid)?;
-    if doc.schema != txt::SCRIPT_SCHEMA_VERSION {
+    if doc.schema != SCRIPT_SCHEMA_VERSION {
         return Err(invalid("unsupported compiled script schema"));
     }
     if doc.variant != "recording" || raw.get("base_compiled_sha256").is_some() {
@@ -728,15 +778,15 @@ pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Res
     for (index, entry) in compiled.blocks.iter().enumerate() {
         let block = compiled.node(entry);
         let block_id = id(block, "b", &mut seen)?;
-        let (events, utterance, standalone, gap_override_s, lookahead_angles) = match entry {
+        let (events, target, lookahead_angles) = match entry {
             TimelineBlock::Utterance { .. } => {
-                if let Some(display_no) = txt::parse_explicit_display_no(block)? {
+                if let Some(display_no) = inspect::parse_explicit_display_no(block)? {
                     if !seen_display_nos.insert(display_no) {
                         return Err(invalid(format!("duplicate display_no: {display_no}")));
                     }
                 }
                 let speaker = field(block, "speaker")?;
-                if compiled["cast"].get(speaker).is_none() {
+                if compiled.raw()["cast"].get(speaker).is_none() {
                     return Err(invalid("unknown script speaker"));
                 }
                 let text = field(block, "text")?;
@@ -789,7 +839,7 @@ pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Res
                         .ok_or_else(|| invalid("invalid se_events"))?
                         .as_slice(),
                 };
-                (events, Some(block_id), false, None, BTreeMap::new())
+                (events, EventTarget::Utterance(block_id), BTreeMap::new())
             }
             TimelineBlock::SeEvent { .. } => {
                 let standalone = match optional(block, "mode", "concurrent_next")? {
@@ -807,14 +857,20 @@ pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Res
                     .map(|(node, _)| field(node, "id"))
                     .transpose()?
                     .map(str::to_owned);
-                if !standalone && next.is_none() {
-                    return Err(invalid("concurrent_next requires a following utterance"));
-                }
+                let target =
+                    if standalone {
+                        EventTarget::Standalone {
+                            block_id,
+                            gap_override_s,
+                        }
+                    } else {
+                        EventTarget::Utterance(next.ok_or_else(|| {
+                            invalid("concurrent_next requires a following utterance")
+                        })?)
+                    };
                 (
                     std::slice::from_ref(&block["se"]),
-                    next.filter(|_| !standalone),
-                    standalone,
-                    gap_override_s,
+                    target,
                     if standalone {
                         BTreeMap::new()
                     } else {
@@ -836,14 +892,13 @@ pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Res
                 }
             }
             let at = EventAnchor::parse(optional(event, "at", "start")?)
-                .filter(|at| match (entry, at) {
-                    (_, EventAnchor::Start | EventAnchor::End) => true,
-                    (TimelineBlock::Utterance { .. }, EventAnchor::Cue(cue)) => {
-                        block["cues"].get(cue).is_some()
-                    }
-                    (TimelineBlock::SeEvent { .. }, EventAnchor::Cue(_)) => false,
-                })
                 .ok_or_else(|| invalid("unknown SE cue"))?;
+            let at = EventAt::resolve(at, |key| match entry {
+                TimelineBlock::Utterance { .. } => {
+                    usize::try_from(block["cues"][key]["codepoint_offset"].as_u64()?).ok()
+                }
+                TimelineBlock::SeEvent { .. } => None,
+            })?;
             let (mode, label, linked_start) = match optional(event, "action", "once")? {
                 "once" => (CueMode::OneShot, field(event, "label")?.to_owned(), None),
                 "stream_start" => {
@@ -871,7 +926,7 @@ pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Res
                 serde_json::from_value(event["owner"].clone()).map_err(invalid)?;
             if owner
                 .as_ref()
-                .is_some_and(|k| compiled["cast"].get(k).is_none())
+                .is_some_and(|k| compiled.raw()["cast"].get(k).is_none())
             {
                 return Err(invalid("unknown SE owner"));
             }
@@ -883,24 +938,14 @@ pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Res
                 let resolved_angle = owner
                     .as_deref()
                     .and_then(|s| lookahead_angles.get(s).or_else(|| angles.get(s)).copied());
-                let offset = match &at {
-                    EventAnchor::Cue(cue) => block["cues"][cue]["codepoint_offset"].as_u64(),
-                    EventAnchor::Start | EventAnchor::End => None,
-                }
-                .map(usize::try_from)
-                .transpose()
-                .map_err(|_| invalid("cue offset exceeds platform limit"))?;
                 script.events.insert(
                     key.clone(),
                     EventPlacement {
-                        offset,
+                        target: target.clone(),
                         angle: resolved_angle,
                         owner,
                         pan,
                         at,
-                        utterance: utterance.clone(),
-                        standalone,
-                        gap_override_s,
                     },
                 );
                 script.lines.push(Line {

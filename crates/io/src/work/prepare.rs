@@ -107,7 +107,7 @@ fn verify_recording_dialogue_fingerprint(
         return Ok(());
     };
     let inspected = Script::inspect(&track.script, cast)?;
-    let actual = crate::script::txt::dialogue_fingerprint(&inspected);
+    let actual = crate::script::inspect::dialogue_fingerprint(&inspected);
     if actual != expected {
         return Err(invalid(format!(
             "track {}: post-recording dialogue modification is not permitted (recording_dialogue_sha256 mismatch: expected {expected}, actual {actual})",
@@ -1165,7 +1165,7 @@ mod prepare_regression_tests {
         .unwrap();
 
         let inspected = Script::inspect(&root.join("Tr1.txt"), None).unwrap();
-        let fingerprint = crate::script::txt::dialogue_fingerprint(&inspected);
+        let fingerprint = crate::script::inspect::dialogue_fingerprint(&inspected);
         let mut decisions = TrackDecisions::default();
         decisions.script_bindings.recording_dialogue_sha256 = Some(fingerprint);
         write_track_decisions(root, "Tr1", &decisions);

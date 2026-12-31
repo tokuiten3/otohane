@@ -1,5 +1,5 @@
 use otohane_foundation::config::CastMember;
-use otohane_io::script::txt::dialogue_fingerprint;
+use otohane_io::script::inspect::dialogue_fingerprint;
 use otohane_io::script::LineKind;
 use otohane_io::script::Script;
 use serde_json::Value;
@@ -203,7 +203,10 @@ fn compiled_script_rejects_legacy_schema_and_editing_variant() {
     let path = root.join("track.yaml");
     fs::write(&path, valid).unwrap();
     let parsed = Script::load(&path).unwrap();
-    assert_eq!(parsed.events["se0007"].offset, Some(2));
+    assert!(matches!(
+        parsed.events["se0007"].at,
+        otohane_io::script::EventAt::Cue { offset: 2, .. }
+    ));
     assert_eq!(parsed.readings["b10002"].0, "あいずです");
     let archive = Script::archive(&path, valid.as_bytes(), &root.join("export")).unwrap();
     assert_eq!(

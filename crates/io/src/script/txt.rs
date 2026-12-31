@@ -1,145 +1,14 @@
+use super::inspect::*;
 use super::EventAnchor;
 use crate::invalid;
 use otohane_foundation::config::CastMember;
 use otohane_plan::text::is_python_whitespace;
-use serde::Serialize;
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use unicode_normalization::UnicodeNormalization;
 
-pub const SCRIPT_SCHEMA_VERSION: &str = "otohane.script.v1";
-pub const SCRIPT_INSPECT_SCHEMA_VERSION: &str = "otohane.script-inspect.v1";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ScriptMode {
-    U2,
-    U2m,
-}
-
-impl ScriptMode {
-    pub(crate) fn for_speaker_count(count: usize) -> Self {
-        if count >= 2 {
-            Self::U2m
-        } else {
-            Self::U2
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct InspectCastMember {
-    pub display_name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub acting: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct InspectRawLine {
-    pub line_no: usize,
-    pub kind: &'static str,
-    pub raw: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct InspectBinaural {
-    pub angle: u16,
-    pub distance_m: f64,
-    pub voice: &'static str,
-    pub overlap_ok: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct InspectRubySpan {
-    pub base_start: usize,
-    pub base_end: usize,
-    pub reading: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct InspectCue {
-    pub codepoint_offset: usize,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "action", rename_all = "snake_case")]
-pub enum SeAction {
-    Once,
-    StreamStart { stream: String },
-    StreamStop { stream: String },
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct InspectSeEvent {
-    pub id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub anchor_id: Option<String>,
-    pub label: String,
-    #[serde(flatten)]
-    pub action: SeAction,
-    pub at: EventAnchor,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub owner: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pan: Option<f64>,
-    pub mode: &'static str,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct InspectUtterance {
-    pub id: String,
-    pub display_no: usize,
-    pub speaker: String,
-    pub text: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub binaural: Option<InspectBinaural>,
-    pub transition: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub direction: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub duration_hint_sec: Option<u64>,
-    pub ruby_spans: Vec<InspectRubySpan>,
-    pub cues: BTreeMap<String, InspectCue>,
-    pub role: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub anchor: Option<String>,
-    pub se_events: Vec<InspectSeEvent>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct ScriptInspectDocument {
-    pub schema: String,
-    pub mode: ScriptMode,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub track: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    pub cast: BTreeMap<String, InspectCastMember>,
-    pub raw_lines: Vec<InspectRawLine>,
-    pub timeline: Vec<Value>,
-}
-
-impl ScriptInspectDocument {
-    pub fn to_json(&self) -> io::Result<Value> {
-        serde_json::to_value(self).map_err(invalid)
-    }
-
-    pub(crate) fn into_compiled(self) -> Value {
-        let mut compiled = json!({
-            "schema": SCRIPT_SCHEMA_VERSION,
-            "variant": "recording",
-            "track": self.track,
-            "title": self.title,
-            "cast": self.cast,
-        });
-        compiled["timeline"] = Value::Array(self.timeline);
-        compiled
-    }
-}
-
-pub fn parse_japanese_binaural_prefix(input: &str) -> Option<(InspectBinaural, &str)> {
+pub(super) fn parse_japanese_binaural_prefix(input: &str) -> Option<(InspectBinaural, &str)> {
     let after_open = input.strip_prefix('【')?;
     let (inner, rest) = after_open.split_once('】')?;
     let parts: Vec<&str> = inner.split('・').collect();
@@ -185,13 +54,13 @@ fn parse_voice_ja(voice: &str) -> Option<&'static str> {
     }
 }
 
-pub(crate) enum BracketedNote<'a> {
+pub(super) enum BracketedNote<'a> {
     TrackHeader,
     Performance,
     InvalidBinaural(&'a str),
 }
 
-pub(crate) fn classify_non_binaural_bracketed(line: &str) -> Option<BracketedNote<'_>> {
+pub(super) fn classify_non_binaural_bracketed(line: &str) -> Option<BracketedNote<'_>> {
     let after_open = line.strip_prefix('【')?;
     let (inner, rest) = after_open.split_once('】')?;
     let rest_empty = trim_line(rest).is_empty();
@@ -211,11 +80,11 @@ fn line_err(line_no: usize, detail: impl std::fmt::Display) -> io::Error {
     invalid(format!("{line_no}行: {detail}"))
 }
 
-pub(crate) fn trim_line(text: &str) -> &str {
+pub(super) fn trim_line(text: &str) -> &str {
     otohane_plan::text::trim_python_whitespace(text)
 }
 
-pub(crate) fn normalize_inline(text: &str) -> String {
+pub(super) fn normalize_inline(text: &str) -> String {
     let mut collapsed = String::with_capacity(text.len());
     let mut in_space = false;
     for ch in text.chars() {
@@ -263,7 +132,7 @@ fn split_lines(text: &str) -> Vec<&str> {
     lines
 }
 
-pub(crate) fn numbered_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+pub(super) fn numbered_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
     split_lines(text)
         .into_iter()
         .enumerate()
@@ -355,7 +224,7 @@ fn format_cue_digits(raw: &str) -> Option<String> {
     Some(format!("{:0>2}", digits.trim_start_matches('0')))
 }
 
-pub(crate) fn parse_track_heading(line: &str) -> Option<(String, String)> {
+pub(super) fn parse_track_heading(line: &str) -> Option<(String, String)> {
     let rest = line.strip_prefix("トラック")?;
     let (num_raw, title_raw) = rest.split_once(['：', ':'])?;
     let digits = ascii_digits(num_raw)?;
@@ -391,7 +260,7 @@ fn parse_simultaneous_start(line: &str, line_no: usize) -> io::Result<Option<Opt
     Ok(Some(Some(sec)))
 }
 
-pub(crate) fn parse_acting_line(line: &str) -> Option<(Option<&str>, &str)> {
+pub(super) fn parse_acting_line(line: &str) -> Option<(Option<&str>, &str)> {
     let inner = line.strip_prefix('[').and_then(|s| s.strip_suffix(']'))?;
     let (head, body) = inner.split_once([':', '：'])?;
     let head = head.trim();
@@ -405,19 +274,19 @@ pub(crate) fn parse_acting_line(line: &str) -> Option<(Option<&str>, &str)> {
     Some((Some(speaker), body))
 }
 
-pub(crate) fn parse_stage_direction_tag(line: &str) -> Option<&str> {
+pub(super) fn parse_stage_direction_tag(line: &str) -> Option<&str> {
     let inner = line.strip_prefix('[').and_then(|s| s.strip_suffix(']'))?;
     let (head, body) = inner.split_once([':', '：'])?;
     (head.trim() == "ト書き").then_some(body)
 }
 
-pub(crate) fn is_section_tag(line: &str) -> bool {
+pub(super) fn is_section_tag(line: &str) -> bool {
     line.strip_prefix("[トラック")
         .and_then(|inner| inner.strip_suffix(']'))
         .is_some_and(|body| body.contains('/'))
 }
 
-pub(crate) fn strip_standalone_parenthesized(line: &str) -> Option<&str> {
+pub(super) fn strip_standalone_parenthesized(line: &str) -> Option<&str> {
     let (open, close) = if line.starts_with('（') && line.ends_with('）') {
         ('（', '）')
     } else if line.starts_with('(') && line.ends_with(')') {
@@ -444,12 +313,12 @@ pub(crate) fn strip_standalone_parenthesized(line: &str) -> Option<&str> {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ParsedSe {
-    pub(crate) is_gap: bool,
-    pub(crate) anchor_id: Option<String>,
-    pub(crate) label: String,
-    pub(crate) action: SeAction,
-    pub(crate) owner: Option<String>,
+pub(super) struct ParsedSe {
+    pub(super) is_gap: bool,
+    pub(super) anchor_id: Option<String>,
+    pub(super) label: String,
+    pub(super) action: SeAction,
+    pub(super) owner: Option<String>,
 }
 
 impl ParsedSe {
@@ -494,14 +363,14 @@ fn strip_se_keyword(head: &str) -> Option<&str> {
         .and_then(|_| head.get(2..))
 }
 
-pub(crate) fn is_valid_anchor_id(anchor: &str) -> bool {
+pub(super) fn is_valid_anchor_id(anchor: &str) -> bool {
     !anchor.is_empty()
         && anchor
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-pub(crate) fn parse_se_tag_prefix<'a>(
+pub(super) fn parse_se_tag_prefix<'a>(
     input: &'a str,
     cast: &Cast,
     line_no: usize,
@@ -916,14 +785,14 @@ fn has_embedded_speaker_header(plain: &str, cast: &Cast) -> bool {
     false
 }
 
-pub(crate) struct ParsedSpeech {
-    pub(crate) text: String,
-    pub(crate) ruby_spans: Vec<InspectRubySpan>,
-    pub(crate) cues: BTreeMap<String, InspectCue>,
-    pub(crate) se_events: Vec<InspectSeEvent>,
+pub(super) struct ParsedSpeech {
+    pub(super) text: String,
+    pub(super) ruby_spans: Vec<InspectRubySpan>,
+    pub(super) cues: BTreeMap<String, InspectCue>,
+    pub(super) se_events: Vec<InspectSeEvent>,
 }
 
-pub(crate) fn build_reading_map(
+pub(super) fn build_reading_map(
     text: &str,
     ruby_spans: &[InspectRubySpan],
 ) -> Option<super::ReadingMap> {
@@ -958,7 +827,7 @@ pub(crate) fn build_reading_map(
     Some((mapped, coordinates))
 }
 
-pub(crate) fn parse_speech(
+pub(super) fn parse_speech(
     body: &str,
     cast: &Cast,
     line_no: usize,
@@ -1104,7 +973,7 @@ pub(crate) fn parse_speech(
     })
 }
 
-pub(crate) fn track_se_anchors<'a>(
+pub(super) fn track_se_anchors<'a>(
     anchors: impl IntoIterator<Item = &'a String>,
     seen: &mut BTreeSet<String>,
     line_no: usize,
@@ -1290,13 +1159,13 @@ struct SimultaneousGroup {
 }
 
 #[derive(Default)]
-pub(crate) struct Cast {
+pub(super) struct Cast {
     members: BTreeMap<String, InspectCastMember>,
     id_by_name: BTreeMap<String, String>,
 }
 
 impl Cast {
-    pub(crate) fn parse(input: Option<&BTreeMap<String, CastMember>>) -> io::Result<Self> {
+    pub(super) fn parse(input: Option<&BTreeMap<String, CastMember>>) -> io::Result<Self> {
         let mut cast = Self::default();
         for (id, member) in input.into_iter().flatten() {
             if id.trim().is_empty() || member.name.trim().is_empty() {
@@ -1332,14 +1201,14 @@ impl Cast {
         ScriptMode::for_speaker_count(self.members.len())
     }
 
-    pub(crate) fn resolve(&self, raw: &str) -> Option<&str> {
+    pub(super) fn resolve(&self, raw: &str) -> Option<&str> {
         self.id_by_name
             .get(raw)
             .or_else(|| self.members.get_key_value(raw).map(|(id, _)| id))
             .map(String::as_str)
     }
 
-    pub(crate) fn first_id(&self) -> &str {
+    pub(super) fn first_id(&self) -> &str {
         self.members.keys().next().map_or("solo", String::as_str)
     }
 }
@@ -1805,7 +1674,7 @@ impl TxtParser {
     }
 }
 
-pub fn parse_script_txt(
+pub(super) fn parse_script_txt(
     text: &str,
     cast: Option<&BTreeMap<String, CastMember>>,
 ) -> io::Result<ScriptInspectDocument> {
@@ -1819,162 +1688,6 @@ pub fn parse_script_txt(
         });
     }
     parser.finish(raw_lines)
-}
-
-fn canonical_dialogue_utterance(node: &Value, referenced_cues: Option<&BTreeSet<&str>>) -> Value {
-    let mut recording_cues = Map::new();
-    if let Some(cues) = node["cues"].as_object() {
-        for (k, v) in cues {
-            if !k.starts_with("se_cue_")
-                || referenced_cues.is_some_and(|refs| refs.contains(k.as_str()))
-            {
-                recording_cues.insert(k.clone(), v.clone());
-            }
-        }
-    }
-    json!({
-        "speaker": node["speaker"],
-        "text": node["text"],
-        "ruby_spans": node["ruby_spans"],
-        "binaural": node["binaural"],
-        "role": node["role"],
-        "anchor": node["anchor"],
-        "cues": recording_cues,
-    })
-}
-
-fn canonical_dialogue_timeline(timeline: &[Value]) -> Vec<Value> {
-    let mut out = Vec::new();
-    for block in timeline {
-        match block["kind"].as_str() {
-            Some("se_event") => continue,
-            Some(kind @ ("utterance" | "bed_start")) => {
-                out.push(json!({
-                    "kind": kind,
-                    "voice": canonical_dialogue_utterance(block, None),
-                }));
-            }
-            Some("bed_stop") => {
-                out.push(json!({
-                    "kind": "bed_stop",
-                    "speaker": block["speaker"],
-                }));
-            }
-            Some("parallel_group") => {
-                let referenced_cues: BTreeSet<&str> = block["concurrent"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|child| child["anchor"].as_str()?.strip_prefix("cue:"))
-                    .collect();
-                let concurrent: Vec<Value> = block["concurrent"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|child| canonical_dialogue_utterance(child, None))
-                    .collect();
-                out.push(json!({
-                    "kind": "parallel_group",
-                    "lead": canonical_dialogue_utterance(&block["lead"], Some(&referenced_cues)),
-                    "concurrent": concurrent,
-                }));
-            }
-            Some("unison") => {
-                let lines: Vec<Value> = block["lines"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|line| {
-                        let mut voices = Map::new();
-                        if let Some(map) = line["voices"].as_object() {
-                            for (speaker, voice) in map {
-                                voices.insert(
-                                    speaker.clone(),
-                                    canonical_dialogue_utterance(voice, None),
-                                );
-                            }
-                        }
-                        Value::Object(voices)
-                    })
-                    .collect();
-                out.push(json!({
-                    "kind": "unison",
-                    "lines": lines,
-                }));
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
-pub fn dialogue_fingerprint(doc: &ScriptInspectDocument) -> String {
-    let cast_ids: Vec<&str> = doc.cast.keys().map(String::as_str).collect();
-    let payload = json!({
-        "mode": doc.mode,
-        "cast_ids": cast_ids,
-        "timeline": canonical_dialogue_timeline(&doc.timeline),
-    });
-    let mut hasher = Sha256::new();
-    hasher.update(b"otohane-dialogue-fingerprint-v1\0");
-    hasher.update(payload.to_string().as_bytes());
-    format!("{:x}", hasher.finalize())
-}
-
-pub(crate) fn parse_explicit_display_no(node: &Value) -> io::Result<Option<usize>> {
-    let Some(val) = node.get("display_no").filter(|v| !v.is_null()) else {
-        return Ok(None);
-    };
-    let raw = val.as_u64().ok_or_else(|| invalid("invalid display_no"))?;
-    if raw == 0 {
-        return Err(invalid("display_no must be positive"));
-    }
-    let num = usize::try_from(raw).map_err(|_| invalid("display_no overflow"))?;
-    num.checked_add(1)
-        .ok_or_else(|| invalid("display_no overflow"))?;
-    Ok(Some(num))
-}
-
-fn visit_utterances_mut(
-    timeline: &mut [Value],
-    mut visit: impl FnMut(&mut Value) -> io::Result<()>,
-) -> io::Result<()> {
-    for block in timeline {
-        match block["kind"].as_str() {
-            Some("utterance" | "bed_start") => visit(block)?,
-            Some("parallel_group") => {
-                visit(&mut block["lead"])?;
-                for child in block["concurrent"].as_array_mut().into_iter().flatten() {
-                    visit(child)?;
-                }
-            }
-            Some("unison") => {
-                for line in block["lines"].as_array_mut().into_iter().flatten() {
-                    let voices = line["voices"].as_object_mut();
-                    for voice in voices.into_iter().flat_map(Map::values_mut) {
-                        visit(voice)?;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn assign_missing_display_nos(timeline: &mut [Value]) -> io::Result<()> {
-    let mut claimed = BTreeSet::new();
-    visit_utterances_mut(timeline, |node| {
-        claimed.extend(parse_explicit_display_no(node)?);
-        Ok(())
-    })?;
-    let mut unclaimed = (1usize..).filter(|number| !claimed.contains(number));
-    visit_utterances_mut(timeline, |node| {
-        if parse_explicit_display_no(node)?.is_none() {
-            node["display_no"] = json!(unclaimed.next());
-        }
-        Ok(())
-    })
 }
 
 #[cfg(test)]
@@ -2211,37 +1924,6 @@ mod tests {
     }
 
     #[test]
-    fn dialogue_fingerprint_changes_with_dialogue_but_not_with_se_and_pauses() {
-        let cast = two_speaker_cast();
-        let original = "\
-トラック1：確認
-[SE: 扉]{id=door-1}
-葵：【正面・中】おはよう。
-凛：【右・近】おはよう！
-";
-        let doc1 = parse_script_txt(original, Some(&cast)).expect("parse original");
-
-        let edited_se_and_pause = "\
-トラック1：確認
-[SE(間): チャイム]{id=chime-1}
-[SE: 扉]{id=door-1}
-葵：【正面・中】おは[SE: 鳥の声]{id=bird-1}よう。
-凛[接続=即]：【右・近】おはよう！
-";
-        let doc2 = parse_script_txt(edited_se_and_pause, Some(&cast)).expect("parse edited");
-        assert_eq!(dialogue_fingerprint(&doc1), dialogue_fingerprint(&doc2));
-
-        let altered_dialogue = "\
-トラック1：確認
-[SE: 扉]{id=door-1}
-葵：【正面・中】こんばんは。
-凛：【右・近】おはよう！
-";
-        let doc_bad = parse_script_txt(altered_dialogue, Some(&cast)).expect("parse altered");
-        assert_ne!(dialogue_fingerprint(&doc1), dialogue_fingerprint(&doc_bad));
-    }
-
-    #[test]
     fn ruby_parsing_handles_adjacent_implicit_clamping_and_inline_tags() {
         let cast = two_speaker_cast();
         let text = "\
@@ -2378,64 +2060,6 @@ mod tests {
             .expect("zipped order starts on row 0 (b) and stops on row 1 (a)");
         crate::script::compiled::load_value(doc.into_compiled(), "00".to_owned(), true)
             .expect("compiled loader agrees with zipped stream order");
-    }
-
-    #[test]
-    fn parallel_anchor_cue_shift_changes_dialogue_fingerprint_even_for_se_cue_prefix() {
-        let make_doc = |offset: usize| ScriptInspectDocument {
-            schema: SCRIPT_INSPECT_SCHEMA_VERSION.to_owned(),
-            mode: ScriptMode::U2m,
-            track: Some("Tr1".to_owned()),
-            title: None,
-            cast: BTreeMap::from([
-                (
-                    "a".to_owned(),
-                    InspectCastMember {
-                        display_name: "葵".to_owned(),
-                        acting: None,
-                    },
-                ),
-                (
-                    "b".to_owned(),
-                    InspectCastMember {
-                        display_name: "凛".to_owned(),
-                        acting: None,
-                    },
-                ),
-            ]),
-            raw_lines: Vec::new(),
-            timeline: vec![json!({
-                "kind": "parallel_group",
-                "id": "b0001",
-                "lead": {
-                    "id": "b0002",
-                    "display_no": 1,
-                    "speaker": "a",
-                    "text": "あいうえお",
-                    "role": "lead",
-                    "cues": {
-                        "se_cue_1": {"codepoint_offset": offset},
-                        "se_cue_2": {"codepoint_offset": 3}
-                    }
-                },
-                "concurrent": [{
-                    "id": "b0003",
-                    "display_no": 2,
-                    "speaker": "b",
-                    "text": "うん",
-                    "role": "peer",
-                    "anchor": "cue:se_cue_1"
-                }]
-            })],
-        };
-
-        let d1 = make_doc(1);
-        let d2 = make_doc(2);
-        assert_ne!(
-            dialogue_fingerprint(&d1),
-            dialogue_fingerprint(&d2),
-            "moving a cue referenced by a parallel anchor must alter dialogue fingerprint"
-        );
     }
 
     #[test]

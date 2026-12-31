@@ -9,7 +9,7 @@ use crate::commands::{
 use crate::util::invalid;
 use otohane_io::{
     filesystem::{open_source, publish_directory},
-    script::{CueMode, EventAnchor},
+    script::CueMode,
     se::{label, Labels},
     snapshot::hash_path,
 };
@@ -23,7 +23,7 @@ struct BriefCue {
     cue_id: String,
     label: String,
     mode: &'static str,
-    script_at: Option<EventAnchor>,
+    script_at: Option<String>,
     edited_time_s: Option<f64>,
     pan: Option<f64>,
     default_length_s: Option<String>,
@@ -93,7 +93,7 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
                 } else {
                     "one_shot"
                 },
-                script_at: placement.map(|p| p.at.clone()),
+                script_at: placement.map(|p| p.at.to_string()),
                 edited_time_s: None,
                 pan: placement.and_then(|p| p.pan),
                 default_length_s: bound

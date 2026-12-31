@@ -1,6 +1,7 @@
 use super::{
+    inspect::SeAction,
     txt::{self, TxtLine},
-    CueMode, EventAnchor, EventPlacement, Line, LineKind, ReadingMap, Script,
+    CueMode, EventAt, EventPlacement, EventTarget, Line, LineKind, ReadingMap, Script,
 };
 use crate::invalid;
 use sha2::{Digest, Sha256};
@@ -41,8 +42,7 @@ struct Lowering {
 struct EventDraft {
     se: usize,
     dialogue: usize,
-    at: EventAnchor,
-    offset: Option<usize>,
+    at: EventAt,
     owner: Option<String>,
     angle: Option<f64>,
     pan: Option<f64>,
@@ -171,10 +171,9 @@ impl Lowering {
             number,
         )?;
         for event in parsed.se_events {
-            let offset = match &event.at {
-                EventAnchor::Cue(cue) => parsed.cues.get(cue).map(|cue| cue.codepoint_offset),
-                EventAnchor::Start | EventAnchor::End => None,
-            };
+            let at = EventAt::resolve(event.at, |key| {
+                parsed.cues.get(key).map(|cue| cue.codepoint_offset)
+            })?;
             let angle = event
                 .owner
                 .as_deref()
@@ -183,8 +182,7 @@ impl Lowering {
             self.events.push(EventDraft {
                 se,
                 dialogue,
-                offset,
-                at: event.at,
+                at,
                 owner: event.owner,
                 angle,
                 pan: event.pan,
@@ -193,16 +191,11 @@ impl Lowering {
         Ok(())
     }
 
-    fn push_se(
-        &mut self,
-        number: usize,
-        label: String,
-        action: txt::SeAction,
-    ) -> io::Result<usize> {
+    fn push_se(&mut self, number: usize, label: String, action: SeAction) -> io::Result<usize> {
         let index = self.lines.len();
         let (mode, label) = match action {
-            txt::SeAction::Once => (CueMode::OneShot, norm(&label)),
-            txt::SeAction::StreamStart { stream } => {
+            SeAction::Once => (CueMode::OneShot, norm(&label)),
+            SeAction::StreamStart { stream } => {
                 let key = norm(&stream);
                 let label = norm(&label);
                 if let Some((start, _)) = self.active.insert(key.clone(), (index, label.clone())) {
@@ -213,7 +206,7 @@ impl Lowering {
                 }
                 (CueMode::Start, label)
             }
-            txt::SeAction::StreamStop { stream } => {
+            SeAction::StreamStop { stream } => {
                 let key = norm(&stream);
                 let (start, label) = self.active.remove(&key).ok_or_else(|| {
                     invalid(format!(
@@ -262,10 +255,7 @@ impl Lowering {
             .into_iter()
             .map(|event| {
                 let placement = EventPlacement {
-                    standalone: false,
-                    gap_override_s: None,
-                    utterance: Some(ids[event.dialogue].clone()),
-                    offset: event.offset,
+                    target: EventTarget::Utterance(ids[event.dialogue].clone()),
                     at: event.at,
                     owner: event.owner,
                     angle: event.angle,

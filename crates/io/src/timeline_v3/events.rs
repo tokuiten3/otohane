@@ -1,7 +1,7 @@
 use super::{add, single_frame, LaneInput, Timeline};
 use crate::{
     invalid,
-    script::{EventAnchor, Script},
+    script::{EventAt, EventTarget, Script},
 };
 use std::{collections::BTreeMap, io};
 
@@ -72,34 +72,31 @@ impl Timeline {
                         _ => None,
                     }
                 }
-                None if event.standalone => script
-                    .compiled
-                    .as_ref()
-                    .and_then(|doc| doc["timeline"].as_array())
-                    .and_then(|blocks| blocks.iter().find(|b| b["se"]["id"] == id.as_str()))
-                    .and_then(|b| self.blocks.get(b["id"].as_str()?))
-                    .map(|span| span[0]),
-                None => {
-                    let utterance = event
-                        .utterance
-                        .as_deref()
-                        .ok_or_else(|| invalid("missing event utterance"))?;
-                    let block = || self.blocks.get(utterance);
-                    match &event.at {
-                        EventAnchor::Start => block().map(|span| span[0]),
-                        EventAnchor::End => block().map(|span| span[1]),
-                        EventAnchor::Cue(cue) => {
-                            single_frame(inputs.iter().flat_map(|(speaker, input)| {
-                                let points = input.cue_points(utterance, cue).unwrap_or_default();
-                                self.lanes[speaker]
-                                    .clips
-                                    .iter()
-                                    .filter(|c| c.utterance_id == utterance)
-                                    .flat_map(|c| points.iter().filter_map(|&p| c.program_at(p)))
-                            }))
+                None => match &event.target {
+                    EventTarget::Standalone { block_id, .. } => {
+                        self.blocks.get(block_id).map(|span| span[0])
+                    }
+                    EventTarget::Utterance(utterance) => {
+                        let block = || self.blocks.get(utterance);
+                        match &event.at {
+                            EventAt::Start => block().map(|span| span[0]),
+                            EventAt::End => block().map(|span| span[1]),
+                            EventAt::Cue { key: cue, .. } => {
+                                single_frame(inputs.iter().flat_map(|(speaker, input)| {
+                                    let points =
+                                        input.cue_points(utterance, cue).unwrap_or_default();
+                                    self.lanes[speaker]
+                                        .clips
+                                        .iter()
+                                        .filter(|c| c.utterance_id == *utterance)
+                                        .flat_map(|c| {
+                                            points.iter().filter_map(|&p| c.program_at(p))
+                                        })
+                                }))
+                            }
                         }
                     }
-                }
+                },
             }
             .ok_or_else(|| invalid(format!("unresolved SE anchor {id}")))?;
             self.se_anchors.insert(id.clone(), frame);

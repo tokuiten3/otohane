@@ -31,7 +31,7 @@ timeline:
     )
     .unwrap();
     let mut script = Script::load(&path).unwrap();
-    assert_eq!(script.events["se0001"].utterance.as_deref(), Some("b0003"));
+    assert_eq!(script.events["se0001"].utterance(), Some("b0003"));
     assert_eq!(
         script.inline_cues().collect::<Vec<_>>(),
         [("b0003", "q", 1)]
@@ -44,7 +44,10 @@ timeline:
     assert_eq!(script.voice_slots().unwrap()["z"][&id("b0003")], 0);
     assert_eq!(script.speakers().unwrap(), ["z".into()].into());
     assert_eq!(script.events.len(), 1);
-    assert_eq!(script.events["se0001"].offset, Some(1));
+    assert!(matches!(
+        script.events["se0001"].at,
+        otohane_io::script::EventAt::Cue { offset: 1, .. }
+    ));
 }
 
 #[test]

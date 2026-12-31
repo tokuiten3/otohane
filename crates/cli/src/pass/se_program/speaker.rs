@@ -38,7 +38,7 @@ pub(crate) fn standalone_lengths(
             .events
             .get(&line.id)
             .ok_or_else(|| invalid(format!("missing SE event {}", line.id)))?;
-        if !event.standalone {
+        if !event.is_standalone() {
             continue;
         }
         let binding = track
@@ -48,7 +48,7 @@ pub(crate) fn standalone_lengths(
             .ok_or_else(|| invalid("standalone SE requires a bound label"))?;
         let layers = select_layers(line, label, binding, rate, &mut assets, &mut adjustments)?;
         let lead = frames(binding.after_voice_gap_s.as_ref(), rate)?;
-        let tail = match event.gap_override_s {
+        let tail = match event.gap_override_s() {
             Some(s) => override_frames(s, rate)?,
             None => frames(binding.after_se_gap_s.as_ref(), rate)?,
         };
@@ -287,7 +287,7 @@ mod tests {
     use super::*;
     use crate::pass::test_support::{dialogue_track, hash, snapshot};
     use otohane_io::{
-        script::{EventAnchor, EventPlacement, Script},
+        script::{EventAt, EventPlacement, EventTarget, Script},
         se::Labels,
         timeline_v3::{Clip, ClipRole, Lane, Timeline, SCHEMA},
         work::Work,
@@ -360,11 +360,8 @@ mod tests {
                 (
                     "se1".into(),
                     EventPlacement {
-                        offset: None,
-                        standalone: false,
-                        gap_override_s: None,
-                        utterance: None,
-                        at: EventAnchor::Start,
+                        target: EventTarget::Utterance("L1".into()),
+                        at: EventAt::Start,
                         owner: None,
                         angle: None,
                         pan: None,
@@ -373,11 +370,8 @@ mod tests {
                 (
                     "se2".into(),
                     EventPlacement {
-                        offset: None,
-                        standalone: false,
-                        gap_override_s: None,
-                        utterance: None,
-                        at: EventAnchor::End,
+                        target: EventTarget::Utterance("L1".into()),
+                        at: EventAt::End,
                         owner: None,
                         angle: None,
                         pan: None,
@@ -509,11 +503,8 @@ mod tests {
             events: BTreeMap::from([(
                 "se1".into(),
                 EventPlacement {
-                    offset: None,
-                    standalone: false,
-                    gap_override_s: None,
-                    utterance: None,
-                    at: EventAnchor::Start,
+                    target: EventTarget::Utterance("L1".into()),
+                    at: EventAt::Start,
                     owner: None,
                     angle: None,
                     pan: None,

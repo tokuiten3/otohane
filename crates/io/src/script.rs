@@ -1,10 +1,11 @@
 mod compiled;
-pub mod txt;
+pub mod inspect;
+mod txt;
 mod u2;
 use crate::filesystem::open_source;
 use crate::invalid;
 pub(crate) use compiled::BlockKind;
-pub use compiled::{CompiledScript, EventPlacement, UtteranceJoin};
+pub use compiled::{CompiledScript, EventAt, EventPlacement, EventTarget, UtteranceJoin};
 use otohane_foundation::config::CastMember;
 use otohane_plan::decisions::Id;
 use sha2::{Digest, Sha256};
@@ -159,12 +160,8 @@ impl Script {
             .filter_map(|(node, _)| node["id"].as_str())
             .collect::<std::collections::BTreeSet<_>>();
         self.readings.retain(|id, _| ids.contains(id.as_str()));
-        self.events.retain(|_, event| {
-            event
-                .utterance
-                .as_deref()
-                .is_some_and(|id| ids.contains(id))
-        });
+        self.events
+            .retain(|_, event| event.utterance().is_some_and(|id| ids.contains(id)));
         self.lines.retain(|line| {
             ids.contains(line.id.split(':').next().unwrap_or_default())
                 || self.events.contains_key(&line.id)
@@ -243,11 +240,11 @@ impl Script {
             .is_none()
             .then(|| {
                 self.events.values().filter_map(|event| {
-                    let utterance = event.utterance.as_deref()?;
-                    let EventAnchor::Cue(cue) = &event.at else {
+                    let utterance = event.utterance()?;
+                    let EventAt::Cue { key, offset } = &event.at else {
                         return None;
                     };
-                    Some((utterance, cue.as_str(), event.offset?))
+                    Some((utterance, key.as_str(), *offset))
                 })
             })
             .into_iter()
@@ -286,61 +283,20 @@ impl Script {
     pub fn inspect(
         path: &Path,
         cast: Option<&BTreeMap<String, CastMember>>,
-    ) -> io::Result<txt::ScriptInspectDocument> {
+    ) -> io::Result<inspect::ScriptInspectDocument> {
         let mut text = String::new();
         open_source(path)?.read_to_string(&mut text)?;
         if Self::is_compiled(path) {
             let sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
             let script = compiled::load(&text, sha256, true)?;
-            let doc_val = script
+            let compiled = script
                 .compiled
                 .as_ref()
                 .ok_or_else(|| invalid("missing compiled script"))?;
-            let mut inspect_cast = BTreeMap::new();
-            if let Some(obj) = doc_val["cast"].as_object() {
-                for (id, member) in obj {
-                    let display_name = member["display_name"]
-                        .as_str()
-                        .or_else(|| member["name"].as_str())
-                        .or_else(|| cast.and_then(|c| c.get(id)).map(|m| m.name.as_str()))
-                        .unwrap_or(id.as_str())
-                        .to_owned();
-                    let acting = member["acting"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .or_else(|| cast.and_then(|c| c.get(id)).and_then(|m| m.acting.clone()));
-                    inspect_cast.insert(
-                        id.clone(),
-                        txt::InspectCastMember {
-                            display_name,
-                            acting,
-                        },
-                    );
-                }
-            }
-            let mode = txt::ScriptMode::for_speaker_count(inspect_cast.len());
-            let raw_lines = text
-                .lines()
-                .enumerate()
-                .map(|(idx, line)| txt::InspectRawLine {
-                    line_no: idx + 1,
-                    kind: "compiled",
-                    raw: line.to_owned(),
-                })
-                .collect();
-            let mut timeline = doc_val["timeline"].as_array().cloned().unwrap_or_default();
-            txt::assign_missing_display_nos(&mut timeline)?;
-            return Ok(txt::ScriptInspectDocument {
-                schema: txt::SCRIPT_INSPECT_SCHEMA_VERSION.to_owned(),
-                mode,
-                track: doc_val["track"].as_str().map(str::to_owned),
-                title: doc_val["title"].as_str().map(str::to_owned),
-                cast: inspect_cast,
-                raw_lines,
-                timeline,
-            });
+            inspect::from_compiled(compiled, &text, cast)
+        } else {
+            txt::parse_script_txt(&text, cast)
         }
-        txt::parse_script_txt(&text, cast)
     }
 
     pub fn inspect_json(
@@ -459,7 +415,7 @@ mod tests {
         other.retain_voice("b").unwrap();
         assert!(other.pause_targets().is_empty());
         let inspected = Script::inspect_json(&path, Some(&cast)).expect("inspect_json");
-        assert_eq!(inspected["schema"], txt::SCRIPT_INSPECT_SCHEMA_VERSION);
+        assert_eq!(inspected["schema"], inspect::SCRIPT_INSPECT_SCHEMA_VERSION);
         assert_eq!(inspected["mode"], "u2m");
         assert_eq!(inspected["track"], "Tr1");
         assert_eq!(inspected["title"], "駅前の挨拶");
@@ -697,12 +653,17 @@ timeline:
             .events
             .get(&mid_se.id)
             .expect("inline SE must have EventPlacement");
-        assert_eq!(placement.utterance.as_deref(), Some(mid_utt.id.as_str()));
-        assert_eq!(placement.at, EventAnchor::Cue("se_cue_1".to_owned()));
-        assert_eq!(placement.offset, Some(1));
+        assert_eq!(placement.utterance(), Some(mid_utt.id.as_str()));
+        assert_eq!(
+            placement.at,
+            EventAt::Cue {
+                key: "se_cue_1".into(),
+                offset: 1
+            }
+        );
         assert_eq!(placement.owner.as_deref(), Some("solo"));
         assert_eq!(placement.angle, Some(90.0));
-        assert!(!placement.standalone);
+        assert!(!placement.is_standalone());
 
         let cues: Vec<_> = script.inline_cues().collect();
         assert_eq!(cues, vec![(mid_utt.id.as_str(), "se_cue_1", 1)]);
@@ -723,17 +684,15 @@ timeline:
             .find(|l| matches!(&l.kind, LineKind::Se { label, .. } if label == "閉"))
             .expect("end inline SE");
         assert_eq!(
-            script.events[&start_se.id].utterance.as_deref(),
+            script.events[&start_se.id].utterance(),
             Some(edge_utt.id.as_str())
         );
-        assert_eq!(script.events[&start_se.id].at, EventAnchor::Start);
-        assert_eq!(script.events[&start_se.id].offset, None);
+        assert_eq!(script.events[&start_se.id].at, EventAt::Start);
         assert_eq!(
-            script.events[&end_se.id].utterance.as_deref(),
+            script.events[&end_se.id].utterance(),
             Some(edge_utt.id.as_str())
         );
-        assert_eq!(script.events[&end_se.id].at, EventAnchor::End);
-        assert_eq!(script.events[&end_se.id].offset, None);
+        assert_eq!(script.events[&end_se.id].at, EventAt::End);
     }
 
     #[test]

@@ -53,14 +53,14 @@ pub(in crate::pass) fn needs_spacing_activity(
             return Ok(true);
         }
         let event = track.script.events.get(&line.id);
-        if event.is_some_and(|e| !e.standalone) {
+        if event.is_some_and(|e| !e.is_standalone()) {
             continue;
         }
         let Some(binding) = labels.bindings.get(label) else {
             continue;
         };
         if binding.after_se_gap_s.is_some()
-            || event.and_then(|e| e.gap_override_s).is_some()
+            || event.and_then(|e| e.gap_override_s()).is_some()
             || frames(binding.after_voice_gap_s.as_ref(), rate)? > 0
         {
             return Ok(true);
@@ -298,13 +298,13 @@ pub(super) fn resolve_cues<'a>(
             .iter()
             .find(|line| matches!(line.kind, LineKind::Dialogue(_)));
         let event = track.script.events.get(&line.id);
-        let gap = if event.is_some_and(|e| !e.standalone) {
+        let gap = if event.is_some_and(|e| !e.is_standalone()) {
             CueGap::Planned(GapPlan::default())
         } else {
             cue_gap(
                 binding,
                 CuePosition {
-                    gap_override_s: event.and_then(|e| e.gap_override_s),
+                    gap_override_s: event.and_then(|e| e.gap_override_s()),
                     anchor_program,
                     stop: stop_extent,
                 },

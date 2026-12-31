@@ -437,8 +437,8 @@ timeline:
     };
     std::fs::write(&path, doc("standalone_gap", 4, ", gap_override_s: 0.45")).unwrap();
     let script = Script::load(&path).unwrap();
-    assert!(script.events["se0001"].standalone);
-    assert_eq!(script.events["se0001"].gap_override_s, Some(0.45));
+    assert!(script.events["se0001"].is_standalone());
+    assert_eq!(script.events["se0001"].gap_override_s(), Some(0.45));
 
     for bad in [
         doc("concurrent_next", 4, ", gap_override_s: 0.45"),

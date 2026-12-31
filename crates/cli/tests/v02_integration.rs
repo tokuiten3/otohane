@@ -13,7 +13,7 @@ use otohane_foundation::config::{
     WORK_SCHEMA_VERSION,
 };
 use otohane_io::{
-    script::{txt::SCRIPT_INSPECT_SCHEMA_VERSION, LineKind, Script},
+    script::{inspect::SCRIPT_INSPECT_SCHEMA_VERSION, LineKind, Script},
     se::Labels,
 };
 use otohane_perception::doctor::DOCTOR_SCHEMA_VERSION;

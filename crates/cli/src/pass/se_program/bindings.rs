@@ -2,7 +2,7 @@ use super::spacing::SeInputs;
 use super::{continuous::stop_before_start, resolve_program_point};
 use crate::util::invalid;
 use otohane_io::{
-    script::{cue_key, CueMode, EventAnchor, Line, LineKind},
+    script::{cue_key, CueMode, EventAt, Line, LineKind},
     work::PreparedTrack,
 };
 use otohane_plan::{
@@ -68,7 +68,7 @@ pub(in crate::pass) fn bind_ledger_anchors<'a>(
         }
     }
     for (key, event) in &track.script.events {
-        let Some(utterance) = &event.utterance else {
+        let Some(utterance) = event.utterance() else {
             continue;
         };
         let mut uses = ledger.uses_for_line(utterance);
@@ -80,20 +80,24 @@ pub(in crate::pass) fn bind_ledger_anchors<'a>(
             }
             continue;
         }
-        if let (EventAnchor::Cue(cue), Some(_)) = (&event.at, event.offset) {
-            let frames = candidates
-                .and_then(|all| all.get(&cue_key(utterance, cue)))
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            let Some(point) = ledger.cue_anchor(utterance, frames).map_err(invalid)? else {
-                return Err(invalid(format!(
-                    "unresolved cue {key} at {}: manual source anchor required",
-                    event.at
-                )));
-            };
-            bound.insert(key.as_str(), point);
-            continue;
-        }
+        let end = match &event.at {
+            EventAt::Start => false,
+            EventAt::End => true,
+            EventAt::Cue { key: cue, .. } => {
+                let frames = candidates
+                    .and_then(|all| all.get(&cue_key(utterance, cue)))
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                let Some(point) = ledger.cue_anchor(utterance, frames).map_err(invalid)? else {
+                    return Err(invalid(format!(
+                        "unresolved cue {key} at {}: manual source anchor required",
+                        event.at
+                    )));
+                };
+                bound.insert(key.as_str(), point);
+                continue;
+            }
+        };
         let Some((segment, range)) = uses.next() else {
             return Err(invalid(format!(
                 "unresolved cue {key}: missing retained {utterance}"
@@ -126,15 +130,7 @@ pub(in crate::pass) fn bind_ledger_anchors<'a>(
         } else {
             range
         };
-        let sample = match &event.at {
-            EventAnchor::Start => reading.start(),
-            EventAnchor::End => reading.end(),
-            at @ EventAnchor::Cue(_) => {
-                return Err(invalid(format!(
-                    "unresolved cue {key} at {at}: manual source anchor required"
-                )))
-            }
-        };
+        let sample = if end { reading.end() } else { reading.start() };
         bound.insert(
             key.as_str(),
             SourcePoint::on_range(sample, segment.id.clone(), range).map_err(invalid)?,

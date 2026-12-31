@@ -31,7 +31,7 @@ pub fn run(args: &[String]) -> io::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use otohane_io::script::txt::SCRIPT_INSPECT_SCHEMA_VERSION;
+    use otohane_io::script::inspect::SCRIPT_INSPECT_SCHEMA_VERSION;
     use std::fs;
 
     fn words(items: &[&str]) -> Vec<String> {

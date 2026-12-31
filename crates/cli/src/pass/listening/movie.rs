@@ -1,5 +1,6 @@
-use super::{read, scratch_dir, AudioReader};
+use super::{read, scratch_dir};
 use crate::util::invalid;
+use otohane_io::audio::open_audio;
 use std::{
     ffi::OsString,
     io,
