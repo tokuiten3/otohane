@@ -85,3 +85,27 @@ pub(super) fn measure_power(reader: &mut AudioReader, range: [i64; 2]) -> io::Re
         max_window_power: max_window / window_frames as f64,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_quiet_thresholds_are_strict_and_clamp_the_floor_after_gain() {
+        for (peak, window, gain, floor, excess, non_quiet) in [
+            (-38.0, -50.0, 0.0, -62.0, false, false),
+            (-38.0, -50.0, 0.1, -62.0, false, true),
+            (-40.0, -50.0, 0.0, -62.1, true, true),
+            (-180.0, -188.0, 0.0, -210.0, false, false),
+            (-180.0, -188.0, 1.0, -210.0, true, true),
+        ] {
+            let power = Power {
+                peak_power: [0.0, 10f64.powf(peak / 10.0)],
+                max_window_power: 10f64.powf(window / 10.0),
+            };
+            let levels = apply_gain_and_floor(&power, gain, Some(floor));
+            assert_eq!(levels.exceeds_floor(), excess);
+            assert_eq!(levels.non_quiet(), non_quiet);
+        }
+    }
+}

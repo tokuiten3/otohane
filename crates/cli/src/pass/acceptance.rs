@@ -35,14 +35,47 @@ pub(super) struct Recorded {
     pub verdict: Verdict,
 }
 
-pub(super) fn evaluate(
+pub(super) fn needs_update(
     ledger: &EditLedgerV3,
+    decisions: Option<&TrackDecisions>,
     report: &BuildReceipt,
-) -> Result<Option<Verdict>, DecisionError> {
-    evaluate_with_decisions(ledger, None, report)
+) -> bool {
+    !ledger.accepted_findings().is_empty()
+        || decisions.is_some_and(|decisions| !decisions.accepted_findings.is_empty())
+        || report.acceptance.is_some()
 }
 
-pub(super) fn evaluate_with_decisions(
+pub(super) fn settle(
+    path: &Path,
+    ledger: &EditLedgerV3,
+    decisions: Option<&TrackDecisions>,
+    report: &BuildReceipt,
+    seal: &[u8],
+    update: bool,
+) -> Result<(Status, Vec<OutcomeReason>), super::VoicePassError> {
+    use super::VoicePassError;
+    let verdict = evaluate(ledger, decisions, report)?;
+    if update {
+        publish(path, verdict.as_ref(), seal).map_err(|error| match error.kind() {
+            io::ErrorKind::InvalidData => VoicePassError::InvalidReport(error),
+            _ => VoicePassError::Publication(error),
+        })?;
+    }
+    match verdict {
+        Some(verdict)
+            if update
+                || report
+                    .acceptance
+                    .as_ref()
+                    .is_some_and(|saved| saved.verdict == verdict) =>
+        {
+            Ok((verdict.status, verdict.reasons))
+        }
+        _ => Ok((report.status, report.reasons.clone())),
+    }
+}
+
+pub(super) fn evaluate(
     ledger: &EditLedgerV3,
     decisions: Option<&TrackDecisions>,
     report: &BuildReceipt,
@@ -51,11 +84,7 @@ pub(super) fn evaluate_with_decisions(
     if let Some(decisions) = decisions {
         for item in &decisions.accepted_findings {
             let finding_id = Id::parse(item.finding_id.clone())?;
-            if item.fingerprint.trim().is_empty() || item.reason.trim().is_empty() {
-                return Err(DecisionError::Invalid(
-                    "accepted finding requires non-empty fingerprint and reason",
-                ));
-            }
+
             if let Some(existing) = combined.iter().find(|entry| entry.finding_id == finding_id) {
                 if existing.fingerprint != item.fingerprint {
                     return Err(DecisionError::Invalid(
@@ -108,15 +137,7 @@ pub(super) fn evaluate_with_decisions(
         .any(|reason| matches!(reason, OutcomeReason::Referred(_)))
     {
         Status::WaitingForUser
-    } else if reasons.iter().all(|reason| {
-        matches!(
-            reason,
-            OutcomeReason::EditFinding {
-                blocking: false,
-                ..
-            }
-        )
-    }) {
+    } else if reasons.iter().all(OutcomeReason::is_advisory) {
         Status::Complete
     } else {
         Status::Incomplete
@@ -163,7 +184,7 @@ pub(super) fn verify_saved(report: &BuildReceipt, ledger: &EditLedgerV3) -> io::
         .clone()
         .with_accepted_findings(findings)
         .map_err(report_integrity)?;
-    let calculated = evaluate(&authorization, report).map_err(report_integrity)?;
+    let calculated = evaluate(&authorization, None, report).map_err(report_integrity)?;
     if calculated.as_ref() != Some(&saved.verdict) {
         return Err(report_integrity(
             "stored verdict does not follow from the accepted findings",
@@ -209,7 +230,7 @@ pub(super) fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{pass::build_report::verified_mix_report_sealed, workflow::OutcomeReason};
+    use crate::{pass::build_report::VerifiedReport, workflow::OutcomeReason};
     use otohane_plan::snapshot::ContentHash;
     use serde_json::{json, Value};
 
@@ -298,9 +319,13 @@ mod tests {
 
     #[test]
     fn protected_fade_requires_only_one_acceptance() {
-        let verdict = evaluate(&ledger(&[(PROTECTED, PROTECTED_FINGERPRINT)]), &report())
-            .unwrap()
-            .unwrap();
+        let verdict = evaluate(
+            &ledger(&[(PROTECTED, PROTECTED_FINGERPRINT)]),
+            None,
+            &report(),
+        )
+        .unwrap()
+        .unwrap();
         assert!(verdict.reasons.is_empty());
         assert_eq!(verdict.status, Status::Complete);
     }
@@ -308,7 +333,7 @@ mod tests {
     #[test]
     fn acceptance_requires_the_current_review_id_and_fingerprint() {
         for finding in [(FADE, FADE_FINGERPRINT), (FADE, "12"), (PROTECTED, "12")] {
-            let error = evaluate(&ledger(&[finding]), &report()).unwrap_err();
+            let error = evaluate(&ledger(&[finding]), None, &report()).unwrap_err();
             assert!(format!("{error:?}").contains("accept requires exact review finding"));
         }
     }
@@ -319,9 +344,13 @@ mod tests {
         receipt
             .reasons
             .push(OutcomeReason::Review("voice.seam.1.other".into()));
-        let verdict = evaluate(&ledger(&[(PROTECTED, PROTECTED_FINGERPRINT)]), &receipt)
-            .unwrap()
-            .unwrap();
+        let verdict = evaluate(
+            &ledger(&[(PROTECTED, PROTECTED_FINGERPRINT)]),
+            None,
+            &receipt,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(
             verdict.reasons,
             vec![OutcomeReason::Review("voice.seam.1.other".into())]
@@ -338,9 +367,13 @@ mod tests {
         receipt
             .reasons
             .push(OutcomeReason::RequiredUnmeasured("voice.geometry".into()));
-        let verdict = evaluate(&ledger(&[(PROTECTED, PROTECTED_FINGERPRINT)]), &receipt)
-            .unwrap()
-            .unwrap();
+        let verdict = evaluate(
+            &ledger(&[(PROTECTED, PROTECTED_FINGERPRINT)]),
+            None,
+            &receipt,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(
             verdict.reasons,
             vec![
@@ -362,7 +395,7 @@ mod tests {
                 fingerprint: PROTECTED_FINGERPRINT.repeat(32),
                 reason: "reviewed via decisions file".into(),
             });
-        let verdict = evaluate_with_decisions(&base_ledger, Some(&decisions), &report())
+        let verdict = evaluate(&base_ledger, Some(&decisions), &report())
             .unwrap()
             .unwrap();
         assert!(verdict.reasons.is_empty());
@@ -375,7 +408,7 @@ mod tests {
                 fingerprint: "00".repeat(32),
                 reason: "wrong fingerprint".into(),
             });
-        assert!(evaluate_with_decisions(&base_ledger, Some(&bad), &report()).is_err());
+        assert!(evaluate(&base_ledger, Some(&bad), &report()).is_err());
     }
 
     #[test]
@@ -389,11 +422,16 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         let seal = ContentHash::of(&bytes);
         std::fs::write(build.join(REPORT_DIGEST), seal.to_hex()).unwrap();
-        assert_eq!(verified_mix_report_sealed(&path).unwrap().3, seal);
+        assert_eq!(VerifiedReport::read(&path).unwrap().seal, seal);
 
-        let verdict = evaluate(&ledger(&[(PROTECTED, PROTECTED_FINGERPRINT)]), &receipt).unwrap();
+        let verdict = evaluate(
+            &ledger(&[(PROTECTED, PROTECTED_FINGERPRINT)]),
+            None,
+            &receipt,
+        )
+        .unwrap();
         publish(&build, verdict.as_ref(), seal.to_hex().as_bytes()).unwrap();
         assert_ne!(ContentHash::of(std::fs::read(&path).unwrap()), seal);
-        assert_eq!(verified_mix_report_sealed(&path).unwrap().3, seal);
+        assert_eq!(VerifiedReport::read(&path).unwrap().seal, seal);
     }
 }

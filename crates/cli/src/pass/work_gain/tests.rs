@@ -1,5 +1,5 @@
 use super::pauses::collect_pause_targets;
-use super::review::is_excessive_offset_boost;
+use super::review::check_offset_boost;
 use otohane_plan::{
     edit_v3::{ReadyEditLedgerV3, SegmentKindV3},
     interval::{DisjointSpans, SourceRange},
@@ -14,10 +14,79 @@ use std::{
 
 #[test]
 fn offset_boost_threshold_matches_calibration() {
-    assert!(!is_excessive_offset_boost(3.0));
-    assert!(!is_excessive_offset_boost(5.9));
-    assert!(is_excessive_offset_boost(6.0));
-    assert!(is_excessive_offset_boost(10.9));
+    use crate::pass::test_support::{hash, snapshot, voice_timeline};
+    use otohane_plan::{
+        measurement::{
+            MeasurementContext, MeasurementContextInput, MeasurementResult, MeasurementState,
+            RenderBinding, RenderScope,
+        },
+        observation::{MethodIdentity, MethodIdentityInput},
+        snapshot::{ContentHash, VersionedContent},
+        time::SampleRate,
+    };
+    use otohane_render::physical_qc::PhysicalMetric;
+    use serde_json::json;
+
+    let gain = |offset| {
+        serde_json::from_value(json!({
+        "median_lufs":-22.0, "common_gain_db":1.0, "tracks":{"Tr1":{
+            "snapshot_sha256":"a", "analysis_id":"b","retained_ir_sha256":"c", "retained_pcm_sha256":"d",
+            "integrated_lufs":-28.0, "sample_peak_dbfs":-12.0, "offset_db":offset,"applied_gain_db":7.0
+        }}
+    })).unwrap()
+    };
+    assert!(check_offset_boost("Tr1", &gain(5.9), &[])
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        check_offset_boost("Tr1", &gain(6.0), &[])
+            .err()
+            .unwrap()
+            .to_string(),
+        "gain offset review has no measured mix identity"
+    );
+
+    let clock = Clock::new(7, SampleRate::new(48000).unwrap()).unwrap();
+    let snapshot = snapshot(clock, 48000, hash('a'), None, None);
+    let ir = voice_timeline(&snapshot, 9, &[0, 48000]);
+    let binding = RenderBinding::new(&snapshot, &ir, hash('b')).unwrap();
+    let version = VersionedContent::contract("synthetic", "v1").unwrap();
+    let method = MethodIdentity::new(MethodIdentityInput {
+        implementation: version.clone(),
+        runtime: version,
+        parameters: BTreeMap::new(),
+        parameters_hash: hash('c'),
+        models: BTreeMap::new(),
+        provider: "synthetic".into(),
+    })
+    .unwrap();
+    let context = MeasurementContext::new(MeasurementContextInput {
+        id: "mix.geometry".into(),
+        check_id: "mix.geometry".into(),
+        target: binding.target(hash('d'), RenderScope::Mix).unwrap(),
+        method,
+        required: true,
+        conditions: BTreeMap::new(),
+    })
+    .unwrap();
+    let mix = MeasurementResult::new(
+        context,
+        MeasurementState::Measured(PhysicalMetric::Geometry {
+            sample_rate: 48000,
+            channels: 2,
+            frames: 48000,
+        }),
+        vec![],
+    )
+    .unwrap();
+    let result = check_offset_boost("Tr1", &gain(6.0), &[mix])
+        .unwrap()
+        .unwrap();
+    let receipt = crate::pass::checks::receipt(&result);
+    assert_eq!(
+        ContentHash::of(serde_json::to_vec(&receipt).unwrap()).to_hex(),
+        "07a5820f1459ea92537b6e20ee9c7116d201016ca9ee012694d9ab398869ea48"
+    );
 }
 
 #[test]

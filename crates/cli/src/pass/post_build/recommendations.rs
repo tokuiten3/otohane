@@ -10,23 +10,18 @@ use otohane_render::{
     voice_build::PROTECTED_FADE_CHECK,
 };
 
-fn check_recommendation(key: &str, check_id: &str) -> Recommendation {
-    let id = if check_id.is_empty() { key } else { check_id };
+fn check_recommendation(id: &str) -> Recommendation {
     if id == "voice.gap.intra_take_pause_noise" {
         return Recommendation::RepairCandidate;
     }
-    if key == "mix.geometry"
-        || key == "voice.geometry"
-        || key.starts_with("se.")
-        || id.starts_with("se.")
-    {
+    if matches!(id, "mix.geometry" | "voice.geometry") || id.starts_with("se.") {
         return Recommendation::ProductionDependency;
     }
     if matches!(
         id,
         SCRIPT_MATCH_CHECK
             | otohane_render::cutcheck::ctc_boundary::ID
-            | "voice.script_check"
+            | otohane_render::cutcheck::script_review::CHECK_ID
             | DIALOGUE_GAP_CHECK
             | "voice.segment.silent_after_retake"
             | "voice.gap.tail_noise_floor"
@@ -34,10 +29,6 @@ fn check_recommendation(key: &str, check_id: &str) -> Recommendation {
             | "mix.true_peak"
             | "voice.integrated-retained"
     ) || id.starts_with("voice.seam.")
-        || key.starts_with("voice.seam.")
-        || key.starts_with(DIALOGUE_GAP_CHECK)
-        || key == SCRIPT_MATCH_CHECK
-        || key == "voice.script_check"
     {
         return Recommendation::EditorFix;
     }
@@ -113,7 +104,7 @@ pub(super) fn classify_reasons(
                     fingerprint: Some(finding.fingerprint.clone()),
                     severity: Some(finding.severity.clone()),
                     reason: finding.reason.clone(),
-                    recommendation: check_recommendation(key, &check.check_id),
+                    recommendation: check_recommendation(&check.check_id),
                 });
             }
             if check.state == "unmeasured" {
@@ -174,38 +165,18 @@ mod tests {
         ] {
             assert_eq!(reason_recommendation(&reason), action);
         }
-        for (key, check, action) in [
-            ("voice.geometry", "voice.geometry", ProductionDependency),
-            (
-                "se.placement.level.cue",
-                "se.placement.level",
-                ProductionDependency,
-            ),
-            ("mix.saturation", "mix.saturation", EditorFix),
-            ("voice.script_check", "voice.script_check", EditorFix),
-            (
-                "voice.cutcheck.script-match",
-                "voice.cutcheck.script-match",
-                EditorFix,
-            ),
-            (
-                "voice.seam.0.join-attenuation",
-                "voice.seam.join-attenuation",
-                EditorFix,
-            ),
-            ("voice.dialogue-gap.a.b", "voice.dialogue-gap", EditorFix),
-            (
-                "voice.gap.digital_zero_hole.0-4800",
-                "voice.gap.digital_zero_hole",
-                Unknown,
-            ),
-            (
-                "voice.cutcheck.alignment",
-                "voice.cutcheck.alignment",
-                Unknown,
-            ),
+        for (check, action) in [
+            ("voice.geometry", ProductionDependency),
+            ("se.placement.level", ProductionDependency),
+            ("mix.saturation", EditorFix),
+            ("voice.script_check", EditorFix),
+            ("voice.cutcheck.script-match", EditorFix),
+            ("voice.seam.join-attenuation", EditorFix),
+            ("voice.dialogue-gap", EditorFix),
+            ("voice.gap.digital_zero_hole", Unknown),
+            ("voice.cutcheck.alignment", Unknown),
         ] {
-            assert_eq!(check_recommendation(key, check), action, "{key}");
+            assert_eq!(check_recommendation(check), action, "{check}");
         }
     }
 

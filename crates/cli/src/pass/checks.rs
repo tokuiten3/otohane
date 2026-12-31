@@ -241,8 +241,21 @@ fn physical_value(metric: &PhysicalMetric) -> Value {
     }
 }
 
-fn receipt<T: Serialize>(result: &MeasurementResult<T>) -> (String, CheckReceipt) {
+pub(super) fn receipt<T: Serialize>(result: &MeasurementResult<T>) -> (String, CheckReceipt) {
     receipt_with_value(result, |value| json!(value))
+}
+
+pub(super) fn se_target(id: &str) -> String {
+    format!("se:{id}")
+}
+
+pub(super) fn target_name(scope: &RenderScope) -> String {
+    match scope {
+        RenderScope::Mix => "mix".into(),
+        RenderScope::Voice => "voice".into(),
+        RenderScope::Seam(index) => format!("seam:{index}"),
+        RenderScope::SePlacement(id) => se_target(id.as_str()),
+    }
 }
 
 fn receipt_with_value<T>(
@@ -252,12 +265,7 @@ fn receipt_with_value<T>(
     use otohane_plan::decisions::Severity;
     let context = result.context();
     let target = context.target();
-    let scope = match target.scope() {
-        RenderScope::Mix => "mix".into(),
-        RenderScope::Voice => "voice".into(),
-        RenderScope::Seam(index) => format!("seam:{index}"),
-        RenderScope::SePlacement(id) => format!("se:{}", id.as_str()),
-    };
+    let scope = target_name(target.scope());
     let (state, reason, value) = match result.state() {
         MeasurementState::Measured(metric) => ("measured", None, Some(value(metric))),
         MeasurementState::Unmeasured { reason } => ("unmeasured", Some(reason.clone()), None),

@@ -24,7 +24,7 @@ use super::{
     acceptance,
     analysis::{load_analysis, LoadedAnalysis},
     build_report::{verify_report, BuildReceipt, REPORT_DIGEST, REPORT_FILE},
-    checks::{check_receipts, required_names, SCRIPT_MATCH_CHECK},
+    checks::{check_receipts, required_names, CheckReceipt, SCRIPT_MATCH_CHECK},
     edit::{self, CheckedEdit, EDIT_FILE},
     gain_reference,
     identity::{script_match_contract, VoiceBuildIdentity},
@@ -53,7 +53,7 @@ pub fn check_published_edit(
     } = &inputs;
     let build_work = track.load_build_work(options.work_root)?;
     if !published_gain_reference_matches(&build_work, options.output)? {
-        return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+        return Ok(VoicePassOutcome::stale());
     }
     let prepared = PreparedPublication::load(&inputs, ready, GainReferencePolicy::RequireFrozen)?;
     let non_quiet_drops = edit::non_quiet_drop_reasons(
@@ -289,19 +289,9 @@ fn verify_publication(
         None => script_match_contract(source, unmeasured)?,
     };
     if build_id != identity.build_id(script_match)?
-        || report.build_id != build_id.to_hex()
-        || report.build_settings_sha256.as_deref() != Some(settings.to_hex().as_str())
-        || report.analysis_id != analysis_id.to_hex()
-        || report.snapshot_sha256 != snapshot.identity().to_hex()
-        || report.timeline_sha256 != timeline.to_hex()
-        || inspected.file_sha256(Path::new("timeline.json"))
-            != Some(report.timeline_sha256.as_str())
-        || report.decisions_sha256 != decisions_hash.to_hex()
-        || report.gain.gain_reference != gain.gain_reference
-        || serde_json::to_vec(&report.gain).or_invalid()?
-            != serde_json::to_vec(gain).or_invalid()?
+        || !report_matches_inputs(&report, &inspected, build_id, &identity)?
     {
-        return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+        return Ok(VoicePassOutcome::stale());
     }
     let published_matches =
         match edit::read_ledger(&path.join(EDIT_FILE)).and_then(|ledger| edit::identity(&ledger)) {
@@ -310,9 +300,87 @@ fn verify_publication(
             Err(error) => return Err(error.into()),
         };
     if !published_matches || !inspection_binding_matches(&report, snapshot, ir) {
-        return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+        return Ok(VoicePassOutcome::stale());
     }
     let enabled = options.script_match.is_some() || sealed_final_asr_provider.is_some();
+    if !required_checks_current(&report, ir, enabled) {
+        return Ok(VoicePassOutcome::stale());
+    }
+    let dialogue = archived
+        .dialogue_gaps
+        .as_ref()
+        .map(|gaps| gaps.evidence(ir))
+        .transpose()?;
+    if !dialogue_checks_current(&report, dialogue.as_ref()) {
+        return Ok(VoicePassOutcome::stale());
+    }
+    verify_measurement_bindings(&report, ir)?;
+    for bus in ["mix", "voice", "se"] {
+        let Some(expected) = report.output_wav_sha256.get(bus) else {
+            return Ok(VoicePassOutcome::incomplete([OutcomeReason::MissingReport]));
+        };
+        if inspected.file_sha256(&publication::wav_path(bus)) != Some(expected.as_str()) {
+            return Err(
+                invalid("build report WAV identity differs from the published audio").into(),
+            );
+        }
+    }
+    acceptance::verify_saved(&report, ledger).map_err(VoicePassError::InvalidReport)?;
+    let update_acceptance =
+        update && acceptance::needs_update(ledger, track_decisions.as_ref(), &report);
+    if update_acceptance {
+        if reusable_qc {
+            eprintln!("otohane: published_qc=reused");
+        } else {
+            eprintln!("otohane: published_qc=remeasure_start");
+            if !remeasured_checks_match(context, path, &report, ready, ledger, dialogue)? {
+                return Ok(VoicePassOutcome::stale());
+            }
+        }
+    }
+    let (status, reasons) = acceptance::settle(
+        path,
+        ledger,
+        track_decisions.as_ref(),
+        &report,
+        &seal,
+        update_acceptance,
+    )?;
+    Ok(VoicePassOutcome {
+        status,
+        reasons,
+        build_id: Some(build_id),
+        artifact: Some(path.clone()),
+        draft_mix_sha256: None,
+    })
+}
+
+fn report_matches_inputs(
+    report: &BuildReceipt,
+    inspected: &otohane_io::build_artifacts::ExistingBuild,
+    build: BuildId,
+    inputs: &VoiceBuildIdentity<'_>,
+) -> io::Result<bool> {
+    Ok(report.build_id == build.to_hex()
+        && report.build_settings_sha256.as_deref() == Some(inputs.settings.to_hex().as_str())
+        && report.analysis_id == inputs.analysis_id.to_hex()
+        && report.snapshot_sha256 == inputs.snapshot.to_hex()
+        && report.timeline_sha256 == inputs.timeline.to_hex()
+        && inspected.file_sha256(Path::new("timeline.json"))
+            == Some(report.timeline_sha256.as_str())
+        && report.decisions_sha256 == inputs.decisions.to_hex()
+        && serde_json::to_vec(&report.gain).or_invalid()?
+            == serde_json::to_vec(inputs.gain).or_invalid()?)
+}
+
+fn required_check<'a>(report: &'a BuildReceipt, key: &str, id: &str) -> Option<&'a CheckReceipt> {
+    report
+        .checks
+        .get(key)
+        .filter(|check| check.required && check.check_id == id)
+}
+
+fn required_checks_current(report: &BuildReceipt, ir: &TimelineIr, enabled: bool) -> bool {
     if report.checks.get(SCRIPT_MATCH_CHECK).is_none_or(|check| {
         let capability = check.conditions.get("capability").map(String::as_str);
         let invalid_state = if enabled {
@@ -330,105 +398,30 @@ fn verify_publication(
             || check.target != "voice"
             || invalid_state
     }) {
-        return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+        return false;
     }
-    for id in required_names() {
-        if report
-            .checks
-            .get(id)
-            .is_none_or(|check| check.check_id != id || !check.required)
-        {
-            return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
-        }
-    }
-    for placement in ir.se() {
-        let id = format!("{SE_LEVEL_CHECK}.{}", placement.id().as_str());
-        let scope = format!("se:{}", placement.id().as_str());
-        if report.checks.get(&id).is_none_or(|check| {
-            check.check_id != SE_LEVEL_CHECK || !check.required || check.target != scope
-        }) {
-            return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
-        }
-    }
-    let dialogue = archived
-        .dialogue_gaps
-        .as_ref()
-        .map(|gaps| gaps.evidence(ir))
-        .transpose()?;
-    if dialogue.is_none() {
-        let id = DIALOGUE_GAP_CHECK;
-        if report.checks.get(id).is_none_or(|check| {
-            check.check_id != id
-                || !check.required
-                || check.target != "voice"
-                || check.state != "unmeasured"
-        }) {
-            return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
-        }
-    }
-    for pair in dialogue.iter().flat_map(|evidence| &evidence.pairs) {
-        let id = pair.measurement_id();
-        if report.checks.get(&id).is_none_or(|check| {
-            check.check_id != DIALOGUE_GAP_CHECK || !check.required || check.target != "voice"
-        }) {
-            return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
-        }
-    }
-    verify_measurement_bindings(&report, ir)?;
-    for bus in ["mix", "voice", "se"] {
-        let Some(expected) = report.output_wav_sha256.get(bus) else {
-            return Ok(VoicePassOutcome::incomplete([OutcomeReason::MissingReport]));
-        };
-        if inspected.file_sha256(&publication::wav_path(bus)) != Some(expected.as_str()) {
-            return Err(
-                invalid("build report WAV identity differs from the published audio").into(),
-            );
-        }
-    }
-    let mut outcome = VoicePassOutcome {
-        status: report.status,
-        reasons: report.reasons.clone(),
-        build_id: Some(build_id),
-        artifact: Some(path.clone()),
-        draft_mix_sha256: None,
+
+    required_names()
+        .into_iter()
+        .all(|id| required_check(report, id, id).is_some())
+        && ir.se().iter().all(|placement| {
+            let key = format!("{SE_LEVEL_CHECK}.{}", placement.id().as_str());
+            let scope = super::checks::se_target(placement.id().as_str());
+            required_check(report, &key, SE_LEVEL_CHECK).is_some_and(|check| check.target == scope)
+        })
+}
+
+fn dialogue_checks_current(report: &BuildReceipt, dialogue: Option<&DialogueEvidence<'_>>) -> bool {
+    let voice_check = |key: &str| {
+        required_check(report, key, DIALOGUE_GAP_CHECK).filter(|check| check.target == "voice")
     };
-    acceptance::verify_saved(&report, ledger).map_err(VoicePassError::InvalidReport)?;
-    let has_decision_accepts = track_decisions
-        .as_ref()
-        .is_some_and(|decisions| !decisions.accepted_findings.is_empty());
-    let update_acceptance = update
-        && (!ledger.accepted_findings().is_empty()
-            || has_decision_accepts
-            || report.acceptance.is_some());
-    if update_acceptance {
-        if reusable_qc {
-            eprintln!("otohane: published_qc=reused");
-        } else {
-            eprintln!("otohane: published_qc=remeasure_start");
-            if !remeasured_checks_match(context, path, &report, ready, ledger, dialogue)? {
-                return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
-            }
-        }
+    match dialogue {
+        None => voice_check(DIALOGUE_GAP_CHECK).is_some_and(|check| check.state == "unmeasured"),
+        Some(evidence) => evidence
+            .pairs
+            .iter()
+            .all(|pair| voice_check(&pair.measurement_id()).is_some()),
     }
-    let verdict = acceptance::evaluate_with_decisions(ledger, track_decisions.as_ref(), &report)?;
-    if update_acceptance {
-        acceptance::publish(path, verdict.as_ref(), &seal).map_err(|error| match error.kind() {
-            io::ErrorKind::InvalidData => VoicePassError::InvalidReport(error),
-            _ => VoicePassError::Publication(error),
-        })?;
-    }
-    if let Some(verdict) = verdict {
-        if update
-            || report
-                .acceptance
-                .as_ref()
-                .is_some_and(|saved| saved.verdict == verdict)
-        {
-            outcome.status = verdict.status;
-            outcome.reasons = verdict.reasons;
-        }
-    }
-    Ok(outcome)
 }
 
 fn inspection_binding_matches(

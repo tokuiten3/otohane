@@ -69,6 +69,18 @@ pub enum OutcomeReason {
     RequiredUnmeasured(String),
     Review(String),
 }
+impl OutcomeReason {
+    pub(crate) fn is_advisory(&self) -> bool {
+        matches!(
+            self,
+            Self::EditFinding {
+                blocking: false,
+                ..
+            }
+        )
+    }
+}
+
 #[derive(Debug)]
 struct ObservationUnavailable {
     code: &'static str,

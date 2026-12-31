@@ -275,8 +275,7 @@ impl Delivery<'_> {
                 .map(|(bus, wave)| (bus.clone(), wave.wav_sha256.clone()))
                 .collect(),
         };
-        let verdict =
-            acceptance::evaluate_with_decisions(&ledger, track_decisions.as_ref(), &receipt)?;
+        let verdict = acceptance::evaluate(&ledger, track_decisions.as_ref(), &receipt)?;
         Ok(MeasuredBuild {
             id,
             checkout,

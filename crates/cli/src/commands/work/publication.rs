@@ -308,150 +308,166 @@ impl Runner<'_> {
     pub(super) fn verify_publication(
         &self,
         track: &Track,
-        mut published: Published,
+        published: Published,
         check_report: bool,
     ) -> Result<VoicePassOutcome, VoicePassError> {
-        if !track.voices.is_empty() {
-            let build = BuildId::parse_hex(&published.build_id)?;
-            let root = self
-                .work
-                .output
-                .join(&track.project_id)
-                .join(build.to_hex());
-            let cast = self.work.cast();
-            let verified = pass::speaker_qa::verify(&root, track, cast)?;
-            let config = &verified.config;
-            published.locate(self.work_root)?;
-            let edit = self
-                .edit_path(track, true, &self.args.edit, "edit.json")?
-                .unwrap_or_else(|| self.work_root.join(&published.edit_ledger));
-            let active = super::Script::load_with_cast(&track.script, cast)?;
-            if config["script_sha256"] != active.sha256 {
-                return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
-            }
-            if pass::speaker_qa::decision_hash(&edit, &active)?.to_hex()
-                != config["decisions_sha256"]
-            {
-                return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
-            }
-            for (speaker, lane) in track.voice_lanes() {
-                let prepared = self.prepared(&lane)?;
-                let bound = verified
-                    .timeline
-                    .lanes
-                    .get(speaker)
-                    .ok_or_else(|| invalid("missing speaker in published timeline"))?;
-                let reference = published
-                    .companions
-                    .iter()
-                    .find(|r| r.track == speaker && r.id == bound.analysis_id)
-                    .ok_or_else(|| invalid("missing published speaker reference"))?;
-                let paths = reference
-                    .edit
-                    .as_ref()
-                    .ok_or_else(|| invalid("missing speaker map reference"))?;
-                let map = self
-                    .edit_path(&lane, true, &self.args.map, "map.json")?
-                    .or_else(|| paths.catalog.clone())
-                    .ok_or_else(|| invalid("missing speaker map"))?;
-                let heard = self.voice_drop_heard(&lane, true, paths.drop_heard.clone())?;
-                let heard = heard
-                    .as_deref()
-                    .map(pass::facts::verified_bytes)
-                    .transpose()?
-                    .map(|bytes| ContentHash::of(bytes).to_hex());
-                let recorded = self.transcripts(&lane)?;
-                let transcript = match self.script_match(recorded.as_ref())? {
-                    Some(source) => Some(source.input_sha256()?),
-                    None => match verified.sealed_final_asr_provider(speaker) {
-                        Some(provider) => Some(
-                            ContentHash::of(serde_json::to_vec(&provider).or_invalid()?).to_hex(),
-                        ),
-                        None => None,
-                    },
-                };
-                let inputs = &config["inputs"][speaker];
-                if inputs["map"] != hash_path(&map)?.to_hex()
-                    || inputs["heard"] != serde_json::json!(heard)
-                    || inputs["script_match"] != serde_json::json!(transcript)
-                {
-                    return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
-                }
-                if prepared.snapshot.identity().to_hex() != bound.snapshot_sha256
-                    || config["settings"][speaker] != prepared.build_settings_sha256.to_hex()
-                {
-                    return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
-                }
-                let id = ContentHash::parse_hex(&bound.analysis_id).or_invalid()?;
-                if !self.voice_analysis_matches(
-                    &lane,
-                    &reference.root,
-                    id,
-                    prepared.snapshot.identity(),
-                    check_report,
-                )? {
-                    return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
-                }
-            }
-            if !recorded_local_voice_diff_lu_matches(
-                config,
-                self.work.resolved_settings.qc.local_voice_diff_lu,
-            ) {
-                return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
-            }
-            let current_gain_ref = self.work.load_gain_reference()?;
-            if !pass::gain_reference::is_current(
-                self.work.resolved_settings.editing.voice.target_lufs,
-                current_gain_ref.as_ref(),
-            ) {
-                return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
-            }
-            let recorded_gain_ref: Option<otohane_plan::edit::GainReference> =
-                match config.get("gain_reference") {
-                    Some(value) if !value.is_null() => {
-                        Some(serde_json::from_value(value.clone()).or_invalid()?)
-                    }
-                    _ => None,
-                };
-            if recorded_gain_ref != current_gain_ref {
-                return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
-            }
-            if let Some(inputs) = config.get("work_gain") {
-                let gain: BTreeMap<String, pass::speaker_qa::GainTrackIdentity> =
-                    serde_json::from_value(inputs.clone()).or_invalid()?;
-                if !self.voice_gain_matches(
-                    track,
-                    &gain,
-                    &verified.work_gain_locators,
-                    check_report,
-                )? {
-                    return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
-                }
-            } else if self
-                .work
-                .tracks
-                .iter()
-                .filter(|track| !track.voices.is_empty())
-                .count()
-                > 1
-            {
-                return Ok(VoicePassOutcome::incomplete([
-                    OutcomeReason::RequiredUnmeasured("multi_speaker_work_gain_inputs".into()),
-                ]));
-            }
-            let edit_bytes = pass::read(&edit)?;
-            let ledgers = otohane_io::edit_v4::decode(&edit_bytes, &active.voice_slots()?)?;
-            let track_decisions = self.work.load_track_decisions(&track.name)?;
-            let update_acceptance = check_report && self.args.command == Command::Check;
-            return verified.verify_and_update_acceptance(
-                &root,
-                &ledgers,
-                track_decisions.as_ref(),
-                update_acceptance,
-            );
+        let update = check_report && self.args.command == Command::Check;
+        if track.voices.is_empty() {
+            self.verify_edit_publication(track, published, check_report, update)
+        } else {
+            self.verify_voice_publication(track, published, check_report, update)
         }
+    }
+
+    fn voice_lane_is_current(
+        &self,
+        speaker: &str,
+        lane: &Track,
+        verified: &pass::speaker_qa::VerifiedPublication,
+        published: &Published,
+        check_report: bool,
+    ) -> Result<bool, VoicePassError> {
+        let config = &verified.config;
+        let prepared = self.prepared(lane)?;
+        let bound = verified
+            .timeline
+            .lanes
+            .get(speaker)
+            .ok_or_else(|| invalid("missing speaker in published timeline"))?;
+        let reference = published
+            .companions
+            .iter()
+            .find(|r| r.track == speaker && r.id == bound.analysis_id)
+            .ok_or_else(|| invalid("missing published speaker reference"))?;
+        let paths = reference
+            .edit
+            .as_ref()
+            .ok_or_else(|| invalid("missing speaker map reference"))?;
+        let map = self
+            .edit_path(lane, true, &self.args.map, "map.json")?
+            .or_else(|| paths.catalog.clone())
+            .ok_or_else(|| invalid("missing speaker map"))?;
+        let heard = self.voice_drop_heard(lane, true, paths.drop_heard.clone())?;
+        let heard = heard
+            .as_deref()
+            .map(pass::facts::verified_bytes)
+            .transpose()?
+            .map(|bytes| ContentHash::of(bytes).to_hex());
+        let recorded = self.transcripts(lane)?;
+        let transcript = match self.script_match(recorded.as_ref())? {
+            Some(source) => Some(source.input_sha256()?),
+            None => match verified.sealed_final_asr_provider(speaker) {
+                Some(provider) => {
+                    Some(ContentHash::of(serde_json::to_vec(&provider).or_invalid()?).to_hex())
+                }
+                None => None,
+            },
+        };
+        let inputs = &config["inputs"][speaker];
+        if inputs["map"] != hash_path(&map)?.to_hex()
+            || inputs["heard"] != serde_json::json!(heard)
+            || inputs["script_match"] != serde_json::json!(transcript)
+        {
+            return Ok(false);
+        }
+        if prepared.snapshot.identity().to_hex() != bound.snapshot_sha256
+            || config["settings"][speaker] != prepared.build_settings_sha256.to_hex()
+        {
+            return Ok(false);
+        }
+        let id = ContentHash::parse_hex(&bound.analysis_id).or_invalid()?;
+        self.voice_analysis_matches(
+            lane,
+            &reference.root,
+            id,
+            prepared.snapshot.identity(),
+            check_report,
+        )
+    }
+
+    fn verify_voice_publication(
+        &self,
+        track: &Track,
+        mut published: Published,
+        check_report: bool,
+        update_acceptance: bool,
+    ) -> Result<VoicePassOutcome, VoicePassError> {
+        let build = BuildId::parse_hex(&published.build_id)?;
+        let root = self
+            .work
+            .output
+            .join(&track.project_id)
+            .join(build.to_hex());
+        let cast = self.work.cast();
+        let verified = pass::speaker_qa::verify(&root, track, cast)?;
+        let config = &verified.config;
+        published.locate(self.work_root)?;
+        let edit = self
+            .edit_path(track, true, &self.args.edit, "edit.json")?
+            .unwrap_or_else(|| self.work_root.join(&published.edit_ledger));
+        let active = super::Script::load_with_cast(&track.script, cast)?;
+        if config["script_sha256"] != active.sha256 {
+            return Ok(VoicePassOutcome::stale());
+        }
+        if pass::speaker_qa::decision_hash(&edit, &active)?.to_hex() != config["decisions_sha256"] {
+            return Ok(VoicePassOutcome::stale());
+        }
+        for (speaker, lane) in track.voice_lanes() {
+            if !self.voice_lane_is_current(speaker, &lane, &verified, &published, check_report)? {
+                return Ok(VoicePassOutcome::stale());
+            }
+        }
+        if !recorded_local_voice_diff_lu_matches(
+            config,
+            self.work.resolved_settings.qc.local_voice_diff_lu,
+        ) {
+            return Ok(VoicePassOutcome::stale());
+        }
+        let current_gain_ref = self.work.load_gain_reference()?;
+        if !pass::gain_reference::is_current(
+            self.work.resolved_settings.editing.voice.target_lufs,
+            current_gain_ref.as_ref(),
+        ) {
+            return Ok(VoicePassOutcome::stale());
+        }
+        let recorded_gain_ref = recorded_gain_reference(config.get("gain_reference"))?;
+        if recorded_gain_ref != current_gain_ref {
+            return Ok(VoicePassOutcome::stale());
+        }
+        if let Some(inputs) = config.get("work_gain") {
+            let gain: BTreeMap<String, pass::speaker_qa::GainTrackIdentity> =
+                serde_json::from_value(inputs.clone()).or_invalid()?;
+            if !self.voice_gain_matches(track, &gain, &verified.work_gain_locators, check_report)? {
+                return Ok(VoicePassOutcome::stale());
+            }
+        } else if self
+            .work
+            .tracks
+            .iter()
+            .filter(|track| !track.voices.is_empty())
+            .count()
+            > 1
+        {
+            return Ok(VoicePassOutcome::incomplete([
+                OutcomeReason::RequiredUnmeasured("multi_speaker_work_gain_inputs".into()),
+            ]));
+        }
+        let edit_bytes = pass::read(&edit)?;
+        let ledgers = otohane_io::edit_v4::decode(&edit_bytes, &active.voice_slots()?)?;
+        let track_decisions = self.work.load_track_decisions(&track.name)?;
+
+        verified.verify_and_update_acceptance(&ledgers, track_decisions.as_ref(), update_acceptance)
+    }
+
+    fn verify_edit_publication(
+        &self,
+        track: &Track,
+        mut published: Published,
+        check_report: bool,
+        update_acceptance: bool,
+    ) -> Result<VoicePassOutcome, VoicePassError> {
         if published.edit.is_none() {
-            return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+            return Ok(VoicePassOutcome::stale());
         }
         let build = BuildId::parse_hex(&published.build_id)?;
         published.locate(self.work_root)?;
@@ -483,7 +499,7 @@ impl Runner<'_> {
                 matches &= current(&companion.root, &companion.id)?;
             }
             if !matches {
-                return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+                return Ok(VoicePassOutcome::stale());
             }
         }
         let prepared = self.prepared(track)?;
@@ -512,7 +528,7 @@ impl Runner<'_> {
         let reference = published.edit.as_ref().expect("checked published edit");
         let paths = reference.paths(&published.edit_ledger);
         let checked = self.checked_edit(&prepared, track, root, id, paths)?;
-        let update_acceptance = check_report && self.args.command == Command::Check;
+
         pass::check_published_edit(
             pass::PublicationInputs {
                 track: &prepared,
@@ -698,6 +714,17 @@ fn lock_publication(output: &Path) -> io::Result<otohane_persistence::AcquiredLo
         .map_err(|error| io::Error::other(format!("publication lock failed: {error}")))
 }
 
+fn recorded_gain_reference(
+    value: Option<&serde_json::Value>,
+) -> io::Result<Option<otohane_plan::edit::GainReference>> {
+    value
+        .filter(|value| !value.is_null())
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .or_invalid()
+}
+
 fn staged_recorded_gain_reference(
     staged_dir: &Path,
 ) -> io::Result<Option<otohane_plan::edit::GainReference>> {
@@ -705,26 +732,13 @@ fn staged_recorded_gain_reference(
     if analysis_config.is_file() {
         let value: serde_json::Value = serde_json::from_slice(&pass::read(&analysis_config)?)
             .map_err(|error| invalid(format!("invalid staged analysis-config.json: {error}")))?;
-        return match value.get("gain_reference") {
-            Some(entry) if !entry.is_null() => {
-                Ok(Some(serde_json::from_value(entry.clone()).or_invalid()?))
-            }
-            _ => Ok(None),
-        };
+        return recorded_gain_reference(value.get("gain_reference"));
     }
     let build_report = staged_dir.join("build-report.json");
     if build_report.is_file() {
         let value: serde_json::Value = serde_json::from_slice(&pass::read(&build_report)?)
             .map_err(|error| invalid(format!("invalid staged build-report.json: {error}")))?;
-        return match value
-            .get("gain")
-            .and_then(|gain| gain.get("gain_reference"))
-        {
-            Some(entry) if !entry.is_null() => {
-                Ok(Some(serde_json::from_value(entry.clone()).or_invalid()?))
-            }
-            _ => Ok(None),
-        };
+        return recorded_gain_reference(value.pointer("/gain/gain_reference"));
     }
     Ok(None)
 }
@@ -846,11 +860,11 @@ where
 }
 
 fn recorded_local_voice_diff_lu_matches(config: &serde_json::Value, current: f64) -> bool {
-    let expected = if current == 0.0 { 0.0 } else { current };
+    let expected = pass::unsigned_zero(current);
     config
         .get("local_voice_diff_lu")
         .and_then(serde_json::Value::as_f64)
-        .map(|value| if value == 0.0 { 0.0 } else { value }.to_bits())
+        .map(|value| pass::unsigned_zero(value).to_bits())
         == Some(expected.to_bits())
 }
 

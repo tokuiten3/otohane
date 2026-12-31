@@ -163,35 +163,38 @@ pub(super) fn report_digest(report: &BuildReceipt) -> io::Result<String> {
     Ok(ContentHash::of(serde_json::to_vec_pretty(report).or_invalid()?).to_hex())
 }
 
-pub(super) fn verified_mix_report(path: &Path) -> io::Result<(BuildId, ContentHash, BuildReceipt)> {
-    verified_mix_report_sealed(path).map(|(build, mix, receipt, _)| (build, mix, receipt))
+pub(super) struct VerifiedReport {
+    pub build: BuildId,
+    pub mix_sha256: ContentHash,
+    pub receipt: BuildReceipt,
+    pub seal: ContentHash,
 }
 
-pub(super) fn verified_mix_report_sealed(
-    path: &Path,
-) -> io::Result<(BuildId, ContentHash, BuildReceipt, ContentHash)> {
-    let dir = path
-        .parent()
-        .ok_or_else(|| invalid("build-report has no parent"))?;
-    let seal = read(&dir.join(REPORT_DIGEST))?;
-    let receipt = verify_report(&read(path)?, &seal)?;
-    let measured = std::str::from_utf8(&seal)
-        .or_invalid()
-        .and_then(|seal| ContentHash::parse_hex(seal).or_invalid())?;
-    let build = BuildId::parse_hex(&receipt.build_id)?;
-    if dir.file_name().and_then(|name| name.to_str()) != Some(build.to_hex().as_str()) {
-        return Err(invalid("build report does not match its directory"));
+impl VerifiedReport {
+    pub fn read(path: &Path) -> io::Result<Self> {
+        let dir = path
+            .parent()
+            .ok_or_else(|| invalid("build-report has no parent"))?;
+        let seal = read(&dir.join(REPORT_DIGEST))?;
+        let receipt = verify_report(&read(path)?, &seal)?;
+        let measured = std::str::from_utf8(&seal)
+            .or_invalid()
+            .and_then(|seal| ContentHash::parse_hex(seal).or_invalid())?;
+        let build = BuildId::parse_hex(&receipt.build_id)?;
+        if dir.file_name().and_then(|name| name.to_str()) != Some(build.to_hex().as_str()) {
+            return Err(invalid("build report does not match its directory"));
+        }
+        let sha = receipt
+            .output_wav_sha256
+            .get("mix")
+            .ok_or_else(|| invalid("build report has no mix SHA"))?;
+        Ok(Self {
+            build,
+            mix_sha256: ContentHash::parse_hex(sha).or_invalid()?,
+            receipt,
+            seal: measured,
+        })
     }
-    let sha = receipt
-        .output_wav_sha256
-        .get("mix")
-        .ok_or_else(|| invalid("build report has no mix SHA"))?;
-    Ok((
-        build,
-        ContentHash::parse_hex(sha).or_invalid()?,
-        receipt,
-        measured,
-    ))
 }
 
 pub(crate) struct ProbeBuild {
@@ -208,14 +211,16 @@ pub(crate) struct ProbeBuild {
 }
 
 pub(crate) fn probe_build(path: &Path) -> io::Result<ProbeBuild> {
-    probe_build_report(path).map(|(build, _)| build)
+    ProbeBuild::try_from(&VerifiedReport::read(path)?)
 }
 
 pub(crate) fn mix_inputs(path: &Path) -> io::Result<(ProbeBuild, [String; 2])> {
     if path.file_name().and_then(|s| s.to_str()) != Some(REPORT_FILE) {
         return Err(invalid("mix requires a published build-report.json"));
     }
-    let (build, report) = probe_build_report(path)?;
+    let verified = VerifiedReport::read(path)?;
+    let build = ProbeBuild::try_from(&verified)?;
+    let report = verified.receipt;
     let stem = |bus| {
         report
             .output_wav_sha256
@@ -226,27 +231,29 @@ pub(crate) fn mix_inputs(path: &Path) -> io::Result<(ProbeBuild, [String; 2])> {
     Ok((build, [stem("voice")?, stem("se")?]))
 }
 
-pub(super) fn probe_build_report(path: &Path) -> io::Result<(ProbeBuild, BuildReceipt)> {
-    let (id, mix_sha256, report) = verified_mix_report(path)?;
-    let se_levels = se_levels(&report)
-        .map(|(id, value)| (id.to_owned(), value.clone()))
-        .collect();
-    let build = ProbeBuild {
-        id,
-        analysis_id: ContentHash::parse_hex(&report.analysis_id).or_invalid()?,
-        mix_sha256,
-        timeline_sha256: ContentHash::parse_hex(&report.timeline_sha256).or_invalid()?,
-        snapshot_sha256: ContentHash::parse_hex(&report.snapshot_sha256).or_invalid()?,
-        decisions_sha256: ContentHash::parse_hex(&report.decisions_sha256).or_invalid()?,
-        measured_status: report
-            .acceptance
-            .as_ref()
-            .map_or(report.status, |accepted| accepted.verdict.status),
-        voice_median_lufs: report.gain.median_lufs,
-        common_gain_db: report.gain.common_gain_db,
-        se_levels,
-    };
-    Ok((build, report))
+impl TryFrom<&VerifiedReport> for ProbeBuild {
+    type Error = io::Error;
+    fn try_from(verified: &VerifiedReport) -> io::Result<Self> {
+        let report = &verified.receipt;
+        let se_levels = se_levels(report)
+            .map(|(id, value)| (id.to_owned(), value.clone()))
+            .collect();
+        Ok(Self {
+            id: verified.build,
+            analysis_id: ContentHash::parse_hex(&report.analysis_id).or_invalid()?,
+            mix_sha256: verified.mix_sha256,
+            timeline_sha256: ContentHash::parse_hex(&report.timeline_sha256).or_invalid()?,
+            snapshot_sha256: ContentHash::parse_hex(&report.snapshot_sha256).or_invalid()?,
+            decisions_sha256: ContentHash::parse_hex(&report.decisions_sha256).or_invalid()?,
+            measured_status: report
+                .acceptance
+                .as_ref()
+                .map_or(report.status, |accepted| accepted.verdict.status),
+            voice_median_lufs: report.gain.median_lufs,
+            common_gain_db: report.gain.common_gain_db,
+            se_levels,
+        })
+    }
 }
 
 pub(super) fn se_placement_checks(
@@ -297,7 +304,7 @@ pub(crate) fn published_se_levels(
     track: &str,
     script: &Script,
 ) -> io::Result<Vec<PublishedSeLevel>> {
-    let (_, _, report) = verified_mix_report(&directory.join(REPORT_FILE))?;
+    let report = VerifiedReport::read(&directory.join(REPORT_FILE))?.receipt;
     let mut levels: BTreeMap<_, _> = se_levels(&report).collect();
     if levels.is_empty() {
         return Ok(vec![]);

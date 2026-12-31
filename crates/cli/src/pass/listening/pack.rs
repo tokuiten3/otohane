@@ -481,7 +481,7 @@ fn load_drop_ledger(
         return Ok((ledger, track.clone()));
     }
     let slots = Script::load_with_cast(&track.script, work.cast())?.voice_slots()?;
-    otohane_persistence::strict_json_loads(&bytes)?;
+
     let ledgers = otohane_io::edit_v4::decode(&bytes, &slots)?;
     let chosen = match (speaker, track.voices.len()) {
         (Some(name), _) => name.to_owned(),
@@ -917,7 +917,12 @@ pub(super) fn load_sealed_mix(report: &Path) -> io::Result<SealedMix> {
         if value["schema"] != "otohane.mix.v1" || value["preview"] != false {
             return Err(invalid("pack mix requires a full mix report"));
         }
-        let (build, dry, receipt) = build_report::verified_mix_report(source)?;
+        let build_report::VerifiedReport {
+            build,
+            mix_sha256: dry,
+            receipt,
+            ..
+        } = build_report::VerifiedReport::read(source)?;
         if value["build_id"] != build.to_hex() || value["source_mix_sha256"] != dry.to_hex() {
             return Err(invalid("source build mismatch"));
         }
@@ -939,7 +944,12 @@ pub(super) fn load_sealed_mix(report: &Path) -> io::Result<SealedMix> {
             "expected build-report.json or mix-report.json path",
         ));
     }
-    let (build, mix_sha, receipt) = build_report::verified_mix_report(&report)?;
+    let build_report::VerifiedReport {
+        build,
+        mix_sha256: mix_sha,
+        receipt,
+        ..
+    } = build_report::VerifiedReport::read(&report)?;
     Ok(SealedMix {
         path: dir.join("mix.wav"),
         dir,
@@ -1544,6 +1554,38 @@ mod tests {
             "--section-sec must round to at least one frame"
         );
         assert!(!out.exists());
+    }
+
+    #[test]
+    fn pack_and_reconcile_preserve_flag_error_precedence() {
+        use crate::pass::listening::reconcile;
+        for (command, expected) in [
+            (
+                "mix --mix-report x --mix-report",
+                "duplicate --build-report",
+            ),
+            (
+                "mix --section-sec bad --bad",
+                "--section-sec must be a positive finite number",
+            ),
+            ("mix --script", HELP),
+            ("drop w --track t --track", "duplicate --track"),
+            ("drop w --track", HELP),
+            ("reconcile --pack x --pack", "duplicate --pack"),
+            (
+                "reconcile --mix-report x --build-report",
+                "duplicate --build-report",
+            ),
+            ("reconcile --post-mix-asr", reconcile::HELP),
+        ] {
+            let args: Vec<_> = command.split_whitespace().map(String::from).collect();
+            let result = if args[0] == "reconcile" {
+                reconcile::run(&args[1..])
+            } else {
+                run(&args)
+            };
+            assert_eq!(result.unwrap_err().to_string(), expected, "{command}");
+        }
     }
 
     #[test]

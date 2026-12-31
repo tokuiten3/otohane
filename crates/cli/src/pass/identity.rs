@@ -76,11 +76,7 @@ fn drop_proof_contract(
 }
 
 fn qc_policy_contract(existing: ContentHash, local_voice_diff_lu: f64) -> io::Result<ContentHash> {
-    let limit = if local_voice_diff_lu == 0.0 {
-        0.0
-    } else {
-        local_voice_diff_lu
-    };
+    let limit = super::unsigned_zero(local_voice_diff_lu);
     Ok(ContentHash::of(
         serde_json::to_vec(&("otohane.qc-policy.v1", existing.to_hex(), limit.to_bits()))
             .or_invalid()?,

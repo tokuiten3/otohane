@@ -281,7 +281,10 @@ pub(crate) fn measure(input: LaneQa<'_>) -> io::Result<(LaneMeasurement, Vec<Out
         .iter()
         .map(|seam| {
             let index = seam.boundary_index;
-            (format!("seam:{index}"), (index, seam.at.value()))
+            (
+                checks::target_name(&otohane_plan::measurement::RenderScope::Seam(index)),
+                (index, seam.at.value()),
+            )
         })
         .collect();
     for (id, check) in &mut checks {
@@ -553,15 +556,16 @@ pub(crate) fn projection(
     Ok((output, sha))
 }
 
-fn normalized_edit(bytes: &[u8], script: &Script) -> io::Result<ContentHash> {
-    otohane_persistence::strict_json_loads(bytes)?;
+fn normalized_edit(bytes: &[u8], script: &Script) -> io::Result<Vec<u8>> {
     let ledgers = otohane_io::edit_v4::decode(bytes, &script.voice_slots()?)?;
-    Ok(ContentHash::of(
-        otohane_io::edit_v4::encode_without_accepts(&ledgers)?,
-    ))
+    otohane_io::edit_v4::encode_without_accepts(&ledgers)
 }
+
 pub(crate) fn decision_hash(path: &Path, script: &Script) -> io::Result<ContentHash> {
-    normalized_edit(&super::read(path)?, script)
+    Ok(ContentHash::of(normalized_edit(
+        &super::read(path)?,
+        script,
+    )?))
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -848,11 +852,7 @@ pub(crate) fn publish(input: Publication<'_>) -> Result<PublishedSpeaker, super:
         .iter()
         .map(|(project_id, track)| (project_id.as_str(), GainTrackIdentity::from(track)))
         .collect();
-    let local_limit = if local_voice_diff_lu == 0.0 {
-        0.0
-    } else {
-        local_voice_diff_lu
-    };
+    let local_limit = super::unsigned_zero(local_voice_diff_lu);
     let analysis_config = json!({
         "contract":"otohane.multi-speaker.v1",
         "speakers":timeline.lanes,
@@ -866,15 +866,7 @@ pub(crate) fn publish(input: Publication<'_>) -> Result<PublishedSpeaker, super:
         "local_voice_diff_lu":local_limit
     });
     let analysis = ContentHash::of(serde_json::to_vec(&analysis_config).map_err(invalid)?);
-    let measured_status = if reasons.iter().all(|reason| {
-        matches!(
-            reason,
-            OutcomeReason::EditFinding {
-                blocking: false,
-                ..
-            }
-        )
-    }) {
+    let measured_status = if reasons.iter().all(OutcomeReason::is_advisory) {
         Status::Complete
     } else {
         Status::Incomplete
@@ -942,8 +934,7 @@ pub(crate) fn publish(input: Publication<'_>) -> Result<PublishedSpeaker, super:
         report_sha256: None,
         speakers: Some(speakers),
     };
-    let verdict =
-        super::acceptance::evaluate_with_decisions(&combined_ledger, track_decisions, &receipt)?;
+    let verdict = super::acceptance::evaluate(&combined_ledger, track_decisions, &receipt)?;
     let final_status = verdict
         .as_ref()
         .map_or(measured_status, |verdict| verdict.status);
@@ -953,76 +944,67 @@ pub(crate) fn publish(input: Publication<'_>) -> Result<PublishedSpeaker, super:
     let report_bytes = serde_json::to_vec_pretty(&receipt).map_err(invalid)?;
     let seal = ContentHash::of(&report_bytes).to_hex();
     let existing = out.join(build.to_hex());
-    if existing.exists() {
+    let (artifact, active_seal, reused) = if existing.exists() {
         verify(&existing, track, cast)?;
         let existing_seal = super::build_report::restore_report(&existing, &report_bytes)?;
-        super::acceptance::publish(&existing, verdict.as_ref(), &existing_seal)?;
-        return Ok(PublishedSpeaker {
-            build_id: build,
-            artifact: existing,
-            reused: true,
-            status: final_status,
-            reasons: final_reasons,
-        });
-    }
-    let destination = staging.unwrap_or(out);
-    let publication = publish_build(
-        destination,
-        build,
-        BuildCheckout::UncommittedOrUnknown,
-        |stage| {
-            let write = |file: &str, bytes: Vec<u8>| fs::write(stage.join(file), bytes);
-            write(REPORT_DIGEST, seal.as_bytes().to_vec())?;
-            write(REPORT_FILE, report_bytes.clone())?;
-            write(
-                EXECUTABLE_FILE,
-                serde_json::to_vec_pretty(&receipt.executable)?,
-            )?;
-            write("timeline.json", serde_json::to_vec(timeline)?)?;
-            write(
-                "analysis-config.json",
-                serde_json::to_vec(&analysis_config)?,
-            )?;
-            write(
-                "work-gain-locators.json",
-                serde_json::to_vec_pretty(work_gain)?,
-            )?;
-            let bytes = super::read(edit)?;
-            if normalized_edit(&bytes, script)? != decisions {
-                return Err(invalid("edit changed during render"));
-            }
-            let decoded = otohane_io::edit_v4::decode(&bytes, &script.voice_slots()?)?;
-            write(
-                "edit.json",
-                otohane_io::edit_v4::encode_without_accepts(&decoded)?,
-            )?;
-            let bytes = super::read(&track.script)?;
-            if ContentHash::of(&bytes).to_hex() != script.sha256 {
-                return Err(invalid("script changed during render"));
-            }
-            Script::archive(&track.script, &bytes, stage)?;
-            write("projection.txt", projection.as_bytes().to_vec())?;
-            if assets.join("se-render.json").is_file() {
-                otohane_io::filesystem::clone_or_copy(
-                    &assets.join("se-render.json"),
-                    &stage.join("se-render.json"),
+        (existing, existing_seal, true)
+    } else {
+        let destination = staging.unwrap_or(out);
+        let publication = publish_build(
+            destination,
+            build,
+            BuildCheckout::UncommittedOrUnknown,
+            |stage| {
+                let write = |file: &str, bytes: Vec<u8>| fs::write(stage.join(file), bytes);
+                write(REPORT_DIGEST, seal.as_bytes().to_vec())?;
+                write(REPORT_FILE, report_bytes.clone())?;
+                write(
+                    EXECUTABLE_FILE,
+                    serde_json::to_vec_pretty(&receipt.executable)?,
                 )?;
+                write("timeline.json", serde_json::to_vec(timeline)?)?;
+                write(
+                    "analysis-config.json",
+                    serde_json::to_vec(&analysis_config)?,
+                )?;
+                write(
+                    "work-gain-locators.json",
+                    serde_json::to_vec_pretty(work_gain)?,
+                )?;
+                let normalized = normalized_edit(&super::read(edit)?, script)?;
+                if ContentHash::of(&normalized) != decisions {
+                    return Err(invalid("edit changed during render"));
+                }
+                write("edit.json", normalized)?;
+                let bytes = super::read(&track.script)?;
+                if ContentHash::of(&bytes).to_hex() != script.sha256 {
+                    return Err(invalid("script changed during render"));
+                }
+                Script::archive(&track.script, &bytes, stage)?;
+                write("projection.txt", projection.as_bytes().to_vec())?;
+                if assets.join("se-render.json").is_file() {
+                    otohane_io::filesystem::clone_or_copy(
+                        &assets.join("se-render.json"),
+                        &stage.join("se-render.json"),
+                    )?;
+                }
+                fs::rename(rendered, stage.join("soundcraft"))?;
+                fs::rename(stage.join("soundcraft/mix.wav"), stage.join("mix.wav"))?;
+                let manifest = stage.join("soundcraft/render-manifest.json");
+                let mut doc: Value = serde_json::from_slice(&super::read(&manifest)?)?;
+                doc["wavs"]["mix"]["filename"] = json!("../mix.wav");
+                fs::write(manifest, serde_json::to_vec_pretty(&doc)?)
+            },
+        )?;
+        match publication {
+            otohane_io::build_artifacts::BuildPublication::Published { path } => {
+                (path, seal.into_bytes(), false)
             }
-            fs::rename(rendered, stage.join("soundcraft"))?;
-            fs::rename(stage.join("soundcraft/mix.wav"), stage.join("mix.wav"))?;
-            let manifest = stage.join("soundcraft/render-manifest.json");
-            let mut doc: Value = serde_json::from_slice(&super::read(&manifest)?)?;
-            doc["wavs"]["mix"]["filename"] = json!("../mix.wav");
-            fs::write(manifest, serde_json::to_vec_pretty(&doc)?)
-        },
-    )?;
-    let (artifact, active_seal, reused) = match publication {
-        otohane_io::build_artifacts::BuildPublication::Published { path } => {
-            (path, seal.into_bytes(), false)
-        }
-        otohane_io::build_artifacts::BuildPublication::Reused(existing) => {
-            let existing_seal = super::build_report::restore_report(&existing.path, &report_bytes)?;
-            (existing.path, existing_seal, true)
+            otohane_io::build_artifacts::BuildPublication::Reused(existing) => {
+                let existing_seal =
+                    super::build_report::restore_report(&existing.path, &report_bytes)?;
+                (existing.path, existing_seal, true)
+            }
         }
     };
     super::acceptance::publish(&artifact, verdict.as_ref(), &active_seal)?;
@@ -1036,7 +1018,8 @@ pub(crate) fn publish(input: Publication<'_>) -> Result<PublishedSpeaker, super:
 }
 
 pub(crate) struct VerifiedPublication {
-    pub outcome: super::VoicePassOutcome,
+    root: PathBuf,
+    build: BuildId,
     pub timeline: Timeline,
     pub config: Value,
     pub work_gain_locators: BTreeMap<String, GainTrack>,
@@ -1053,7 +1036,7 @@ impl VerifiedPublication {
 
     pub(crate) fn verify_and_update_acceptance(
         &self,
-        root: &Path,
+
         ledgers: &BTreeMap<String, otohane_plan::edit_v4::VoiceLedger>,
         track_decisions: Option<&otohane_plan::edit::TrackDecisions>,
         update: bool,
@@ -1066,42 +1049,23 @@ impl VerifiedPublication {
         let combined = combined_speaker_ledger(ledgers, speakers)?;
         super::acceptance::verify_saved(&self.report, &combined)
             .map_err(super::VoicePassError::InvalidReport)?;
-        let verdict =
-            super::acceptance::evaluate_with_decisions(&combined, track_decisions, &self.report)?;
-        let has_decision_accepts =
-            track_decisions.is_some_and(|decisions| !decisions.accepted_findings.is_empty());
-        let update_acceptance = update
-            && (!combined.accepted_findings().is_empty()
-                || has_decision_accepts
-                || self.report.acceptance.is_some());
-        if update_acceptance {
-            super::acceptance::publish(root, verdict.as_ref(), &self.seal).map_err(|error| {
-                match error.kind() {
-                    io::ErrorKind::InvalidData => super::VoicePassError::InvalidReport(error),
-                    _ => super::VoicePassError::Publication(error),
-                }
-            })?;
-        }
-        let mut outcome = super::VoicePassOutcome {
-            status: self.report.status,
-            reasons: self.report.reasons.clone(),
-            artifact: self.outcome.artifact.clone(),
-            build_id: self.outcome.build_id,
+        let update =
+            update && super::acceptance::needs_update(&combined, track_decisions, &self.report);
+        let (status, reasons) = super::acceptance::settle(
+            &self.root,
+            &combined,
+            track_decisions,
+            &self.report,
+            &self.seal,
+            update,
+        )?;
+        Ok(super::VoicePassOutcome {
+            status,
+            reasons,
+            artifact: Some(self.root.clone()),
+            build_id: Some(self.build),
             draft_mix_sha256: None,
-        };
-        if let Some(verdict) = verdict {
-            if update
-                || self
-                    .report
-                    .acceptance
-                    .as_ref()
-                    .is_some_and(|saved| saved.verdict == verdict)
-            {
-                outcome.status = verdict.status;
-                outcome.reasons = verdict.reasons;
-            }
-        }
-        Ok(outcome)
+        })
     }
 }
 
@@ -1110,8 +1074,12 @@ pub(crate) fn verify(
     track: &Track,
     cast: Option<&BTreeMap<String, CastMember>>,
 ) -> io::Result<VerifiedPublication> {
-    let (build, _, report, measured_seal) =
-        super::build_report::verified_mix_report_sealed(&root.join(REPORT_FILE))?;
+    let super::build_report::VerifiedReport {
+        build,
+        receipt: report,
+        seal: measured_seal,
+        ..
+    } = super::build_report::VerifiedReport::read(&root.join(REPORT_FILE))?;
     let speakers = report
         .speakers
         .as_ref()
@@ -1182,13 +1150,8 @@ pub(crate) fn verify(
         Err(error) => return Err(error),
     };
     Ok(VerifiedPublication {
-        outcome: super::VoicePassOutcome {
-            status: report.status,
-            reasons: report.reasons.clone(),
-            artifact: Some(root.to_owned()),
-            build_id: Some(build),
-            draft_mix_sha256: None,
-        },
+        root: root.to_owned(),
+        build,
         timeline,
         config,
         work_gain_locators,
@@ -1255,6 +1218,14 @@ pub(crate) fn short_repeats(
 mod tests {
     use super::*;
     use otohane_io::script::{Line, LineKind};
+
+    #[test]
+    fn duplicate_voice_edit_keys_are_rejected_before_schema_validation() {
+        let error = otohane_io::edit_v4::decode(br#"{"voices":{}, "voices":{}}"#, &BTreeMap::new())
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "duplicate JSON object key: voices");
+    }
 
     #[test]
     fn short_repeats_detects_repeated_prefix_across_seam() {

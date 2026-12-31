@@ -87,7 +87,7 @@ impl Runner<'_> {
             .map(|path| {
                 let slots = Script::load_with_cast(&track.script, cast)?.voice_slots()?;
                 let bytes = fs::read(path)?;
-                otohane_persistence::strict_json_loads(&bytes)?;
+
                 otohane_io::edit_v4::decode(&bytes, &slots)
             })
             .transpose()?;

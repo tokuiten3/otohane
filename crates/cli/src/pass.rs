@@ -214,7 +214,19 @@ pub struct VoicePassOutcome {
     pub draft_mix_sha256: Option<String>,
 }
 
+pub(crate) fn unsigned_zero(value: f64) -> f64 {
+    if value == 0.0 {
+        0.0
+    } else {
+        value
+    }
+}
+
 impl VoicePassOutcome {
+    pub(crate) fn stale() -> Self {
+        Self::incomplete([OutcomeReason::StaleInputs])
+    }
+
     pub(crate) fn incomplete(reasons: impl IntoIterator<Item = OutcomeReason>) -> Self {
         Self {
             status: Status::Incomplete,
