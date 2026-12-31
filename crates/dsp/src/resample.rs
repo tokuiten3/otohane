@@ -9,7 +9,7 @@ fn gcd(mut a: usize, mut b: usize) -> usize {
     a
 }
 
-pub fn resample_poly(
+fn resample_poly(
     input: &[f64],
     up: usize,
     down: usize,
@@ -190,9 +190,23 @@ pub struct FilterDesign {
     pub stop_hz: f64,
 }
 
+impl FilterDesign {
+    pub fn resample(&self, input: &[f64]) -> Result<Vec<f64>, &'static str> {
+        resample_poly(input, self.up, self.down, &self.taps)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polyphase_impulse_stays_centered() {
+        assert_eq!(
+            resample_poly(&[1.0, 0.0], 2, 1, &[0.25, 0.5, 0.25]).unwrap(),
+            vec![1.0, 0.5, 0.0, 0.0]
+        );
+    }
 
     #[test]
     fn scipy_short_input_keeps_zero_padding_phase_and_ceil_length() {

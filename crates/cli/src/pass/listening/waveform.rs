@@ -3,11 +3,8 @@ use std::{
     path::Path,
 };
 
-use otohane_dsp::{
-    ncc::Workspace,
-    resample::{kaiser_polyphase_100db, resample_poly},
-};
-use otohane_io::audio::AudioReader;
+use otohane_dsp::ncc::Workspace;
+use otohane_io::{audio::AudioReader, se_rate};
 
 use crate::util::{dbfs, invalid};
 
@@ -81,21 +78,10 @@ fn resample(samples: &[f64], from: u32, to: u32) -> io::Result<Vec<f64>> {
     if from == to {
         return Ok(samples.to_vec());
     }
-    let (mut a, mut b) = (from, to);
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    let (up, down) = ((to / a) as usize, (from / a) as usize);
-    let upsampled = f64::from(from) * up as f64;
-    let filter = kaiser_polyphase_100db(
-        up,
-        down,
-        f64::from(from.min(to)) / 2.0,
-        upsampled,
-        upsampled / 2.0,
-    )
-    .map_err(invalid)?;
-    resample_poly(samples, up, down, &filter.taps).map_err(invalid)
+    se_rate::design(from, to)
+        .map_err(invalid)?
+        .resample(samples)
+        .map_err(invalid)
 }
 
 fn altered_block(reference: &[f64], chunk: &[f64], gain: f64, block: usize) -> Option<usize> {

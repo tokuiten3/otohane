@@ -69,15 +69,6 @@ pub fn pcm24_int32(values: &[f64]) -> Result<(Vec<i32>, usize), SeRateError> {
     Ok((result, clipped))
 }
 
-pub fn resample_poly(
-    input: &[f64],
-    up: usize,
-    down: usize,
-    taps: &[f64],
-) -> Result<Vec<f64>, SeRateError> {
-    otohane_dsp::resample::resample_poly(input, up, down, taps).map_err(|e| SeRateError(e.into()))
-}
-
 fn converted_frames(
     frames: usize,
     source_rate: u32,
@@ -118,7 +109,7 @@ fn convert_pcm_to_wav(
             .step_by(channels)
             .copied()
             .collect();
-        let converted = resample_poly(&input, filter.up, filter.down, &filter.taps)?;
+        let converted = filter.resample(&input).map_err(|e| SeRateError(e.into()))?;
         if converted.len() != out_frames {
             return Err(SeRateError(format!(
                 "resampled length {} differs from {}: {}",
@@ -642,12 +633,5 @@ mod tests {
         .unwrap();
         assert_eq!(x, vec![i32::MIN, 2147483392, 0, 512, -512]);
         assert_eq!(n, 1);
-    }
-    #[test]
-    fn impulse_centering() {
-        assert_eq!(
-            resample_poly(&[1.0, 0.0], 2, 1, &[0.25, 0.5, 0.25]).unwrap(),
-            vec![1.0, 0.5, 0.0, 0.0]
-        );
     }
 }

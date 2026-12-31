@@ -2,7 +2,6 @@
 
 #[path = "support/wave.rs"]
 pub mod wave;
-use otohane_dsp::resample;
 use otohane_io::{audio::read_verified_pcm24, se_rate};
 use otohane_plan::snapshot::ContentHash;
 use sha2::{Digest, Sha256};
@@ -16,8 +15,7 @@ fn cal27_filter_preserves_phase_and_rejects_stopband_tone() {
     assert_eq!(design.taps.len() % 2, 1);
     let mut impulse = vec![0.0; 223];
     impulse[147] = 1.0;
-    let converted =
-        resample::resample_poly(&impulse, design.up, design.down, &design.taps).unwrap();
+    let converted = design.resample(&impulse).unwrap();
     assert_eq!(converted.len(), 243);
     let (peak_frame, _) = converted
         .iter()
@@ -30,8 +28,7 @@ fn cal27_filter_preserves_phase_and_rejects_stopband_tone() {
     let tone: Vec<_> = (0..8192)
         .map(|i| (std::f64::consts::TAU * f64::from(i) * 30_000.0 / 96_000.0).sin())
         .collect();
-    let converted =
-        resample::resample_poly(&tone, downsample.up, downsample.down, &downsample.taps).unwrap();
+    let converted = downsample.resample(&tone).unwrap();
     let peak = converted[512..converted.len() - 512]
         .iter()
         .map(|x| x.abs())

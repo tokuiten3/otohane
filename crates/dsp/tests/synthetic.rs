@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use otohane_dsp::{ctc, fade, loudness, marker, ncc, resample, true_peak};
+use otohane_dsp::{ctc, fade, loudness, marker, ncc, true_peak};
 
 fn align(input: &[f32], star: f32) -> ctc::Aligned {
     let n = input.len() / 3;
@@ -52,8 +52,6 @@ fn kernels_connect_inputs_to_outputs() {
         fade::envelope(6, 3, 3, 0, 6, fade::FadeLaw::Linear).unwrap(),
         vec![0.0, 0.5, 1.0, 1.0, 0.5, 0.0]
     );
-    let converted = resample::resample_poly(&[1.0, 0.0], 2, 1, &[0.25, 0.5, 0.25]).unwrap();
-    assert_eq!(converted, vec![1.0, 0.5, 0.0, 0.0]);
     let result = align(&[-3.0, -0.1, -9.0, -0.1, -3.0, -9.0], -9.0);
     assert_eq!(result.tokens, [1]);
     assert_eq!(result.spans, [0, 1]);
