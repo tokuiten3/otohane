@@ -8,6 +8,7 @@ pub mod method;
 use otohane_plan::{
     bundle::{ChannelBundle, Channels, MediaAsset, MediaId},
     decisions::{BindingInput, SourceBinding},
+    interval::{DisjointSpans, SourceRange},
     snapshot::{
         AudioIdentity, AudioRole, ContentHash, InputSnapshot, InputSnapshotInput, VersionedContent,
     },
@@ -19,6 +20,16 @@ pub fn hash(value: u8) -> ContentHash {
 }
 pub fn source() -> Clock<Source> {
     Clock::new(1, SampleRate::new(48_000).unwrap()).unwrap()
+}
+pub fn spans(clock: Clock<Source>, ranges: &[(i64, i64)]) -> DisjointSpans<Source> {
+    DisjointSpans::new(
+        clock,
+        ranges
+            .iter()
+            .map(|&(start, end)| SourceRange::from_values(clock, start, end).unwrap())
+            .collect(),
+    )
+    .unwrap()
 }
 pub fn media(
     name: impl Into<String>,
@@ -91,7 +102,7 @@ pub fn bound_input(
 }
 
 pub fn material(bundle: ChannelBundle) -> std::sync::Arc<otohane_plan::bundle::SourceMaterial> {
-    let empty = otohane_plan::interval::DisjointSpans::empty(bundle.clock());
+    let empty = DisjointSpans::empty(bundle.clock());
     otohane_plan::bundle::SourceMaterial::new_with_borrowable_deletions(
         bundle,
         empty.clone(),
@@ -108,7 +119,6 @@ pub fn voice_timeline(
     clips: &[(&str, i64, i64)],
 ) -> otohane_plan::timeline::TimelineIr {
     use otohane_plan::{
-        interval::SourceRange,
         se::GainDb,
         timeline::{ClipRequest, ItemRequest, TimelineIr},
     };

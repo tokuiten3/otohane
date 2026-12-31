@@ -161,7 +161,7 @@ fn bound_gap_observations_write_and_read_the_analysis_file() {
     };
     use otohane_plan::{
         discovery::{CandidateInput, DiscoveryGroupKindInput},
-        interval::{DisjointSpans, SourceRange},
+        interval::SourceRange,
         observation::{
             AcousticEnvelope, AsrPositionEvidence, AsrSegment, AsrTranscript, ChannelEnvelope,
             EnvelopeWindow, Observation, ObservationOrigin, ObservationState, ObservationValue,
@@ -199,16 +199,7 @@ fn bound_gap_observations_write_and_read_the_analysis_file() {
         config_file_sha256: repeated('0'),
     };
     let range = |start, end| SourceRange::from_values(clock, start, end).unwrap();
-    let spans = |regions: &[(i64, i64)]| {
-        DisjointSpans::new(
-            clock,
-            regions
-                .iter()
-                .map(|&(start, end)| range(start, end))
-                .collect(),
-        )
-        .unwrap()
-    };
+    let spans = |regions: &[(i64, i64)]| plan_fixture::spans(clock, regions);
     let observation = |id: &str, payload, parameters: &[(&str, &str)]| {
         plan_fixture::method::observation(
             &track.snapshot,

@@ -85,14 +85,7 @@ impl Fixture {
     }
 
     fn spans(&self, intervals: &[(i64, i64)]) -> DisjointSpans<Source> {
-        DisjointSpans::new(
-            self.clock,
-            intervals
-                .iter()
-                .map(|&(start, end)| self.range(start, end))
-                .collect(),
-        )
-        .unwrap()
+        support::spans(self.clock, intervals)
     }
 
     fn asr(

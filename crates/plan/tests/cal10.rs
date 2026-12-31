@@ -83,7 +83,7 @@ fn span((start, end): (i64, i64)) -> SourceRange {
 }
 
 fn spans(ranges: &[(i64, i64)]) -> DisjointSpans<Source> {
-    DisjointSpans::new(source(), ranges.iter().copied().map(span).collect()).unwrap()
+    support::spans(source(), ranges)
 }
 
 fn ramp_lengths(ir: &TimelineIr) -> (i64, i64) {

@@ -110,9 +110,14 @@ fn point_anchor(frame: i64) -> SeAnchorV3 {
 }
 
 fn catalog(binding: &SourceBinding) -> BoundaryCatalog {
+    catalog_at(binding, 0..=binding.frame_count())
+}
+
+fn catalog_at(binding: &SourceBinding, frames: impl IntoIterator<Item = i64>) -> BoundaryCatalog {
     BoundaryCatalog::new(
         binding,
-        (0..=binding.frame_count())
+        frames
+            .into_iter()
             .map(|frame| BoundaryPoint {
                 id: id(format!("b{frame}")),
                 frame: binding.clock().at(frame).unwrap(),
@@ -283,17 +288,7 @@ fn short_use_requires_two_drops_and_no_dialogue_or_performance() {
         let ledger = EditLedgerV3::new(
             binding.clone(),
             None,
-            BoundaryCatalog::new(
-                &binding,
-                [0, 50, 50 + length, 300]
-                    .map(|frame| BoundaryPoint {
-                        id: id(format!("b{frame}")),
-                        frame: clock.at(frame).unwrap(),
-                        origin: BoundaryOrigin::CandidateEdge,
-                    })
-                    .to_vec(),
-            )
-            .unwrap(),
+            catalog_at(&binding, [0, 50, 50 + length, 300]),
             vec![
                 segment("left", 0, 50, left),
                 segment("island", 50, 50 + length, kind),
@@ -348,19 +343,10 @@ fn declared_crossfades_reserve_program_frames_on_both_sides_of_automatic_fades()
     let snapshot = snapshot(&input, false);
     let binding = snapshot.source_binding();
     let clock = binding.clock();
-    let boundary = |frame| BoundaryPoint {
-        id: id(format!("b{frame}")),
-        frame: clock.at(frame).unwrap(),
-        origin: BoundaryOrigin::CandidateEdge,
-    };
     let ledger = EditLedgerV3::new(
         binding.clone(),
         None,
-        BoundaryCatalog::new(
-            binding,
-            [0, 6000, 12000, 15000, 21000, 27000].map(boundary).to_vec(),
-        )
-        .unwrap(),
+        catalog_at(binding, [0, 6000, 12000, 15000, 21000, 27000]),
         vec![
             segment("first", 0, 6000, keep(None)),
             segment("first-gap", 6000, 12000, drop(DropReasonV3::Wait)),
@@ -371,16 +357,7 @@ fn declared_crossfades_reserve_program_frames_on_both_sides_of_automatic_fades()
         vec![],
     )
     .unwrap();
-    let spans = |ranges: &[(i64, i64)]| {
-        DisjointSpans::new(
-            clock,
-            ranges
-                .iter()
-                .map(|&(start, end)| SourceRange::from_values(clock, start, end).unwrap())
-                .collect(),
-        )
-        .unwrap()
-    };
+    let spans = |ranges: &[(i64, i64)]| support::spans(clock, ranges);
     let mut input = voice_input(clock);
     input.clean = spans(&[(6000, 12000)]);
     let measured = spans(&[(0, 27000)]);

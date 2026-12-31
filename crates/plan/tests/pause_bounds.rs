@@ -11,28 +11,18 @@ use otohane_plan::{
     interval::{DisjointSpans, SourceRange},
     pause_bounds::{apply, JoinConstraints, KeptPauseReason, PauseBoundsFrames, PausePlan},
     se::GainDb,
-    time::{Clock, SampleRate, Source},
+    time::{Clock, Source},
     timeline::{ClipRequest, GapPurpose, ItemRequest, SilentGap, TimelineIr, TimelineItem},
 };
+use support::source;
 
 const BOUNDS: PauseBoundsFrames = PauseBoundsFrames {
     min_frames: 10,
     max_frames: 20,
 };
 
-fn source() -> Clock<Source> {
-    Clock::new(1, SampleRate::new(48_000).unwrap()).unwrap()
-}
-
 fn spans(ranges: &[(i64, i64)]) -> DisjointSpans<Source> {
-    DisjointSpans::new(
-        source(),
-        ranges
-            .iter()
-            .map(|&(start, end)| SourceRange::from_values(source(), start, end).unwrap())
-            .collect(),
-    )
-    .unwrap()
+    support::spans(source(), ranges)
 }
 
 fn timeline(voices: &[(i64, i64)], wait: &[(i64, i64)], gap: i64) -> TimelineIr {
