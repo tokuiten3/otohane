@@ -5,17 +5,16 @@ pub mod provenance;
 pub mod schema;
 use crate::{diagnostics::quoted, Error, Result};
 pub use machine::{
-    AsrProviderEntry, AsrProviderKind, AsrRoutingConfig, FallbackPolicy, MachineConfig,
-    MachinePaths, MACHINE_CONFIG_FILE, MACHINE_SCHEMA_VERSION, STATE_DIR,
+    AsrProviderEntry, AsrProviderKind, FallbackPolicy, MachineConfig, MACHINE_CONFIG_FILE,
+    MACHINE_SCHEMA_VERSION, STATE_DIR,
 };
 pub use params::{
     AnalysisParams, CastMember, ContinuousSeOnset, EditingParams, FadeParams, NonverbalParams,
     PauseParams, Preset, ProfileDocument, QcParams, ResolvedSettings, SeEditingParams, StageHashes,
-    VoiceParams, DECLICK_MS, MIN_LONG_WAIT_SECONDS, PROFILE_SCHEMA_VERSION, SOLO_SPEAKER_ID,
-    WORK_SCHEMA_VERSION,
+    VoiceParams, DECLICK_MS, PROFILE_SCHEMA_VERSION, SOLO_SPEAKER_ID, WORK_SCHEMA_VERSION,
 };
 pub use project::{Profile, ProjectConfig};
-pub use provenance::{ConfigProvenance, ProvenanceEntry, ValueOrigin};
+pub use provenance::{ConfigProvenance, ValueOrigin};
 use serde_json::{Map, Value};
 use std::{
     collections::{BTreeMap, HashSet},

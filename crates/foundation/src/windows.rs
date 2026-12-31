@@ -20,7 +20,7 @@ pub fn file_id(file: &File) -> io::Result<(u64, u64)> {
         u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow),
     ))
 }
-pub fn checked(file: File) -> io::Result<File> {
+fn checked(file: File) -> io::Result<File> {
     if crate::platform::link(&file.metadata()?) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
