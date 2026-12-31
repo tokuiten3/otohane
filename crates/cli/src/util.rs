@@ -91,10 +91,6 @@ fn voice_project_component_preserves_archive_identity() {
     let project = "work_Tr1:voice:a";
     assert_eq!(platform_component(project, true), "work_Tr1%3Avoice%3Aa");
     assert_eq!(platform_component(project, false), project);
-    assert_eq!(
-        project_component(project),
-        platform_component(project, cfg!(windows))
-    );
     for windows in [true, false] {
         assert_eq!(platform_component("work_Tr1", windows), "work_Tr1");
     }
@@ -114,6 +110,44 @@ pub(crate) fn analysis_revision(
 }
 pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
     serde_json::from_value(otohane_persistence::read_json(path)?).or_invalid()
+}
+
+fn require_same(path: &Path, expected: &[u8], conflict: impl FnOnce() -> String) -> io::Result<()> {
+    use std::io::Read;
+    let file = otohane_io::filesystem::open_source(path)?;
+    if file.metadata()?.len() == expected.len() as u64 {
+        let mut actual = Vec::with_capacity(expected.len());
+        file.take(expected.len() as u64 + 1)
+            .read_to_end(&mut actual)?;
+        if actual == expected {
+            return Ok(());
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, conflict()))
+}
+
+pub(crate) fn check_republish(
+    path: &Path,
+    expected: &[u8],
+    conflict: impl FnOnce() -> String,
+) -> io::Result<()> {
+    if if_present(fs::symlink_metadata(path))?.is_some() {
+        require_same(path, expected, conflict)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn publish_idempotent(
+    path: &Path,
+    bytes: &[u8],
+    conflict: impl FnOnce() -> String,
+) -> io::Result<()> {
+    match publish_file(path, |file| file.write_all(bytes)) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            require_same(path, bytes, conflict)
+        }
+        result => result,
+    }
 }
 
 pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {

@@ -2,7 +2,7 @@ use std::{
     collections::BTreeMap,
     ffi::OsString,
     fs,
-    io::{self, Read, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
     time::Duration,
@@ -346,50 +346,22 @@ pub(super) fn reject_input_output_collision(
     Ok(())
 }
 
-fn require_identical(path: &Path, expected: &[u8]) -> io::Result<()> {
-    let mut file = otohane_io::filesystem::open_source(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Err(invalid(format!(
-            "--out is not a regular file: {}",
-            path.display()
-        )));
-    }
-    if metadata.len() == expected.len() as u64 {
-        let mut actual = Vec::with_capacity(expected.len());
-        file.read_to_end(&mut actual)?;
-        if actual == expected {
-            return Ok(());
-        }
-    }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        format!(
-            "--out already exists with different content: {}",
-            path.display()
-        ),
-    ))
+fn output_conflict(path: &Path) -> String {
+    format!(
+        "--out already exists with different content: {}",
+        path.display()
+    )
 }
 
 pub(super) fn ensure_output_writable(path: &Path, expected: &[u8]) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => require_identical(path, expected),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
+    crate::util::check_republish(path, expected, || output_conflict(path))
 }
 
 pub(super) fn publish_json_bytes_exclusive(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
-    match otohane_io::filesystem::publish_file(path, |file| file.write_all(bytes)) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            require_identical(path, bytes)
-        }
-        Err(error) => Err(error),
-    }
+    crate::util::publish_idempotent(path, bytes, || output_conflict(path))
 }
 
 pub(super) fn publish_json_exclusive<T: serde::Serialize>(

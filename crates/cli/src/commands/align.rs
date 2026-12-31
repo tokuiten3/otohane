@@ -1,8 +1,7 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     ffi::OsString,
-    fs,
-    io::{self, Write},
+    fs, io,
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
     time::{Duration, Instant},
@@ -10,7 +9,10 @@ use std::{
 
 use otohane_dsp::ctc::{forced_align, Emission, WindowOutcome};
 use otohane_foundation::tempspace::resolve_temp_root;
-use otohane_io::{audio::AudioReader, filesystem::publish_file, snapshot::hash_path};
+use otohane_io::{
+    audio::{AudioInfo, AudioReader},
+    snapshot::hash_path,
+};
 use otohane_perception::{
     ctc::Model,
     g2p,
@@ -18,15 +20,15 @@ use otohane_perception::{
     setup,
     stage::{self, StageCommand},
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
 use super::cli_args::ArgCursor;
 use crate::util::{invalid, sha256_hex, InvalidResultExt};
 
-pub(super) const SCHEMA: &str = "otohane.align.v1";
-pub(super) const FILE: &str = "alignment.json";
-pub(super) const VTT_FILE: &str = "alignment.vtt";
+const SCHEMA: &str = "otohane.align.v1";
+const FILE: &str = "alignment.json";
+const VTT_FILE: &str = "alignment.vtt";
 const DEFAULT_STAR_LOGP: f32 = -1.0;
 const FFMPEG_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -37,88 +39,81 @@ pub(super) const HELP: &str = r"align: ローカルの Beatrice v4 ONNX CTC と�
   --star-logp FLOAT は文単位間のワイルドカード対数確率（既定 -1.0、0.0 以下の有限値）です。
   --out DIR に同じ内容が既にあれば冪等に成功し、異なる内容があれば拒否します。";
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct AlignmentDocument {
-    pub(super) schema: String,
-    pub(super) source: AlignmentSource,
-    pub(super) script: AlignmentScript,
-    pub(super) provenance: AlignmentProvenance,
-    pub(super) lines: Vec<AlignedLine>,
-    pub(super) summary: AlignmentSummary,
+#[derive(Clone, Debug, Serialize)]
+struct AlignmentDocument {
+    schema: String,
+    source: AlignmentSource,
+    script: AlignmentScript,
+    provenance: AlignmentProvenance,
+    lines: Vec<AlignedLine>,
+    summary: AlignmentSummary,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct AlignmentSource {
-    pub(super) sha256: String,
-    pub(super) sample_rate: u32,
-    pub(super) channels: u32,
-    pub(super) frames: i64,
-    pub(super) duration_seconds: f64,
+#[derive(Clone, Debug, Serialize)]
+struct AlignmentSource {
+    sha256: String,
+    sample_rate: u32,
+    channels: u32,
+    frames: i64,
+    duration_seconds: f64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct AlignmentScript {
-    pub(super) sha256: String,
-    pub(super) line_count: usize,
+#[derive(Clone, Debug, Serialize)]
+struct AlignmentScript {
+    sha256: String,
+    line_count: usize,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct AlignmentProvenance {
-    pub(super) model: String,
-    pub(super) model_sha256: String,
-    pub(super) g2p_dictionary_sha256: String,
-    pub(super) star_logp: f32,
-    pub(super) stride_seconds: f64,
+#[derive(Clone, Debug, Serialize)]
+struct AlignmentProvenance {
+    model: String,
+    model_sha256: String,
+    g2p_dictionary_sha256: String,
+    star_logp: f32,
+    stride_seconds: f64,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum LineStatus {
+enum LineStatus {
     Aligned,
     Unaligned,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct AlignedUnit {
-    pub(super) unit_index: usize,
-    pub(super) text: String,
-    pub(super) start_seconds: f64,
-    pub(super) end_seconds: f64,
-    pub(super) frames: [i64; 2],
-    pub(super) score: f64,
+#[derive(Clone, Debug, Serialize)]
+struct AlignedUnit {
+    unit_index: usize,
+    text: String,
+    start_seconds: f64,
+    end_seconds: f64,
+    frames: [i64; 2],
+    score: f64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct AlignedLine {
-    pub(super) line_number: usize,
-    pub(super) source_line_number: usize,
-    pub(super) text: String,
-    pub(super) status: LineStatus,
+#[derive(Clone, Debug, Serialize)]
+struct AlignedLine {
+    line_number: usize,
+    source_line_number: usize,
+    text: String,
+    status: LineStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) start_seconds: Option<f64>,
+    start_seconds: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) end_seconds: Option<f64>,
+    end_seconds: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) frames: Option<[i64; 2]>,
+    frames: Option<[i64; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) score: Option<f64>,
-    pub(super) units: Vec<AlignedUnit>,
+    score: Option<f64>,
+    units: Vec<AlignedUnit>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct AlignmentSummary {
-    pub(super) total_lines: usize,
-    pub(super) aligned_lines: usize,
-    pub(super) unaligned_lines: usize,
-    pub(super) total_units: usize,
-    pub(super) aligned_units: usize,
+#[derive(Clone, Debug, Serialize)]
+struct AlignmentSummary {
+    total_lines: usize,
+    aligned_lines: usize,
+    unaligned_lines: usize,
+    total_units: usize,
+    aligned_units: usize,
 }
 
 #[derive(Debug, PartialEq)]
@@ -261,12 +256,26 @@ fn parse_script_lines(text: &str) -> Vec<(usize, String)> {
         .collect()
 }
 
-fn prepare_48k_audio(audio: &Path, scratch: &Path) -> io::Result<(PathBuf, u32, u32, i64)> {
+fn describe_source(sha256: String, info: AudioInfo) -> io::Result<AlignmentSource> {
+    let frames = i64::try_from(info.frames).or_invalid()?;
+    Ok(AlignmentSource {
+        sha256,
+        sample_rate: info.sample_rate,
+        channels: info.channels,
+        frames,
+        duration_seconds: round_ms(frames as f64 / f64::from(info.sample_rate)),
+    })
+}
+
+fn prepare_48k_audio(
+    audio: &Path,
+    scratch: &Path,
+    sha256: String,
+) -> io::Result<(PathBuf, AlignmentSource)> {
     if let Ok(reader) = AudioReader::open(audio) {
         let info = reader.info();
         if info.sample_rate == 48_000 && matches!(info.channels, 1 | 2) {
-            let frames = i64::try_from(info.frames).or_invalid()?;
-            return Ok((audio.to_owned(), info.sample_rate, info.channels, frames));
+            return Ok((audio.to_owned(), describe_source(sha256, info)?));
         }
     }
     let ffmpeg = setup::local_ffmpeg().or_invalid()?;
@@ -306,9 +315,7 @@ fn prepare_48k_audio(audio: &Path, scratch: &Path) -> io::Result<(PathBuf, u32, 
     )
     .map_err(|error| invalid(format!("FFmpeg による 48 kHz 変換に失敗しました ({error})")))?;
     let reader = AudioReader::open(&prepared)?;
-    let info = reader.info();
-    let frames = i64::try_from(info.frames).or_invalid()?;
-    Ok((prepared, info.sample_rate, info.channels, frames))
+    Ok((prepared, describe_source(sha256, reader.info())?))
 }
 
 fn is_non_spoken_symbol(c: char) -> bool {
@@ -322,16 +329,103 @@ fn is_non_spoken_symbol(c: char) -> bool {
 }
 
 struct AlignMetadata {
-    source_sha256: String,
-    source_sample_rate: u32,
-    source_channels: u32,
-    source_frames: i64,
+    source: AlignmentSource,
     script_sha256: String,
     g2p_dictionary_sha256: String,
     star_logp: f32,
 }
 
-type UnitSpans = BTreeMap<(usize, usize), Vec<(i64, i64, f64)>>;
+struct ScriptUnit {
+    text: String,
+    tokens: Option<std::ops::Range<usize>>,
+}
+
+fn tokenize(
+    emissions: &RawEmissions,
+    script_lines: &[(usize, String)],
+) -> io::Result<(Vec<usize>, Vec<Vec<ScriptUnit>>)> {
+    let classes = emissions.labels.len();
+    let label_index: HashMap<&str, usize> = emissions
+        .labels
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| *idx != emissions.blank_index)
+        .map(|(idx, label)| (label.as_str(), idx))
+        .collect();
+
+    let star = classes;
+
+    let mut targets = vec![star];
+    let mut lines = Vec::with_capacity(script_lines.len());
+    for (_, text) in script_lines {
+        let mut units = Vec::new();
+        for text in split_sentence_units(text) {
+            let cleaned: String = text.chars().filter(|&c| !is_non_spoken_symbol(c)).collect();
+            let start = targets.len();
+            for m in g2p::morphemes(&cleaned).or_invalid()? {
+                targets.extend(
+                    m.phones
+                        .iter()
+                        .filter_map(|phone| label_index.get(phone.as_str()).copied()),
+                );
+            }
+            let tokens = (start < targets.len()).then_some(start..targets.len());
+            if tokens.is_some() {
+                targets.push(star);
+            }
+            units.push(ScriptUnit { text, tokens });
+        }
+        lines.push(units);
+    }
+    Ok((targets, lines))
+}
+
+fn force_align(
+    emissions: &RawEmissions,
+    targets: &[usize],
+    star_logp: f32,
+) -> io::Result<Vec<(i64, i64, f64)>> {
+    if targets.len() <= 1 {
+        return Ok(Vec::new());
+    }
+    let total_frames = emissions.rows.len();
+    let classes = emissions.labels.len();
+    let mut flat = Vec::with_capacity(total_frames * classes);
+    for row in &emissions.rows {
+        if row.len() != classes {
+            return Err(invalid("CTC emission row width mismatch"));
+        }
+        flat.extend_from_slice(row);
+    }
+    let emission = Emission {
+        log_probs: &flat,
+        classes,
+        frames: total_frames,
+        blank: emissions.blank_index,
+        star: classes,
+        star_logp,
+    };
+    let aligned = match forced_align(&emission, targets).map_err(invalid)? {
+        WindowOutcome::Aligned(aligned) => aligned,
+        WindowOutcome::Infeasible(reason) => {
+            return Err(invalid(format!("強制アライメントに失敗しました: {reason}")));
+        }
+    };
+
+    Ok(aligned
+        .spans
+        .into_iter()
+        .map(|span| {
+            let scores = &aligned.scores[span.clone()];
+            let sum: f64 = scores.iter().map(|&v| f64::from(v)).sum();
+            (
+                span.start as i64,
+                span.end as i64,
+                sum / scores.len() as f64,
+            )
+        })
+        .collect())
+}
 
 fn align_emissions(
     emissions: &RawEmissions,
@@ -343,87 +437,12 @@ fn align_emissions(
     if total_frames == 0 || classes == 0 {
         return Err(invalid("CTC emission matrix is empty"));
     }
-    let label_index: HashMap<&str, usize> = emissions
-        .labels
-        .iter()
-        .enumerate()
-        .filter(|(idx, _)| *idx != emissions.blank_index)
-        .map(|(idx, label)| (label.as_str(), idx))
-        .collect();
-
-    let star = classes;
-    let mut targets = vec![star];
-    let mut owners: Vec<Option<(usize, usize)>> = vec![None];
-    let mut parsed_units: Vec<Vec<String>> = Vec::with_capacity(script_lines.len());
-
-    for (line_idx, (_, text)) in script_lines.iter().enumerate() {
-        let units = split_sentence_units(text);
-        for (unit_idx, unit_text) in units.iter().enumerate() {
-            let cleaned: String = unit_text
-                .chars()
-                .filter(|&c| !is_non_spoken_symbol(c))
-                .collect();
-            let morphemes = g2p::morphemes(&cleaned).or_invalid()?;
-            let mut unit_phones = Vec::new();
-            for m in morphemes {
-                for phone in m.phones {
-                    if let Some(&id) = label_index.get(phone.as_str()) {
-                        unit_phones.push(id);
-                    }
-                }
-            }
-            if unit_phones.is_empty() {
-                continue;
-            }
-            for id in unit_phones {
-                targets.push(id);
-                owners.push(Some((line_idx, unit_idx)));
-            }
-            targets.push(star);
-            owners.push(None);
-        }
-        parsed_units.push(units);
-    }
-
+    let (targets, parsed_units) = tokenize(emissions, script_lines)?;
     let stride_seconds = f64::from(emissions.stride) / f64::from(emissions.model_sample_rate);
-    let frames_per_ctc_step = (i64::from(meta.source_sample_rate) * i64::from(emissions.stride))
+    let frames_per_ctc_step = (i64::from(meta.source.sample_rate) * i64::from(emissions.stride))
         / i64::from(emissions.model_sample_rate);
 
-    let mut unit_spans: UnitSpans = BTreeMap::new();
-    if targets.len() > 1 {
-        let mut flat = Vec::with_capacity(total_frames * classes);
-        for row in &emissions.rows {
-            if row.len() != classes {
-                return Err(invalid("CTC emission row width mismatch"));
-            }
-            flat.extend_from_slice(row);
-        }
-        let emission = Emission {
-            log_probs: &flat,
-            classes,
-            frames: total_frames,
-            blank: emissions.blank_index,
-            star,
-            star_logp: meta.star_logp,
-        };
-        let aligned = match forced_align(&emission, &targets).map_err(invalid)? {
-            WindowOutcome::Aligned(aligned) => aligned,
-            WindowOutcome::Infeasible(reason) => {
-                return Err(invalid(format!("強制アライメントに失敗しました: {reason}")));
-            }
-        };
-        for (span, owner) in aligned.spans.into_iter().zip(owners) {
-            let Some(key) = owner else {
-                continue;
-            };
-            let (start, end) = (span.start as i64, span.end as i64);
-            let scores = &aligned.scores[span];
-            let sum: f64 = scores.iter().map(|&v| f64::from(v)).sum();
-            let score = sum / scores.len() as f64;
-            unit_spans.entry(key).or_default().push((start, end, score));
-        }
-    }
-
+    let token_spans = force_align(emissions, &targets, meta.star_logp)?;
     let mut lines = Vec::with_capacity(script_lines.len());
     let mut total_units = 0usize;
     let mut aligned_units = 0usize;
@@ -434,17 +453,19 @@ fn align_emissions(
     {
         total_units += units.len();
         let mut out_units = Vec::new();
-        for (unit_idx, unit_text) in units.into_iter().enumerate() {
-            if let Some(spans) = unit_spans.get(&(line_idx, unit_idx)) {
-                let start_ctc = spans.first().map(|s| s.0).unwrap_or(0);
-                let end_ctc = spans.last().map(|s| s.1).unwrap_or(start_ctc);
-                let mean_score = spans.iter().map(|s| s.2).sum::<f64>() / spans.len().max(1) as f64;
-                let start_frame = (start_ctc * frames_per_ctc_step).min(meta.source_frames);
+        for (unit_idx, unit) in units.into_iter().enumerate() {
+            let Some(range) = unit.tokens else { continue };
+            let spans = &token_spans[range];
+            if let (Some(first), Some(last)) = (spans.first(), spans.last()) {
+                let start_ctc = first.0;
+                let end_ctc = last.1;
+                let mean_score = spans.iter().map(|s| s.2).sum::<f64>() / spans.len() as f64;
+                let start_frame = (start_ctc * frames_per_ctc_step).min(meta.source.frames);
                 let end_frame =
-                    (end_ctc * frames_per_ctc_step).clamp(start_frame, meta.source_frames);
+                    (end_ctc * frames_per_ctc_step).clamp(start_frame, meta.source.frames);
                 out_units.push(AlignedUnit {
                     unit_index: unit_idx,
-                    text: unit_text,
+                    text: unit.text,
                     start_seconds: round_ms(start_ctc as f64 * stride_seconds),
                     end_seconds: round_ms(end_ctc as f64 * stride_seconds),
                     frames: [start_frame, end_frame],
@@ -486,17 +507,10 @@ fn align_emissions(
         .and_then(Value::as_str)
         .unwrap_or("prj-beatrice/japanese-hubert-base-phoneme-ctc-v4")
         .to_owned();
-    let duration_seconds = round_ms(meta.source_frames as f64 / f64::from(meta.source_sample_rate));
 
     Ok(AlignmentDocument {
         schema: SCHEMA.into(),
-        source: AlignmentSource {
-            sha256: meta.source_sha256,
-            sample_rate: meta.source_sample_rate,
-            channels: meta.source_channels,
-            frames: meta.source_frames,
-            duration_seconds,
-        },
+        source: meta.source,
         script: AlignmentScript {
             sha256: meta.script_sha256,
             line_count: script_lines.len(),
@@ -569,70 +583,23 @@ fn render_vtt(document: &AlignmentDocument) -> String {
     out
 }
 
-fn existing_matches(path: &Path, expected: &[u8]) -> io::Result<bool> {
-    use std::io::Read;
-    let file = otohane_io::filesystem::open_source(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Err(invalid(format!(
-            "output is not a regular file: {}",
-            path.display()
-        )));
-    }
-    if metadata.len() != expected.len() as u64 {
-        return Ok(false);
-    }
-    let mut actual = Vec::with_capacity(expected.len());
-    file.take(expected.len() as u64 + 1)
-        .read_to_end(&mut actual)?;
-    Ok(actual == expected)
+fn conflict(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("output");
+    format!("published {name} differs from the expected bytes")
 }
 
 fn ensure_output_ready(path: &Path, expected: &[u8]) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => {
-            if existing_matches(path, expected)? {
-                Ok(())
-            } else {
-                Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!(
-                        "published {} differs from the expected bytes",
-                        path.file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("output")
-                    ),
-                ))
-            }
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
+    crate::util::check_republish(path, expected, || conflict(path))
 }
 
 fn publish_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
-    match publish_file(path, |file| file.write_all(bytes)) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            if existing_matches(path, bytes)? {
-                Ok(())
-            } else {
-                Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!(
-                        "published {} differs from the expected bytes",
-                        path.file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("output")
-                    ),
-                ))
-            }
-        }
-        Err(error) => Err(error),
-    }
+    crate::util::publish_idempotent(path, bytes, || conflict(path))
 }
 
 fn publish_outputs(out: &Path, json_bytes: &[u8], vtt_bytes: Option<&[u8]>) -> io::Result<()> {
@@ -660,12 +627,13 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
     let scratch_root = resolve_temp_root()?;
     fs::create_dir_all(&scratch_root)?;
     let scratch = tempfile::tempdir_in(&scratch_root)?;
-    let (prepared_wav, sample_rate, channels, source_frames) =
-        prepare_48k_audio(&parsed.audio, scratch.path())?;
+    let (prepared_wav, source) =
+        prepare_48k_audio(&parsed.audio, scratch.path(), source_sha.to_hex())?;
 
     let root = setup::model_root().or_invalid()?;
     let model = Model::load(root)?;
-    let duration_secs = u64::try_from(source_frames).unwrap_or(0) / u64::from(sample_rate).max(1);
+    let duration_secs =
+        u64::try_from(source.frames).unwrap_or(0) / u64::from(source.sample_rate).max(1);
     let deadline = Instant::now() + Duration::from_secs(900 + duration_secs);
     let emissions = model.infer(&prepared_wav, scratch.path(), source_sha, deadline)?;
 
@@ -679,10 +647,7 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
         &emissions,
         &script_lines,
         AlignMetadata {
-            source_sha256: source_sha.to_hex(),
-            source_sample_rate: sample_rate,
-            source_channels: channels,
-            source_frames,
+            source,
             script_sha256,
             g2p_dictionary_sha256: g2p_dict_sha,
             star_logp: parsed.star_logp,
@@ -755,21 +720,7 @@ mod tests {
     #[test]
     fn align_emissions_places_lines_and_handles_non_phonetic_lines() {
         let emissions = synthetic_emissions(&[("-", 5), ("a", 4), ("-", 6), ("i", 5), ("-", 5)]);
-        let script = parse_script_lines("あ。\n\n……\nい。\n");
-        let doc = align_emissions(
-            &emissions,
-            &script,
-            AlignMetadata {
-                source_sha256: "a".repeat(64),
-                source_sample_rate: 48_000,
-                source_channels: 1,
-                source_frames: emissions.source_frames,
-                script_sha256: "b".repeat(64),
-                g2p_dictionary_sha256: "c".repeat(64),
-                star_logp: -1.0,
-            },
-        )
-        .unwrap();
+        let doc = align_with_script(&emissions, "あ。\n\n……\nい。\n");
 
         assert_eq!(doc.summary.total_lines, 3);
         assert_eq!(doc.summary.aligned_lines, 2);
@@ -940,21 +891,7 @@ mod tests {
     #[test]
     fn align_emissions_ignores_non_spoken_symbols() {
         let emissions = synthetic_emissions(&[("-", 5), ("a", 4), ("-", 5)]);
-        let script = parse_script_lines("あ♡♪★゛🎵。\n♡♪★\n");
-        let doc = align_emissions(
-            &emissions,
-            &script,
-            AlignMetadata {
-                source_sha256: "a".repeat(64),
-                source_sample_rate: 48_000,
-                source_channels: 1,
-                source_frames: emissions.source_frames,
-                script_sha256: "b".repeat(64),
-                g2p_dictionary_sha256: "c".repeat(64),
-                star_logp: -1.0,
-            },
-        )
-        .unwrap();
+        let doc = align_with_script(&emissions, "あ♡♪★゛🎵。\n♡♪★\n");
         assert_eq!(doc.lines[0].status, LineStatus::Aligned);
         assert_eq!(doc.lines[1].status, LineStatus::Unaligned);
     }
@@ -1105,10 +1042,13 @@ mod tests {
             emissions,
             &parse_script_lines(script),
             AlignMetadata {
-                source_sha256: "a".repeat(64),
-                source_sample_rate: 48_000,
-                source_channels: 1,
-                source_frames: emissions.source_frames,
+                source: AlignmentSource {
+                    sha256: "a".repeat(64),
+                    sample_rate: 48_000,
+                    channels: 1,
+                    frames: emissions.source_frames,
+                    duration_seconds: round_ms(emissions.source_frames as f64 / 48_000.),
+                },
                 script_sha256: "b".repeat(64),
                 g2p_dictionary_sha256: "c".repeat(64),
                 star_logp: DEFAULT_STAR_LOGP,

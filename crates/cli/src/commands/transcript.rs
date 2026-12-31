@@ -1,10 +1,6 @@
-use std::{
-    fs,
-    io::{self, Write},
-    path::Path,
-};
+use std::{fs, io, path::Path};
 
-use otohane_io::filesystem::publish_file;
+use crate::util::publish_idempotent;
 
 use crate::pass::transcript::{TranscriptDocument, FILE};
 
@@ -12,19 +8,9 @@ pub(super) fn publish(out: &Path, document: &TranscriptDocument) -> io::Result<s
     let bytes = document.to_bytes()?;
     fs::create_dir_all(out)?;
     let path = out.join(FILE);
-    match publish_file(&path, |file| file.write_all(&bytes)) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            let existing = crate::pass::read(&path)?;
-            if existing != bytes {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    "published transcript differs from the expected bytes",
-                ));
-            }
-        }
-        Err(error) => return Err(error),
-    }
+    publish_idempotent(&path, &bytes, || {
+        "published transcript differs from the expected bytes".to_owned()
+    })?;
     Ok(path)
 }
 
