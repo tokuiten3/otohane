@@ -3,8 +3,8 @@ use super::super::{
     ProjectionBinding,
 };
 use super::*;
+use crate::projection::session::SessionProjection;
 use otohane_audio::media::wave::AudioReader;
-use otohane_render::projection::session::SessionProjection;
 use std::collections::BTreeMap;
 
 fn write_audio_f32(
@@ -164,8 +164,7 @@ fn projection_bounds_do_not_require_soundcraft() {
         "program extent must be a bounded integer sample"
     );
     oversized.regions[0].source_start_frame = i128::MAX;
-    let error =
-        otohane_render::projection::validation::validate_projection(&oversized).unwrap_err();
+    let error = crate::projection::validation::validate_projection(&oversized).unwrap_err();
     assert!(error.to_string().contains("exceeds full source"), "{error}");
 }
 

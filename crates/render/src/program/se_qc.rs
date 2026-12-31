@@ -6,6 +6,10 @@ use std::{
     sync::Arc,
 };
 
+use crate::soundcraft::native::{
+    render::{IsolatedSeRenderer, ProjectionRender, WavReadback},
+    session::MediaRecord,
+};
 use otohane_dsp::loudness::{measure_blocks, BlockLoudness, LoudnessBlock};
 use otohane_io::{audio::Pcm24File, timeline};
 use otohane_plan::{
@@ -18,10 +22,6 @@ use otohane_plan::{
     se::{Playback, SePlacement},
     snapshot::{ContentHash, InputSnapshot},
     timeline::TimelineIr,
-};
-use otohane_render::soundcraft::native::{
-    render::{IsolatedSeRenderer, ProjectionRender, WavReadback},
-    session::MediaRecord,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -322,7 +322,7 @@ pub fn check_archived_se_levels(
                 .get(placement.id().as_str())
                 .ok_or_else(|| invalid("no bound SE stem receipt for this placement"))?;
             let session = session_matches.get_or_init(|| {
-                otohane_render::soundcraft::native::session::file_sha256(
+                crate::soundcraft::native::session::file_sha256(
                     &soundcraft.join("session/program.scraft"),
                 )
             });

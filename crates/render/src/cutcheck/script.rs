@@ -1,17 +1,17 @@
 use std::{collections::BTreeMap, io, path::Path};
 
+use crate::{
+    postreview::cut_defects::{
+        add_m1_source_coverage, line_match_with_takes, M1_SOURCE_KEPT_FRACTION,
+    },
+    AlignmentMetrics, LineItem, LineStatistics, NormalizedTranscript, ScriptLine, TakeBaseline,
+};
 use otohane_io::script::Script;
 use otohane_plan::{
     decisions::Severity,
     measurement::{MeasurementResult, MeasurementState, RenderScope},
     snapshot::{AudioRole, ContentHash, InputSnapshot},
     Result,
-};
-use otohane_render::{
-    postreview::cut_defects::{
-        add_m1_source_coverage, line_match_with_takes, M1_SOURCE_KEPT_FRACTION,
-    },
-    AlignmentMetrics, LineItem, LineStatistics, NormalizedTranscript, ScriptLine, TakeBaseline,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -104,7 +104,7 @@ pub struct RecordedScriptMatch {
 
 impl RecordedScriptMatch {
     pub fn decode(bytes: &[u8]) -> io::Result<Self> {
-        use crate::types::invalid;
+        use crate::invalid;
         let document: Document = serde_json::from_slice(bytes).map_err(invalid)?;
         if document.schema != "otohane.cutcheck-transcript-evidence.v1"
             || document.provider.trim().is_empty()

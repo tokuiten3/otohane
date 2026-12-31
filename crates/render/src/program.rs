@@ -1,6 +1,13 @@
 use crate::voice_build::BuildStage;
 use std::{collections::BTreeMap, fs, io, path::Path};
 
+use crate::build_cache::RenderCacheContext;
+use crate::projection::session::{
+    SeMediaReference, SeRegionProjection, SeTrackProjection, SessionProjection, MAX_SESSION_REGIONS,
+};
+use crate::soundcraft::native::render::{
+    render_soundcraft_projection, ProjectionBinding, ProjectionRender,
+};
 use otohane_io::se_rate::timeline_rate_media_native;
 use otohane_io::{filesystem::publish_directory, se::Asset, timeline, work::PreparedTrack};
 use otohane_plan::{
@@ -8,13 +15,6 @@ use otohane_plan::{
     se::{resampled_length, resampled_offset, SePlacement},
     time::SampleRate,
     timeline::TimelineIr,
-};
-use otohane_render::build_cache::RenderCacheContext;
-use otohane_render::projection::session::{
-    SeMediaReference, SeRegionProjection, SeTrackProjection, SessionProjection, MAX_SESSION_REGIONS,
-};
-use otohane_render::soundcraft::native::render::{
-    render_soundcraft_projection, ProjectionBinding, ProjectionRender,
 };
 
 use crate::voice_lanes::{voice_lanes, voice_lanes_for_work, voice_projection, VoiceLane};
@@ -416,4 +416,4 @@ fn media_reference(
     })
 }
 
-use crate::voice_lanes::invalid;
+use crate::invalid;

@@ -1,4 +1,3 @@
-extern crate self as otohane_persistence;
 pub mod error;
 pub mod filesystem;
 pub mod json;

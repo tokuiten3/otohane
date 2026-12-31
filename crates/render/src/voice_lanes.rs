@@ -1,28 +1,19 @@
 use std::path::{Path, PathBuf};
 
+use crate::{
+    invalid,
+    projection::session::{
+        SessionProjection, VoiceMediaReference, VoiceRegionProjection, VoiceTrackProjection,
+        FADE_OUT_TYPE_EQUAL_POWER,
+    },
+};
 use otohane_io::work::{Role, Work};
 use otohane_plan::{
     snapshot::{AudioIdentity, AudioRole, InputSnapshot},
     time::{ProgramFrame, SourceFrame},
     timeline::{FadeLaw, SeamTransition, TimelineIr, VoiceClip},
 };
-use otohane_render::projection::session::{
-    SessionProjection, VoiceMediaReference, VoiceRegionProjection, VoiceTrackProjection,
-    FADE_OUT_TYPE_EQUAL_POWER,
-};
 
-pub(crate) fn invalid(reason: impl std::fmt::Display) -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::InvalidData, reason.to_string())
-}
-
-pub(crate) trait RequiredField<T> {
-    fn or_invalid(self, reason: &'static str) -> std::io::Result<T>;
-}
-impl<T> RequiredField<T> for Option<T> {
-    fn or_invalid(self, reason: &'static str) -> std::io::Result<T> {
-        self.ok_or_else(|| invalid(reason))
-    }
-}
 #[derive(Clone, Copy)]
 enum VoiceRole {
     Edit,
@@ -97,14 +88,14 @@ pub fn voice_lanes_for_work<'a>(
         .tracks
         .iter()
         .find(|track| track.name == binding.track_id().as_str())
-        .or_invalid("work is missing the snapshot track")?;
+        .ok_or_else(|| invalid("work is missing the snapshot track"))?;
     let mute_program = work.mute.contains(&Role::Edit);
     let mute_center = work.mute.contains(&Role::Delivery);
     let paths = match &binding.voice().speaker {
         Some(s) => track
             .voices
             .get(s.as_str())
-            .or_invalid("missing speaker audio")?,
+            .ok_or_else(|| invalid("missing speaker audio"))?,
         None => &track.audio,
     };
     let processed = paths.processed.is_some();
@@ -175,7 +166,7 @@ pub(crate) fn voice_projection(
             path: lane
                 .path
                 .to_str()
-                .or_invalid("media path is not UTF-8")?
+                .ok_or_else(|| invalid("media path is not UTF-8"))?
                 .into(),
             content_sha256: audio.sha256().to_hex(),
             frame_count: i128::from(audio.media().frames()),

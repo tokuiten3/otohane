@@ -1,6 +1,6 @@
+use crate::types::*;
+use crate::{Error, Result};
 use otohane_plan::timeline::{Seam, TimelineIr};
-use otohane_render::types::*;
-use otohane_render::{Error, Result};
 use std::collections::{BTreeMap, HashMap};
 
 const SR: f64 = 48000.0;
@@ -38,7 +38,7 @@ fn rms_db<T>(frame: &[T], sample: impl Fn(&T) -> f64) -> f64 {
         .map(sample)
         .map(|value| value * value)
         .collect();
-    10.0 * (otohane_render::numeric::sum64(&squares) / frame.len() as f64 + 1e-20).log10()
+    10.0 * (crate::numeric::sum64(&squares) / frame.len() as f64 + 1e-20).log10()
 }
 pub(crate) fn blocks(a: &[char], b: &[char]) -> Vec<(usize, usize, usize)> {
     let mut index: HashMap<char, Vec<usize>> = HashMap::new();
@@ -253,10 +253,10 @@ pub(crate) fn match_segments(
     let all: usize = rows.iter().map(|(r, _)| r.nkana).sum();
     let stats = LineStatistics {
         n_lines: rows.len(),
-        char_match_final: otohane_render::numeric::python_float_sum(
+        char_match_final: crate::numeric::python_float_sum(
             rows.iter().map(|(r, _)| r.final_score * r.nkana as f64),
         ) / all as f64,
-        char_match_raw: otohane_render::numeric::python_float_sum(
+        char_match_raw: crate::numeric::python_float_sum(
             rows.iter().map(|(r, _)| r.raw_score * r.nkana as f64),
         ) / all as f64,
         n_low_final: rows

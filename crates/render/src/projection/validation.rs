@@ -1,8 +1,8 @@
-use crate::voice_lanes::invalid;
-use otohane_foundation::quoted;
-use otohane_render::projection::session::{
+use crate::invalid;
+use crate::projection::session::{
     SessionProjection, VoiceTrackProjection, FADE_OUT_TYPE_EQUAL_POWER,
 };
+use otohane_foundation::quoted;
 use std::collections::{HashMap, HashSet};
 
 fn has_source_role(track: &VoiceTrackProjection) -> bool {

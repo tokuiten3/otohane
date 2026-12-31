@@ -3,6 +3,12 @@ use std::{
     io,
 };
 
+use crate::{
+    postreview::cut_defects::{
+        edited_seams, join_contains_click, measure_cut_defects, seam_bounds,
+    },
+    AlignmentMetrics,
+};
 use otohane_io::audio::AudioReader;
 use otohane_plan::{
     decisions::Severity,
@@ -10,12 +16,6 @@ use otohane_plan::{
     snapshot::{AudioIdentity, ContentHash, InputSnapshot},
     timeline::TimelineIr,
     Result,
-};
-use otohane_render::{
-    postreview::cut_defects::{
-        edited_seams, join_contains_click, measure_cut_defects, seam_bounds,
-    },
-    AlignmentMetrics,
 };
 
 use crate::physical_qc::{finding, method_identity, IdentifiedPcm, StereoVoice, OUTPUT_RATE};

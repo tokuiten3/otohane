@@ -1,10 +1,10 @@
+use crate::projection::session::SeTrackProjection;
+use crate::projection::session::SessionProjection;
+use crate::projection::session::VoiceMediaReference;
+use crate::projection::validation::validate_projection;
 use otohane_foundation::quoted;
 use otohane_foundation::tempspace::expand_current_user;
 use otohane_persistence::filesystem::file_identity;
-use otohane_render::projection::session::SeTrackProjection;
-use otohane_render::projection::session::SessionProjection;
-use otohane_render::projection::session::VoiceMediaReference;
-use otohane_render::projection::validation::validate_projection;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};

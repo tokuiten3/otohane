@@ -60,7 +60,7 @@ pub struct VoiceMeasurements {
     pub seam_gaps: Vec<MeasurementResult<VoiceGapMetric>>,
     pub attenuation: Vec<MeasurementResult<JoinAttenuation>>,
     pub onsets: Vec<MeasurementResult<OnsetDiagnostic>>,
-    pub cutcheck: MeasurementResult<otohane_render::AlignmentMetrics>,
+    pub cutcheck: MeasurementResult<crate::AlignmentMetrics>,
     pub cutcheck_script: MeasurementResult<cutcheck::script::ScriptMatch>,
     pub dialogue_gaps: Vec<MeasurementResult<DialogueGapMetric>>,
     pub se_levels: Vec<MeasurementResult<SePlacementMetric>>,
@@ -381,7 +381,7 @@ fn measure_outputs(
 type CutMeasurements = (
     Vec<MeasurementResult<JoinAttenuation>>,
     Vec<MeasurementResult<OnsetDiagnostic>>,
-    MeasurementResult<otohane_render::AlignmentMetrics>,
+    MeasurementResult<crate::AlignmentMetrics>,
     MeasurementResult<cutcheck::script::ScriptMatch>,
 );
 
@@ -421,7 +421,7 @@ fn measure_cuts(
     let cut_cache = BuildCache::from_env();
     let cached_cut = cut_cache.as_ref().and_then(|cache| {
         cache
-            .load::<otohane_render::AlignmentMetrics>(
+            .load::<crate::AlignmentMetrics>(
                 CacheKind::VoiceQc,
                 &cut_cache_key,
                 "otohane.voice-cutcheck-measurements.v1",

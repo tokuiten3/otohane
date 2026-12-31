@@ -1,11 +1,11 @@
 use std::{collections::BTreeMap, io};
 
+use crate::projection::session::MAX_SESSION_AUDIO_TRACKS;
 use otohane_io::{
     se::{library::UNCLASSIFIED_CATEGORY, Asset},
     work::PreparedTrack,
 };
 use otohane_plan::{bundle::Channels, se::SePlacement, timeline::TimelineIr};
-use otohane_render::projection::session::MAX_SESSION_AUDIO_TRACKS;
 
 use super::invalid;
 

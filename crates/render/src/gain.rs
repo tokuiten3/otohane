@@ -1,4 +1,4 @@
-use crate::types::invalid;
+use crate::invalid;
 use std::{
     collections::BTreeMap,
     io,

@@ -4,13 +4,13 @@ use std::{
     path::{Component, Path},
 };
 
+use crate::soundcraft::native::session::MediaRecord;
 use otohane_dsp::loudness::{BlockLoudness, LoudnessMeter};
 use otohane_io::audio::{with_verified_audio, AudioReader};
 use otohane_plan::{
     se::{resampled_offset, SePlacement},
     snapshot::ContentHash,
 };
-use otohane_render::soundcraft::native::session::MediaRecord;
 
 use super::{
     invalid, range, MeasurementWindows, HOP, OUTPUT_CHANNELS, OUTPUT_RATE, WEIGHTS, WINDOW,

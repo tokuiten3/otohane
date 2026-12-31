@@ -246,6 +246,3 @@ pub(crate) fn required_context(
         conditions,
     })
 }
-pub(crate) fn invalid(reason: impl std::fmt::Display) -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::InvalidData, reason.to_string())
-}

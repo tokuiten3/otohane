@@ -20,11 +20,11 @@ pub use wav::{verify_bus_sum, verify_soundcraft_wav, WavReadback};
 use super::session;
 use crate::build_cache::RenderCacheContext;
 use crate::build_timing::{self, TimingStage};
+use crate::projection::session::SessionProjection;
 use bounce::Bounce;
 use identity::binary_identity_typed;
 use inspection::{check_media_typed, inspect_typed};
 use otohane_persistence::move_path;
-use otohane_render::projection::session::SessionProjection;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{

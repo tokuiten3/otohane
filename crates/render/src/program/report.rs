@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, fs, io, path::Path};
 
+use crate::projection::session::SeRegionProjection;
 use otohane_plan::se::SePlacement;
-use otohane_render::projection::session::SeRegionProjection;
 use serde::Serialize;
 use serde_json::{json, Value};
 

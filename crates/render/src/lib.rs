@@ -1,5 +1,6 @@
 #![deny(unsafe_code)]
 
+#[cfg(test)]
 extern crate self as otohane_render;
 
 mod numeric;
@@ -27,3 +28,7 @@ pub mod voice_identity;
 pub mod voice_lanes;
 
 pub mod projection;
+
+pub(crate) fn invalid(reason: impl std::fmt::Display) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, reason.to_string())
+}

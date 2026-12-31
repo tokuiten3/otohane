@@ -1,8 +1,7 @@
 use super::*;
 use crate::{
     build_timing::{self, TimingStage},
-    readings,
-    types::invalid,
+    invalid, readings,
 };
 
 type Transcribe =
