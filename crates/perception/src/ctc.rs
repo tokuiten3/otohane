@@ -1,6 +1,6 @@
+use crate::digest::path_sha256;
 use ort::{session::Session, value::TensorRef};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
     env,
@@ -25,12 +25,6 @@ fn invalid(reason: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason.to_string())
 }
 
-fn digest(path: &Path) -> io::Result<String> {
-    let mut hash = Sha256::new();
-    io::copy(&mut File::open(path)?, &mut hash)?;
-    Ok(format!("{:x}", hash.finalize()))
-}
-
 pub struct Model {
     root: PathBuf,
     library: PathBuf,
@@ -40,9 +34,9 @@ pub struct Model {
 impl Model {
     pub fn load(root: PathBuf) -> io::Result<Self> {
         let manifest: Value = serde_json::from_slice(&fs::read(root.join("model-manifest.json"))?)?;
-        let sha = digest(&root.join("model.onnx"))?;
+        let sha = path_sha256(&root.join("model.onnx"))?;
         let library = root.join(crate::setup::ORT_LIBRARY).canonicalize()?;
-        let runtime = digest(&library)?;
+        let runtime = path_sha256(&library)?;
         if manifest["revision"] != crate::setup::CTC_MODEL_REVISION
             || manifest["precision"] != "fp32"
             || manifest["output"] != "logits"

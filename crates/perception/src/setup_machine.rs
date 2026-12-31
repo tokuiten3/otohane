@@ -1100,7 +1100,7 @@ mod tests {
         assert_eq!(error.to_string(), "reason");
         assert_eq!(error.attempt_id.as_deref(), Some("attempt"));
         assert_eq!(error.details, details);
-        let usage = SetupUsageError::new("unsafe_home", "bad", None, None);
+        let usage = SetupUsageError::new(ErrorKind::UnsafeHome, "bad", None, None);
         assert_eq!(usage.code, "unsafe_home");
         assert_eq!(usage.to_string(), "bad");
         assert_eq!(usage.attempt_id, None);

@@ -1,6 +1,7 @@
 use super::*;
 use crate::{emission::EMISSION_SCHEMA, observation::RawEmissions};
 use otohane_plan::snapshot::ContentHash;
+use sha2::{Digest, Sha256};
 use std::{
     io::{BufRead, BufReader, Read},
     process::{Command, Stdio},

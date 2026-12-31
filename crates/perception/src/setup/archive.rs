@@ -55,7 +55,7 @@ pub(super) fn extract(source: &Path, target: &Path, pin: Option<&str>) -> Result
         return Ok(false);
     }
     file.rewind()?;
-    let digest = crate::digest::file_sha256(&mut file, || Ok(()))?;
+    let digest = crate::digest::file_sha256(&mut file)?;
     if Some(digest.as_str()) != pin {
         return Err(Error::value("ORT archive SHA-256 mismatch"));
     }

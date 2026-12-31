@@ -1,3 +1,4 @@
+use super::digest;
 use crate::{Error, ErrorKind, Result};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -32,10 +33,6 @@ pub fn check_public_url(url: &str) -> Result<()> {
         return Err(invalid());
     }
     Ok(())
-}
-
-pub fn digest(path: &Path) -> Result<String> {
-    crate::digest::file_sha256(&mut File::open(path)?, || Ok(()))
 }
 
 fn sanitize_url(url: &reqwest::Url) -> String {

@@ -1,9 +1,10 @@
 mod archive;
 mod assets;
 mod preflight;
+pub use crate::digest::path_sha256 as digest;
 use crate::{Error, Result};
-pub use assets::{digest, local_ffmpeg, require_executable};
 pub(crate) use assets::{find_executable, local_ffmpeg_for_home};
+pub use assets::{local_ffmpeg, require_executable};
 pub(crate) use preflight::preflight;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};

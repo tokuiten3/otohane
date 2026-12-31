@@ -1,4 +1,7 @@
-use crate::{digest::is_sha256_hex, Error, Result};
+use crate::{
+    digest::{is_sha256_hex, path_sha256},
+    Error, Result,
+};
 use otohane_audio::media::audio_io::sound_info;
 use otohane_dsp::numeric::pairwise_sum;
 use serde::{Deserialize, Serialize};
@@ -152,10 +155,6 @@ impl PreparedObservationInput {
     }
 }
 
-fn file_sha256(path: &Path) -> Result<String> {
-    crate::digest::file_sha256(&mut File::open(path)?, || Ok(()))
-}
-
 pub(crate) fn prepared_pcm_range<R: Read + Seek>(reader: &mut R) -> Result<(u64, u64)> {
     let (fmt, (data_offset, data_size)) =
         otohane_audio::program::wav_readback::inspect_riff_wave(reader)
@@ -194,14 +193,14 @@ fn prepare_with_timeout(
     work_root: &Path,
     timeout: Duration,
 ) -> Result<PreparedObservationInput> {
-    if !is_sha256_hex(source_sha256) || file_sha256(source)? != source_sha256 {
+    if !is_sha256_hex(source_sha256) || path_sha256(source)? != source_sha256 {
         return Err(Error::runtime("source audio changed or digest mismatches"));
     }
     let info = sound_info(source).map_err(|e| Error::runtime(e.to_string()))?;
     if info.samplerate as u64 != sample_rate || info.frames as u64 != source_frames {
         return Err(Error::runtime("source audio geometry changed"));
     }
-    let ffmpeg_sha256 = file_sha256(ffmpeg)?;
+    let ffmpeg_sha256 = path_sha256(ffmpeg)?;
     std::fs::create_dir_all(work_root)?;
     let temp = tempfile::Builder::new()
         .prefix("perception-prep-")
@@ -425,7 +424,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();
         let work = root.join("work");
-        let source_sha256 = file_sha256(&source).unwrap();
+        let source_sha256 = path_sha256(&source).unwrap();
         let error = prepare_with_timeout(
             &source,
             &source_sha256,
