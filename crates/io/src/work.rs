@@ -10,7 +10,7 @@ pub use paths::expand_track_path;
 pub use prepare::{PreparationContext, PrepareOptions, PreparedTrack};
 
 use otohane_foundation::config::{
-    CastMember, ConfigProvenance, ResolvedSettings, StageHashes, STATE_DIR,
+    CastMember, ConfigProvenance, ContinuousSeOnset, ResolvedSettings, StageHashes, STATE_DIR,
 };
 use otohane_plan::{
     edit::{GainReference, TrackDecisions, DECISIONS_SCHEMA_VERSION},
@@ -29,13 +29,6 @@ use std::{
 pub struct PauseBoundsConfig {
     pub min_s: f64,
     pub max_s: f64,
-}
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContinuousSeOnset {
-    #[default]
-    AllowUnmasked,
-    RequireVoiceOverlap,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]

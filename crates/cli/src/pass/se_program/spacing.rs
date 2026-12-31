@@ -4,10 +4,11 @@ use super::layers::{frames, override_frames};
 use super::{anchor, resolve_program_point};
 use crate::pass::{acoustics::LoadedAcoustics, edit::dialogue_ranges};
 use crate::util::{ensure, invalid, InvalidResultExt};
+use otohane_foundation::config::ContinuousSeOnset;
 use otohane_io::{
     script::{CueMode, Line, LineKind},
     se::{Binding, Material},
-    work::{ContinuousSeOnset, PreparedTrack},
+    work::PreparedTrack,
 };
 use otohane_plan::{
     decisions::SourcePoint,

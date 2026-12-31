@@ -1,7 +1,4 @@
-use super::{
-    hash_analysis_config_for_track, ContinuousSeOnset, SeLabelGainError, SeLabelGainErrorKind,
-    Track, Work,
-};
+use super::{hash_analysis_config_for_track, SeLabelGainError, SeLabelGainErrorKind, Track, Work};
 use crate::{
     invalid,
     observation_cache::ObservationCache,
@@ -9,6 +6,7 @@ use crate::{
     se::{library::LoadedSeLibrary, SePreparationCache},
     snapshot::VerifiedAudioRegistry,
 };
+use otohane_foundation::config::ContinuousSeOnset;
 use otohane_plan::{
     se::{GainDb, SePlacementId},
     snapshot::ContentHash,

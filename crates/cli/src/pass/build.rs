@@ -5,9 +5,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use otohane_foundation::config::ContinuousSeOnset;
 use otohane_io::{
     build_artifacts::{publish_build, BuildCheckout, BuildId, BuildInputs, BuildPublication},
-    work::{ContinuousSeOnset, PauseBoundsConfig, PreparationContext, PreparedTrack, Work},
+    work::{PauseBoundsConfig, PreparationContext, PreparedTrack, Work},
 };
 use otohane_plan::{
     decisions::Id,

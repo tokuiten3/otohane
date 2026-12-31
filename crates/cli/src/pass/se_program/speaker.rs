@@ -4,9 +4,10 @@ use super::layers::{
     cue_physical, frames, override_frames, select_layers, validated_binding, GainAdjustments,
 };
 use crate::util::invalid;
+use otohane_foundation::config::ContinuousSeOnset;
 use otohane_io::{
     script::{CueMode, Line, LineKind, SeCue},
-    work::{ContinuousSeOnset, PreparedTrack},
+    work::PreparedTrack,
 };
 use otohane_plan::{
     se::{continuous_fade_frames, resampled_length, GainDb, Pan},

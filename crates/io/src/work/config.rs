@@ -3,7 +3,7 @@ pub use load::ProbeTrack;
 pub mod profile;
 mod settings;
 use super::paths::input;
-use super::{AudioPaths, ContinuousSeOnset, ReferenceKind, Role};
+use super::{AudioPaths, ReferenceKind, Role};
 use crate::{filesystem::open_source, invalid};
 use otohane_foundation::config::{
     params::{
@@ -484,19 +484,6 @@ pub(super) fn merge_se_library_categories(
         }
     }
     categories
-}
-
-pub(super) fn continuous_onset_from_foundation(
-    onset: otohane_foundation::config::ContinuousSeOnset,
-) -> ContinuousSeOnset {
-    match onset {
-        otohane_foundation::config::ContinuousSeOnset::AllowUnmasked => {
-            ContinuousSeOnset::AllowUnmasked
-        }
-        otohane_foundation::config::ContinuousSeOnset::RequireVoiceOverlap => {
-            ContinuousSeOnset::RequireVoiceOverlap
-        }
-    }
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 use super::{
-    continuous_onset_from_foundation, identifier, merge_se_library_categories, parse_work_document,
+    identifier, merge_se_library_categories, parse_work_document,
     profile::project_config_from_resolved, read, resolve_v1_se_libraries, resolve_v1_settings,
     settings::v1_stage_hashes, voice_specs_v1, RawWorkV1, TrackOverridesV1, TrackSpecV1,
 };
@@ -375,9 +375,7 @@ impl Work {
             references,
             mute,
             se_labels,
-            continuous_se_onset: continuous_onset_from_foundation(
-                resolved_settings.editing.se.continuous_onset,
-            ),
+            continuous_se_onset: resolved_settings.editing.se.continuous_onset,
             marker_detection,
             resolved_settings,
             provenance,
