@@ -5,7 +5,7 @@ use crate::build_cache::RenderCacheContext;
 use crate::projection::session::{
     SeMediaReference, SeRegionProjection, SeTrackProjection, SessionProjection, MAX_SESSION_REGIONS,
 };
-use crate::soundcraft::native::render::{
+use crate::soundcraft::render::{
     render_soundcraft_projection, ProjectionBinding, ProjectionRender,
 };
 use otohane_io::se_rate::timeline_rate_media;

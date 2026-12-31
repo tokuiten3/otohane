@@ -444,7 +444,7 @@ Five PlusCal/TLA+ models under `formal/` check critical state-machine and concur
 | SE library & label resolution | [`se/library.rs`](../crates/io/src/se/library.rs) |
 | Japanese `.txt` script parser & inspection | [`script/txt.rs`](../crates/io/src/script/txt.rs) |
 | Speaker ledgers | [`edit_v4.rs`](../crates/plan/src/edit_v4.rs) |
-| Waveforms, boundaries, and mixing | [`ncc.rs`](../crates/dsp/src/ncc.rs), [`ctc_boundary.rs`](../crates/render/src/cutcheck/ctc_boundary.rs), [`meters.rs`](../crates/render/src/soundcraft/native/render/mix/meters.rs) |
+| Waveforms, boundaries, and mixing | [`ncc.rs`](../crates/dsp/src/ncc.rs), [`ctc_boundary.rs`](../crates/render/src/cutcheck/ctc_boundary.rs), [`meters.rs`](../crates/render/src/soundcraft/render/mix/meters.rs) |
 | Ledger coverage | [`edit_v3/ledger.rs`](../crates/plan/src/edit_v3/ledger.rs), [`edit_v3.rs`](../crates/plan/src/edit_v3.rs) |
 | Held ranges | [`map/planning.rs`](../crates/cli/src/commands/map/planning.rs), [`map/audio.rs`](../crates/cli/src/commands/map/audio.rs) |
 | Review and finalization | [`edit_v3/checks.rs`](../crates/plan/src/edit_v3/checks.rs), [`edit_v3/non_lexical.rs`](../crates/plan/src/edit_v3/non_lexical.rs), [`edit_v3/voice.rs`](../crates/plan/src/edit_v3/voice.rs) |

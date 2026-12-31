@@ -1,4 +1,4 @@
-use super::super::SoundcraftError;
+use super::SoundcraftError;
 use crate::projection::session::SeTrackProjection;
 use crate::projection::session::SessionProjection;
 use crate::projection::session::VoiceMediaReference;

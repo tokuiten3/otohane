@@ -4,7 +4,7 @@ use std::{
     thread,
 };
 
-use crate::soundcraft::native::render::ProjectionRender;
+use crate::soundcraft::render::ProjectionRender;
 use otohane_io::{
     audio::with_verified_audio,
     filesystem::publish_directory,

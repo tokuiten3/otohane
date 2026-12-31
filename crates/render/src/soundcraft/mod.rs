@@ -1,7 +1,5 @@
 mod error;
-pub use error::SoundcraftError;
+pub mod render;
+pub mod session;
 
-pub mod native {
-    pub mod render;
-    pub mod session;
-}
+pub use error::SoundcraftError;

@@ -4,7 +4,7 @@ use std::{
     path::{Component, Path},
 };
 
-use crate::soundcraft::native::session::MediaRecord;
+use crate::soundcraft::session::MediaRecord;
 use otohane_dsp::loudness::{BlockLoudness, LoudnessMeter};
 use otohane_io::audio::{with_verified_audio, AudioReader};
 use otohane_plan::{

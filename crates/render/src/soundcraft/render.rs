@@ -13,7 +13,7 @@ pub use identity::BinaryIdentity;
 pub use isolated_se::IsolatedSeRenderer;
 pub use wav::{verify_bus_sum, WavReadback};
 
-use super::{super::SoundcraftError, session};
+use super::{session, SoundcraftError};
 use crate::build_cache::RenderCacheContext;
 use crate::build_timing::{self, TimingStage};
 use crate::projection::session::SessionProjection;

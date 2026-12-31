@@ -17,7 +17,7 @@ use otohane_plan::{
     },
 };
 use otohane_render::{
-    soundcraft::native::render::ProjectionRender,
+    soundcraft::render::ProjectionRender,
     voice_build::{measure_published, VoiceQcInputs},
 };
 use serde_json::{json, Value};
@@ -1134,7 +1134,7 @@ pub(crate) fn verify(
         .keys()
         .map(|s| root.join(format!("soundcraft/voice_{s}.wav")))
         .collect::<Vec<_>>();
-    use otohane_render::soundcraft::native::render::verify_bus_sum;
+    use otohane_render::soundcraft::render::verify_bus_sum;
     verify_bus_sum(&bus, &stems).map_err(invalid)?;
     verify_bus_sum(
         &root.join("mix.wav"),

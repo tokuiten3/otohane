@@ -223,7 +223,7 @@ fn cal10_ramp_keeps_its_exact_length_at_44100_hz() {
 #[test]
 fn soundcraft_rejects_overlapping_se_envelopes_before_opening_media() {
     use crate::projection::session::{SeMediaReference, SeRegionProjection, SeTrackProjection};
-    use crate::soundcraft::native::render::{render_soundcraft_projection, ProjectionBinding};
+    use crate::soundcraft::render::{render_soundcraft_projection, ProjectionBinding};
 
     let fixture = Fixture::new(48_000, "");
     let ir = fixture.build(vec![fixture.clip("voice", 0, 960)], vec![]);

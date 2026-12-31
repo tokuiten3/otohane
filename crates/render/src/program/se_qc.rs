@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use crate::soundcraft::native::{
+use crate::soundcraft::{
     render::{IsolatedSeRenderer, ProjectionRender, WavReadback},
     session::MediaRecord,
 };
@@ -322,9 +322,7 @@ pub fn check_archived_se_levels(
                 .get(placement.id().as_str())
                 .ok_or_else(|| invalid("no bound SE stem receipt for this placement"))?;
             let session = session_matches.get_or_init(|| {
-                crate::soundcraft::native::session::file_sha256(
-                    &soundcraft.join("session/program.scraft"),
-                )
+                crate::soundcraft::session::file_sha256(&soundcraft.join("session/program.scraft"))
             });
             if session.as_ref().ok() != Some(&inputs.session_sha256) {
                 return Err(invalid(

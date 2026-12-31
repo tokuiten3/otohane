@@ -444,7 +444,7 @@ stereo_correlation = Σ LR / sqrt(Σ L² × Σ R²)
 | SE 庫とラベル解決 | [`se/library.rs`](../../crates/io/src/se/library.rs) |
 | 日本語 `.txt` 台本パーサと検査 | [`script/txt.rs`](../../crates/io/src/script/txt.rs) |
 | 話者別台帳 | [`edit_v4.rs`](../../crates/plan/src/edit_v4.rs) |
-| 波形・境界・ミックス | [`ncc.rs`](../../crates/dsp/src/ncc.rs)、[`ctc_boundary.rs`](../../crates/render/src/cutcheck/ctc_boundary.rs)、[`meters.rs`](../../crates/render/src/soundcraft/native/render/mix/meters.rs) |
+| 波形・境界・ミックス | [`ncc.rs`](../../crates/dsp/src/ncc.rs)、[`ctc_boundary.rs`](../../crates/render/src/cutcheck/ctc_boundary.rs)、[`meters.rs`](../../crates/render/src/soundcraft/render/mix/meters.rs) |
 | 台帳の被覆検査 | [`edit_v3/ledger.rs`](../../crates/plan/src/edit_v3/ledger.rs)、[`edit_v3.rs`](../../crates/plan/src/edit_v3.rs) |
 | 未確定区間の保持 | [`map/planning.rs`](../../crates/cli/src/commands/map/planning.rs)、[`map/audio.rs`](../../crates/cli/src/commands/map/audio.rs) |
 | 必須確認区間と確定 | [`edit_v3/checks.rs`](../../crates/plan/src/edit_v3/checks.rs)、[`edit_v3/non_lexical.rs`](../../crates/plan/src/edit_v3/non_lexical.rs)、[`edit_v3/voice.rs`](../../crates/plan/src/edit_v3/voice.rs) |

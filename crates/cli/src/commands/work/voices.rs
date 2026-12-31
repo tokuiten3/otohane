@@ -3,7 +3,7 @@ use otohane_io::timeline_v3::Timeline;
 use otohane_render::projection::session::{
     SessionProjection, VoiceMediaReference, VoiceRegionProjection, VoiceTrackProjection,
 };
-use otohane_render::soundcraft::native::render::{render_speaker_projection, ProjectionBinding};
+use otohane_render::soundcraft::render::{render_speaker_projection, ProjectionBinding};
 
 pub(super) struct CheckedVoiceTrack {
     pub(super) report: TrackResult,
