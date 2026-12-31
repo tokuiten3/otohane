@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{digest, read};
+use super::{destinations::resolve_path_lexically, digest, read};
 use crate::util::{invalid, merge_intervals};
 
 pub(crate) mod attest;
@@ -257,23 +257,10 @@ pub(super) fn inventory(root: &Path) -> io::Result<BTreeMap<String, String>> {
     Ok(files)
 }
 
-struct HashWriter(Sha256);
-
-impl Write for HashWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.update(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 pub(crate) fn hash_audio_range(reader: &mut AudioReader, range: Frames) -> io::Result<String> {
-    let mut hasher = HashWriter(Sha256::new());
+    let mut hasher = Sha256::new();
     write_audio_ranges(&mut hasher, reader, &[range], 0)?;
-    Ok(format!("{:x}", hasher.0.finalize()))
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 pub(super) fn normalized_hash(value: &str) -> io::Result<String> {
@@ -332,46 +319,14 @@ fn published_voice_spans(mix: &pack::SealedMix) -> io::Result<Vec<VoiceSpan>> {
     Ok(spans)
 }
 
-fn resolve_path(path: &Path) -> io::Result<PathBuf> {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()?.join(path)
-    };
-    let mut cleaned = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                cleaned.pop();
-            }
-            other => cleaned.push(other.as_os_str()),
-        }
-    }
-    if let Some((ancestor, canonical)) =
-        crate::util::canonicalize_existing_ancestor(&cleaned, |candidate| {
-            match fs::canonicalize(candidate) {
-                Ok(real) => Ok(Some(real)),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-                Err(error) => Err(error),
-            }
-        })?
-    {
-        let suffix = cleaned.strip_prefix(ancestor).map_err(invalid)?;
-        Ok(canonical.join(suffix))
-    } else {
-        Ok(cleaned)
-    }
-}
-
 pub(super) fn reject_input_output_collision(
     out: &Path,
     inputs: &[(&str, &Path)],
 ) -> io::Result<()> {
-    let out_resolved = resolve_path(out)?;
+    let out_resolved = resolve_path_lexically(out)?;
     let out_id = otohane_foundation::platform::path_id(out).ok();
     for &(flag, input) in inputs {
-        let input_resolved = resolve_path(input)?;
+        let input_resolved = resolve_path_lexically(input)?;
         if out_resolved == input_resolved {
             return Err(invalid(format!(
                 "--out must not be the same path as {flag}"
@@ -391,7 +346,7 @@ pub(super) fn reject_input_output_collision(
     Ok(())
 }
 
-fn existing_matches(path: &Path, expected: &[u8]) -> io::Result<bool> {
+fn require_identical(path: &Path, expected: &[u8]) -> io::Result<()> {
     let mut file = otohane_io::filesystem::open_source(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
@@ -400,29 +355,25 @@ fn existing_matches(path: &Path, expected: &[u8]) -> io::Result<bool> {
             path.display()
         )));
     }
-    if metadata.len() != expected.len() as u64 {
-        return Ok(false);
+    if metadata.len() == expected.len() as u64 {
+        let mut actual = Vec::with_capacity(expected.len());
+        file.read_to_end(&mut actual)?;
+        if actual == expected {
+            return Ok(());
+        }
     }
-    let mut actual = Vec::with_capacity(expected.len());
-    file.read_to_end(&mut actual)?;
-    Ok(actual == expected)
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!(
+            "--out already exists with different content: {}",
+            path.display()
+        ),
+    ))
 }
 
 pub(super) fn ensure_output_writable(path: &Path, expected: &[u8]) -> io::Result<()> {
     match fs::symlink_metadata(path) {
-        Ok(_) => {
-            if existing_matches(path, expected)? {
-                Ok(())
-            } else {
-                Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!(
-                        "--out already exists with different content: {}",
-                        path.display()
-                    ),
-                ))
-            }
-        }
+        Ok(_) => require_identical(path, expected),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }
@@ -435,17 +386,7 @@ pub(super) fn publish_json_bytes_exclusive(path: &Path, bytes: &[u8]) -> io::Res
     match otohane_io::filesystem::publish_file(path, |file| file.write_all(bytes)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            if existing_matches(path, bytes)? {
-                Ok(())
-            } else {
-                Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!(
-                        "--out already exists with different content: {}",
-                        path.display()
-                    ),
-                ))
-            }
+            require_identical(path, bytes)
         }
         Err(error) => Err(error),
     }
