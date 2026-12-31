@@ -9,7 +9,7 @@ use otohane_plan::{
 };
 use serde_json::{json, Value};
 
-use super::ProbeBuild;
+use super::{Axis, ProbeBuild};
 use crate::pass::digest;
 
 #[derive(Clone, Copy)]
@@ -76,6 +76,7 @@ fn len([start, end]: Span) -> i64 {
 
 pub(super) fn decode(
     bytes: &[u8],
+    schema: &str,
     report: &ProbeBuild,
     project: &str,
 ) -> io::Result<TimelineDocument<'static>> {
@@ -84,13 +85,15 @@ pub(super) fn decode(
             "timeline.json が build-report の SHA-256 と一致しません",
         ));
     }
+    let foreign = || invalid("timeline.json が指定の build とトラックに一致しません");
+    if schema != timeline::SCHEMA {
+        return Err(foreign());
+    }
     let timeline = timeline::decode(bytes)?;
     if timeline.snapshot_sha256 != report.snapshot_sha256
         || timeline.edit_audio()?.media_id != format!("{project}:edit")
     {
-        return Err(invalid(
-            "timeline.json が指定の build とトラックに一致しません",
-        ));
+        return Err(foreign());
     }
     Ok(timeline)
 }
@@ -149,9 +152,10 @@ fn base_segments<'a>(timeline: &'a TimelineDocument<'_>) -> io::Result<Vec<(Span
 pub(super) fn project(
     timeline: &TimelineDocument<'_>,
     range: Span,
-    from_source: bool,
+    axis: Axis<'_>,
     report: &ProbeBuild,
 ) -> io::Result<Value> {
+    let from_source = matches!(axis, Axis::Source { .. });
     let mut covered = Vec::new();
     let mut segments = Vec::new();
     for (program, base) in base_segments(timeline)? {

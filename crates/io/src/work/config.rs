@@ -1,4 +1,5 @@
 mod load;
+pub use load::ProbeTrack;
 pub mod profile;
 mod settings;
 use super::paths::input;

@@ -2,6 +2,7 @@ use super::{
     continuous_onset_from_foundation, identifier, load_se_libraries, merge_se_library_categories,
     parse_work_document, profile::project_config_from_resolved, read, resolve_v1_se_libraries,
     resolve_v1_settings, settings::v1_stage_hashes, voice_specs_v1, RawWorkV1, TrackOverridesV1,
+    TrackSpecV1,
 };
 use crate::{
     filesystem::{open_source, resolve_input},
@@ -112,61 +113,76 @@ enum InputMode<'a> {
     Final { track: &'a str, audio: &'a Path },
 }
 
+pub struct ProbeTrack {
+    pub work_id: String,
+    pub name: String,
+    pub project_id: String,
+}
+
+fn probe_document(root: &Path, name: &str) -> io::Result<(RawWorkV1, TrackSpecV1)> {
+    let mut work = parse_work_document(&read(&super::config_path(root))?)?;
+    identifier(name)?;
+    identifier(&work.work_id)?;
+    let mut tracks = std::mem::take(&mut work.tracks)
+        .into_iter()
+        .filter(|track| track.name() == name);
+    let spec = tracks
+        .next()
+        .ok_or_else(|| invalid("指定したトラックが作品にありません"))?;
+    if tracks.next().is_some() {
+        return Err(invalid("duplicate track"));
+    }
+    Ok((work, spec))
+}
+
 impl Work {
+    pub fn probe_track(root: &Path, name: &str) -> io::Result<ProbeTrack> {
+        let (work, _) = probe_document(root, name)?;
+        Ok(ProbeTrack {
+            project_id: format!("{}_{name}", work.work_id),
+            work_id: work.work_id,
+            name: name.to_owned(),
+        })
+    }
+
     pub fn probe_voice(
         root: &Path,
         name: &str,
-        source: bool,
         speaker: Option<&str>,
-        edge: Option<&str>,
-    ) -> io::Result<(String, String, Option<PathBuf>)> {
-        if edge.is_some_and(|e| !matches!(e, "start" | "end")) {
-            return Err(invalid("invalid boundary_edge"));
+        at_boundary: bool,
+    ) -> io::Result<(ProbeTrack, PathBuf)> {
+        let (work, spec) = probe_document(root, name)?;
+        let common = work.audio.unwrap_or_default();
+        let mut specs = voice_specs_v1(&common, &work.cast, &spec);
+        if specs.len() > 1 && (speaker.is_none() || !at_boundary) {
+            return Err(invalid(
+                "multi-speaker source probe requires speaker and boundary_edge",
+            ));
         }
-        let mut project = None;
-        let raw = parse_work_document(&read(&super::config_path(root))?)?;
-        identifier(name)?;
-        identifier(&raw.work_id)?;
-        let mut tracks = raw.tracks.into_iter().filter(|track| track.name() == name);
-        let spec = tracks
-            .next()
-            .ok_or_else(|| invalid("指定したトラックが作品にありません"))?;
-        if tracks.next().is_some() {
-            return Err(invalid("duplicate track"));
-        }
-        let edit = if source {
-            let common = raw.audio.unwrap_or_default();
-            let specs = voice_specs_v1(&common, &raw.cast, &spec);
-            if specs.len() > 1 && (speaker.is_none() || edge.is_none()) {
-                return Err(invalid(
-                    "multi-speaker source probe requires speaker and boundary_edge",
-                ));
-            }
-            let selected = match speaker {
-                Some(s) => Some((
-                    s.to_owned(),
-                    specs
-                        .get(s)
-                        .ok_or_else(|| invalid("unknown source speaker"))?
-                        .clone(),
-                )),
-                None => specs.into_iter().next(),
-            };
-            let paths = match selected {
-                Some((speaker, spec)) => {
-                    project = Some(format!("{}_{name}:voice:{speaker}", raw.work_id));
-                    spec.resolve(root, name, Some(&speaker))?
-                }
-                None => common
-                    .overlay(spec.into_overrides().audio.as_ref())
-                    .resolve(root, name, None)?,
-            };
-            Some(paths.edit)
-        } else {
-            None
+        let selected = match speaker {
+            Some(speaker) => Some(
+                specs
+                    .remove_entry(speaker)
+                    .ok_or_else(|| invalid("unknown source speaker"))?,
+            ),
+            None => specs.into_iter().next(),
         };
-        let project_id = project.unwrap_or_else(|| format!("{}_{name}", raw.work_id));
-        Ok((raw.work_id, project_id, edit))
+        let mut project_id = format!("{}_{name}", work.work_id);
+        let paths = match selected {
+            Some((speaker, spec)) => {
+                project_id = format!("{project_id}:voice:{speaker}");
+                spec.resolve(root, name, Some(&speaker))?
+            }
+            None => common
+                .overlay(spec.into_overrides().audio.as_ref())
+                .resolve(root, name, None)?,
+        };
+        let track = ProbeTrack {
+            work_id: work.work_id,
+            name: name.to_owned(),
+            project_id,
+        };
+        Ok((track, paths.edit))
     }
 
     pub fn load(root: &Path) -> io::Result<Self> {

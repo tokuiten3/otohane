@@ -1,4 +1,3 @@
-use crate::util::{dbfs, invalid, InvalidResultExt};
 use otohane_audio::output::wav::{append_pcm24, pcm24_wave_header, riff_padding};
 use std::{
     collections::BTreeMap,
@@ -11,45 +10,56 @@ use otohane_dsp::{
     excerpt::{window_frames, BandMeter, WindowPower},
     silence::quiet_cutoff_db,
 };
-use otohane_io::{analysis, audio::AudioReader, observation_cache::ObservationCache, work::Work};
-use otohane_plan::{edit_v3::minted_boundary_id, snapshot::ContentHash};
+use otohane_io::{
+    analysis,
+    audio::AudioReader,
+    observation_cache::ObservationCache,
+    timeline::TimelineDocument,
+    timeline_v3,
+    work::{ProbeTrack, Work},
+};
+use otohane_plan::{
+    edit_v3::{minted_boundary_id, EditLedgerV3},
+    snapshot::ContentHash,
+};
 use serde_json::{json, Value};
 use tempfile::NamedTempFile;
 
-use super::{arguments::Arguments, map::audio::Envelope};
-use crate::pass::{read, ProbeBuild};
-use crate::wav;
-
+use super::{
+    arguments::{Arguments, BoundaryEdge, HELP},
+    map::audio::Envelope,
+};
+use crate::{
+    pass::{
+        edit::{identity, read_ledger, EDIT_FILE},
+        read, ProbeBuild,
+    },
+    util::{analysis_revision, dbfs, invalid, InvalidResultExt},
+    wav,
+};
 mod timeline;
-
-enum BuildTimeline {
-    Single(otohane_io::timeline::TimelineDocument<'static>),
-    Voices(otohane_io::timeline_v3::Timeline),
-}
 
 const WAV: &str = "probe.wav";
 
-struct Target {
-    audio: PathBuf,
-    sha256: ContentHash,
-    sample_rate: u32,
-    frames: i64,
+pub(super) struct Request {
+    pub(super) work: PathBuf,
+    track: String,
+    range: [i64; 2],
+    out: Option<PathBuf>,
+    origin: Origin,
 }
 
-struct Measurement {
-    channels: usize,
-    windows: Vec<Window>,
-    window_frames: usize,
-    edges: Value,
-    mint: Option<Value>,
-    staged: Option<NamedTempFile>,
-    measured_envelope: Option<std::sync::Arc<otohane_io::envelope_levels::EnvelopeLevels>>,
+enum Origin {
+    Build { report: PathBuf },
+    Source(SourceRequest),
 }
 
-#[derive(Clone, Copy)]
-enum BoundaryEdge {
-    Start,
-    End,
+struct SourceRequest {
+    analysis: PathBuf,
+    speaker: Option<String>,
+    edge: Option<BoundaryEdge>,
+    mint: Option<[i64; 2]>,
+    build_report: Option<PathBuf>,
 }
 
 impl BoundaryEdge {
@@ -68,281 +78,414 @@ impl BoundaryEdge {
     }
 }
 
-struct SourceTarget {
+impl TryFrom<Arguments> for Request {
+    type Error = io::Error;
+
+    fn try_from(args: Arguments) -> io::Result<Self> {
+        let usage = || invalid(HELP);
+        let [track] = <[String; 1]>::try_from(args.tracks).map_err(|_| usage())?;
+        let range = args.range.ok_or_else(usage)?;
+        let origin = match args.from.as_deref().and_then(Path::to_str) {
+            Some("source") => Origin::Source(SourceRequest {
+                analysis: args.analysis.ok_or_else(usage)?,
+                speaker: args.speaker,
+                edge: args.boundary_edge,
+                mint: args.mint.map(|search| search.unwrap_or(range)),
+                build_report: args.build_report,
+            }),
+            Some("build")
+                if args.analysis.is_none()
+                    && args.speaker.is_none()
+                    && args.boundary_edge.is_none()
+                    && args.mint.is_none() =>
+            {
+                Origin::Build {
+                    report: args.build_report.ok_or_else(usage)?,
+                }
+            }
+            _ => return Err(usage()),
+        };
+        Ok(Self {
+            work: args.work,
+            track,
+            range,
+            out: args.out,
+            origin,
+        })
+    }
+}
+
+struct Target {
+    audio: PathBuf,
+    sha256: ContentHash,
+    sample_rate: u32,
+    frames: i64,
+}
+
+struct Build {
+    mix: PathBuf,
+    report: ProbeBuild,
+    timeline: BuildTimeline,
+}
+
+enum BuildTimeline {
+    Single(TimelineDocument<'static>),
+    Voices(timeline_v3::Timeline),
+}
+
+#[derive(Clone, Copy)]
+enum Axis<'a> {
+    Program,
+    Source { speaker: Option<&'a str> },
+}
+
+impl Build {
+    fn load(path: &Path, track: &ProbeTrack) -> io::Result<Self> {
+        let path = std::env::current_dir()?.join(path);
+        let artifacts = path.parent().ok_or_else(|| {
+            invalid("--build-report には親ディレクトリのあるファイルを指定します")
+        })?;
+        let report = crate::pass::probe_build(&path)?;
+        let bytes = read(&artifacts.join("timeline.json"))?;
+        #[derive(serde::Deserialize)]
+        struct Header {
+            schema: String,
+        }
+        let header: Header = serde_json::from_slice(&bytes).map_err(invalid)?;
+        let timeline = if header.schema == timeline_v3::SCHEMA {
+            if crate::pass::digest(&bytes)? != report.timeline_sha256 {
+                return Err(invalid("timeline digest differs from build report"));
+            }
+            let timeline = timeline_v3::Timeline::decode(&bytes)?;
+            for (speaker, lane) in &timeline.lanes {
+                if lane.source != format!("{}_{}:voice:{speaker}:edit", track.work_id, track.name) {
+                    return Err(invalid("build timeline references a foreign voice"));
+                }
+            }
+            BuildTimeline::Voices(timeline)
+        } else {
+            BuildTimeline::Single(timeline::decode(
+                &bytes,
+                &header.schema,
+                &report,
+                &track.project_id,
+            )?)
+        };
+        Ok(Self {
+            mix: artifacts.join("mix.wav"),
+            report,
+            timeline,
+        })
+    }
+
+    fn mix(&self) -> Target {
+        let (sample_rate, frames) = match &self.timeline {
+            BuildTimeline::Single(timeline) => {
+                (timeline.program.sample_rate, timeline.program_frames)
+            }
+            BuildTimeline::Voices(timeline) => (timeline.program_clock, timeline.program_frames),
+        };
+        Target {
+            audio: self.mix.clone(),
+            sha256: self.report.mix_sha256,
+            sample_rate,
+            frames,
+        }
+    }
+
+    fn check_source(&self, source: &Source, speaker: Option<&str>) -> io::Result<()> {
+        let target = &source.audio;
+        match &self.timeline {
+            BuildTimeline::Single(document) => {
+                timeline::check_source(document, target.sha256, target.sample_rate, target.frames)
+            }
+            BuildTimeline::Voices(timeline) => {
+                let lane = speaker
+                    .and_then(|speaker| timeline.lanes.get(speaker))
+                    .ok_or_else(|| invalid("unknown probe speaker"))?;
+                if (!lane.analysis_id.is_empty() && lane.analysis_id != source.analysis_id.to_hex())
+                    || lane.sha256 != target.sha256.to_hex()
+                    || lane.sample_rate != target.sample_rate
+                    || lane.frames != target.frames
+                {
+                    return Err(invalid("source analysis differs from build voice"));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn project(&self, range: [i64; 2], axis: Axis<'_>) -> io::Result<Value> {
+        match &self.timeline {
+            BuildTimeline::Single(document) => {
+                timeline::project(document, range, axis, &self.report)
+            }
+            BuildTimeline::Voices(timeline) => {
+                let speaker = match axis {
+                    Axis::Program => None,
+                    Axis::Source { speaker } => speaker,
+                };
+                Ok(json!({"segments": timeline.project(range, speaker)?}))
+            }
+        }
+    }
+
+    fn cue_ledger(&self, analysis_id: ContentHash) -> io::Result<Option<EditLedgerV3>> {
+        let path = self.mix.with_file_name(EDIT_FILE);
+        if !matches!(self.timeline, BuildTimeline::Single(_)) || !path.is_file() {
+            return Ok(None);
+        }
+        let ledger = read_ledger(&path)?;
+        if identity(&ledger)? != self.report.decisions_sha256
+            || analysis_id != self.report.analysis_id
+        {
+            return Err(invalid("cue analysis or ledger differs from build"));
+        }
+        Ok(Some(ledger))
+    }
+}
+
+struct Source {
     audio: Target,
-    id: ContentHash,
+    analysis_id: ContentHash,
     cues: Option<BTreeMap<String, Vec<i64>>>,
 }
 
-pub(super) fn run(args: Arguments) -> io::Result<Value> {
-    let range = args.range.ok_or_else(|| invalid("--range が必要です"))?;
-    let mint_range = args
-        .mint
-        .map(|range_override| range_override.unwrap_or(range));
-    if mint_range.is_some_and(|[start, end]| start < range[0] || end > range[1]) {
-        return Err(invalid("--mint START:END は --range の内側に指定します"));
-    }
-    let from_source = args.from.as_deref() == Some(Path::new("source"));
-    let [track] = args.tracks.as_slice() else {
-        return Err(invalid("--track を一つ指定します"));
-    };
-    let edge = match args.boundary_edge.as_deref() {
-        Some("start") => Some(BoundaryEdge::Start),
-        Some("end") => Some(BoundaryEdge::End),
-        None => None,
-        Some(_) => return Err(invalid("境界の端には start または end を指定します")),
-    };
-    let (work, project, edit) = Work::probe_voice(
-        &args.work,
-        track,
-        from_source,
-        args.speaker.as_deref(),
-        edge.map(BoundaryEdge::name),
-    )?;
-    let build = args
-        .build_report
-        .as_deref()
-        .map(|path| {
-            let path = std::env::current_dir()?.join(path);
-            let artifacts = path.parent().ok_or_else(|| {
-                invalid("--build-report には親ディレクトリのあるファイルを指定します")
-            })?;
-            let report = crate::pass::probe_build(&path)?;
-            let bytes = read(&artifacts.join("timeline.json"))?;
-            #[derive(serde::Deserialize)]
-            struct Header {
-                schema: String,
-            }
-            let header: Header = serde_json::from_slice(&bytes).map_err(invalid)?;
-            let timeline = if header.schema == otohane_io::timeline_v3::SCHEMA {
-                if crate::pass::digest(&bytes)? != report.timeline_sha256 {
-                    return Err(invalid("timeline digest differs from build report"));
-                }
-                let timeline = otohane_io::timeline_v3::Timeline::decode(&bytes)?;
-                for (speaker, lane) in &timeline.lanes {
-                    if lane.source != format!("{work}_{track}:voice:{speaker}:edit") {
-                        return Err(invalid("build timeline references a foreign voice"));
-                    }
-                }
-                BuildTimeline::Voices(timeline)
-            } else {
-                BuildTimeline::Single(timeline::decode(&bytes, &report, &project)?)
-            };
-            Ok::<_, io::Error>((artifacts.join("mix.wav"), report, timeline))
-        })
-        .transpose()?;
+struct Measurement {
+    channels: usize,
+    windows: Vec<Window>,
+    edges: Value,
+    mint: Option<Value>,
+    staged: Option<NamedTempFile>,
+}
 
-    let (target, analysis_id, cues) = if let Some(audio) = edit {
-        let analysis = args
-            .analysis
-            .as_deref()
-            .ok_or_else(|| invalid("--analysis が必要です"))?;
-        let SourceTarget {
-            audio: target,
-            id,
-            cues,
-        } = source_target(analysis, &work, track, &project, audio)?;
-        if let Some((_, _, timeline)) = &build {
-            match timeline {
-                BuildTimeline::Single(t) => {
-                    timeline::check_source(t, target.sha256, target.sample_rate, target.frames)?
-                }
-                BuildTimeline::Voices(t) => {
-                    let lane = args
-                        .speaker
-                        .as_ref()
-                        .and_then(|s| t.lanes.get(s))
-                        .ok_or_else(|| invalid("unknown probe speaker"))?;
-                    if (!lane.analysis_id.is_empty() && lane.analysis_id != id.to_hex())
-                        || lane.sha256 != target.sha256.to_hex()
-                        || lane.sample_rate != target.sample_rate
-                        || lane.frames != target.frames
-                    {
-                        return Err(invalid("source analysis differs from build voice"));
-                    }
-                }
+struct Subject<'a> {
+    from: &'static str,
+    track: &'a ProbeTrack,
+    audio: &'a Target,
+    analysis_id: Option<ContentHash>,
+    build: Option<&'a Build>,
+    mapping: Option<Value>,
+}
+
+impl Request {
+    pub(super) fn run(&self) -> io::Result<Value> {
+        match &self.origin {
+            Origin::Build { report } => self.probe_mix(report),
+            Origin::Source(source) => self.probe_source(source),
+        }
+    }
+
+    fn probe_mix(&self, report: &Path) -> io::Result<Value> {
+        let track = Work::probe_track(&self.work, &self.track)?;
+        let build = Build::load(report, &track)?;
+        let mix = build.mix();
+        self.check_end(&mix)?;
+        let mapping = build.project(self.range, Axis::Program)?;
+        let measured = self.measure(&mix, &[2], None)?;
+        let result = self.report(
+            &measured,
+            Subject {
+                from: "build",
+                track: &track,
+                audio: &mix,
+                analysis_id: None,
+                build: Some(&build),
+                mapping: Some(mapping),
+            },
+        );
+        self.publish(measured.staged)?;
+        Ok(result)
+    }
+
+    fn probe_source(&self, request: &SourceRequest) -> io::Result<Value> {
+        if let Some([start, end]) = request.mint {
+            if start < self.range[0] || end > self.range[1] {
+                return Err(invalid("--mint START:END は --range の内側に指定します"));
             }
         }
-        (target, Some(id.to_hex()), cues)
-    } else {
-        let (mix, report, timeline) = build
+        let speaker = request.speaker.as_deref();
+        let (track, edit) =
+            Work::probe_voice(&self.work, &self.track, speaker, request.edge.is_some())?;
+        let build = request
+            .build_report
+            .as_deref()
+            .map(|report| Build::load(report, &track))
+            .transpose()?;
+        let source = Source::read(&request.analysis, &track, edit)?;
+        if let Some(build) = &build {
+            build.check_source(&source, speaker)?;
+        }
+        self.check_end(&source.audio)?;
+        let mapping = build
             .as_ref()
-            .ok_or_else(|| invalid("--build-report が必要です"))?;
-        let (sample_rate, frames) = match timeline {
-            BuildTimeline::Single(t) => (t.program.sample_rate, t.program_frames),
-            BuildTimeline::Voices(t) => (t.program_clock, t.program_frames),
+            .map(|build| build.project(self.range, Axis::Source { speaker }))
+            .transpose()?;
+        let ledger = match (&build, &source.cues) {
+            (Some(build), Some(_)) => build.cue_ledger(source.analysis_id)?,
+            _ => None,
         };
-        (
-            Target {
-                audio: mix.clone(),
-                sha256: report.mix_sha256,
-                sample_rate,
-                frames,
+        let measured = self.measure(&source.audio, &[1, 2], request.mint)?;
+        let mut result = self.report(
+            &measured,
+            Subject {
+                from: "source",
+                track: &track,
+                audio: &source.audio,
+                analysis_id: Some(source.analysis_id),
+                build: build.as_ref(),
+                mapping,
             },
-            None,
-            None,
-        )
-    };
-    if range[1] > target.frames {
-        return Err(invalid(format!(
-            "--range の終端は {} フレーム以下で指定します",
-            target.frames
-        )));
-    }
-    let mapping = build
-        .as_ref()
-        .map(|(_, report, timeline)| match timeline {
-            BuildTimeline::Single(t) => timeline::project(t, range, from_source, report),
-            BuildTimeline::Voices(t) => {
-                Ok(json!({"segments": t.project(range, args.speaker.as_deref())?}))
+        );
+        if let Some(speaker) = speaker {
+            result["speaker"] = json!(speaker);
+        }
+        if let Some(edge) = request.edge {
+            let selected = edge.range(self.range);
+            result["boundary_edge"] = json!(edge.name());
+            result["boundary_range"] = json!(selected);
+            result["boundary_window"] = measured
+                .windows
+                .iter()
+                .position(|window| (window.range[0]..window.range[1]).contains(&selected[0]))
+                .map_or(Value::Null, |index| result["windows"][index].clone());
+            if let Some(BuildTimeline::Voices(timeline)) = build.as_ref().map(|b| &b.timeline) {
+                result["boundary_segments"] = json!(timeline.project(selected, speaker)?);
             }
-        })
-        .transpose()?;
-    let ledger = match (&build, &cues) {
-        (Some((mix, report, BuildTimeline::Single(_))), Some(_)) => {
-            use crate::pass::edit::{identity, read_ledger, EDIT_FILE};
-            let path = mix.with_file_name(EDIT_FILE);
-            if path.is_file() {
-                let ledger = read_ledger(&path)?;
-                if identity(&ledger)? != report.decisions_sha256
-                    || analysis_id.as_deref() != Some(&report.analysis_id.to_hex())
-                {
-                    return Err(invalid("cue analysis or ledger differs from build"));
-                }
-                Some(ledger)
+        }
+        if let Some(cues) = source.cues {
+            result["cue_anchors"] = cue_anchors(cues, ledger.as_ref())?;
+        }
+        self.publish(measured.staged)?;
+        Ok(result)
+    }
+
+    fn check_end(&self, audio: &Target) -> io::Result<()> {
+        if self.range[1] > audio.frames {
+            return Err(invalid(format!(
+                "--range の終端は {} フレーム以下で指定します",
+                audio.frames
+            )));
+        }
+        Ok(())
+    }
+
+    fn measure(
+        &self,
+        target: &Target,
+        layouts: &[u32],
+        mint: Option<[i64; 2]>,
+    ) -> io::Result<Measurement> {
+        let mint = mint.map(|search| (search, ObservationCache::discover()));
+        let mut unsaved_envelope = None;
+        let measured = wav::with_pcm_wav(&target.audio, target.sha256, |reader| {
+            let info = reader.info();
+            if info.sample_rate != target.sample_rate
+                || i64::try_from(info.frames).or_invalid()? != target.frames
+                || !layouts.contains(&info.channels)
+            {
+                return Err(invalid("音声の形式が記録済みの音声時計と一致しません"));
+            }
+            let mint = mint
+                .as_ref()
+                .map(|(search, cache)| {
+                    let (envelope, measured) =
+                        Envelope::load_or_measure(reader, target.sha256, target.frames, cache)?;
+                    unsaved_envelope = measured;
+                    mint_boundary(*search, &envelope, target.sha256)
+                })
+                .transpose()?;
+            let count = wav::seek_range(reader, self.range)?;
+            let channels = info.channels as usize;
+            let mut staged = if let Some(out) = &self.out {
+                let header = pcm24_wave_header(count as u64, info.sample_rate, channels as u16)?;
+                prepare_out(out, &target.audio)?;
+                let mut file = NamedTempFile::new_in(out)?;
+                file.write_all(&header)?;
+                Some(file)
             } else {
                 None
-            }
-        }
-        _ => None,
-    };
-    let build_timeline = build;
-    let build = build_timeline.as_ref().map(|(_, report, _)| {
-        json!({
-            "id": report.id.to_hex(), "measured_status": report.measured_status,
-            "timeline_sha256": report.timeline_sha256.to_hex(),
-            "snapshot_sha256": report.snapshot_sha256.to_hex(), "analysis_id": report.analysis_id.to_hex(),
-        })
-    });
-    let out = args.out.as_deref();
-    let envelope_cache = mint_range.as_ref().map(|_| ObservationCache::discover());
-    let Measurement {
-        channels,
-        windows: measurements,
-        window_frames: window,
-        edges,
-        mint,
-        staged,
-        measured_envelope,
-    } = wav::with_pcm_wav(&target.audio, target.sha256, |reader| {
-        let info = reader.info();
-        if info.sample_rate != target.sample_rate
-            || i64::try_from(info.frames).or_invalid()? != target.frames
-            || !matches!(info.channels, 1 | 2)
-            || (!from_source && info.channels != 2)
-        {
-            return Err(invalid("音声の形式が記録済みの音声時計と一致しません"));
-        }
-        let mut measured_envelope = None;
-        let mint = mint_range
-            .map(|search| {
-                let cache = envelope_cache.as_ref().expect("mint cache");
-                let (envelope, measured) =
-                    Envelope::load_or_measure(reader, target.sha256, target.frames, cache)?;
-                measured_envelope = measured;
-                mint_boundary(search, &envelope, target.sha256)
-            })
-            .transpose()?;
-        let count = wav::seek_range(reader, range)?;
-        let channels = info.channels as usize;
-        let mut wav = if let Some(out) = out {
-            let header = pcm24_wave_header(count as u64, info.sample_rate, channels as u16)?;
-            prepare_out(out, &target.audio)?;
-            let mut file = NamedTempFile::new_in(out)?;
-            file.write_all(&header)?;
-            Some(file)
-        } else {
-            None
-        };
-        let window = window_frames(info.sample_rate);
-        let mut meter = BandMeter::new(info.sample_rate);
-        let (measurements, edges) = measure(reader, range, window, &mut meter, wav.as_mut())?;
-        if let Some(wav) = &mut wav {
-            wav.write_all(riff_padding(count as u64 * channels as u64 * 3))?;
-            wav.as_file().sync_all()?;
-        }
-        Ok(Measurement {
-            channels,
-            windows: measurements,
-            window_frames: window,
-            edges,
-            mint,
-            staged: wav,
-            measured_envelope,
-        })
-    })?;
-    if let (Some(levels), Some(cache)) = (measured_envelope, envelope_cache) {
-        cache.store_envelope_nonfatal(&levels);
-    }
-    let (windows, summary) = activity(&measurements, channels);
-    let mut result = json!({
-        "schema": "otohane.probe.v1", "status": "complete", "stage": "probe",
-        "work_id": work, "track": track, "from": if from_source { "source" } else { "build" },
-        "range": range, "analysis_id": analysis_id, "build": build,
-        "audio": {
-            "path": target.audio, "sha256": target.sha256.to_hex(), "sample_rate": target.sample_rate,
-            "frames": target.frames, "channels": channels,
-        },
-        "window_frames": window, "windows": windows, "summary": summary,
-        "edges": edges, "mapping": mapping, "mint": mint, "wav": out.map(|dir| dir.join(WAV)),
-    });
-    if let Some(speaker) = &args.speaker {
-        result["speaker"] = json!(speaker);
-    }
-    if let Some(edge) = edge {
-        let selected = edge.range(range);
-        result["boundary_edge"] = json!(edge.name());
-        result["boundary_range"] = json!(selected);
-        result["boundary_window"] = measurements
-            .iter()
-            .position(|window| (window.range[0]..window.range[1]).contains(&selected[0]))
-            .and_then(|index| windows.get(index))
-            .cloned()
-            .unwrap_or(Value::Null);
-        if let Some((_, _, BuildTimeline::Voices(t))) = &build_timeline {
-            result["boundary_segments"] = json!(t.project(selected, args.speaker.as_deref())?);
-        }
-    }
-    if let Some(cues) = cues {
-        let mut results = serde_json::Map::new();
-        for (cue, frames) in cues {
-            let (utterance, _) = cue
-                .split_once(":cue:")
-                .ok_or_else(|| invalid("invalid inline cue key"))?;
-            let result = if let Some(ledger) = &ledger {
-                match ledger.cue_anchor(utterance, &frames).map_err(invalid)? {
-                    Some(point) => json!({
-                        "status": "resolved", "source_frame": point.sample().value(),
-                        "segment": point.range_id().as_str(),
-                    }),
-                    None => json!({"status":"unresolved","source_frames":frames}),
-                }
-            } else {
-                let status = if frames.is_empty() {
-                    "unresolved"
-                } else {
-                    "requires_retained_use"
-                };
-                json!({"status":status, "source_frames":frames})
             };
-            results.insert(cue, result);
+            let (windows, edges) = measure_windows(reader, self.range, staged.as_mut())?;
+            if let Some(file) = &mut staged {
+                file.write_all(riff_padding(count as u64 * channels as u64 * 3))?;
+                file.as_file().sync_all()?;
+            }
+            Ok(Measurement {
+                channels,
+                windows,
+                edges,
+                mint,
+                staged,
+            })
+        })?;
+        if let (Some(levels), Some((_, cache))) = (unsaved_envelope, mint) {
+            cache.store_envelope_nonfatal(&levels);
         }
-        result["cue_anchors"] = Value::Object(results);
+        Ok(measured)
     }
-    if let (Some(dir), Some(file)) = (out, staged) {
-        file.persist(dir.join(WAV)).map_err(|error| error.error)?;
+
+    fn report(&self, measured: &Measurement, subject: Subject<'_>) -> Value {
+        let (windows, summary) = activity(&measured.windows, measured.channels);
+        let audio = subject.audio;
+        let build = subject.build.map(|build| {
+            let report = &build.report;
+            json!({
+                "id": report.id.to_hex(), "measured_status": report.measured_status,
+                "timeline_sha256": report.timeline_sha256.to_hex(),
+                "snapshot_sha256": report.snapshot_sha256.to_hex(), "analysis_id": report.analysis_id.to_hex(),
+            })
+        });
+        json!({
+            "schema": "otohane.probe.v1", "status": "complete", "stage": "probe",
+            "work_id": subject.track.work_id, "track": self.track, "from": subject.from,
+            "range": self.range, "analysis_id": subject.analysis_id.map(ContentHash::to_hex), "build": build,
+            "audio": {
+                "path": audio.audio, "sha256": audio.sha256.to_hex(), "sample_rate": audio.sample_rate,
+                "frames": audio.frames, "channels": measured.channels,
+            },
+            "window_frames": window_frames(audio.sample_rate), "windows": windows, "summary": summary,
+            "edges": measured.edges, "mapping": subject.mapping, "mint": measured.mint,
+            "wav": self.out.as_ref().map(|dir| dir.join(WAV)),
+        })
     }
-    Ok(result)
+
+    fn publish(&self, staged: Option<NamedTempFile>) -> io::Result<()> {
+        if let (Some(dir), Some(file)) = (&self.out, staged) {
+            file.persist(dir.join(WAV)).map_err(|error| error.error)?;
+        }
+        Ok(())
+    }
+}
+
+fn cue_anchors(
+    cues: BTreeMap<String, Vec<i64>>,
+    ledger: Option<&EditLedgerV3>,
+) -> io::Result<Value> {
+    let mut results = serde_json::Map::new();
+    for (cue, frames) in cues {
+        let (utterance, _) = cue
+            .split_once(":cue:")
+            .ok_or_else(|| invalid("invalid inline cue key"))?;
+        let result = if let Some(ledger) = ledger {
+            match ledger.cue_anchor(utterance, &frames).map_err(invalid)? {
+                Some(point) => json!({
+                    "status": "resolved", "source_frame": point.sample().value(),
+                    "segment": point.range_id().as_str(),
+                }),
+                None => json!({"status":"unresolved","source_frames":frames}),
+            }
+        } else {
+            let status = if frames.is_empty() {
+                "unresolved"
+            } else {
+                "requires_retained_use"
+            };
+            json!({"status":status, "source_frames":frames})
+        };
+        results.insert(cue, result);
+    }
+    Ok(Value::Object(results))
 }
 
 fn prepare_out(out: &Path, audio: &Path) -> io::Result<()> {
@@ -365,31 +508,28 @@ fn prepare_out(out: &Path, audio: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn source_target(
-    analysis: &Path,
-    work: &str,
-    track: &str,
-    project: &str,
-    audio: PathBuf,
-) -> io::Result<SourceTarget> {
-    let (revision, expected) = crate::util::analysis_revision(analysis, project)?;
-    let sealed = crate::pass::SealedRevision::read(&revision, expected)?;
-    let (source_id, sha256, sample_rate, frames) =
-        analysis::archived_source(&sealed.bytes, work, track)?;
-    if source_id != format!("{project}:edit") {
-        return Err(invalid("解析が指定トラックの原音を参照していません"));
+impl Source {
+    fn read(analysis: &Path, track: &ProbeTrack, audio: PathBuf) -> io::Result<Self> {
+        let project = &track.project_id;
+        let (revision, expected) = analysis_revision(analysis, project)?;
+        let sealed = crate::pass::SealedRevision::read(&revision, expected)?;
+        let (source_id, sha256, sample_rate, frames) =
+            analysis::archived_source(&sealed.bytes, &track.work_id, &track.name)?;
+        if source_id != format!("{project}:edit") {
+            return Err(invalid("解析が指定トラックの原音を参照していません"));
+        }
+        let cues = sealed.cue_candidates()?;
+        Ok(Self {
+            audio: Target {
+                audio,
+                sha256,
+                sample_rate,
+                frames,
+            },
+            analysis_id: sealed.id,
+            cues,
+        })
     }
-    let cues = sealed.cue_candidates()?;
-    Ok(SourceTarget {
-        audio: Target {
-            audio,
-            sha256,
-            sample_rate,
-            frames,
-        },
-        id: sealed.id,
-        cues,
-    })
 }
 
 struct Window {
@@ -397,14 +537,15 @@ struct Window {
     power: WindowPower,
 }
 
-fn measure(
+fn measure_windows(
     reader: &mut AudioReader,
     [start, end]: [i64; 2],
-    window: usize,
-    meter: &mut BandMeter,
     mut wav: Option<&mut NamedTempFile>,
 ) -> io::Result<(Vec<Window>, Value)> {
-    let channels = reader.info().channels as usize;
+    let info = reader.info();
+    let channels = info.channels as usize;
+    let window = window_frames(info.sample_rate);
+    let mut meter = BandMeter::new(info.sample_rate);
     let mut samples = vec![0.0; channels * window];
     let mut pcm = Vec::new();
     let mut windows = Vec::new();

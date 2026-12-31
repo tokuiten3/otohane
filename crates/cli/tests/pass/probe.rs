@@ -392,6 +392,11 @@ fn probe_connects_pcm_and_sealed_timeline_in_both_directions() {
     let sealed_report = fs::read(&build_report).unwrap();
     for (pointer, value, message) in [
         (
+            "/schema",
+            json!("otohane.timeline.v1"),
+            "timeline.json が指定の build とトラックに一致しません",
+        ),
+        (
             "/program_frames",
             json!(4151),
             "timeline のフレーム範囲が不正です",

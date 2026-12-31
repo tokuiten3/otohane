@@ -276,14 +276,12 @@ fn dispatch(args: &[String], json: bool) -> Result<i32, VoicePassError> {
         _ => (),
     }
     let input = Arguments::parse(args)?;
-    if input.draft {
-        otohane_render::build_cache::BuildCache::disable_for_process();
-    }
-    pass::prepare_resources()?;
-    let config = config::load(&input.work)?;
     let command = match input.command {
         Command::Probe => {
-            print_artifacts(probe::run(input)?, json);
+            let request = probe::Request::try_from(input)?;
+            pass::prepare_resources()?;
+            config::load(&request.work)?;
+            print_artifacts(request.run()?, json);
             return Ok(0);
         }
         Command::Analyze => work::TrackCommand::Analyze,
@@ -293,6 +291,11 @@ fn dispatch(args: &[String], json: bool) -> Result<i32, VoicePassError> {
         Command::Excerpt => work::TrackCommand::Excerpt,
         Command::Transcript => work::TrackCommand::Transcript,
     };
+    if input.draft {
+        otohane_render::build_cache::BuildCache::disable_for_process();
+    }
+    pass::prepare_resources()?;
+    let config = config::load(&input.work)?;
     let _stage = (input.command == Command::Build).then(|| {
         otohane_render::build_timing::start(otohane_render::build_timing::TimingStage::Build)
     });

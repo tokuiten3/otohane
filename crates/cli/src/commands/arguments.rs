@@ -185,6 +185,12 @@ impl Command {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum BoundaryEdge {
+    Start,
+    End,
+}
+
 pub(super) struct Arguments {
     pub(super) command: Command,
     pub(super) work: PathBuf,
@@ -204,7 +210,7 @@ pub(super) struct Arguments {
     pub(super) jobs: Option<NonZeroUsize>,
     pub(super) range: Option<[i64; 2]>,
     pub(super) speaker: Option<String>,
-    pub(super) boundary_edge: Option<String>,
+    pub(super) boundary_edge: Option<BoundaryEdge>,
     pub(super) mint: Option<Option<[i64; 2]>>,
     pub(super) audition_cache: Option<PathBuf>,
     pub(super) require_se_audition: bool,
@@ -339,11 +345,12 @@ impl Arguments {
                     continue;
                 }
                 ("--boundary-edge", Probe) if options.boundary_edge.is_none() => {
-                    let edge = args.value().ok_or_else(|| invalid(HELP))?;
-                    if !matches!(edge, "start" | "end") {
-                        return Err(invalid("invalid boundary edge"));
-                    }
-                    options.boundary_edge = Some(edge.to_owned());
+                    options.boundary_edge = Some(match args.value() {
+                        Some("start") => BoundaryEdge::Start,
+                        Some("end") => BoundaryEdge::End,
+                        Some(_) => return Err(invalid("invalid boundary edge")),
+                        None => return Err(invalid(HELP)),
+                    });
                     continue;
                 }
                 ("--range", Probe) if options.range.is_none() => {
@@ -422,25 +429,10 @@ impl Arguments {
                         _ => false,
                     }
             }
-            Command::Probe => {
-                options.tracks.len() == 1
-                    && options.range.is_some()
-                    && match options.from.as_deref().and_then(Path::to_str) {
-                        Some("source") => options.analysis.is_some(),
-                        Some("build") => {
-                            options.build_report.is_some()
-                                && options.speaker.is_none()
-                                && options.boundary_edge.is_none()
-                                && options.analysis.is_none()
-                                && options.mint.is_none()
-                        }
-                        _ => false,
-                    }
-            }
             Command::Transcript => {
                 options.out.is_some() && options.audio.is_some() && options.tracks.len() == 1
             }
-            Command::Status => true,
+            Command::Status | Command::Probe => true,
         };
         if valid {
             Ok(options)

@@ -1,5 +1,5 @@
 mod config;
-pub use config::profile;
+pub use config::{profile, ProbeTrack};
 mod markers;
 mod paths;
 mod prepare;
