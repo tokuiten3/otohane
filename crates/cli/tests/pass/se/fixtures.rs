@@ -35,7 +35,6 @@ pub(super) fn write_se_recording(
     let mut inputs = recorded_tracks(
         work,
         soundcraft,
-        "synthetic",
         "recorded-asr.json",
         &["Tr1"],
         segments,
@@ -58,7 +57,7 @@ pub(super) fn se_catalog(work: &Path) -> Vec<otohane_io::se::CatalogEntry> {
 }
 
 pub(crate) fn se_prepared(work: &Path) -> PreparedTrack {
-    prepare_catalog(work, "Tr1", "synthetic", Some(&se_catalog(work)))
+    prepare_catalog(work, "Tr1", Some(&se_catalog(work)))
 }
 
 pub(super) fn write_track_se_overrides(work: &Path, track: &str, mut overrides: Value) {

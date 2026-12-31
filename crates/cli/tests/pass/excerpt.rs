@@ -33,10 +33,9 @@ fn excerpt_final_uses_original_script_and_only_the_master() {
             "segments":[{"text":"台詞です","range":[24000,48000],"position_verified":true}]
         }),
     );
-    save("profile.json", json!({}));
     save(
         "recording.json",
-        profile_recording("test", json!({"Tr2":{"asr":"asr.json"}})),
+        replay_recording(json!({"Tr2":{"asr":"asr.json"}})),
     );
     save(
         "selection.json",
@@ -204,7 +203,6 @@ fn excerpt_build_report_does_not_accept_review() {
     save_json(root.join("recorded-asr.json"), &asr);
     let settings_file = root.join("recording.json");
     let mut settings = recording_inputs(
-        "synthetic",
         binary,
         json!({"Tr1":{
             "asr":"recorded-asr.json","protected":fixture.protected.spans().iter().copied().map(bounds).collect::<Vec<_>>()
@@ -449,11 +447,10 @@ fn run_final_lines(
 
     fs::write(root.join("script.txt"), lines.join("\n")).unwrap();
     synthetic_work(root, "edit.wav");
-    fs::write(root.join("profile.json"), "{}").unwrap();
     let recording = root.join("recording.json");
     save_json(
         &recording,
-        &profile_recording("synthetic", json!({"Tr1": {"asr": "asr.json"}})),
+        &replay_recording(json!({"Tr1": {"asr": "asr.json"}})),
     );
     let audio = root.join("edit.wav");
     let segments: Vec<_> = lines

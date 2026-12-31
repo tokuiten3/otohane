@@ -23,7 +23,6 @@ fn unverified_asr_keeps_its_script_line_without_placing_it() {
             {"text":"やほぉ…","range":[144000,240000],"position_verified":false},
         ]),
     );
-    fs::write(work.join("profile.json"), b"{}").unwrap();
     let out = root.join("analysis");
     let report = recording_report(root, &work, "analyze", &cli_args!["--out", out], 0);
     let file = artifact_path(&report, 0);
@@ -364,7 +363,7 @@ fn verified_wav_analysis_derives_envelope_and_stereo_marker_pulses() {
     let text = fs::read_to_string(&config).unwrap();
     save_json(
         work.join("recording.json"),
-        &recording_inputs("synthetic", "unused", json!({})),
+        &recording_inputs("unused", json!({})),
     );
     let check = |expected| recording_report(work, work, "check", &[], expected);
     let complete = json!({"stage":"check","status":"complete"});
@@ -574,7 +573,7 @@ fn speaker_workflow(soundcraft: Option<std::path::PathBuf>) {
         settings["assets"] = json!([{"id":"effect","rate":48000,"channels":2,"frames":FRAMES,"path":"effect.wav","sha256":otohane_io::snapshot::hash_path(&root.join("effect.wav")).unwrap().to_hex()}]);
         let catalog = [super::support::asset(root, "effect", FRAMES)];
         for name in ["Tr1:a", "Tr1:b"] {
-            let lane = super::support::prepare_catalog(root, name, "synthetic", Some(&catalog));
+            let lane = super::support::prepare_catalog(root, name, Some(&catalog));
             super::support::record_source_ctc(root, &mut settings, name, &lane);
         }
         fs::write(&config, settings.to_string()).unwrap();

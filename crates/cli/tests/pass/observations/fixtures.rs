@@ -193,7 +193,6 @@ second: {asset: accent, object: brush, source_start_s: 0, source_end_s: 0.4, gai
     } else {
         fs::write(root.join("script.txt"), spec.script).unwrap();
     }
-    fs::write(root.join("profile.json"), b"{}").unwrap();
     write_wav_samples(&root.join("edit.wav"), |frame| {
         let audible = spec
             .audible

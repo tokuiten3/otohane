@@ -3,7 +3,7 @@ use super::cli::voice_pass_options;
 use super::edit::{checked_edit, gap_drops, voice_edit};
 use super::files::{file_sha, save_json};
 use super::observations::{analysis_at, read_archive, test_envelope, verified_speech};
-use super::recordings::{profile_recording, recorded_asr_frames};
+use super::recordings::{recorded_asr_frames, replay_recording};
 use otohane_cli::pass;
 use otohane_cli::pass::edit::CheckedEdit;
 use otohane_cli::pass::VoicePassOptions;
@@ -23,13 +23,12 @@ pub(crate) fn prepared(work: &Path) -> PreparedTrack {
 }
 
 pub(crate) fn prepared_track(work: &Path, track_name: &str) -> PreparedTrack {
-    prepare_catalog(work, track_name, "synthetic", None)
+    prepare_catalog(work, track_name, None)
 }
 
 pub(crate) fn prepare_catalog(
     work: &Path,
     track_name: &str,
-    _profile: &str,
     catalog: Option<&[otohane_io::se::CatalogEntry]>,
 ) -> PreparedTrack {
     let config = Work::load(work).unwrap();
@@ -408,7 +407,7 @@ pub(crate) fn recorded_work(root: &Path, script: &str, segments: Value) -> PathB
     );
     save_json(
         root.join("recording.json"),
-        &profile_recording("synthetic", json!({"Tr1":{"asr":"asr.json"}})),
+        &replay_recording(json!({"Tr1":{"asr":"asr.json"}})),
     );
     work
 }

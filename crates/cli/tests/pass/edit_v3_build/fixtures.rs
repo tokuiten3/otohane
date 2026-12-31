@@ -68,7 +68,6 @@ impl Case {
         }
         fs::write(path.join("script.txt"), script).unwrap();
         fs::write(path.join("labels.yaml"), "tick 音: {asset: effect, source_start_s: 0, source_end_s: 0.08, gain_db: -12}\nroom: {asset: effect, source_start_s: 0.1, source_end_s: 0.5, gain_db: -12, after_voice_gap_s: 0.05, after_se_gap_s: 0.05}\n").unwrap();
-        fs::write(path.join("profile.json"), "{}").unwrap();
         fs::write(path.join("catalog.json"), "{}").unwrap();
         let raw = path.join("edit.wav");
         let quiet_floor = matches!(
@@ -154,7 +153,6 @@ impl Case {
         let mut inputs = recorded_tracks(
             path,
             soundcraft,
-            "test",
             "asr.json",
             &["Tr1", "Tr2"],
             recorded_segments(&segments),
@@ -163,7 +161,7 @@ impl Case {
         inputs["catalog"] = json!("catalog.json");
         inputs["assets"] = json!([{"id": catalog.id,"rate":RATE,"channels":2,"frames":catalog.frames,"sha256":catalog.sha256,"path":"effect.wav"}]);
         for name in ["Tr1", "Tr2"] {
-            let track = prepare_catalog(path, name, "test", Some(std::slice::from_ref(&catalog)));
+            let track = prepare_catalog(path, name, Some(std::slice::from_ref(&catalog)));
             record_source_ctc(path, &mut inputs, name, &track);
         }
         write(path.join("recording.json"), &inputs);
@@ -291,12 +289,7 @@ impl Case {
         raw_second: f64,
     ) {
         let root = self.root.path();
-        let track = prepare_catalog(
-            root,
-            name,
-            "test",
-            Some(std::slice::from_ref(&self.catalog)),
-        );
+        let track = prepare_catalog(root, name, Some(std::slice::from_ref(&self.catalog)));
         let transcript = |second| two_readings(FIRST, SECOND, 0.5, second, 0.05);
         let (evidence, _) = script_match_evidence(
             &track.snapshot,

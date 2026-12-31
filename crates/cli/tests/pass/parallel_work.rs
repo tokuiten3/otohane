@@ -90,10 +90,7 @@ impl ParallelFixture {
                 )
             })
             .collect();
-        save_json(
-            path,
-            &recording_inputs("synthetic", soundcraft, json!(tracks)),
-        );
+        save_json(path, &recording_inputs(soundcraft, json!(tracks)));
     }
 
     fn enable_soundcraft(&self) {

@@ -891,7 +891,6 @@ impl Lane {
             "はじめのことばです\nつぎのことばです\n",
         )
         .unwrap();
-        fs::write(root.join("profile.json"), "{}").unwrap();
         write_frames(&root.join("edit.wav"), 2, frames, |frame| {
             let time = frame as f64 / f64::from(RATE);
             if readings.iter().any(|&(_, a, b)| (a..b).contains(&time)) {
@@ -908,7 +907,6 @@ impl Lane {
         let inputs = recorded_tracks(
             root,
             Path::new("/usr/bin/true"),
-            "test",
             "asr.json",
             &["Tr1"],
             recorded_segments(&segments),

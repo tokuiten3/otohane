@@ -137,14 +137,13 @@ fn map_connects_archived_observations_to_listening_wavs_and_a_full_draft() {
         (LAST, 114, 116, true),
     ]
     .map(|(text, start, end, verified)| (text, seconds(start), seconds(end), verified));
-    save_json(root.join("profile.json"), &json!({}));
     save_json(
         root.join("asr.json"),
         &recorded_asr_frames(file_sha(&raw), frames, recorded_segments(&segments)),
     );
     save_json(
         root.join("recording.json"),
-        &profile_recording("test", json!({"Tr1":{"asr":"asr.json"}})),
+        &replay_recording(json!({"Tr1":{"asr":"asr.json"}})),
     );
     let analysis = root.join("analysis");
     let producer = recording_env_command(root.join("recording.json"));
@@ -480,7 +479,6 @@ fn scriptless_map_and_check_offer_asr_and_untranscribed_activity_separately() {
             0
         }
     });
-    save_json(root.join("profile.json"), &json!({}));
     save_json(
         root.join("asr.json"),
         &recorded_verified(
@@ -491,7 +489,7 @@ fn scriptless_map_and_check_offer_asr_and_untranscribed_activity_separately() {
     );
     save_json(
         root.join("recording.json"),
-        &profile_recording("test", json!({"Tr1":{"asr":"asr.json"}})),
+        &replay_recording(json!({"Tr1":{"asr":"asr.json"}})),
     );
     let analysis = root.join("analysis");
     recording_report(root, root, "analyze", &cli_args!["--out", analysis], 0);

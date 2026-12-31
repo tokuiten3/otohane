@@ -135,10 +135,9 @@ impl Case {
         )
         .unwrap();
         fs::write(work.join("script.txt"), format!("{LINE}\n")).unwrap();
-        fs::write(work.join("profile.json"), "{}").unwrap();
         save_json(
             work.join("recording.json"),
-            &profile_recording("synthetic", json!({"Tr1": {"asr": "asr.json"}})),
+            &replay_recording(json!({"Tr1": {"asr": "asr.json"}})),
         );
         let (asr_start, asr_end) = sound.asr_range();
         write_pcm24(&work.join("edit.wav"), sound);

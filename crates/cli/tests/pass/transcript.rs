@@ -10,7 +10,6 @@ fn setup(root: &Path, script: &str, segments: &[(&str, i64, i64, bool)]) -> std:
     fs::create_dir(&work).unwrap();
     synthetic_work(&work, "finished.wav");
     fs::write(work.join("script.txt"), script).unwrap();
-    fs::write(root.join("profile.json"), "{}").unwrap();
     write_stereo_frames(&work.join("finished.wav"), FRAMES, |frame| {
         if (48_000..336_000).contains(&frame) {
             120
@@ -25,7 +24,7 @@ fn setup(root: &Path, script: &str, segments: &[(&str, i64, i64, bool)]) -> std:
     );
     save_json(
         root.join("recording.json"),
-        &profile_recording("synthetic", json!({"Tr1": {"asr": "asr.json"}})),
+        &replay_recording(json!({"Tr1": {"asr": "asr.json"}})),
     );
     work
 }

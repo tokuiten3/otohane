@@ -93,7 +93,6 @@ fn render_pauses(fixture: PauseFixture) -> RenderedPauses {
         )
         .unwrap();
     }
-    fs::write(root.join("profile.json"), "{}").unwrap();
     fs::write(root.join("catalog.json"), "{}").unwrap();
     fs::write(
         root.join("labels.yaml"),

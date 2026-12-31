@@ -17,7 +17,6 @@ fn single_speaker(root: &Path, renderer: &Path) {
     let settings = recorded_tracks(
         root,
         renderer,
-        "synthetic",
         "asr.json",
         &["Tr1"],
         recorded_segments(&[(text, 12000, 132000, true)]),

@@ -13,7 +13,6 @@ fn soundcraft_renders_the_same_ir_with_the_edit_lane_only() {
     let work = root.path();
     fs::write(work.join("otohane.yaml"),"schema: otohane.work.v1\nwork_id: work\noutput: out\ntracks: [Tr1]\nscript: script.txt\naudio: {edit: edit.wav, delivery: center.wav}\nrecording: {mute: []}\n").unwrap();
     fs::write(work.join("script.txt"), "synthetic").unwrap();
-    fs::write(work.join("profile.json"), "{}").unwrap();
     wave(&work.join("edit.wav"), 48000, 2, 2048);
     wave(&work.join("center.wav"), 48000, 1, 2048);
     let track = prepare(work, &[]);

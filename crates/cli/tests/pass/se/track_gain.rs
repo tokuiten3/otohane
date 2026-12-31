@@ -29,7 +29,6 @@ impl MultiTrackWork {
             .id
             .clone();
         let fixture = Self { root, cue };
-        fs::write(work.join("profile.json"), b"{}").unwrap();
         fs::write(work.join("catalog.json"), b"synthetic catalog").unwrap();
         fs::write(
             work.join("labels.yaml"),
@@ -46,7 +45,6 @@ impl MultiTrackWork {
         let mut inputs = recorded_tracks(
             work,
             soundcraft,
-            "synthetic",
             "asr.json",
             &["Tr1", "Tr2"],
             segments,

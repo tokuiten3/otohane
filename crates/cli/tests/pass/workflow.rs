@@ -1,8 +1,8 @@
 use super::support::{
     analyze_and_map, binary, build_report, keep_edit, mutate_json, os_args, prepared, public_cli,
-    public_report, read_json, recorded_asr, recorded_script_match, recording, recording_command,
-    standard_script_match, voice_edit, write_continuous_wav, write_json, write_wav, Fixture,
-    JsonFields,
+    public_report, read_json, recorded_asr, recorded_script_match, recording_command,
+    recording_inputs, standard_script_match, voice_edit, write_continuous_wav, write_json,
+    write_wav, Fixture, JsonFields,
 };
 use std::{fs, path::Path};
 
@@ -416,8 +416,7 @@ fn synthetic_recorded_work_completes_one_workflow_pass() {
             json!(segments),
         ),
     );
-    let mut setup = recording(
-        "synthetic",
+    let mut setup = recording_inputs(
         &renderer,
         json!({"Tr1":{"asr":"recorded-asr.json",
         "protected": fixture.protected.spans().iter().copied().map(bounds).collect::<Vec<_>>()}}),

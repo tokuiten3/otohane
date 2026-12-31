@@ -31,7 +31,6 @@ fn after_se_gap_requires_a_safe_boundary_and_renders_both_one_sided_fades() {
         "まえのせりふです\n[SE: step]\nあとのせりふです\n",
     )
     .unwrap();
-    fs::write(work.join("profile.json"), b"{}").unwrap();
     fs::write(work.join("catalog.json"), "local synthetic catalog").unwrap();
     let set_gap = |value: &str| {
         fs::write(
@@ -51,7 +50,7 @@ fn after_se_gap_requires_a_safe_boundary_and_renders_both_one_sided_fades() {
         (level * ((frame % 48) as f64 / 48.0 * std::f64::consts::TAU).sin()) as i16
     });
     let catalog = [asset(work, "step", FRAMES)];
-    let prepared = || prepare_catalog(work, "Tr1", "synthetic", Some(&catalog));
+    let prepared = || prepare_catalog(work, "Tr1", Some(&catalog));
     let track = prepared();
     let clock = track.snapshot.bundle().clock();
     let range = |start, end| SourceRange::from_values(clock, start, end).unwrap();
@@ -345,7 +344,6 @@ fn post_gap_requires_verified_following_but_not_for_terminal_cue() {
         let work = temporary.path();
         write_se_config(work, "tracks: [Tr1]", false);
         fs::write(work.join("script.txt"), script).unwrap();
-        fs::write(work.join("profile.json"), b"{}").unwrap();
         fs::write(work.join("catalog.json"), "local synthetic catalog").unwrap();
         fs::write(
             work.join("labels.yaml"),
@@ -354,12 +352,7 @@ fn post_gap_requires_verified_following_but_not_for_terminal_cue() {
         .unwrap();
         write_wav(&work.join("edit.wav"), false, 2_000.0, 100_000);
         write_wav(&work.join("step.wav"), false, 2_001.0, 48_000);
-        let track = prepare_catalog(
-            work,
-            "Tr1",
-            "synthetic",
-            Some(&[asset(work, "step", FRAMES)]),
-        );
+        let track = prepare_catalog(work, "Tr1", Some(&[asset(work, "step", FRAMES)]));
         let mut segments = vec![("まえのせりふです", 20_000, 48_000, true)];
         if script.matches("あとのせりふです").count() == 1 {
             segments.push(("あとのせりふです", 48_000, 76_000, second_verified));

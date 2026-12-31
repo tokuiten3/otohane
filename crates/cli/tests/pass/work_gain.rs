@@ -266,7 +266,7 @@ fn public_build_binds_companion_edits_and_measures_all_tracks() {
     let home = work.join("temporary-home");
     fs::create_dir(&home).unwrap();
     let settings_file = work.join("recording.json");
-    let mut settings = recording_inputs("synthetic", binary(), json!({}));
+    let mut settings = recording_inputs(binary(), json!({}));
     let transcript = fixture.transcript();
     let lines: Vec<_> = transcript
         .segments

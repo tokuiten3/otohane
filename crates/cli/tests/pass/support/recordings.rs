@@ -3,10 +3,6 @@ use super::files::write_json;
 use serde_json::{json, Value};
 use std::path::Path;
 
-pub(crate) fn recording(profile: &str, binary: &Path, tracks: Value) -> Value {
-    recording_inputs(profile, binary, tracks)
-}
-
 pub(crate) fn recorded_asr(hash: &str, coverage: Value, segments: Value) -> Value {
     json!({"schema":"otohane.v2-recorded-asr.v1", "edit_sha256": hash,
            "coverage":coverage, "segments":segments})
@@ -36,7 +32,6 @@ pub(crate) fn recorded_asset(work: &Path, id: &str, path: &Path, frames: i64) ->
 pub(crate) fn recorded_tracks(
     work: &Path,
     renderer: &Path,
-    profile: &str,
     asr: &str,
     tracks: &[&str],
     segments: Value,
@@ -53,23 +48,19 @@ pub(crate) fn recorded_tracks(
         .iter()
         .map(|&track| (track.to_owned(), json!({"asr": asr})))
         .collect();
-    recording(profile, renderer, Value::Object(inputs))
+    recording_inputs(renderer, Value::Object(inputs))
 }
 
 pub(crate) fn recorded_asr_frames(sha: impl AsRef<str>, frames: i64, segments: Value) -> Value {
     recorded_asr(sha.as_ref(), json!([[0, frames]]), segments)
 }
 
-pub(crate) fn recording_inputs(
-    _profile: &str,
-    renderer: impl serde::Serialize,
-    tracks: Value,
-) -> Value {
+pub(crate) fn recording_inputs(renderer: impl serde::Serialize, tracks: Value) -> Value {
     json!({"schema":"otohane.v2-recorded-inputs.v1","soundcraft":renderer,"tracks":tracks})
 }
 
-pub(crate) fn profile_recording(profile: &str, tracks: Value) -> Value {
-    recording_inputs(profile, env!("CARGO_BIN_EXE_otohane"), tracks)
+pub(crate) fn replay_recording(tracks: Value) -> Value {
+    recording_inputs(env!("CARGO_BIN_EXE_otohane"), tracks)
 }
 
 pub(crate) fn recorded_segments(segments: &[(&str, i64, i64, bool)]) -> Value {
