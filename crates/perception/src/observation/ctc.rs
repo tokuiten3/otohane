@@ -1,10 +1,10 @@
-use super::{bind, scoped_replay_key, worker_provenance, Attempt, Binding};
+use super::{worker_provenance, Binding};
 use crate::{conditions, replay::ReplayStore, Error, Result};
 use otohane_plan::{
     interval::SourceRange,
     observation::{
-        CtcEmissions, CtcFrame, MethodIdentity, ModelIdentity, Observation, ObservationKind,
-        ObservationOrigin, ObservationValue,
+        CtcEmissions, CtcFrame, MethodIdentity, ModelIdentity, Observation, ObservationOrigin,
+        ObservationValue,
     },
     snapshot::{ContentHash, InputSnapshot},
 };
@@ -19,11 +19,8 @@ pub struct RawEmissions {
     pub blank_index: usize,
     #[serde(skip)]
     pub rows: Vec<Vec<f32>>,
-    #[serde(with = "hex_hash")]
     pub matrix_sha256: ContentHash,
-    #[serde(with = "hex_hash")]
     pub model_sha256: ContentHash,
-    #[serde(with = "hex_hash")]
     pub source_sha256: ContentHash,
     pub sample_rate: u32,
     pub source_frames: i64,
@@ -35,30 +32,27 @@ pub struct RawEmissions {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReplayHeader {
-    #[serde(with = "hex_hash")]
     key: ContentHash,
     emission: RawEmissions,
 }
 
 pub fn live_ctc_emissions(
     snapshot: &InputSnapshot,
-    binding: Binding,
-    method: MethodIdentity,
-    payload: &RawEmissions,
+    binding: &Binding,
+    method: &MethodIdentity,
+    raw: &RawEmissions,
 ) -> Result<Observation> {
-    bind_emission(snapshot, binding, method, ObservationOrigin::Live, payload)
+    bind_emission(snapshot, binding, method, ObservationOrigin::Live, raw)
 }
 
 fn bind_emission(
     snapshot: &InputSnapshot,
-    binding: Binding,
-    method: MethodIdentity,
+    binding: &Binding,
+    method: &MethodIdentity,
     origin: ObservationOrigin,
     raw: &RawEmissions,
 ) -> Result<Observation> {
-    let audio = snapshot
-        .audio(binding.subject.role)
-        .ok_or_else(|| Error::value("source audio missing"))?;
+    let audio = binding.audio(snapshot)?;
     if raw.schema != crate::emission::EMISSION_SCHEMA
         || raw.sample_rate != audio.clock().rate().hz()
         || raw.source_frames != audio.media().frames()
@@ -81,7 +75,7 @@ fn bind_emission(
     }
     let actual =
         conditions::ctc_conditions_from_worker(&raw.worker_identity, raw.model_sample_rate)?;
-    if actual != conditions::ctc_method_conditions(&method)?
+    if actual != conditions::ctc_method_conditions(method)?
         || actual["emission"]["stride_frames_16k"].as_u64() != Some(u64::from(raw.stride))
     {
         return Err(Error::value("CTC worker conditions mismatch"));
@@ -109,20 +103,16 @@ fn bind_emission(
         "emission":raw.worker_identity,
         "emission_sha256":raw.matrix_sha256.to_hex()
     }}))?;
-    bind(
+    binding.observed(
         snapshot,
-        binding,
-        ObservationKind::CtcEmissions,
-        Attempt::Succeeded {
-            method,
-            origin,
-            payload: ObservationValue::CtcEmissions(CtcEmissions {
-                labels: raw.labels.clone(),
-                blank_index: raw.blank_index,
-                frames,
-            }),
-        },
-        Some(provenance),
+        method,
+        origin,
+        provenance,
+        ObservationValue::CtcEmissions(CtcEmissions {
+            labels: raw.labels.clone(),
+            blank_index: raw.blank_index,
+            frames,
+        }),
     )
 }
 
@@ -131,9 +121,8 @@ pub fn ctc_replay_key(
     binding: &Binding,
     method: &MethodIdentity,
 ) -> Result<Option<ContentHash>> {
-    scoped_replay_key(
+    binding.replay_key(
         snapshot,
-        binding,
         conditions::ctc_method_projection(method)?,
         "otohane.ctc-emission-cache.v1",
     )
@@ -146,25 +135,13 @@ pub fn publish_ctc_replay(
     observation: &Observation,
     raw: &RawEmissions,
 ) -> Result<Option<ContentHash>> {
-    if !observation.can_reuse_cache() {
-        return Ok(None);
-    }
-    if observation.origin() != Some(ObservationOrigin::Live) {
-        return Err(Error::value(
-            "CTC cache publisher requires a live observation",
-        ));
-    }
-    let method = observation
+    let Some(method) = observation
         .method()
-        .ok_or_else(|| Error::value("CTC observation method missing"))?;
-    let expected = bind_emission(
-        snapshot,
-        binding.clone(),
-        method.clone(),
-        ObservationOrigin::Live,
-        raw,
-    )?;
-    if &expected != observation {
+        .filter(|_| observation.can_reuse_cache())
+    else {
+        return Ok(None);
+    };
+    if &live_ctc_emissions(snapshot, binding, method, raw)? != observation {
         return Err(Error::value("CTC cache payload differs from observed data"));
     }
     let key = ctc_replay_key(snapshot, binding, method)?
@@ -194,26 +171,14 @@ pub fn load_ctc_replay(
     snapshot: &InputSnapshot,
     binding: &Binding,
     method: &MethodIdentity,
-) -> Result<Option<Observation>> {
-    Ok(RawEmissions::load_replay(store, snapshot, binding, method)?
-        .map(|(observation, _)| observation))
-}
-
-impl RawEmissions {
-    pub fn load_replay(
-        store: &ReplayStore,
-        snapshot: &InputSnapshot,
-        binding: &Binding,
-        method: &MethodIdentity,
-    ) -> Result<Option<(Observation, Self)>> {
-        let Some(key) = ctc_replay_key(snapshot, binding, method)? else {
-            return Ok(None);
-        };
-        let Some(payload) = store.restore(&key.to_hex())? else {
-            return Ok(None);
-        };
-        Ok(Some(decode_ctc(&payload, snapshot, binding, method, key)?))
-    }
+) -> Result<Option<(Observation, RawEmissions)>> {
+    let Some(key) = ctc_replay_key(snapshot, binding, method)? else {
+        return Ok(None);
+    };
+    store
+        .restore(&key.to_hex())?
+        .map(|payload| decode_ctc(&payload, snapshot, binding, method, key))
+        .transpose()
 }
 
 fn decode_ctc(
@@ -255,24 +220,10 @@ fn decode_ctc(
         .collect();
     let observation = bind_emission(
         snapshot,
-        binding.clone(),
-        method.clone(),
+        binding,
+        method,
         ObservationOrigin::Replay { cache_key: key },
         &raw,
     )?;
     Ok((observation, raw))
-}
-
-mod hex_hash {
-    use super::ContentHash;
-    use serde::{de::Error, Deserialize, Deserializer, Serializer};
-
-    pub fn serialize<S: Serializer>(hash: &ContentHash, writer: S) -> Result<S::Ok, S::Error> {
-        writer.serialize_str(&hash.to_hex())
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(reader: D) -> Result<ContentHash, D::Error> {
-        let raw = String::deserialize(reader)?;
-        ContentHash::parse_hex(&raw).map_err(D::Error::custom)
-    }
 }

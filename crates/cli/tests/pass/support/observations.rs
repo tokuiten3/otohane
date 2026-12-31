@@ -364,7 +364,6 @@ pub(crate) fn publish_synthetic_ctc(
         .collect();
     let binding = Binding {
         id: "ctc-emissions".into(),
-        snapshot_id: snapshot.identity(),
         subject: ObservationSubject {
             role: AudioRole::Edit,
             media_id: Some(snapshot.bundle().edit().id().clone()),
@@ -385,7 +384,7 @@ pub(crate) fn publish_synthetic_ctc(
         model_sample_rate: 16_000,
         worker_identity: worker,
     };
-    let emission = live_ctc_emissions(snapshot, binding.clone(), method.clone(), &raw).unwrap();
+    let emission = live_ctc_emissions(snapshot, &binding, &method, &raw).unwrap();
     let store = ReplayStore::new(root.join("ctc-cache"));
     let replay = publish_ctc_replay(&store, snapshot, &binding, &emission, &raw)
         .unwrap()

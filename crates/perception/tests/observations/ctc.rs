@@ -12,7 +12,7 @@ fn ctc_emission_replay_restores_exact_frames_and_first_provenance() {
     let (snapshot, binding, asr_method) = fixture();
     let (method, raw) = emission_fixture(&asr_method, -1.25);
     let observe = |raw: &observation::RawEmissions| {
-        observation::live_ctc_emissions(&snapshot, binding.clone(), method.clone(), raw)
+        observation::live_ctc_emissions(&snapshot, &binding, &method, raw)
     };
     let (_temp, store) = replay_store();
     let key = observation::ctc_replay_key(&snapshot, &binding, &method)
@@ -51,15 +51,23 @@ fn ctc_emission_replay_restores_exact_frames_and_first_provenance() {
         otohane_perception::ErrorKind::ReplayResultChanged
     );
 
-    let restored = observation::load_ctc_replay(&store, &snapshot, &binding, &method)
-        .unwrap()
-        .unwrap();
+    let (restored, restored_raw) =
+        observation::load_ctc_replay(&store, &snapshot, &binding, &method)
+            .unwrap()
+            .unwrap();
     assert_eq!(
         restored.origin(),
         Some(ObservationOrigin::Replay { cache_key: key })
     );
     assert_eq!(restored.provenance(), first.provenance());
     assert_eq!(restored.state(), first.state());
+    assert_eq!(restored_raw.rows, raw.rows);
+    let payload = store.restore(&key.to_hex()).unwrap().unwrap();
+    let header = payload.split(|&byte| byte == b'\n').next().unwrap();
+    let header: serde_json::Value = serde_json::from_slice(header).unwrap();
+    assert_eq!(header["key"], key.to_hex());
+    assert_eq!(header["emission"]["model_sha256"], "2".repeat(64));
+    assert_eq!(header["emission"]["source_sha256"], "a".repeat(64));
     assert!(
         matches!(restored.state(), ObservationState::Observed(ObservationValue::CtcEmissions(value))
         if value.frames[0].log_probs == [-1.25, f64::NEG_INFINITY] && value.frames[0].range.end().value() == 960)

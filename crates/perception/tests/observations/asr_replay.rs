@@ -1,13 +1,12 @@
 use super::asr_fixture::{
-    align_fixture, aligned, document, fixture, live_asr, preparation, raw_document, replay_store,
+    align_fixture, aligned, document, fixture, preparation, raw_document, replay_store,
 };
 use super::scene::hash;
 use otohane_perception::asr_alignment::{
     align_asr_windows, split_transcript_windows, Morpheme, RawTranscript,
 };
 use otohane_perception::cloud_asr::CONDITION_PARAMETER;
-use otohane_perception::observation;
-use otohane_perception::observation::{AsrResponse, Attempt};
+use otohane_perception::observation::{self, live_asr};
 use otohane_plan::interval::SourceRange;
 use otohane_plan::observation::{
     MethodIdentity, MethodIdentityInput, ModelIdentity, ObservationOrigin, ObservationState,
@@ -39,22 +38,12 @@ fn routes_preserve_same_raw_observation_and_states() {
     let local = live_asr(&snapshot, &binding, &method, &local_doc).unwrap();
     let online = live_asr(&snapshot, &binding, &method, &server_doc).unwrap();
     let (_temp, store) = replay_store();
-    let key = observation::publish_replay(&store, &snapshot, &binding, &method, &local, &local_doc)
+    let key = observation::publish_replay(&store, &snapshot, &binding, &local, &local_doc)
         .unwrap()
         .unwrap();
-    let evidence = observation::load_replay(&store, &snapshot, &binding, &method)
+    let replay = observation::load_replay(&store, &snapshot, &binding, &method)
         .unwrap()
         .unwrap();
-    let replay = observation::asr(
-        &snapshot,
-        binding.clone(),
-        Attempt::Succeeded {
-            method: method.clone(),
-            origin: ObservationOrigin::Replay { cache_key: key },
-            payload: AsrResponse::Replay(&evidence),
-        },
-    )
-    .unwrap();
     assert_eq!(local, online);
     assert_eq!(online.state(), replay.state());
     assert_eq!(local.provenance(), replay.provenance());
@@ -78,15 +67,6 @@ fn routes_preserve_same_raw_observation_and_states() {
     assert!(
         matches!(got.state(),ObservationState::Observed(ObservationValue::Asr(v)) if v.segments.is_empty() && v.unplaced_ranges.as_ref().unwrap().spans().is_empty())
     );
-    assert!(matches!(
-        observation::asr(&snapshot, binding.clone(), Attempt::NotRequested)
-            .unwrap()
-            .state(),
-        ObservationState::NotObserved { .. }
-    ));
-    let mut wrong = binding.clone();
-    wrong.snapshot_id = hash('f');
-    assert!(observation::asr(&snapshot, wrong, Attempt::NotRequested).is_err());
     assert!(live_asr(&snapshot, &binding, &method, &aligned(&doc, hash('f'))).is_err());
     let mut unverified = doc.clone();
     unverified["test_pronunciation"] = json!("ア");
@@ -226,14 +206,11 @@ fn method_cache_source_range_and_unknown_model_are_bound() {
         );
         let original = document();
         let left = live_asr(&snapshot, &binding, &method, &aligned(&original, hash('a'))).unwrap();
-        let mismatch = observation::asr(
+        let mismatch = live_asr(
             &snapshot,
-            binding.clone(),
-            Attempt::Succeeded {
-                method: revised(&method, name, value),
-                origin: ObservationOrigin::Live,
-                payload: AsrResponse::Native(&aligned(&original, hash('a'))),
-            },
+            &binding,
+            &revised(&method, name, value),
+            &aligned(&original, hash('a')),
         );
         assert_eq!(left.method(), Some(&method));
         assert!(mismatch.is_err());
@@ -308,7 +285,6 @@ fn replay_rejects_forged_source_and_payload() {
         &store2,
         &snapshot,
         &binding,
-        &method,
         &observed,
         &aligned(&wrong, hash('a'))
     )
@@ -377,7 +353,6 @@ fn asr_replay_rebinds_after_script_and_profile_change() {
         &store,
         &snapshot,
         &binding,
-        &method,
         &source,
         &aligned(&doc, hash('a')),
     )
@@ -395,25 +370,21 @@ fn asr_replay_rebinds_after_script_and_profile_change() {
         se_catalog: None,
     })
     .unwrap();
-    let mut next_binding = binding.clone();
-    next_binding.snapshot_id = next.identity();
     assert_eq!(
-        observation::replay_key(&next, &next_binding, &method).unwrap(),
+        observation::replay_key(&next, &binding, &method).unwrap(),
         Some(key)
     );
-    let evidence = observation::load_replay(&store, &next, &next_binding, &method)
+    let rebound = observation::load_replay(&store, &next, &binding, &method)
         .unwrap()
         .unwrap();
-    let rebound = observation::asr(
+    assert!(observation::publish_replay(
+        &store,
         &next,
-        next_binding.clone(),
-        Attempt::Succeeded {
-            method: method.clone(),
-            origin: ObservationOrigin::Replay { cache_key: key },
-            payload: AsrResponse::Replay(&evidence),
-        },
+        &binding,
+        &source,
+        &aligned(&doc, hash('a'))
     )
-    .unwrap();
+    .is_err());
     assert_eq!(rebound.snapshot_id(), next.identity());
     assert_eq!(source.state(), rebound.state());
 }
@@ -468,7 +439,6 @@ fn replay_key_excludes_environment_and_output_but_checks_response_conditions() {
         &store,
         &snapshot,
         &binding,
-        &changed_runtime,
         &observed,
         &aligned(&changed, hash('a')),
     )
@@ -483,7 +453,6 @@ fn replay_key_excludes_environment_and_output_but_checks_response_conditions() {
             &store,
             &snapshot,
             &binding,
-            &method,
             &later,
             &aligned(&later_doc, hash('a'))
         )
@@ -499,7 +468,6 @@ fn replay_key_excludes_environment_and_output_but_checks_response_conditions() {
             &store,
             &snapshot,
             &binding,
-            &method,
             &other,
             &aligned(&divergent, hash('a'))
         )
@@ -507,31 +475,48 @@ fn replay_key_excludes_environment_and_output_but_checks_response_conditions() {
         .kind,
         otohane_perception::ErrorKind::ReplayResultChanged
     );
-    let evidence = observation::load_replay(&store, &snapshot, &binding, &method)
+    let replay = observation::load_replay(&store, &snapshot, &binding, &method)
         .unwrap()
         .unwrap();
-    let replay = observation::asr(
-        &snapshot,
-        binding.clone(),
-        Attempt::Succeeded {
-            method: method.clone(),
-            origin: ObservationOrigin::Replay { cache_key: base },
-            payload: AsrResponse::Replay(&evidence),
-        },
-    )
-    .unwrap();
+    assert_eq!(
+        replay.origin(),
+        Some(ObservationOrigin::Replay { cache_key: base })
+    );
     assert_eq!(observed.provenance(), replay.provenance());
     assert_eq!(observed.state(), replay.state());
-    assert!(observation::asr(
-        &snapshot,
-        binding,
-        Attempt::Succeeded {
-            method: revised(&method, "pads_s", "[0.8,0.2]"),
-            origin: ObservationOrigin::Live,
-            payload: AsrResponse::Native(&aligned(&changed, hash('a'))),
-        }
-    )
-    .is_err());
+    let other_conditions = revised(&method, "pads_s", "[0.8,0.2]");
+    assert_eq!(
+        live_asr(
+            &snapshot,
+            &binding,
+            &other_conditions,
+            &aligned(&changed, hash('a'))
+        )
+        .unwrap_err()
+        .message,
+        "worker conditions mismatch"
+    );
+}
+
+#[test]
+fn worker_models_must_match_the_method() {
+    let (snapshot, binding, method) = fixture();
+    let worker = aligned(&document(), hash('a'));
+    for (model, message) in [
+        ("ctc", "CTC identity mismatch"),
+        ("g2p", "g2p identity mismatch"),
+        ("ffmpeg", "ffmpeg identity mismatch"),
+    ] {
+        let mut models = method.models.clone();
+        models.insert(model.into(), ModelIdentity::Known { sha256: hash('9') });
+        let other = MethodIdentity::new(MethodIdentityInput {
+            models,
+            ..(*method).clone()
+        })
+        .unwrap();
+        let error = live_asr(&snapshot, &binding, &other, &worker).unwrap_err();
+        assert_eq!(error.message, message);
+    }
 }
 
 #[test]

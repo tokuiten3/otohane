@@ -150,12 +150,11 @@ impl RecordedLocalAlignment {
             .parent()
             .ok_or_else(|| invalid("局所整列の設定に親フォルダがありません"))?;
         let store = ReplayStore::new(base.join(&recorded.replay_dir));
-        let emissions = load_ctc_replay(
+        let (emissions, _) = load_ctc_replay(
             &store,
             snapshot,
             &Binding {
                 id: "ctc-emissions".into(),
-                snapshot_id: snapshot.identity(),
                 subject: asr.subject().clone(),
             },
             &recorded.emission_method,

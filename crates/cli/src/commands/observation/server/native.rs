@@ -337,9 +337,8 @@ fn acquire_route(
     let emission = match cached {
         None => {
             let raw = model.infer(isolated, path, source.sha256(), window.deadline)?;
-            let observed =
-                live_ctc_emissions(snapshot, inputs.ctc.clone(), emission_method.clone(), &raw)
-                    .map_err(|e| observation_unavailable("server_emission_identity_mismatch", e))?;
+            let observed = live_ctc_emissions(snapshot, &inputs.ctc, &emission_method, &raw)
+                .map_err(|e| observation_unavailable("server_emission_identity_mismatch", e))?;
             publish_ctc_replay(store, snapshot, &inputs.ctc, &observed, &raw)
                 .map_err(|e| observation_unavailable("emission_replay_invalid", e))?;
             LiveEmission::Computed(raw)

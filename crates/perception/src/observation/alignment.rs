@@ -1,4 +1,3 @@
-use super::{bind, Attempt, Binding};
 use crate::{
     asr_alignment::{wildcard_index, STAR_LOGP},
     Error, Result,
@@ -7,9 +6,10 @@ use otohane_dsp::ctc::{forced_align, torch_mean_ranges, Emission, WindowOutcome}
 use otohane_plan::{
     interval::SourceRange,
     observation::{
-        CtcAlignment, CtcToken, MethodIdentity, MethodIdentityInput, Observation,
-        ObservationFailureKind, ObservationKind, ObservationOrigin, ObservationProvenance,
-        ObservationProvenanceInput, ObservationValue,
+        CtcAlignment, CtcEmissions, CtcToken, MethodIdentity, MethodIdentityInput, Observation,
+        ObservationAbsence, ObservationFailure, ObservationFailureKind, ObservationInput,
+        ObservationKind, ObservationOrigin, ObservationProvenance, ObservationProvenanceInput,
+        ObservationState, ObservationValue,
     },
     snapshot::{ContentHash, InputSnapshot, VersionedContent},
 };
@@ -32,20 +32,45 @@ pub fn align_ctc(
     }
     let mut subject = emission.subject().clone();
     subject.range = window;
-    let binding = Binding {
-        id,
-        snapshot_id: snapshot.identity(),
-        subject,
-    };
-    let Some(value) = emission.ctc_emissions() else {
-        return bind(
-            snapshot,
-            binding,
-            ObservationKind::CtcAlignment,
-            Attempt::NotApplicable("CTC emission was unavailable".into()),
+    let (method, origin, provenance, state) = match emission.ctc_emissions() {
+        Some(value) => (
+            Some(alignment_method(emission, window, labels)?),
+            Some(ObservationOrigin::Live),
+            Some(alignment_provenance(emission)?),
+            align_window(value, window, labels)?,
+        ),
+        None => (
             None,
-        );
+            None,
+            None,
+            ObservationState::NotObserved {
+                requested: ObservationKind::CtcAlignment,
+                reason: ObservationAbsence::NotApplicable {
+                    reason: "CTC emission was unavailable".into(),
+                },
+            },
+        ),
     };
+    Observation::new(
+        ObservationInput {
+            id,
+            snapshot_id: snapshot.identity(),
+            subject,
+            method,
+            origin,
+            state,
+            provenance,
+        },
+        snapshot,
+    )
+    .map_err(Error::from)
+}
+
+fn align_window(
+    value: &CtcEmissions,
+    window: SourceRange,
+    labels: &[&str],
+) -> Result<ObservationState<ObservationValue>> {
     let star = wildcard_index(&value.labels);
     let target: Vec<usize> = labels
         .iter()
@@ -73,71 +98,61 @@ pub fn align_ctc(
     } else {
         &[]
     };
-    let method = alignment_method(emission, window, labels)?;
-    let provenance = alignment_provenance(emission)?;
-    let attempt = if frames.is_empty()
+    if frames.is_empty()
         || frames
             .windows(2)
             .any(|pair| pair[0].range.end() != pair[1].range.start())
     {
-        infeasible(
-            method,
+        return Ok(infeasible(
             "CTC window does not contain contiguous complete emission frames",
-        )
-    } else {
-        let rows: Vec<_> = frames
-            .iter()
-            .flat_map(|f| f.log_probs.iter().map(|&p| p as f32))
-            .collect();
-        let window = Emission {
-            log_probs: &rows,
-            classes: value.labels.len(),
-            frames: frames.len(),
-            blank: value.blank_index,
-            star,
-            star_logp: STAR_LOGP,
-        };
-        match forced_align(&window, &target).map_err(Error::value)? {
-            WindowOutcome::Infeasible(reason) => infeasible(method, reason),
-            WindowOutcome::Aligned(aligned) => {
-                let mut tokens = Vec::with_capacity(labels.len());
-                for (&label, span) in labels.iter().zip(&aligned.spans) {
-                    let probability =
-                        torch_mean_ranges(&aligned.scores, std::slice::from_ref(span))
-                            .map_err(Error::value)?;
-                    if probability == 0.0 {
-                        return bind(
-                            snapshot,
-                            binding,
-                            ObservationKind::CtcAlignment,
-                            infeasible(method, "CTC token has no nonzero probability evidence"),
-                            Some(provenance),
-                        );
-                    }
-                    tokens.push(CtcToken {
-                        label: label.to_owned(),
-                        range: SourceRange::new(
-                            frames[span.start].range.start(),
-                            frames[span.end - 1].range.end(),
-                        )?,
-                        log_probability: probability.ln(),
-                    });
-                }
-                Attempt::Succeeded {
-                    method,
-                    origin: ObservationOrigin::Live,
-                    payload: ObservationValue::CtcAlignment(CtcAlignment { tokens }),
-                }
-            }
-        }
+        ));
+    }
+    let rows: Vec<_> = frames
+        .iter()
+        .flat_map(|f| f.log_probs.iter().map(|&p| p as f32))
+        .collect();
+    let window = Emission {
+        log_probs: &rows,
+        classes: value.labels.len(),
+        frames: frames.len(),
+        blank: value.blank_index,
+        star,
+        star_logp: STAR_LOGP,
     };
-    bind(
-        snapshot,
-        binding,
-        ObservationKind::CtcAlignment,
-        attempt,
-        Some(provenance),
-    )
+    let aligned = match forced_align(&window, &target).map_err(Error::value)? {
+        WindowOutcome::Infeasible(reason) => return Ok(infeasible(reason)),
+        WindowOutcome::Aligned(aligned) => aligned,
+    };
+    let mut tokens = Vec::with_capacity(labels.len());
+    for (&label, span) in labels.iter().zip(&aligned.spans) {
+        let probability =
+            torch_mean_ranges(&aligned.scores, std::slice::from_ref(span)).map_err(Error::value)?;
+        if probability == 0.0 {
+            return Ok(infeasible("CTC token has no nonzero probability evidence"));
+        }
+        tokens.push(CtcToken {
+            label: label.to_owned(),
+            range: SourceRange::new(
+                frames[span.start].range.start(),
+                frames[span.end - 1].range.end(),
+            )?,
+            log_probability: probability.ln(),
+        });
+    }
+    Ok(ObservationState::Observed(ObservationValue::CtcAlignment(
+        CtcAlignment { tokens },
+    )))
+}
+
+fn infeasible(reason: impl Into<String>) -> ObservationState<ObservationValue> {
+    ObservationState::Failed {
+        requested: ObservationKind::CtcAlignment,
+        failure: ObservationFailure {
+            kind: ObservationFailureKind::ExecutionFailed,
+            code: "AlignmentInfeasible".into(),
+            reason: reason.into(),
+        },
+    }
 }
 
 fn alignment_provenance(emission: &Observation) -> Result<ObservationProvenance> {
@@ -163,16 +178,6 @@ fn alignment_provenance(emission: &Observation) -> Result<ObservationProvenance>
         raw_identity: Some(raw.to_string()),
     })
     .map_err(Error::from)
-}
-
-fn infeasible(method: MethodIdentity, reason: impl Into<String>) -> Attempt<ObservationValue> {
-    Attempt::Failed {
-        method,
-        kind: ObservationFailureKind::ExecutionFailed,
-        origin: ObservationOrigin::Live,
-        code: "AlignmentInfeasible".into(),
-        reason: reason.into(),
-    }
 }
 
 fn alignment_method(

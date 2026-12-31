@@ -4,11 +4,10 @@ use otohane_perception::asr_alignment::{
     align_asr_windows, split_transcript_windows, AlignedAsrDocument, Morpheme, RawTranscript,
 };
 use otohane_perception::observation;
-use otohane_perception::observation::{AsrResponse, Attempt, Binding};
+use otohane_perception::observation::Binding;
 use otohane_perception::replay::ReplayStore;
 use otohane_plan::observation::{
-    MethodIdentity, MethodIdentityInput, ModelIdentity, Observation, ObservationOrigin,
-    ObservationSubject,
+    MethodIdentity, MethodIdentityInput, ModelIdentity, ObservationSubject,
 };
 use otohane_plan::snapshot::{AudioRole, ContentHash, InputSnapshot, VersionedContent};
 use serde_json::{json, Value};
@@ -21,7 +20,6 @@ pub(super) fn fixture() -> (InputSnapshot, Binding, MethodIdentity) {
     let edit = snapshot.audio(AudioRole::Edit).unwrap().media();
     let binding = Binding {
         id: "asr-1".into(),
-        snapshot_id: hash('c'),
         subject: ObservationSubject {
             role: AudioRole::Edit,
             media_id: Some(edit.id().clone()),
@@ -157,23 +155,6 @@ pub(super) fn aligned(doc: &Value, source: ContentHash) -> AlignedAsrDocument {
         &RawTranscript::from_document(raw_document(doc)).unwrap(),
         doc,
         source,
-    )
-}
-
-pub(super) fn live_asr(
-    snapshot: &InputSnapshot,
-    binding: &Binding,
-    method: &MethodIdentity,
-    doc: &AlignedAsrDocument,
-) -> otohane_perception::Result<Observation> {
-    observation::asr(
-        snapshot,
-        binding.clone(),
-        Attempt::Succeeded {
-            method: method.clone(),
-            origin: ObservationOrigin::Live,
-            payload: AsrResponse::Native(doc),
-        },
     )
 }
 

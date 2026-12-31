@@ -2,12 +2,10 @@ use crate::util::{invalid, InvalidResultExt};
 use crate::{pass::dialogue::RecordedDialogue, workflow::observation_unavailable};
 use otohane_io::{filesystem::clone_or_copy, snapshot::hash_path, work::PreparedTrack};
 use otohane_perception::{
-    asr_alignment::{
-        align_asr_windows, split_transcript_windows, AlignedAsrDocument, RawTranscript,
-    },
+    asr_alignment::{align_asr_windows, split_transcript_windows, RawTranscript},
     observation::{
-        asr, live_ctc_emissions, load_ctc_replay, load_replay, publish_ctc_replay, publish_replay,
-        replay_key, AsrResponse, Attempt, Binding, RawEmissions,
+        live_asr, live_ctc_emissions, load_ctc_replay, load_replay, publish_ctc_replay,
+        publish_replay, replay_key, Binding, RawEmissions,
     },
     replay::ReplayStore,
 };
@@ -133,7 +131,7 @@ fn restore_ctc(
     binding: &Binding,
     method: &MethodIdentity,
 ) -> io::Result<Option<LiveEmission>> {
-    let Some((observation, raw)) = RawEmissions::load_replay(store, snapshot, binding, method)
+    let Some((observation, raw)) = load_ctc_replay(store, snapshot, binding, method)
         .map_err(|error| observation_unavailable("emission_replay_invalid", error))?
     else {
         return Ok(None);
@@ -207,24 +205,12 @@ impl<'a> ObservationInputs<'a> {
 
     fn replay_audio(&self, store: &ReplayStore) -> io::Result<Option<(Observation, Observation)>> {
         let snapshot = &self.track.snapshot;
-        let Some(recorded) = load_replay(store, snapshot, &self.asr, self.asr_method)
+        let Some(voice) = load_replay(store, snapshot, &self.asr, self.asr_method)
             .map_err(|error| observation_unavailable("asr_replay_invalid", error))?
         else {
             return Ok(None);
         };
-        let voice = asr(
-            snapshot,
-            self.asr.clone(),
-            Attempt::Succeeded {
-                method: self.asr_method.clone(),
-                origin: ObservationOrigin::Replay {
-                    cache_key: self.asr_key,
-                },
-                payload: AsrResponse::Replay(&recorded),
-            },
-        )
-        .map_err(|error| observation_unavailable("asr_replay_invalid", error))?;
-        let emissions = load_ctc_replay(store, snapshot, &self.ctc, self.emission_method)
+        let (emissions, _) = load_ctc_replay(store, snapshot, &self.ctc, self.emission_method)
             .map_err(|error| observation_unavailable("emission_replay_invalid", error))?
             .ok_or_else(|| {
                 observation_unavailable(
@@ -255,13 +241,8 @@ impl<'a> ObservationInputs<'a> {
         let snapshot = &self.track.snapshot;
         let (emissions, raw_emission) = match emission {
             LiveEmission::Computed(raw) => (
-                live_ctc_emissions(
-                    snapshot,
-                    self.ctc.clone(),
-                    self.emission_method.clone(),
-                    &raw,
-                )
-                .map_err(|e| observation_unavailable("server_emission_identity_mismatch", e))?,
+                live_ctc_emissions(snapshot, &self.ctc, self.emission_method, &raw)
+                    .map_err(|e| observation_unavailable("server_emission_identity_mismatch", e))?,
                 raw,
             ),
             LiveEmission::Restored(observation, raw) => (*observation, raw),
@@ -272,7 +253,7 @@ impl<'a> ObservationInputs<'a> {
         let g2p = readings(&input)?;
         let document = align_asr_windows(raw, &units, &raw_emission, &g2p.readings, &g2p.identity)
             .map_err(|e| observation_unavailable("server_observation_invalid", e))?;
-        let voice = bind_native(snapshot, &self.asr, self.asr_method, &document)
+        let voice = live_asr(snapshot, &self.asr, self.asr_method, &document)
             .map_err(|e| observation_unavailable("server_asr_identity_mismatch", e))?;
         if emitted_matrix(&voice)? != emitted_matrix(&emissions)? {
             return Err(observation_unavailable(
@@ -288,40 +269,15 @@ impl<'a> ObservationInputs<'a> {
                 .map_err(|e| observation_unavailable("emission_replay_invalid", e))?;
         }
         binding.publish(store, &g2p)?;
-        publish_replay(
-            store,
-            snapshot,
-            &self.asr,
-            self.asr_method,
-            &voice,
-            &document,
-        )
-        .map_err(|e| observation_unavailable("asr_replay_invalid", e))?;
+        publish_replay(store, snapshot, &self.asr, &voice, &document)
+            .map_err(|e| observation_unavailable("asr_replay_invalid", e))?;
         Ok((voice, emissions, g2p))
     }
-}
-
-fn bind_native(
-    snapshot: &InputSnapshot,
-    binding: &Binding,
-    method: &MethodIdentity,
-    document: &AlignedAsrDocument,
-) -> otohane_perception::Result<Observation> {
-    asr(
-        snapshot,
-        binding.clone(),
-        Attempt::Succeeded {
-            method: method.clone(),
-            origin: ObservationOrigin::Live,
-            payload: AsrResponse::Native(document),
-        },
-    )
 }
 
 fn observation_binding(snapshot: &InputSnapshot, source: &AudioIdentity, id: &str) -> Binding {
     Binding {
         id: id.into(),
-        snapshot_id: snapshot.identity(),
         subject: ObservationSubject {
             role: AudioRole::Edit,
             media_id: Some(source.media().id().clone()),
