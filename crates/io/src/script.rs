@@ -274,7 +274,7 @@ impl Script {
                 .enumerate()
                 .map(|(idx, line)| txt::InspectRawLine {
                     line_no: idx + 1,
-                    kind: "compiled".to_owned(),
+                    kind: "compiled",
                     raw: line.to_owned(),
                 })
                 .collect();
@@ -371,17 +371,11 @@ impl Script {
             Ok(())
         };
 
-        for (index, raw) in txt::split_lines(&text).into_iter().enumerate() {
-            let clean_raw = if index == 0 {
-                raw.strip_prefix('\u{feff}').unwrap_or(raw)
-            } else {
-                raw
-            };
-            let trimmed = txt::trim_line(clean_raw);
+        for (line_number, raw) in txt::numbered_lines(&text) {
+            let trimmed = txt::trim_line(raw);
             if trimmed.is_empty() || txt::is_rule_line(trimmed) {
                 continue;
             }
-            let line_number = index + 1;
             let id = format!("pending:{line_number}");
 
             if txt::parse_track_heading(trimmed).is_some() {

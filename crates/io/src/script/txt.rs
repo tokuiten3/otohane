@@ -37,7 +37,7 @@ pub struct InspectCastMember {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct InspectRawLine {
     pub line_no: usize,
-    pub kind: String,
+    pub kind: &'static str,
     pub raw: String,
 }
 
@@ -234,7 +234,7 @@ pub(crate) fn normalize_inline(text: &str) -> String {
     collapsed.nfc().collect()
 }
 
-pub(crate) fn split_lines(text: &str) -> Vec<&str> {
+fn split_lines(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
     let mut start = 0usize;
     let mut iter = text.char_indices().peekable();
@@ -263,6 +263,16 @@ pub(crate) fn split_lines(text: &str) -> Vec<&str> {
         }
     }
     lines
+}
+
+pub(crate) fn numbered_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    split_lines(text)
+        .into_iter()
+        .enumerate()
+        .map(|(index, raw)| match index {
+            0 => (1, raw.strip_prefix('\u{feff}').unwrap_or(raw)),
+            _ => (index + 1, raw),
+        })
 }
 
 pub(crate) fn is_rule_line(text: &str) -> bool {
@@ -386,6 +396,21 @@ pub(crate) struct ParsedSe {
     pub(crate) label: String,
     pub(crate) action: SeAction,
     pub(crate) owner: Option<String>,
+}
+
+impl ParsedSe {
+    fn into_event(self, at: String, mode: &'static str) -> InspectSeEvent {
+        InspectSeEvent {
+            id: String::new(),
+            anchor_id: self.anchor_id,
+            label: self.label,
+            action: self.action,
+            at,
+            owner: self.owner,
+            pan: None,
+            mode,
+        }
+    }
 }
 
 fn split_continuous_suffix<'a>(label: &'a str, suffix: &str) -> Option<&'a str> {
@@ -533,23 +558,85 @@ pub(crate) fn parse_se_tag_prefix<'a>(
     )))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum HeaderPrefix {
-    Normal,
-    Peer,
-    Overlay,
-    BedStart,
-    BedStop,
-    BedSwitch,
+#[derive(Clone)]
+enum Voice {
+    Solo(String),
+    Bed(String),
+    Parallel {
+        speaker: String,
+        role: &'static str,
+        cue: Option<String>,
+    },
+    Unison {
+        speakers: Vec<String>,
+        spoken: bool,
+    },
 }
 
-#[derive(Clone, Debug)]
-struct SpeakerHeader {
-    prefix: HeaderPrefix,
-    cue_number: Option<String>,
-    speakers: Vec<String>,
+impl Voice {
+    fn speakers(&self) -> &[String] {
+        match self {
+            Self::Solo(speaker) | Self::Bed(speaker) | Self::Parallel { speaker, .. } => {
+                std::slice::from_ref(speaker)
+            }
+            Self::Unison { speakers, .. } => speakers,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Turn {
+    Idle,
+    Dangling,
+    Open(Voice),
+}
+
+impl Turn {
+    fn awaits_speech(&self) -> bool {
+        match self {
+            Self::Idle | Self::Open(Voice::Solo(_)) => false,
+            Self::Dangling | Self::Open(Voice::Bed(_) | Voice::Parallel { .. }) => true,
+            Self::Open(Voice::Unison { spoken, .. }) => !spoken,
+        }
+    }
+}
+
+struct Modifiers {
     transition: &'static str,
     duration_hint_sec: Option<u64>,
+}
+
+impl Default for Modifiers {
+    fn default() -> Self {
+        Self {
+            transition: "normal",
+            duration_hint_sec: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BedChange {
+    Start,
+    Stop,
+    Switch,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeaderPrefix {
+    Plain,
+    Parallel(&'static str),
+    Bed(BedChange),
+}
+
+enum Opening {
+    Voice(Voice),
+    Bed(BedChange, Vec<String>),
+}
+
+struct SpeakerHeader {
+    opening: Opening,
+    modifiers: Modifiers,
 }
 
 fn is_speaker_like_header(header: &str) -> bool {
@@ -566,24 +653,24 @@ fn parse_speaker_header(
 ) -> io::Result<Option<SpeakerHeader>> {
     let header = header_raw.trim_end();
     let (prefix, mut rest) = if let Some(r) = header.strip_prefix("＋(裏・以降)") {
-        (HeaderPrefix::BedStart, r)
+        (HeaderPrefix::Bed(BedChange::Start), r)
     } else if let Some(r) = header.strip_prefix("＋(裏・停止)") {
-        (HeaderPrefix::BedStop, r)
+        (HeaderPrefix::Bed(BedChange::Stop), r)
     } else if let Some(r) = header.strip_prefix("＋(裏・切替)") {
-        (HeaderPrefix::BedSwitch, r)
+        (HeaderPrefix::Bed(BedChange::Switch), r)
     } else if let Some(r) = header.strip_prefix("＋(裏)") {
-        (HeaderPrefix::Overlay, r)
+        (HeaderPrefix::Parallel("overlay"), r)
     } else if let Some(r) = header.strip_prefix('＋') {
-        (HeaderPrefix::Peer, r)
+        (HeaderPrefix::Parallel("peer"), r)
     } else {
-        (HeaderPrefix::Normal, header)
+        (HeaderPrefix::Plain, header)
     };
-    let mut cue_number = None;
+    let mut cue = None;
     if let Some(after_cue) = rest.strip_prefix("[＊") {
         if let Some((digits_raw, tail)) = after_cue.split_once(']') {
-            let formatted = format_cue_digits(digits_raw)
+            let number = format_cue_digits(digits_raw)
                 .ok_or_else(|| line_err(line_no, "開始アンカー番号が不正です"))?;
-            cue_number = Some(formatted);
+            cue = Some(format!("cue_{number}"));
             rest = tail;
         }
     }
@@ -622,7 +709,7 @@ fn parse_speaker_header(
         }
     }
     let name_expr = rest.trim_end();
-    let has_header_syntax = prefix != HeaderPrefix::Normal || cue_number.is_some() || has_modifiers;
+    let has_header_syntax = prefix != HeaderPrefix::Plain || cue.is_some() || has_modifiers;
     let is_known =
         cast.id_by_name.contains_key(name_expr) || name_expr == "二人" || name_expr.contains('＆');
     if !is_known {
@@ -651,18 +738,31 @@ fn parse_speaker_header(
     if unique.len() != speakers.len() {
         return Err(line_err(line_no, "自己重ね"));
     }
-    if matches!(prefix, HeaderPrefix::Peer | HeaderPrefix::Overlay) && speakers.len() != 1 {
-        return Err(line_err(line_no, "並走の対象は1話者です"));
-    }
-    if cue_number.is_some() && !matches!(prefix, HeaderPrefix::Peer | HeaderPrefix::Overlay) {
+    if cue.is_some() && !matches!(prefix, HeaderPrefix::Parallel(_)) {
         return Err(line_err(line_no, "並走の話者指定が必要です"));
     }
+    let opening = match prefix {
+        HeaderPrefix::Bed(change) => Opening::Bed(change, speakers),
+        HeaderPrefix::Parallel(role) => {
+            let Ok([speaker]) = <[String; 1]>::try_from(speakers) else {
+                return Err(line_err(line_no, "並走の対象は1話者です"));
+            };
+            Opening::Voice(Voice::Parallel { speaker, role, cue })
+        }
+        HeaderPrefix::Plain => Opening::Voice(match <[String; 1]>::try_from(speakers) {
+            Ok([speaker]) => Voice::Solo(speaker),
+            Err(speakers) => Voice::Unison {
+                speakers,
+                spoken: false,
+            },
+        }),
+    };
     Ok(Some(SpeakerHeader {
-        prefix,
-        cue_number,
-        speakers,
-        transition: transition.unwrap_or("normal"),
-        duration_hint_sec,
+        opening,
+        modifiers: Modifiers {
+            transition: transition.unwrap_or("normal"),
+            duration_hint_sec,
+        },
     }))
 }
 
@@ -940,16 +1040,7 @@ pub(crate) fn parse_speech(
             );
             format!("cue:{key}")
         };
-        se_events.push(InspectSeEvent {
-            id: String::new(),
-            anchor_id: parsed.anchor_id,
-            label: parsed.label,
-            action: parsed.action,
-            at,
-            owner: parsed.owner,
-            pan: None,
-            mode: "inline",
-        });
+        se_events.push(parsed.into_event(at, "inline"));
     }
     Ok(ParsedSpeech {
         text: trimmed_text.to_owned(),
@@ -1004,180 +1095,138 @@ fn track_se_streams<'a>(
     Ok(())
 }
 
-fn utterance_to_block(utt: &InspectUtterance, kind: Option<&str>) -> io::Result<Value> {
-    let mut value = serde_json::to_value(utt).map_err(invalid)?;
-    if let Some(kind_name) = kind {
-        let obj = value
-            .as_object_mut()
-            .ok_or_else(|| invalid("utterance must serialize to object"))?;
-        obj.insert("kind".to_owned(), Value::String(kind_name.to_owned()));
-    }
-    Ok(value)
+struct UnisonLine {
+    voices: BTreeMap<String, InspectUtterance>,
+    se_events: Vec<InspectSeEvent>,
 }
 
-fn build_unison_block(
-    rows: Vec<(BTreeMap<String, InspectUtterance>, Vec<InspectSeEvent>)>,
-    duration_hint_sec: Option<u64>,
-) -> io::Result<Value> {
-    let mut lines = Vec::with_capacity(rows.len());
-    for (voices, se_events) in rows {
-        let mut voices_map = Map::new();
-        for (speaker, utt) in voices {
-            voices_map.insert(speaker, utterance_to_block(&utt, None)?);
-        }
-        let mut line_obj = Map::new();
-        line_obj.insert("voices".to_owned(), Value::Object(voices_map));
-        if !se_events.is_empty() {
-            line_obj.insert(
-                "se_events".to_owned(),
-                serde_json::to_value(se_events).map_err(invalid)?,
-            );
-        }
-        lines.push(Value::Object(line_obj));
-    }
-    let mut block = Map::new();
-    block.insert("kind".to_owned(), json!("unison"));
-    block.insert("sync".to_owned(), json!("per_line_speech_onset"));
-    block.insert("lines".to_owned(), Value::Array(lines));
-    if let Some(sec) = duration_hint_sec {
-        block.insert("duration_hint_sec".to_owned(), json!(sec));
-    }
-    Ok(Value::Object(block))
+enum TxtBlock {
+    Speech(InspectUtterance),
+    BedStart(InspectUtterance),
+    BedStop {
+        speaker: String,
+    },
+    Parallel {
+        lead: InspectUtterance,
+        concurrent: Vec<InspectUtterance>,
+    },
+    Unison {
+        lines: Vec<UnisonLine>,
+        duration_hint_sec: Option<u64>,
+    },
+    Se(InspectSeEvent),
 }
 
-fn parallel_block_speakers(block: &Value) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    if let Some(s) = block["lead"]["speaker"].as_str() {
-        out.insert(s.to_owned());
-    }
-    if let Some(arr) = block["concurrent"].as_array() {
-        for child in arr {
-            if let Some(s) = child["speaker"].as_str() {
-                out.insert(s.to_owned());
+impl TxtBlock {
+    fn into_value(self, ids: &mut IdAllocator) -> io::Result<Value> {
+        Ok(match self {
+            Self::Speech(utterance) => {
+                let mut value = ids.utterance(utterance)?;
+                value["kind"] = json!("utterance");
+                value
             }
-        }
+            Self::BedStart(utterance) => {
+                let mut value = ids.utterance(utterance)?;
+                value["kind"] = json!("bed_start");
+                value
+            }
+            Self::BedStop { speaker } => json!({
+                "kind": "bed_stop",
+                "speaker": speaker,
+                "id": ids.block(),
+            }),
+            Self::Parallel { lead, concurrent } => {
+                let id = ids.block();
+                let lead = ids.utterance(lead)?;
+                let concurrent = concurrent
+                    .into_iter()
+                    .map(|utterance| ids.utterance(utterance))
+                    .collect::<io::Result<Vec<_>>>()?;
+                json!({
+                    "kind": "parallel_group",
+                    "lead": lead,
+                    "concurrent": concurrent,
+                    "id": id,
+                })
+            }
+            Self::Unison {
+                lines,
+                duration_hint_sec,
+            } => {
+                let id = ids.block();
+                let lines = lines
+                    .into_iter()
+                    .map(|line| ids.unison_line(line))
+                    .collect::<io::Result<Vec<_>>>()?;
+                let mut value = json!({
+                    "kind": "unison",
+                    "sync": "per_line_speech_onset",
+                    "lines": lines,
+                });
+                if let Some(sec) = duration_hint_sec {
+                    value["duration_hint_sec"] = json!(sec);
+                }
+                value["id"] = json!(id);
+                value
+            }
+            Self::Se(mut event) => {
+                let id = ids.block();
+                event.id = ids.se();
+                json!({
+                    "kind": "se_event",
+                    "mode": event.mode,
+                    "se": event,
+                    "id": id,
+                })
+            }
+        })
     }
-    out
 }
 
+#[derive(Default)]
 struct IdAllocator {
-    next_block: u64,
-    next_se: u64,
-    next_display_no: usize,
+    blocks: u64,
+    se_events: u64,
+    utterances: usize,
 }
 
 impl IdAllocator {
-    fn new() -> Self {
-        Self {
-            next_block: 1,
-            next_se: 1,
-            next_display_no: 1,
+    fn block(&mut self) -> String {
+        self.blocks += 1;
+        format!("b{:04}", self.blocks)
+    }
+
+    fn se(&mut self) -> String {
+        self.se_events += 1;
+        format!("se{:04}", self.se_events)
+    }
+
+    fn utterance(&mut self, mut utterance: InspectUtterance) -> io::Result<Value> {
+        utterance.id = self.block();
+        self.utterances += 1;
+        utterance.display_no = self.utterances;
+        for event in &mut utterance.se_events {
+            event.id = self.se();
         }
+        serde_json::to_value(utterance).map_err(invalid)
     }
 
-    fn alloc_block(&mut self) -> String {
-        let id = format!("b{:04}", self.next_block);
-        self.next_block += 1;
-        id
-    }
-
-    fn alloc_se(&mut self) -> String {
-        let id = format!("se{:04}", self.next_se);
-        self.next_se += 1;
-        id
-    }
-
-    fn alloc_display(&mut self) -> usize {
-        let no = self.next_display_no;
-        self.next_display_no += 1;
-        no
-    }
-
-    fn assign_se_list(&mut self, value: &mut Value) {
-        if let Some(arr) = value.as_array_mut() {
-            for ev in arr {
-                if let Some(obj) = ev.as_object_mut() {
-                    obj.insert("id".to_owned(), Value::String(self.alloc_se()));
-                }
+    fn unison_line(&mut self, mut line: UnisonLine) -> io::Result<Value> {
+        let id = self.block();
+        let voices = line
+            .voices
+            .into_iter()
+            .map(|(speaker, utterance)| Ok((speaker, self.utterance(utterance)?)))
+            .collect::<io::Result<Map<_, _>>>()?;
+        let mut value = json!({ "voices": voices });
+        if !line.se_events.is_empty() {
+            for event in &mut line.se_events {
+                event.id = self.se();
             }
+            value["se_events"] = serde_json::to_value(line.se_events).map_err(invalid)?;
         }
-    }
-
-    fn assign_utterance(&mut self, node: &mut Value) {
-        if let Some(obj) = node.as_object_mut() {
-            obj.insert("id".to_owned(), Value::String(self.alloc_block()));
-            obj.insert("display_no".to_owned(), json!(self.alloc_display()));
-            if let Some(events) = obj.get_mut("se_events") {
-                self.assign_se_list(events);
-            }
-        }
-    }
-
-    fn assign_timeline(&mut self, timeline: &mut [Value]) {
-        for block in timeline {
-            let kind = block["kind"].as_str().unwrap_or("").to_owned();
-            match kind.as_str() {
-                "utterance" | "bed_start" => {
-                    self.assign_utterance(block);
-                }
-                "bed_stop" => {
-                    if let Some(obj) = block.as_object_mut() {
-                        obj.insert("id".to_owned(), Value::String(self.alloc_block()));
-                    }
-                }
-                "se_event" => {
-                    let block_id = self.alloc_block();
-                    let se_id = self.alloc_se();
-                    if let Some(obj) = block.as_object_mut() {
-                        obj.insert("id".to_owned(), Value::String(block_id));
-                        if let Some(se_obj) = obj.get_mut("se").and_then(Value::as_object_mut) {
-                            se_obj.insert("id".to_owned(), Value::String(se_id));
-                        }
-                    }
-                }
-                "parallel_group" => {
-                    let group_id = self.alloc_block();
-                    if let Some(obj) = block.as_object_mut() {
-                        obj.insert("id".to_owned(), Value::String(group_id));
-                        if let Some(lead) = obj.get_mut("lead") {
-                            self.assign_utterance(lead);
-                        }
-                        if let Some(concurrent) =
-                            obj.get_mut("concurrent").and_then(Value::as_array_mut)
-                        {
-                            for child in concurrent {
-                                self.assign_utterance(child);
-                            }
-                        }
-                    }
-                }
-                "unison" => {
-                    let group_id = self.alloc_block();
-                    if let Some(obj) = block.as_object_mut() {
-                        obj.insert("id".to_owned(), Value::String(group_id));
-                        if let Some(lines) = obj.get_mut("lines").and_then(Value::as_array_mut) {
-                            for line in lines {
-                                let line_id = self.alloc_block();
-                                if let Some(line_obj) = line.as_object_mut() {
-                                    line_obj.insert("id".to_owned(), Value::String(line_id));
-                                    if let Some(voices) =
-                                        line_obj.get_mut("voices").and_then(Value::as_object_mut)
-                                    {
-                                        for voice in voices.values_mut() {
-                                            self.assign_utterance(voice);
-                                        }
-                                    }
-                                    if let Some(events) = line_obj.get_mut("se_events") {
-                                        self.assign_se_list(events);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+        value["id"] = json!(id);
+        Ok(value)
     }
 }
 
@@ -1241,620 +1290,490 @@ impl Cast {
     }
 }
 
-pub fn parse_script_txt(
-    text: &str,
-    cast_input: Option<&BTreeMap<String, CastMember>>,
-) -> io::Result<ScriptInspectDocument> {
-    let mut cast = Cast::parse(cast_input)?;
-    let mode = cast.mode();
-    let mut raw_lines: Vec<InspectRawLine> = Vec::new();
-    let mut timeline: Vec<Value> = Vec::new();
-    let mut positions: BTreeMap<String, InspectBinaural> = BTreeMap::new();
-    let mut active_beds: BTreeSet<String> = BTreeSet::new();
-    let mut active_streams: BTreeSet<String> = BTreeSet::new();
-    let mut seen_anchors: BTreeSet<String> = BTreeSet::new();
-    let mut sim_group: Option<SimultaneousGroup> = None;
+struct TxtParser {
+    cast: Cast,
+    track: Option<String>,
+    title: Option<String>,
+    timeline: Vec<TxtBlock>,
+    simultaneous: Option<SimultaneousGroup>,
+    turn: Turn,
+    modifiers: Modifiers,
+    direction: Option<String>,
+    positions: BTreeMap<String, InspectBinaural>,
+    active_beds: BTreeSet<String>,
+    active_streams: BTreeSet<String>,
+    seen_anchors: BTreeSet<String>,
+}
 
-    let mut track: Option<String> = None;
-    let mut title: Option<String> = None;
-    let mut direction: Option<String> = None;
-    let mut active: Vec<String> = if mode == ScriptMode::U2 {
-        vec![cast.first_id().to_owned()]
-    } else {
-        Vec::new()
-    };
-    let mut pending = false;
-    let mut role: Option<&'static str> = None;
-    let mut bed_starting = false;
-    let mut duration_hint_sec: Option<u64> = None;
-    let mut cue_number: Option<String> = None;
-    let mut transition: &'static str = "normal";
-    let mut last_line_no = 1usize;
-
-    for (index, original) in split_lines(text).into_iter().enumerate() {
-        let line_no = index + 1;
-        last_line_no = line_no;
-        let clean_raw = if index == 0 {
-            original.strip_prefix('\u{feff}').unwrap_or(original)
-        } else {
-            original
+impl TxtParser {
+    fn new(cast: Cast) -> Self {
+        let turn = match cast.mode() {
+            ScriptMode::U2 => Turn::Open(Voice::Solo(cast.first_id().to_owned())),
+            ScriptMode::U2m => Turn::Idle,
         };
-        let mut line = trim_line(clean_raw);
+        Self {
+            cast,
+            track: None,
+            title: None,
+            timeline: Vec::new(),
+            simultaneous: None,
+            turn,
+            modifiers: Modifiers::default(),
+            direction: None,
+            positions: BTreeMap::new(),
+            active_beds: BTreeSet::new(),
+            active_streams: BTreeSet::new(),
+            seen_anchors: BTreeSet::new(),
+        }
+    }
 
+    fn line(&mut self, line: &str, line_no: usize) -> io::Result<&'static str> {
         if line.is_empty() {
-            raw_lines.push(InspectRawLine {
-                line_no,
-                kind: "blank".to_owned(),
-                raw: clean_raw.to_owned(),
-            });
-            if mode == ScriptMode::U2m && active.len() > 1 {
-                active.clear();
+            if let Turn::Open(Voice::Unison { spoken, .. }) = self.turn {
+                self.turn = if spoken { Turn::Idle } else { Turn::Dangling };
             }
-            continue;
+            return Ok("blank");
         }
         if is_rule_line(line) {
-            raw_lines.push(InspectRawLine {
-                line_no,
-                kind: "rule".to_owned(),
-                raw: clean_raw.to_owned(),
-            });
-            continue;
+            return Ok("rule");
         }
-        if let Some((found_track, found_title)) = parse_track_heading(line) {
-            if track.is_some() || !timeline.is_empty() {
+        if let Some((track, title)) = parse_track_heading(line) {
+            if self.track.is_some() || !self.timeline.is_empty() {
                 return Err(line_err(line_no, "トラック見出し重複"));
             }
-            track = Some(found_track);
-            title = Some(found_title);
-            raw_lines.push(InspectRawLine {
-                line_no,
-                kind: "track_heading".to_owned(),
-                raw: clean_raw.to_owned(),
-            });
-            continue;
+            self.track = Some(track);
+            self.title = Some(title);
+            return Ok("track_heading");
         }
+        let mode = self.cast.mode();
         if mode == ScriptMode::U2m {
-            if let Some(hint) = parse_simultaneous_start(line, line_no)? {
-                if sim_group.is_some() {
-                    return Err(line_err(line_no, "同時のネスト"));
-                }
-                if pending {
-                    return Err(line_err(line_no, "並走・ユニゾンの発話がありません"));
-                }
-                sim_group = Some(SimultaneousGroup {
-                    duration_hint_sec: hint,
-                    series: Vec::new(),
-                });
-                active.clear();
-                raw_lines.push(InspectRawLine {
-                    line_no,
-                    kind: "parallel_start".to_owned(),
-                    raw: clean_raw.to_owned(),
-                });
-                continue;
+            if let Some(duration_hint_sec) = parse_simultaneous_start(line, line_no)? {
+                self.open_simultaneous(duration_hint_sec, line_no)?;
+                return Ok("parallel_start");
             }
             if line == "[同時終わり]" {
-                let group = sim_group
-                    .take()
-                    .ok_or_else(|| line_err(line_no, "対応する [同時] がありません"))?;
-                let first_len = group.series.first().map_or(0, |(_, rows)| rows.len());
-                if group.series.len() < 2
-                    || first_len == 0
-                    || !group.series.iter().all(|(_, rows)| rows.len() == first_len)
-                {
-                    return Err(line_err(line_no, "同時発話の行数不一致"));
-                }
-                let mut zipped_with_lines: Vec<BTreeMap<String, (usize, InspectUtterance)>> =
-                    (0..first_len).map(|_| BTreeMap::new()).collect();
-                for (speaker_id, utterances) in group.series {
-                    for (entry, row_map) in utterances.into_iter().zip(&mut zipped_with_lines) {
-                        row_map.insert(speaker_id.clone(), entry);
-                    }
-                }
-                for row_map in &zipped_with_lines {
-                    for (utt_line_no, utt) in row_map.values() {
-                        track_se_streams(
-                            utt.se_events.iter().map(|event| &event.action),
-                            &mut active_streams,
-                            *utt_line_no,
-                        )?;
-                    }
-                }
-                let zipped: Vec<(BTreeMap<String, InspectUtterance>, Vec<InspectSeEvent>)> =
-                    zipped_with_lines
-                        .into_iter()
-                        .map(|row_map| {
-                            let voices = row_map
-                                .into_iter()
-                                .map(|(speaker, (_, utt))| (speaker, utt))
-                                .collect();
-                            (voices, Vec::new())
-                        })
-                        .collect();
-                timeline.push(build_unison_block(zipped, group.duration_hint_sec)?);
-                active.clear();
-                raw_lines.push(InspectRawLine {
-                    line_no,
-                    kind: "parallel_end".to_owned(),
-                    raw: clean_raw.to_owned(),
-                });
-                continue;
+                self.close_simultaneous(line_no)?;
+                return Ok("parallel_end");
             }
         }
-        if let Some((acting_speaker, body)) = parse_acting_line(line) {
-            let trimmed_body = normalize_inline(trim_line(body));
-            if trimmed_body.is_empty() {
-                return Err(line_err(line_no, "演技指示が空です"));
+        if let Some((speaker, body)) = parse_acting_line(line) {
+            self.acting(speaker, body, line_no)?;
+            return Ok("acting");
+        }
+        if let Some((se, rest)) = parse_se_tag_prefix(line, &self.cast, line_no, true)? {
+            if trim_line(rest).is_empty() {
+                self.standalone_se(se, line_no)?;
+                return Ok("se_event");
             }
-            let actor = match acting_speaker {
-                Some(name) => cast.resolve(name),
-                None if mode == ScriptMode::U2 => Some(cast.first_id()),
-                None => None,
+        }
+        if let Some(body) = parse_stage_direction_tag(line) {
+            let direction = normalize_inline(trim_line(body));
+            if direction.is_empty() {
+                return Err(line_err(line_no, "ト書きが空です"));
             }
-            .map(str::to_owned)
+            self.direction = Some(direction);
+            return Ok("stage_direction");
+        }
+        match mode {
+            ScriptMode::U2 => {
+                if is_section_tag(line) {
+                    return Ok("section");
+                }
+                if let Some(body) = line
+                    .strip_prefix("///")
+                    .or_else(|| line.strip_prefix("／／／"))
+                    .or_else(|| strip_standalone_parenthesized(line))
+                {
+                    let direction = normalize_inline(trim_line(body));
+                    if !direction.is_empty() {
+                        self.direction = Some(direction);
+                    }
+                    return Ok("stage_direction");
+                }
+            }
+            ScriptMode::U2m => {
+                if let Some((header_raw, body)) = line.split_once('：') {
+                    if let Some(header) = parse_speaker_header(header_raw, &self.cast, line_no)? {
+                        return self.speaker_header(header, trim_line(body), line_no);
+                    }
+                }
+            }
+        }
+        self.speech(line, line_no)
+    }
+
+    fn open_simultaneous(
+        &mut self,
+        duration_hint_sec: Option<u64>,
+        line_no: usize,
+    ) -> io::Result<()> {
+        if self.simultaneous.is_some() {
+            return Err(line_err(line_no, "同時のネスト"));
+        }
+        if self.turn.awaits_speech() {
+            return Err(line_err(line_no, "並走・ユニゾンの発話がありません"));
+        }
+        self.simultaneous = Some(SimultaneousGroup {
+            duration_hint_sec,
+            series: Vec::new(),
+        });
+        self.turn = Turn::Idle;
+        Ok(())
+    }
+
+    fn close_simultaneous(&mut self, line_no: usize) -> io::Result<()> {
+        let group = self
+            .simultaneous
+            .take()
+            .ok_or_else(|| line_err(line_no, "対応する [同時] がありません"))?;
+        let row_count = group.series.first().map_or(0, |(_, rows)| rows.len());
+        if group.series.len() < 2
+            || row_count == 0
+            || group.series.iter().any(|(_, rows)| rows.len() != row_count)
+        {
+            return Err(line_err(line_no, "同時発話の行数不一致"));
+        }
+        let mut rows = vec![BTreeMap::new(); row_count];
+        for (speaker, utterances) in group.series {
+            for (row, entry) in rows.iter_mut().zip(utterances) {
+                row.insert(speaker.clone(), entry);
+            }
+        }
+        let mut lines = Vec::with_capacity(row_count);
+        for row in rows {
+            let mut voices = BTreeMap::new();
+            for (speaker, (spoken_line_no, utterance)) in row {
+                track_se_streams(
+                    utterance.se_events.iter().map(|event| &event.action),
+                    &mut self.active_streams,
+                    spoken_line_no,
+                )?;
+                voices.insert(speaker, utterance);
+            }
+            lines.push(UnisonLine {
+                voices,
+                se_events: Vec::new(),
+            });
+        }
+        self.timeline.push(TxtBlock::Unison {
+            lines,
+            duration_hint_sec: group.duration_hint_sec,
+        });
+        self.turn = Turn::Idle;
+        Ok(())
+    }
+
+    fn acting(&mut self, speaker: Option<&str>, body: &str, line_no: usize) -> io::Result<()> {
+        let acting = normalize_inline(trim_line(body));
+        if acting.is_empty() {
+            return Err(line_err(line_no, "演技指示が空です"));
+        }
+        let actor = match speaker {
+            Some(name) => self.cast.resolve(name),
+            None if self.cast.mode() == ScriptMode::U2 => Some(self.cast.first_id()),
+            None => None,
+        }
+        .map(str::to_owned);
+        let member = actor
+            .and_then(|id| self.cast.members.get_mut(&id))
             .ok_or_else(|| {
                 line_err(
                     line_no,
                     format!(
                         "演技対象が未登録または未指定です {}",
-                        acting_speaker.unwrap_or("None")
+                        speaker.unwrap_or("None")
                     ),
                 )
             })?;
-            if let Some(member) = cast.members.get_mut(&actor) {
-                member.acting = Some(trimmed_body);
-            }
-            raw_lines.push(InspectRawLine {
-                line_no,
-                kind: "acting".to_owned(),
-                raw: clean_raw.to_owned(),
-            });
-            continue;
-        }
-        if let Some((parsed_se, rest)) = parse_se_tag_prefix(line, &cast, line_no, true)? {
-            if trim_line(rest).is_empty() {
-                if sim_group.is_some() {
-                    return Err(line_err(line_no, "同時内の独立 SE"));
-                }
-                let se_mode = if parsed_se.is_gap {
-                    "standalone_gap"
-                } else {
-                    "concurrent_next"
-                };
-                let se_event = InspectSeEvent {
-                    id: String::new(),
-                    anchor_id: parsed_se.anchor_id,
-                    label: parsed_se.label,
-                    action: parsed_se.action,
-                    at: "start".to_owned(),
-                    owner: parsed_se.owner,
-                    pan: None,
-                    mode: se_mode,
-                };
-                track_se_anchors(&se_event.anchor_id, &mut seen_anchors, line_no)?;
-                track_se_streams([&se_event.action], &mut active_streams, line_no)?;
-                timeline.push(json!({
-                    "kind": "se_event",
-                    "mode": se_mode,
-                    "se": se_event,
-                }));
-                raw_lines.push(InspectRawLine {
-                    line_no,
-                    kind: "se_event".to_owned(),
-                    raw: clean_raw.to_owned(),
-                });
-                continue;
-            }
-        }
-        if let Some(dir_body) = parse_stage_direction_tag(line) {
-            let trimmed_dir = normalize_inline(trim_line(dir_body));
-            if trimmed_dir.is_empty() {
-                return Err(line_err(line_no, "ト書きが空です"));
-            }
-            direction = Some(trimmed_dir);
-            raw_lines.push(InspectRawLine {
-                line_no,
-                kind: "stage_direction".to_owned(),
-                raw: clean_raw.to_owned(),
-            });
-            continue;
-        }
-        if mode == ScriptMode::U2 {
-            if is_section_tag(line) {
-                raw_lines.push(InspectRawLine {
-                    line_no,
-                    kind: "section".to_owned(),
-                    raw: clean_raw.to_owned(),
-                });
-                continue;
-            }
-            if let Some(dir_body) = line
-                .strip_prefix("///")
-                .or_else(|| line.strip_prefix("／／／"))
-            {
-                let trimmed_dir = normalize_inline(trim_line(dir_body));
-                if !trimmed_dir.is_empty() {
-                    direction = Some(trimmed_dir);
-                }
-                raw_lines.push(InspectRawLine {
-                    line_no,
-                    kind: "stage_direction".to_owned(),
-                    raw: clean_raw.to_owned(),
-                });
-                continue;
-            }
-            if let Some(inner) = strip_standalone_parenthesized(line) {
-                let trimmed_dir = normalize_inline(trim_line(inner));
-                if !trimmed_dir.is_empty() {
-                    direction = Some(trimmed_dir);
-                }
-                raw_lines.push(InspectRawLine {
-                    line_no,
-                    kind: "stage_direction".to_owned(),
-                    raw: clean_raw.to_owned(),
-                });
-                continue;
-            }
-        }
+        member.acting = Some(acting);
+        Ok(())
+    }
 
-        let mut header_kind: Option<&'static str> = None;
-        if mode == ScriptMode::U2m {
-            if let Some((header_raw, body_raw)) = line.split_once('：') {
-                if let Some(header) = parse_speaker_header(header_raw, &cast, line_no)? {
-                    if pending {
-                        return Err(line_err(line_no, "並走・ユニゾンの発話がありません"));
-                    }
-                    let is_bed = matches!(
-                        header.prefix,
-                        HeaderPrefix::BedStart | HeaderPrefix::BedStop | HeaderPrefix::BedSwitch
-                    );
-                    if is_bed {
-                        if sim_group.is_some() {
-                            return Err(line_err(line_no, "同時内で裏レーン指定はできません"));
-                        }
-                        if header.speakers.len() != 1 {
-                            return Err(line_err(line_no, "裏レーンの対象は1話者です"));
-                        }
-                    }
-                    active = header.speakers;
-                    cue_number = header.cue_number;
-                    transition = header.transition;
-                    duration_hint_sec = header.duration_hint_sec;
-                    role = match header.prefix {
-                        HeaderPrefix::Overlay => Some("overlay"),
-                        HeaderPrefix::Peer => Some("peer"),
-                        _ => None,
-                    };
-                    bed_starting = matches!(
-                        header.prefix,
-                        HeaderPrefix::BedStart | HeaderPrefix::BedSwitch
-                    );
+    fn standalone_se(&mut self, se: ParsedSe, line_no: usize) -> io::Result<()> {
+        if self.simultaneous.is_some() {
+            return Err(line_err(line_no, "同時内の独立 SE"));
+        }
+        track_se_anchors(&se.anchor_id, &mut self.seen_anchors, line_no)?;
+        track_se_streams([&se.action], &mut self.active_streams, line_no)?;
+        let mode = if se.is_gap {
+            "standalone_gap"
+        } else {
+            "concurrent_next"
+        };
+        self.timeline
+            .push(TxtBlock::Se(se.into_event("start".to_owned(), mode)));
+        Ok(())
+    }
 
-                    if matches!(
-                        header.prefix,
-                        HeaderPrefix::BedStop | HeaderPrefix::BedSwitch
-                    ) {
-                        let actor = active
-                            .first()
-                            .ok_or_else(|| line_err(line_no, "裏レーンの対象話者がありません"))?;
-                        if !active_beds.remove(actor) {
-                            return Err(line_err(line_no, "対応する裏レーン開始がありません"));
-                        }
-                        timeline.push(json!({
-                            "kind": "bed_stop",
-                            "speaker": actor,
-                        }));
+    fn speaker_header(
+        &mut self,
+        header: SpeakerHeader,
+        body: &str,
+        line_no: usize,
+    ) -> io::Result<&'static str> {
+        if self.turn.awaits_speech() {
+            return Err(line_err(line_no, "並走・ユニゾンの発話がありません"));
+        }
+        let (kind, voice) = match header.opening {
+            Opening::Voice(voice) => ("speaker_header", voice),
+            Opening::Bed(change, speakers) => {
+                if self.simultaneous.is_some() {
+                    return Err(line_err(line_no, "同時内で裏レーン指定はできません"));
+                }
+                let Ok([speaker]) = <[String; 1]>::try_from(speakers) else {
+                    return Err(line_err(line_no, "裏レーンの対象は1話者です"));
+                };
+                if change != BedChange::Start {
+                    if !self.active_beds.remove(&speaker) {
+                        return Err(line_err(line_no, "対応する裏レーン開始がありません"));
                     }
-                    if header.prefix == HeaderPrefix::BedStop {
-                        if !trim_line(body_raw).is_empty() {
+                    self.timeline.push(TxtBlock::BedStop {
+                        speaker: speaker.clone(),
+                    });
+                }
+                let kind = match change {
+                    BedChange::Start => "bed_start",
+                    BedChange::Switch => "bed_switch",
+                    BedChange::Stop => {
+                        if !body.is_empty() {
                             return Err(line_err(line_no, "裏レーン停止行に本文は書けません"));
                         }
-                        active.clear();
-                        bed_starting = false;
-                        duration_hint_sec = None;
-                        transition = "normal";
-                        direction = None;
-                        raw_lines.push(InspectRawLine {
-                            line_no,
-                            kind: "bed_stop".to_owned(),
-                            raw: clean_raw.to_owned(),
-                        });
-                        continue;
+                        self.turn = Turn::Idle;
+                        self.direction = None;
+                        return Ok("bed_stop");
                     }
-                    header_kind = Some(match header.prefix {
-                        HeaderPrefix::BedStart => "bed_start",
-                        HeaderPrefix::BedSwitch => "bed_switch",
-                        _ => "speaker_header",
-                    });
-                    pending = role.is_some() || bed_starting || active.len() > 1;
-                    if let Some(group) = &mut sim_group {
-                        if role.is_some()
-                            || active.len() != 1
-                            || group
-                                .series
-                                .iter()
-                                .any(|(s, _)| active.first().is_some_and(|a| a == s))
-                        {
-                            return Err(line_err(line_no, "同時話者が不正です"));
-                        }
-                        if let Some(actor) = active.first() {
-                            group.series.push((actor.clone(), Vec::new()));
-                        }
-                    }
-                    line = trim_line(body_raw);
-                    if line.is_empty() {
-                        raw_lines.push(InspectRawLine {
-                            line_no,
-                            kind: header_kind.unwrap_or("speaker_header").to_owned(),
-                            raw: clean_raw.to_owned(),
-                        });
-                        continue;
-                    }
+                };
+                (kind, Voice::Bed(speaker))
+            }
+        };
+        if let Some(group) = &mut self.simultaneous {
+            match &voice {
+                Voice::Solo(speaker) if group.series.iter().all(|(s, _)| s != speaker) => {
+                    group.series.push((speaker.clone(), Vec::new()));
                 }
+                _ => return Err(line_err(line_no, "同時話者が不正です")),
             }
         }
+        self.turn = Turn::Open(voice);
+        self.modifiers = header.modifiers;
+        if body.is_empty() {
+            return Ok(kind);
+        }
+        match self.speech(body, line_no)? {
+            "bed_start" => Ok(kind),
+            spoken => Ok(spoken),
+        }
+    }
 
-        if active.is_empty() {
+    fn speech(&mut self, mut line: &str, line_no: usize) -> io::Result<&'static str> {
+        let Turn::Open(voice) = self.turn.clone() else {
             return Err(line_err(line_no, "話者見出しが必要です"));
-        }
-
+        };
         if let Some((binaural, rest)) = parse_japanese_binaural_prefix(line) {
-            if active.len() != 1 {
+            let [speaker] = voice.speakers() else {
                 return Err(line_err(line_no, "定位の対象は1話者です"));
-            }
-            if let Some(actor) = active.first() {
-                positions.insert(actor.clone(), binaural);
-            }
+            };
+            self.positions.insert(speaker.clone(), binaural);
             line = trim_line(rest);
             if line.is_empty() {
-                raw_lines.push(InspectRawLine {
-                    line_no,
-                    kind: "binaural".to_owned(),
-                    raw: clean_raw.to_owned(),
-                });
-                continue;
+                return Ok("binaural");
             }
-        } else if let Some(note) = classify_non_binaural_bracketed(line) {
-            match note {
-                BracketedNote::InvalidBinaural(inner) => {
+        } else {
+            match classify_non_binaural_bracketed(line) {
+                Some(BracketedNote::InvalidBinaural(inner)) => {
                     return Err(line_err(
                         line_no,
                         format!("不正なバイノーラル定位タグ: 【{inner}】"),
                     ));
                 }
-                BracketedNote::TrackHeader if mode == ScriptMode::U2 => {
-                    raw_lines.push(InspectRawLine {
-                        line_no,
-                        kind: "section".to_owned(),
-                        raw: clean_raw.to_owned(),
-                    });
-                    continue;
+                Some(BracketedNote::TrackHeader) if self.cast.mode() == ScriptMode::U2 => {
+                    return Ok("section");
                 }
-                BracketedNote::TrackHeader => {}
-                BracketedNote::Performance => {
-                    raw_lines.push(InspectRawLine {
-                        line_no,
-                        kind: "performance".to_owned(),
-                        raw: clean_raw.to_owned(),
-                    });
-                    continue;
-                }
+                Some(BracketedNote::Performance) => return Ok("performance"),
+                Some(BracketedNote::TrackHeader) | None => {}
             }
         }
 
-        let parsed = parse_speech(line, &cast, line_no, true)?;
+        let parsed = parse_speech(line, &self.cast, line_no, true)?;
         track_se_anchors(
             parsed
                 .se_events
                 .iter()
                 .filter_map(|event| event.anchor_id.as_ref()),
-            &mut seen_anchors,
+            &mut self.seen_anchors,
             line_no,
         )?;
-        if sim_group.is_none() {
+        if self.simultaneous.is_none() {
             track_se_streams(
                 parsed.se_events.iter().map(|event| &event.action),
-                &mut active_streams,
+                &mut self.active_streams,
                 line_no,
             )?;
         }
-
-        let continuing = !pending;
-        pending = false;
-        let current_direction = direction.take();
-        let current_transition = transition;
-        transition = "normal";
-        let current_duration = duration_hint_sec.take();
-
-        let make_utt = |speaker: &str,
-                        role: &'static str,
-                        anchor: Option<String>,
-                        se_events: Vec<InspectSeEvent>|
-         -> InspectUtterance {
-            InspectUtterance {
-                id: String::new(),
-                display_no: 0,
-                speaker: speaker.to_owned(),
-                text: parsed.text.clone(),
-                binaural: positions.get(speaker).cloned(),
-                transition: current_transition,
-                direction: current_direction.clone(),
-                duration_hint_sec: current_duration,
-                ruby_spans: parsed.ruby_spans.clone(),
-                cues: parsed.cues.clone(),
-                role,
-                anchor,
-                se_events,
-            }
-        };
-
-        if bed_starting {
-            bed_starting = false;
-            let actor = active
-                .first()
-                .ok_or_else(|| line_err(line_no, "裏レーンの対象話者がありません"))?
-                .clone();
-            if !active_beds.insert(actor.clone()) {
-                return Err(line_err(line_no, "裏レーンが既に開始されています"));
-            }
-            let utt = make_utt(&actor, "bed", None, parsed.se_events);
-            timeline.push(utterance_to_block(&utt, Some("bed_start"))?);
-            active.clear();
-            raw_lines.push(InspectRawLine {
-                line_no,
-                kind: header_kind.unwrap_or("bed_start").to_owned(),
-                raw: clean_raw.to_owned(),
-            });
-        } else if active.iter().any(|actor| active_beds.contains(actor)) {
+        if !matches!(voice, Voice::Bed(_))
+            && voice
+                .speakers()
+                .iter()
+                .any(|speaker| self.active_beds.contains(speaker))
+        {
             return Err(line_err(line_no, "裏レーン継続中の自己重ね"));
-        } else if let Some(group) = &mut sim_group {
-            let actor = active
-                .first()
-                .ok_or_else(|| line_err(line_no, "同時話者が不正です"))?
-                .clone();
-            let (_, target_series) = group
-                .series
-                .last_mut()
-                .ok_or_else(|| line_err(line_no, "同時話者が不正です"))?;
-            let utt = make_utt(&actor, "unison", None, parsed.se_events);
-            target_series.push((line_no, utt));
-            raw_lines.push(InspectRawLine {
-                line_no,
-                kind: "dialogue".to_owned(),
-                raw: clean_raw.to_owned(),
-            });
-        } else if active.len() > 1 {
-            let mut voices = BTreeMap::new();
-            for actor in &active {
-                voices.insert(actor.clone(), make_utt(actor, "unison", None, Vec::new()));
+        }
+
+        let Modifiers {
+            transition,
+            duration_hint_sec,
+        } = std::mem::take(&mut self.modifiers);
+        let direction = self.direction.take();
+        let positions = &self.positions;
+        let utterance = |speaker: &str, role, se_events| InspectUtterance {
+            id: String::new(),
+            display_no: 0,
+            speaker: speaker.to_owned(),
+            text: parsed.text.clone(),
+            binaural: positions.get(speaker).cloned(),
+            transition,
+            direction: direction.clone(),
+            duration_hint_sec,
+            ruby_spans: parsed.ruby_spans.clone(),
+            cues: parsed.cues.clone(),
+            role,
+            anchor: None,
+            se_events,
+        };
+        match voice {
+            Voice::Bed(speaker) => {
+                let bed = utterance(&speaker, "bed", parsed.se_events);
+                if !self.active_beds.insert(speaker) {
+                    return Err(line_err(line_no, "裏レーンが既に開始されています"));
+                }
+                self.timeline.push(TxtBlock::BedStart(bed));
+                self.turn = Turn::Idle;
+                return Ok("bed_start");
             }
-            let new_block = build_unison_block(vec![(voices, parsed.se_events)], None)?;
-            let appended = if continuing {
-                if let Some(last) = timeline.last_mut().filter(|v| v["kind"] == "unison") {
-                    if let (Some(dest), Some(src)) =
-                        (last["lines"].as_array_mut(), new_block["lines"].as_array())
-                    {
-                        dest.extend(src.iter().cloned());
-                        true
-                    } else {
-                        false
+            Voice::Solo(speaker) => {
+                let series = self
+                    .simultaneous
+                    .as_mut()
+                    .and_then(|group| group.series.last_mut());
+                match series {
+                    Some((_, rows)) => {
+                        rows.push((line_no, utterance(&speaker, "unison", parsed.se_events)));
                     }
-                } else {
-                    false
+                    None => {
+                        let solo = utterance(&speaker, "solo", parsed.se_events);
+                        self.timeline.push(TxtBlock::Speech(solo));
+                    }
                 }
-            } else {
-                false
-            };
-            if !appended {
-                timeline.push(new_block);
             }
-            raw_lines.push(InspectRawLine {
-                line_no,
-                kind: "dialogue".to_owned(),
-                raw: clean_raw.to_owned(),
-            });
-        } else if let Some(role_name) = role.take() {
-            let actor = active
-                .first()
-                .ok_or_else(|| line_err(line_no, "並走話者がありません"))?
-                .clone();
-            let previous = timeline
-                .last_mut()
-                .filter(|p| matches!(p["kind"].as_str(), Some("utterance" | "parallel_group")))
-                .ok_or_else(|| line_err(line_no, "並走の先行発話が必要です"))?;
-            if previous["kind"] == "utterance" {
-                let mut lead = previous.take();
-                if let Some(lead_obj) = lead.as_object_mut() {
-                    lead_obj.remove("kind");
-                    lead_obj.insert("role".to_owned(), json!("lead"));
+            Voice::Unison { speakers, spoken } => {
+                let spoken_line = UnisonLine {
+                    voices: speakers
+                        .iter()
+                        .map(|speaker| (speaker.clone(), utterance(speaker, "unison", Vec::new())))
+                        .collect(),
+                    se_events: parsed.se_events,
+                };
+                match self.timeline.last_mut() {
+                    Some(TxtBlock::Unison { lines, .. }) if spoken => lines.push(spoken_line),
+                    _ => self.timeline.push(TxtBlock::Unison {
+                        lines: vec![spoken_line],
+                        duration_hint_sec: None,
+                    }),
                 }
-                *previous = json!({
-                    "kind": "parallel_group",
-                    "lead": lead,
-                    "concurrent": [],
+                self.turn = Turn::Open(Voice::Unison {
+                    speakers,
+                    spoken: true,
                 });
             }
-            if parallel_block_speakers(previous).contains(&actor) {
-                return Err(line_err(line_no, "自己重ね"));
-            }
-            let lead_cues = previous["lead"]["cues"].as_object();
-            let anchor = if let Some(num) = cue_number.take() {
-                let key = format!("cue_{num}");
-                if !lead_cues.is_some_and(|m| m.contains_key(&key)) {
-                    return Err(line_err(line_no, format!("未定義の開始アンカー cue:{key}")));
-                }
-                format!("cue:{key}")
-            } else {
-                lead_cues
-                    .and_then(|m| m.keys().find(|k| k.starts_with("cue_")))
-                    .map_or_else(|| "start".to_owned(), |key| format!("cue:{key}"))
-            };
-            let utt = make_utt(&actor, role_name, Some(anchor), parsed.se_events);
-            let utt_val = utterance_to_block(&utt, None)?;
-            if let Some(arr) = previous["concurrent"].as_array_mut() {
-                arr.push(utt_val);
-            }
-            active.clear();
-            raw_lines.push(InspectRawLine {
-                line_no,
-                kind: "dialogue".to_owned(),
-                raw: clean_raw.to_owned(),
-            });
-        } else {
-            let actor = active
-                .first()
-                .ok_or_else(|| line_err(line_no, "話者見出しが必要です"))?
-                .clone();
-            let utt = make_utt(&actor, "solo", None, parsed.se_events);
-            timeline.push(utterance_to_block(&utt, Some("utterance"))?);
-            raw_lines.push(InspectRawLine {
-                line_no,
-                kind: "dialogue".to_owned(),
-                raw: clean_raw.to_owned(),
-            });
-        }
-    }
-
-    if !active_beds.is_empty() {
-        return Err(line_err(last_line_no, "未停止の裏レーンがあります"));
-    }
-    if !active_streams.is_empty() {
-        return Err(line_err(last_line_no, "未停止の継続 SE があります"));
-    }
-    if sim_group.is_some() {
-        return Err(line_err(last_line_no, "未閉鎖の [同時] ブロックがあります"));
-    }
-    if pending {
-        return Err(line_err(last_line_no, "並走・ユニゾンの発話がありません"));
-    }
-
-    for block in timeline.iter_mut().rev() {
-        match block["kind"].as_str() {
-            Some("se_event") => {
-                if let Some(obj) = block.as_object_mut() {
-                    obj.insert("mode".to_owned(), json!("standalone_gap"));
-                    if let Some(se_obj) = obj.get_mut("se").and_then(Value::as_object_mut) {
-                        se_obj.insert("mode".to_owned(), json!("standalone_gap"));
+            Voice::Parallel { speaker, role, cue } => {
+                let (lead, mut concurrent) = match self.timeline.pop() {
+                    Some(TxtBlock::Speech(solo)) => {
+                        let lead = InspectUtterance {
+                            role: "lead",
+                            ..solo
+                        };
+                        (lead, Vec::new())
                     }
+                    Some(TxtBlock::Parallel { lead, concurrent }) => (lead, concurrent),
+                    _ => return Err(line_err(line_no, "並走の先行発話が必要です")),
+                };
+                if lead.speaker == speaker || concurrent.iter().any(|u| u.speaker == speaker) {
+                    return Err(line_err(line_no, "自己重ね"));
                 }
+                let anchor = match cue {
+                    Some(key) if !lead.cues.contains_key(&key) => {
+                        return Err(line_err(line_no, format!("未定義の開始アンカー cue:{key}")));
+                    }
+                    Some(key) => format!("cue:{key}"),
+                    None => lead
+                        .cues
+                        .keys()
+                        .find(|key| key.starts_with("cue_"))
+                        .map_or_else(|| "start".to_owned(), |key| format!("cue:{key}")),
+                };
+                concurrent.push(InspectUtterance {
+                    anchor: Some(anchor),
+                    ..utterance(&speaker, role, parsed.se_events)
+                });
+                self.timeline.push(TxtBlock::Parallel { lead, concurrent });
+                self.turn = Turn::Idle;
             }
-            Some("bed_stop") => continue,
-            _ => break,
         }
+        Ok("dialogue")
     }
 
-    let mut allocator = IdAllocator::new();
-    allocator.assign_timeline(&mut timeline);
+    fn finish(mut self, raw_lines: Vec<InspectRawLine>) -> io::Result<ScriptInspectDocument> {
+        let last_line_no = raw_lines.last().map_or(1, |raw| raw.line_no);
+        if !self.active_beds.is_empty() {
+            return Err(line_err(last_line_no, "未停止の裏レーンがあります"));
+        }
+        if !self.active_streams.is_empty() {
+            return Err(line_err(last_line_no, "未停止の継続 SE があります"));
+        }
+        if self.simultaneous.is_some() {
+            return Err(line_err(last_line_no, "未閉鎖の [同時] ブロックがあります"));
+        }
+        if self.turn.awaits_speech() {
+            return Err(line_err(last_line_no, "並走・ユニゾンの発話がありません"));
+        }
+        for block in self.timeline.iter_mut().rev() {
+            match block {
+                TxtBlock::Se(event) => event.mode = "standalone_gap",
+                TxtBlock::BedStop { .. } => {}
+                _ => break,
+            }
+        }
+        let mut ids = IdAllocator::default();
+        Ok(ScriptInspectDocument {
+            schema: SCRIPT_INSPECT_SCHEMA_VERSION.to_owned(),
+            mode: self.cast.mode(),
+            track: self.track,
+            title: self.title,
+            cast: self.cast.members,
+            raw_lines,
+            timeline: self
+                .timeline
+                .into_iter()
+                .map(|block| block.into_value(&mut ids))
+                .collect::<io::Result<_>>()?,
+        })
+    }
+}
 
-    Ok(ScriptInspectDocument {
-        schema: SCRIPT_INSPECT_SCHEMA_VERSION.to_owned(),
-        mode,
-        track,
-        title,
-        cast: cast.members,
-        raw_lines,
-        timeline,
-    })
+pub fn parse_script_txt(
+    text: &str,
+    cast: Option<&BTreeMap<String, CastMember>>,
+) -> io::Result<ScriptInspectDocument> {
+    let mut parser = TxtParser::new(Cast::parse(cast)?);
+    let mut raw_lines = Vec::new();
+    for (line_no, raw) in numbered_lines(text) {
+        raw_lines.push(InspectRawLine {
+            line_no,
+            kind: parser.line(trim_line(raw), line_no)?,
+            raw: raw.to_owned(),
+        });
+    }
+    parser.finish(raw_lines)
 }
 
 fn canonical_dialogue_utterance(node: &Value, referenced_cues: Option<&BTreeSet<&str>>) -> Value {
