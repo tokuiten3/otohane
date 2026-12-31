@@ -165,7 +165,7 @@ fn is_short_assent(text: &str) -> bool {
         && t.iter()
             .all(|s| ["うん", "うんうん", "ううん"].contains(&unheld(s).as_str()))
 }
-pub fn has_project_sound(text: &str, project_config: &ProjectConfig) -> bool {
+pub(super) fn has_project_sound(text: &str, project_config: &ProjectConfig) -> bool {
     tokens(text)
         .iter()
         .any(|s| project_sound(s, project_config))

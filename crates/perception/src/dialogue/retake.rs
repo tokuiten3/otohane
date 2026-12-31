@@ -37,7 +37,7 @@ pub fn fold_markers(words: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<Str
 
 const DEFAULT_SHORT_MAX_LEN: usize = 24;
 
-pub fn is_strong_retake_declaration(
+pub(super) fn is_strong_retake_declaration(
     text: &str,
     protected: &ProtectedScriptTexts,
     project_config: &ProjectConfig,
@@ -240,7 +240,7 @@ pub fn is_pure_retake_cue(text: &str, project_config: &ProjectConfig) -> bool {
     cue
 }
 
-pub fn is_unbound_speech_or_retake_cue(text: &str, project_config: &ProjectConfig) -> bool {
+pub(crate) fn is_unbound_speech_or_retake_cue(text: &str, project_config: &ProjectConfig) -> bool {
     let stripped = strip_stage_notes(text);
     if !is_plain_speech(&stripped, project_config) {
         return false;
