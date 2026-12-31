@@ -1,7 +1,5 @@
 #![cfg(test)]
 
-#[path = "support/method.rs"]
-mod method;
 mod support;
 
 use otohane_plan::{
@@ -13,7 +11,7 @@ use otohane_plan::{
     restart::{propose, WordTimingInput},
     snapshot::InputSnapshot,
 };
-use support::{hash, source};
+use support::{hash, method, source};
 
 #[test]
 fn restart_split_uses_the_same_ctc_and_acoustic_bounds_for_all_acquisitions() {

@@ -1,11 +1,8 @@
 #![cfg(test)]
 
-#[path = "support/method.rs"]
-mod method;
 mod support;
-use method::method;
 use otohane_plan::{bundle::MediaId, interval::SourceRange, observation::*, snapshot::AudioRole};
-use support::{hash, source};
+use support::{hash, method::method, source};
 
 fn covered(
     start: i64,

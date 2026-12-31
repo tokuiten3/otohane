@@ -1,9 +1,6 @@
 #![cfg(test)]
 
-#[path = "support/edit.rs"]
-mod edit;
 mod support;
-use edit::{binding, binding_input, drop, empty_evidence, id, keep};
 use otohane_plan::{
     bundle::Channels,
     decisions::{BindingInput, MarkerBinding, SourceBinding},
@@ -23,6 +20,7 @@ use otohane_plan::{
     },
     Error, Result,
 };
+use support::edit::{binding, binding_input, drop, empty_evidence, id, keep};
 
 use proptest::prelude::*;
 

@@ -1,13 +1,10 @@
 #![cfg(test)]
 
-#[path = "support/method.rs"]
-mod method;
 mod support;
-use method::method;
 use otohane_plan::measurement::FindingInput as MeasurementFindingInput;
 use otohane_plan::{decisions::*, measurement::*, time::Clock};
 use std::collections::BTreeMap;
-use support::{hash, source};
+use support::{hash, method::method, source};
 
 fn make_finding(
     ctx: &MeasurementContext,

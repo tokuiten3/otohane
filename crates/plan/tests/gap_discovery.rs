@@ -1,7 +1,5 @@
 #![cfg(test)]
 
-#[path = "support/method.rs"]
-mod method;
 mod support;
 
 use otohane_plan::{
@@ -21,6 +19,7 @@ use otohane_plan::{
     snapshot::InputSnapshot,
     time::{Clock, SampleRate, Source},
 };
+use support::{edit, method};
 
 const FRAMES: i64 = 12_000;
 
@@ -178,9 +177,6 @@ impl Fixture {
         )
     }
 }
-
-#[path = "support/edit.rs"]
-mod edit;
 
 fn candidates(output: &GapDiscovery) -> Vec<(i64, i64, GapReasonKind)> {
     output

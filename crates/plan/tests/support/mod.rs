@@ -2,6 +2,9 @@
     dead_code,
     reason = "Integration tests use different subsets of these helpers"
 )]
+pub mod edit;
+pub mod method;
+
 use otohane_plan::{
     bundle::{ChannelBundle, Channels, MediaAsset, MediaId},
     decisions::{BindingInput, SourceBinding},

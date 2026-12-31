@@ -1,7 +1,3 @@
-#![allow(
-    dead_code,
-    reason = "Integration tests use different subsets of these helpers"
-)]
 use otohane_plan::{
     observation::{MethodIdentity, MethodIdentityInput},
     snapshot::{ContentHash, VersionedContent},

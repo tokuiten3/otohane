@@ -1,8 +1,6 @@
 #![cfg(test)]
 
-#[path = "support/edit.rs"]
-mod edit;
-use edit::{binding, empty_evidence as evidence, id, keep};
+mod support;
 use otohane_plan::{
     decisions::{Id, SourceBinding},
     edit_v3::{
@@ -13,6 +11,7 @@ use otohane_plan::{
     interval::SourceRange,
     time::Clock,
 };
+use support::edit::{self, binding, empty_evidence as evidence, id, keep};
 
 fn drop() -> SegmentKindV3 {
     edit::drop(DropReasonV3::Retake)

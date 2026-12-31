@@ -1,7 +1,5 @@
 #![cfg(test)]
 
-#[path = "../../plan/tests/support/method.rs"]
-mod method;
 #[path = "../../plan/tests/support/mod.rs"]
 mod plan_fixture;
 use otohane_io::analysis;
@@ -212,7 +210,7 @@ fn bound_gap_observations_write_and_read_the_analysis_file() {
         .unwrap()
     };
     let observation = |id: &str, payload, parameters: &[(&str, &str)]| {
-        method::observation(
+        plan_fixture::method::observation(
             &track.snapshot,
             id,
             extent,

@@ -1,11 +1,6 @@
 #![cfg(test)]
 
-#[path = "support/gain.rs"]
-mod gain;
-use gain::producer_in_work;
 use otohane_plan::*;
-#[path = "support/method.rs"]
-mod method;
 mod support;
 use bundle::Channels;
 use gain_plan::*;
@@ -14,20 +9,49 @@ use measurement::*;
 use se::{GainDb, Pan, SeAsset, SePlacement, SePlacementId};
 use snapshot::InputSnapshot;
 use std::collections::BTreeMap;
-use support::{hash, source};
+use support::{hash, method::method, source};
 use time::{Asset, Clock, Program, ProgramFrame};
 use timeline::{ClipRequest, ItemRequest, TimelineIr};
 
-fn producer(
-    track: &str,
-    loudness: Option<f64>,
-    peak: f64,
-) -> (InputSnapshot, MeasurementResult<RetainedVoice>) {
+type Measured = (InputSnapshot, MeasurementResult<RetainedVoice>);
+
+fn producer_in_work(work: &str, track: &str, loudness: Option<f64>, peak: f64) -> Measured {
+    let raw = support::binding(work, track, "edit", hash(1), source(), 1000);
+    let snapshot = InputSnapshot::new(support::bound_input(raw, Channels::Stereo, None)).unwrap();
+    let ir = support::voice_timeline(
+        snapshot.bundle().clone(),
+        Clock::new(1, source().rate()).unwrap(),
+        &[("voice", 0, 50)],
+    );
+    let context = MeasurementContext::new(MeasurementContextInput {
+        id: format!("measurement-{track}"),
+        check_id: "retained-voice".into(),
+        target: MeasurementTarget::rendered(&snapshot, &ir, hash(8), hash(9), RenderScope::Voice)
+            .unwrap(),
+        method: method(&[]),
+        required: true,
+        conditions: BTreeMap::new(),
+    })
+    .unwrap();
+    let state = match loudness {
+        Some(loudness) => MeasurementState::Measured(RetainedVoice {
+            integrated_lufs: FiniteValue::new(loudness).unwrap(),
+            sample_peak_dbfs: FiniteValue::new(peak).unwrap(),
+        }),
+        None => MeasurementState::Unmeasured {
+            reason: "meter has no valid windows".into(),
+        },
+    };
+    (
+        snapshot,
+        MeasurementResult::new(context, state, vec![]).unwrap(),
+    )
+}
+
+fn producer(track: &str, loudness: Option<f64>, peak: f64) -> Measured {
     producer_in_work("work", track, loudness, peak)
 }
-fn request(
-    input: &[(InputSnapshot, MeasurementResult<RetainedVoice>)],
-) -> Vec<TrackMeasurement<'_>> {
+fn request(input: &[Measured]) -> Vec<TrackMeasurement<'_>> {
     input
         .iter()
         .map(|(snapshot, measurement)| TrackMeasurement {
