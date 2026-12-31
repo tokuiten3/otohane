@@ -222,15 +222,12 @@ impl SpacingFixture {
         }
     }
 
-    fn plan_with_timing(&self, timing: &BTreeMap<String, se_plan::CueTiming>) -> se_plan::SePlan {
-        se_plan::plan(
-            &self.ir,
-            std::slice::from_ref(&self.cue),
-            GainDb::unity(),
-            timing,
-            |_| Ok(true),
-        )
-        .unwrap()
+    fn plan_with_timing(
+        &self,
+        cues: &[Cue],
+        timing: &BTreeMap<String, se_plan::CueTiming>,
+    ) -> se_plan::SePlan {
+        se_plan::plan(&self.ir, cues, GainDb::unity(), timing, |_| Ok(true)).unwrap()
     }
 
     fn stream(
@@ -329,17 +326,8 @@ fn explicit_voice_lead_preserves_the_anchor_and_tail_never_extends_playback() {
     f.cue.spacing = None;
     f.cue.anchor = Anchor::Point(f.source.at(80).unwrap());
     let clock = f.ir.clock();
-    let evaluate = |cue: &Cue, timing| {
-        se_plan::plan(
-            &f.ir,
-            std::slice::from_ref(cue),
-            GainDb::unity(),
-            &timing,
-            |_| Ok(true),
-        )
-        .unwrap()
-    };
-    let no_timing = evaluate(&f.cue, BTreeMap::new());
+    let cues = [f.cue.clone()];
+    let no_timing = f.plan_with_timing(&cues, &BTreeMap::new());
     assert_eq!(f.plan().ir, no_timing.ir);
 
     let timing = |previous, following, minimum_after_voice, tail_after_se| {
@@ -353,9 +341,9 @@ fn explicit_voice_lead_preserves_the_anchor_and_tail_never_extends_playback() {
             },
         )])
     };
-    let lead = evaluate(
-        &f.cue,
-        timing(
+    let lead = f.plan_with_timing(
+        &cues,
+        &timing(
             Some(clock.at(80).unwrap()),
             Some(clock.at(150).unwrap()),
             20,
@@ -367,9 +355,9 @@ fn explicit_voice_lead_preserves_the_anchor_and_tail_never_extends_playback() {
     assert_eq!(lead.ir.se()[0].program().start().value(), 100);
     assert!(lead.reviews.is_empty());
 
-    let order = evaluate(
-        &f.cue,
-        timing(
+    let order = f.plan_with_timing(
+        &cues,
+        &timing(
             Some(clock.at(65).unwrap()),
             Some(clock.at(75).unwrap()),
             20,
@@ -383,14 +371,14 @@ fn explicit_voice_lead_preserves_the_anchor_and_tail_never_extends_playback() {
 
     let mut ending = f.cue.clone();
     ending.anchor = Anchor::Point(f.source.at(195).unwrap());
-    let tail = evaluate(&ending, timing(None, None, 0, 20));
+    let tail = f.plan_with_timing(&[ending.clone()], &timing(None, None, 0, 20));
     assert_eq!(tail.ir.se()[0].program().end().value(), 205);
     assert_eq!(tail.ir.length(), 225);
     ending.duration = Duration::Until {
         stop: Anchor::End(f.source.at(200).unwrap()),
         post_roll: 0,
     };
-    let tail = evaluate(&ending, timing(None, None, 0, 20));
+    let tail = f.plan_with_timing(&[ending], &timing(None, None, 0, 20));
     assert_eq!(tail.ir.se()[0].program().end().value(), 200);
     assert_eq!(tail.ir.length(), 220);
 }
@@ -455,10 +443,10 @@ fn shared_boundary_parks_the_one_shot_inside_the_inserted_gap() {
         let at = f.source.at(80).unwrap();
         for anchor in [Anchor::Point(at), Anchor::End(at)] {
             f.cue.anchor = anchor;
-            let result = f.plan_with_timing(&BTreeMap::from([(
-                f.cue.id.clone(),
-                f.timing(previous, Some(80), 20),
-            )]));
+            let result = f.plan_with_timing(
+                &[f.cue.clone()],
+                &BTreeMap::from([(f.cue.id.clone(), f.timing(previous, Some(80), 20))]),
+            );
             assert_eq!(result.ir.items()[0].program().end().value(), 80);
             assert_eq!(se_range(&result, 0), (start, end));
             assert_eq!(f.mapped_end(&result, 80), 80);
@@ -495,13 +483,10 @@ fn earlier_insertions_do_not_inflate_a_later_group() {
     second.spacing.as_mut().unwrap().next_voice = f.source.at(150).unwrap();
     let third = renamed(&second, "third", "third-layer");
     let result = plan(&ir, &[first, second, third], GainDb::unity()).unwrap();
-    let se: Vec<_> = result
-        .ir
-        .se()
-        .iter()
-        .map(|p| (p.program().start().value(), p.program().end().value()))
-        .collect();
-    assert_eq!(se, vec![(80, 90), (165, 175), (175, 185)]);
+    assert_eq!(result.ir.se().len(), 3);
+    assert_eq!(se_range(&result, 0), (80, 90));
+    assert_eq!(se_range(&result, 1), (165, 175));
+    assert_eq!(se_range(&result, 2), (175, 185));
     assert_eq!(f.mapped_point(&result, 150), 190);
     assert!(result.reviews.is_empty());
 }
@@ -515,14 +500,7 @@ fn later_group_cue_with_larger_lead_and_semantic_offset() {
         (f.cue.id.clone(), f.timing(80, Some(80), 10)),
         (second.id.clone(), f.timing(80, Some(80), 30)),
     ]);
-    let result = se_plan::plan(
-        &f.ir,
-        &[f.cue.clone(), second],
-        GainDb::unity(),
-        &timing,
-        |_| Ok(true),
-    )
-    .unwrap();
+    let result = f.plan_with_timing(&[f.cue.clone(), second], &timing);
     assert_eq!(se_range(&result, 0), (90, 100));
     assert_eq!(se_range(&result, 1), (110, 120));
     assert_eq!(f.mapped_point(&result, 80), 125);
@@ -536,7 +514,7 @@ fn lead_covers_the_earliest_layer_and_orders_against_playback_end() {
     f.cue.layers[0].semantic_offset = 5;
     f.cue.spacing.as_mut().unwrap().next_voice = f.source.at(80).unwrap();
     let timing = BTreeMap::from([(f.cue.id.clone(), f.timing(80, Some(80), 20))]);
-    let result = f.plan_with_timing(&timing);
+    let result = f.plan_with_timing(&[f.cue.clone()], &timing);
     assert_eq!(
         result
             .ir
@@ -558,7 +536,7 @@ fn leading_boundary_at_frame_zero_parks_the_first_one_shot() {
     f.cue.anchor = Anchor::Point(f.source.at(0).unwrap());
     f.cue.spacing.as_mut().unwrap().next_voice = f.source.at(0).unwrap();
     let timing = BTreeMap::from([(f.cue.id.clone(), f.timing(0, Some(0), 20))]);
-    let result = f.plan_with_timing(&timing);
+    let result = f.plan_with_timing(&[f.cue.clone()], &timing);
     assert_eq!(se_range(&result, 0), (20, 30));
     assert_eq!(f.mapped_point(&result, 0), 35);
     assert!(result.reviews.is_empty());
@@ -570,7 +548,7 @@ fn terminal_end_anchor_lead_extends_into_tail_silence() {
     f.cue.spacing = None;
     f.cue.anchor = Anchor::End(f.source.at(200).unwrap());
     let timing = BTreeMap::from([(f.cue.id.clone(), f.timing(190, None, 20))]);
-    let result = f.plan_with_timing(&timing);
+    let result = f.plan_with_timing(&[f.cue.clone()], &timing);
     assert_eq!(se_range(&result, 0), (210, 220));
     assert_eq!(result.ir.length(), 220);
     assert!(result.reviews.is_empty());
