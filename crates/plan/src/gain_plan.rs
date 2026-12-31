@@ -6,7 +6,9 @@ use crate::{
     snapshot::InputSnapshot,
     Error, Result,
 };
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, ops::RangeInclusive};
+
+const GAIN_RANGE_DB: RangeInclusive<f64> = -30.0..=30.0;
 
 pub fn common_from_mix_peak(measured_peak: f64, measurement_gain_db: f64) -> Result<f64> {
     if !measured_peak.is_finite()
@@ -18,7 +20,7 @@ pub fn common_from_mix_peak(measured_peak: f64, measurement_gain_db: f64) -> Res
     }
     let db = (-1. - 20. * measured_peak.log10() + measurement_gain_db) * 10.;
     let gain = db.floor() / 10.;
-    if !(-30.0..=30.0).contains(&gain) {
+    if !GAIN_RANGE_DB.contains(&gain) {
         return Err(Error::OutOfBounds);
     }
     Ok(gain)
@@ -33,7 +35,6 @@ pub struct RetainedVoice {
 pub struct TrackMeasurement<'a> {
     pub snapshot: &'a InputSnapshot,
     pub measurement: &'a MeasurementResult<RetainedVoice>,
-    pub audible: bool,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrackGain {
@@ -79,6 +80,59 @@ pub enum GainInputIssue {
     Inaudible { track_id: Id },
 }
 
+struct Leveled {
+    track_id: Id,
+    offset_db: f64,
+    sample_peak: f64,
+    peak: f64,
+}
+
+fn inspect<'a>(
+    work_id: &Id,
+    track: &TrackMeasurement<'a>,
+    issues: &mut Vec<GainInputIssue>,
+) -> Option<&'a RetainedVoice> {
+    let binding = track.snapshot.source_binding();
+    let track_id = || binding.track_id().clone();
+    if binding.work_id() != work_id {
+        issues.push(GainInputIssue::WrongWork {
+            track_id: track_id(),
+            actual_work_id: binding.work_id().clone(),
+        });
+    }
+    let target = track.measurement.context().target();
+    if target.snapshot_id() != track.snapshot.identity() || target.scope() != &RenderScope::Voice {
+        issues.push(GainInputIssue::TargetMismatch {
+            track_id: track_id(),
+        });
+    }
+    let unusable = match track.measurement.state() {
+        MeasurementState::Measured(voice) => {
+            if track.measurement.blocks_completion() {
+                issues.push(GainInputIssue::StopFinding {
+                    track_id: track_id(),
+                });
+            }
+            return Some(voice);
+        }
+        MeasurementState::Unmeasured { reason } => GainInputIssue::Unmeasured {
+            track_id: track_id(),
+            reason: reason.clone(),
+        },
+        MeasurementState::NotApplicable { reason } => GainInputIssue::NotApplicable {
+            track_id: track_id(),
+            reason: reason.clone(),
+        },
+    };
+    issues.extend([
+        GainInputIssue::Inaudible {
+            track_id: track_id(),
+        },
+        unusable,
+    ]);
+    None
+}
+
 pub fn plan(
     work_id: &Id,
     expected_track_ids: &[Id],
@@ -90,7 +144,7 @@ pub fn plan(
         issues.push(GainInputIssue::NoExpectedTracks);
     }
     for track_id in expected_track_ids {
-        if !expected.insert(track_id.clone()) {
+        if !expected.insert(track_id) {
             issues.push(GainInputIssue::DuplicateExpectedTrack {
                 track_id: track_id.clone(),
             });
@@ -99,74 +153,39 @@ pub fn plan(
     let mut ids = BTreeSet::new();
     let mut present = BTreeSet::new();
     let mut values = Vec::with_capacity(tracks.len());
-    for t in tracks {
-        let binding = t.snapshot.source_binding();
-        let track_id = binding.track_id().clone();
-        if !ids.insert(track_id.clone()) {
+    for track in tracks {
+        let binding = track.snapshot.source_binding();
+        let track_id = binding.track_id();
+        if !ids.insert(track_id) {
             issues.push(GainInputIssue::DuplicateMeasurement {
                 track_id: track_id.clone(),
             });
         }
-        if !expected.contains(&track_id) {
+        if !expected.contains(track_id) {
             issues.push(GainInputIssue::UnexpectedTrack {
                 track_id: track_id.clone(),
             });
         }
-        if binding.work_id() != work_id {
-            issues.push(GainInputIssue::WrongWork {
-                track_id: track_id.clone(),
-                actual_work_id: binding.work_id().clone(),
-            });
-        } else {
-            present.insert(track_id.clone());
+        if binding.work_id() == work_id {
+            present.insert(track_id);
         }
-        let ctx = t.measurement.context();
-        if ctx.target().snapshot_id() != t.snapshot.identity()
-            || ctx.target().scope() != &RenderScope::Voice
-        {
-            issues.push(GainInputIssue::TargetMismatch {
-                track_id: track_id.clone(),
-            });
+        if let Some(voice) = inspect(work_id, track, &mut issues) {
+            values.push((track_id, voice));
         }
-        if t.measurement.blocks_completion()
-            && matches!(t.measurement.state(), MeasurementState::Measured(_))
-        {
-            issues.push(GainInputIssue::StopFinding {
+    }
+    issues.extend(
+        expected
+            .difference(&present)
+            .map(|&track_id| GainInputIssue::MissingTrack {
                 track_id: track_id.clone(),
-            });
-        }
-        if !t.audible {
-            issues.push(GainInputIssue::Inaudible {
-                track_id: track_id.clone(),
-            });
-        }
-        match t.measurement.state() {
-            MeasurementState::Measured(v) => values.push((track_id, v, t.audible)),
-            MeasurementState::Unmeasured { reason } => issues.push(GainInputIssue::Unmeasured {
-                track_id,
-                reason: reason.clone(),
             }),
-            MeasurementState::NotApplicable { reason } => {
-                issues.push(GainInputIssue::NotApplicable {
-                    track_id,
-                    reason: reason.clone(),
-                })
-            }
-        }
-    }
-    for track_id in &expected {
-        if !present.contains(track_id) {
-            issues.push(GainInputIssue::MissingTrack {
-                track_id: track_id.clone(),
-            });
-        }
-    }
+    );
     if !issues.is_empty() {
         return Ok(GainOutcome::InvalidInputs { issues });
     }
     let mut levels: Vec<_> = values
         .iter()
-        .map(|(_, v, _)| v.integrated_lufs.value())
+        .map(|(_, voice)| voice.integrated_lufs.value())
         .collect();
     levels.sort_by(f64::total_cmp);
     let n = levels.len();
@@ -178,57 +197,53 @@ pub fn plan(
     if !median.is_finite() {
         return Err(Error::Overflow);
     }
-    let mut offsets = Vec::with_capacity(n);
-    for (id, v, audible) in values {
-        let offset = quantize(median - v.integrated_lufs.value())?;
-        let sample_peak = v.sample_peak_dbfs.value();
-        let peak = sample_peak + offset;
+    let mut leveled = Vec::with_capacity(n);
+    for (track_id, voice) in values {
+        let offset_db = quantize(median - voice.integrated_lufs.value())?;
+        let sample_peak = voice.sample_peak_dbfs.value();
+        let peak = sample_peak + offset_db;
         if !peak.is_finite() {
             return Err(Error::Overflow);
         }
-        offsets.push((id, offset, sample_peak, peak, audible));
+        leveled.push(Leveled {
+            track_id: track_id.clone(),
+            offset_db,
+            sample_peak,
+            peak,
+        });
     }
-    let winner = offsets
+    let winner = leveled
         .iter()
-        .filter(|item| item.4)
         .max_by(|a, b| {
-            a.3.partial_cmp(&b.3)
+            a.peak
+                .partial_cmp(&b.peak)
                 .expect("finite peak")
-                .then_with(|| b.0.cmp(&a.0))
+                .then_with(|| b.track_id.cmp(&a.track_id))
         })
         .ok_or(Error::Invalid(
             "no retained audible program regions to derive gain from",
         ))?;
     let ceiling = crate::edit::DEFAULT_PEAK_CEILING_DBFS;
-    let requested = ceiling - winner.3;
+    let requested = ceiling - winner.peak;
     if !requested.is_finite() {
         return Err(Error::Overflow);
     }
-    let clamped = requested.clamp(-30.0, 30.0);
-    let mut common = if clamped != requested {
-        floor_tenth(decimal(clamped)?)?
-    } else {
-        let exact_requested = decimal(ceiling)? - (decimal(winner.2)? + decimal(winner.1)?);
-        floor_tenth(exact_requested)?.clamp(-30.0, 30.0)
-    };
-    if !(-30.0..=30.0).contains(&common) {
-        return Err(Error::OutOfBounds);
-    }
+    let clamped = clamp_gain(requested);
     if clamped != requested {
         return Ok(GainOutcome::CommonOutOfRange {
-            track_id: winner.0.clone(),
+            track_id: winner.track_id.clone(),
             requested_db: requested,
-            clamped_quantized_db: common,
+            clamped_quantized_db: floor_tenth(decimal(clamped)?)?,
         });
     }
     let ceiling_dec = decimal(ceiling)?;
+    let exact_requested =
+        &ceiling_dec - (decimal(winner.sample_peak)? + decimal(winner.offset_db)?);
+    let mut common = clamp_gain(floor_tenth(exact_requested)?);
     let exceeds_ceiling = |candidate_common: f64| -> Result<bool> {
-        for (_, offset_db, sample_peak, _, audible) in &offsets {
-            if !*audible {
-                continue;
-            }
-            let voice_gain = quantize(candidate_common + *offset_db)?;
-            if decimal(*sample_peak)? + decimal(voice_gain)? > ceiling_dec {
+        for track in &leveled {
+            let voice_gain = quantize(candidate_common + track.offset_db)?;
+            if decimal(track.sample_peak)? + decimal(voice_gain)? > ceiling_dec {
                 return Ok(true);
             }
         }
@@ -236,16 +251,21 @@ pub fn plan(
     };
     while exceeds_ceiling(common)? {
         let next = quantize(common - 0.1)?;
-        if next < -30.0 || next >= common {
+        if next < *GAIN_RANGE_DB.start() || next >= common {
             return Err(Error::OutOfBounds);
         }
         common = next;
     }
     let mut result = Vec::with_capacity(n);
-    for (track_id, offset_db, _, _, _) in offsets {
+    for Leveled {
+        track_id,
+        offset_db,
+        ..
+    } in leveled
+    {
         let sum = common + offset_db;
         let voice_gain = quantize(sum)?;
-        if !(-30.0..=30.0).contains(&sum) {
+        if !GAIN_RANGE_DB.contains(&sum) {
             return Ok(GainOutcome::VoiceOutOfRange {
                 track_id,
                 gain_db: sum,
@@ -277,127 +297,63 @@ pub fn freeze_gain_reference(
 
 pub fn plan_with_reference(
     work_id: &Id,
-    track_id: &Id,
-    measurement: &TrackMeasurement<'_>,
+    track: &TrackMeasurement<'_>,
     reference: &GainReference,
 ) -> Result<GainOutcome> {
-    let reference = GainReference::new(
-        reference.voice_median_lufs,
-        reference.output_lufs,
-        reference.peak_ceiling_dbfs,
-    )?;
     let mut issues = Vec::new();
-    let binding = measurement.snapshot.source_binding();
-    let actual_track_id = binding.track_id().clone();
-    if &actual_track_id != track_id {
-        issues.push(GainInputIssue::UnexpectedTrack {
-            track_id: actual_track_id.clone(),
-        });
-        issues.push(GainInputIssue::MissingTrack {
-            track_id: track_id.clone(),
-        });
-    }
-    if binding.work_id() != work_id {
-        issues.push(GainInputIssue::WrongWork {
-            track_id: actual_track_id.clone(),
-            actual_work_id: binding.work_id().clone(),
-        });
-    }
-    let ctx = measurement.measurement.context();
-    if ctx.target().snapshot_id() != measurement.snapshot.identity()
-        || ctx.target().scope() != &RenderScope::Voice
-    {
-        issues.push(GainInputIssue::TargetMismatch {
-            track_id: actual_track_id.clone(),
-        });
-    }
-    if measurement.measurement.blocks_completion()
-        && matches!(
-            measurement.measurement.state(),
-            MeasurementState::Measured(_)
-        )
-    {
-        issues.push(GainInputIssue::StopFinding {
-            track_id: actual_track_id.clone(),
-        });
-    }
-    if !measurement.audible {
-        issues.push(GainInputIssue::Inaudible {
-            track_id: actual_track_id.clone(),
-        });
-    }
-    let measured = match measurement.measurement.state() {
-        MeasurementState::Measured(v) => Some(v),
-        MeasurementState::Unmeasured { reason } => {
-            issues.push(GainInputIssue::Unmeasured {
-                track_id: actual_track_id.clone(),
-                reason: reason.clone(),
-            });
-            None
-        }
-        MeasurementState::NotApplicable { reason } => {
-            issues.push(GainInputIssue::NotApplicable {
-                track_id: actual_track_id.clone(),
-                reason: reason.clone(),
-            });
-            None
-        }
-    };
-    let Some(measured) = measured.filter(|_| issues.is_empty()) else {
+    let voice = inspect(work_id, track, &mut issues);
+    let Some(voice) = voice.filter(|_| issues.is_empty()) else {
         return Ok(GainOutcome::InvalidInputs { issues });
     };
+    let track_id = track.snapshot.source_binding().track_id().clone();
     let _ = reference.track_gain_db(
-        measured.integrated_lufs.value(),
-        measured.sample_peak_dbfs.value(),
+        voice.integrated_lufs.value(),
+        voice.sample_peak_dbfs.value(),
     )?;
     let common_requested = reference.output_lufs - reference.voice_median_lufs;
     if !common_requested.is_finite() {
         return Err(Error::Overflow);
     }
-    let clamped = common_requested.clamp(-30.0, 30.0);
+    let clamped = clamp_gain(common_requested);
     let common = quantize(clamped)?;
-    if !(-30.0..=30.0).contains(&common) {
-        return Err(Error::OutOfBounds);
-    }
     if clamped != common_requested {
         return Ok(GainOutcome::CommonOutOfRange {
-            track_id: track_id.clone(),
+            track_id,
             requested_db: common_requested,
             clamped_quantized_db: common,
         });
     }
-    let offset_db = quantize(reference.voice_median_lufs - measured.integrated_lufs.value())?;
+    let offset_db = quantize(reference.voice_median_lufs - voice.integrated_lufs.value())?;
     let sum = common + offset_db;
     let voice_gain = quantize(sum)?;
-    if !(-30.0..=30.0).contains(&sum) {
+    if !GAIN_RANGE_DB.contains(&sum) {
         return Ok(GainOutcome::VoiceOutOfRange {
-            track_id: track_id.clone(),
+            track_id,
             gain_db: sum,
         });
     }
-    if measured.sample_peak_dbfs.value() + voice_gain > reference.peak_ceiling_dbfs + 1e-6 {
+    if voice.sample_peak_dbfs.value() + voice_gain > reference.peak_ceiling_dbfs + 1e-6 {
         return Err(Error::Invalid("gain_reference_unreachable"));
     }
     Ok(GainOutcome::Ready(GainPlan {
         median_lufs: reference.voice_median_lufs,
         common_gain: GainDb::new(common)?,
         tracks: vec![TrackGain {
-            track_id: track_id.clone(),
+            track_id,
             offset_db,
             voice_gain: GainDb::new(voice_gain)?,
         }],
     }))
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct SeGainLayers {
-    pub net: GainDb,
-    pub region: GainDb,
+fn clamp_gain(db: f64) -> f64 {
+    db.clamp(*GAIN_RANGE_DB.start(), *GAIN_RANGE_DB.end())
 }
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SeTrackGains {
     pub fader: GainDb,
-    pub placements: Vec<SeGainLayers>,
+    pub regions: Vec<GainDb>,
 }
 
 pub fn se_mix_gain(common_db: f64, word_db: f64, layer_db: f64) -> Result<GainDb> {
@@ -416,7 +372,7 @@ pub fn split_net_gains(gains: &[GainDb]) -> Result<SeTrackGains> {
     if gains.is_empty() {
         return Ok(SeTrackGains {
             fader: GainDb::unity(),
-            placements: vec![],
+            regions: vec![],
         });
     }
     let min = gains
@@ -447,20 +403,19 @@ pub fn split_net_gains(gains: &[GainDb]) -> Result<SeTrackGains> {
             .find(|&db| representable_fader(db))
             .ok_or(Error::Invalid("se_track_gain_unresolved"))?
     };
-    let mut result = Vec::with_capacity(gains.len());
-    for &net in gains {
-        let region = quantize(net.db() - fader)?;
-        if !(-30.0..=30.0).contains(&region) {
-            return Err(Error::OutOfBounds);
-        }
-        result.push(SeGainLayers {
-            net,
-            region: GainDb::new(region)?,
-        });
-    }
+    let regions = gains
+        .iter()
+        .map(|net| {
+            let region = quantize(net.db() - fader)?;
+            if !GAIN_RANGE_DB.contains(&region) {
+                return Err(Error::OutOfBounds);
+            }
+            GainDb::new(region)
+        })
+        .collect::<Result<_>>()?;
     Ok(SeTrackGains {
         fader: GainDb::new(fader)?,
-        placements: result,
+        regions,
     })
 }
 

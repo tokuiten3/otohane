@@ -58,7 +58,6 @@ fn request(input: &[Measured]) -> Vec<TrackMeasurement<'_>> {
         .map(|(snapshot, measurement)| TrackMeasurement {
             snapshot,
             measurement,
-            audible: true,
         })
         .collect()
 }
@@ -75,11 +74,9 @@ fn test_plan(tracks: &[TrackMeasurement<'_>]) -> Result<GainOutcome> {
 fn plan_against(reference: &GainReference, measured: &Measured) -> Result<GainOutcome> {
     plan_with_reference(
         &id("work"),
-        measured.0.source_binding().track_id(),
         &TrackMeasurement {
             snapshot: &measured.0,
             measurement: &measured.1,
-            audible: true,
         },
         reference,
     )
@@ -203,33 +200,27 @@ fn validation_collects_all_work_membership_measurement_and_mute_issues() {
         producer_in_work("other", "B", Some(-18.0), -9.0),
         producer("X", Some(-19.0), -6.0),
     ];
-    let mut tracks = request(&input);
-    tracks[0].audible = false;
+    let tracks = request(&input);
     let expected = [id("A"), id("B"), id("C"), id("C")];
     let found = issues(gain_plan::plan(&id("work"), &expected, &tracks));
-    for issue in [
-        GainInputIssue::DuplicateExpectedTrack { track_id: id("C") },
-        GainInputIssue::Inaudible { track_id: id("A") },
-        GainInputIssue::Unmeasured {
-            track_id: id("A"),
-            reason: "meter has no valid windows".into(),
-        },
-        GainInputIssue::DuplicateMeasurement { track_id: id("B") },
-        GainInputIssue::WrongWork {
-            track_id: id("B"),
-            actual_work_id: id("other"),
-        },
-        GainInputIssue::UnexpectedTrack { track_id: id("X") },
-        GainInputIssue::MissingTrack { track_id: id("C") },
-    ] {
-        assert!(found.contains(&issue), "missing {issue:?}: {found:?}");
-    }
-
-    let single = [producer("A", Some(-20.0), -4.0)];
-    let mut tracks = request(&single);
-    tracks[0].audible = false;
-    let found = issues(test_plan(&tracks));
-    assert_eq!(found, vec![GainInputIssue::Inaudible { track_id: id("A") }]);
+    assert_eq!(
+        found,
+        [
+            GainInputIssue::DuplicateExpectedTrack { track_id: id("C") },
+            GainInputIssue::Inaudible { track_id: id("A") },
+            GainInputIssue::Unmeasured {
+                track_id: id("A"),
+                reason: "meter has no valid windows".into(),
+            },
+            GainInputIssue::DuplicateMeasurement { track_id: id("B") },
+            GainInputIssue::WrongWork {
+                track_id: id("B"),
+                actual_work_id: id("other"),
+            },
+            GainInputIssue::UnexpectedTrack { track_id: id("X") },
+            GainInputIssue::MissingTrack { track_id: id("C") },
+        ]
+    );
     let found = issues(gain_plan::plan(&id("work"), &[], &[]));
     assert_eq!(found, vec![GainInputIssue::NoExpectedTracks]);
     let other = [producer_in_work("other", "A", Some(-20.0), -4.0)];
@@ -292,31 +283,29 @@ fn validation_collects_all_work_membership_measurement_and_mute_issues() {
         TrackMeasurement {
             snapshot: &input[0].0,
             measurement: &wrong,
-            audible: true,
         },
         TrackMeasurement {
             snapshot: &input[1].0,
             measurement: &failed,
-            audible: true,
         },
         TrackMeasurement {
             snapshot: &input[2].0,
             measurement: &not_applicable,
-            audible: false,
         },
     ];
     let found = issues(test_plan(&tracks));
-    for issue in [
-        GainInputIssue::TargetMismatch { track_id: id("A") },
-        GainInputIssue::StopFinding { track_id: id("B") },
-        GainInputIssue::NotApplicable {
-            track_id: id("C"),
-            reason: "no voice".into(),
-        },
-        GainInputIssue::Inaudible { track_id: id("C") },
-    ] {
-        assert!(found.contains(&issue));
-    }
+    assert_eq!(
+        found,
+        [
+            GainInputIssue::TargetMismatch { track_id: id("A") },
+            GainInputIssue::StopFinding { track_id: id("B") },
+            GainInputIssue::Inaudible { track_id: id("C") },
+            GainInputIssue::NotApplicable {
+                track_id: id("C"),
+                reason: "no voice".into(),
+            },
+        ]
+    );
 }
 
 #[test]
@@ -326,17 +315,9 @@ fn existing_net_gains_share_fader_without_requantizing_inputs() {
     assert_eq!(result.fader.db(), 1.0);
     assert_eq!(
         result
-            .placements
+            .regions
             .iter()
-            .map(|p| p.net.db())
-            .collect::<Vec<_>>(),
-        vec![31.0, -29.0]
-    );
-    assert_eq!(
-        result
-            .placements
-            .iter()
-            .map(|p| p.region.db())
+            .map(|region| region.db())
             .collect::<Vec<_>>(),
         vec![30.0, -30.0]
     );
@@ -349,24 +330,16 @@ fn existing_net_gains_share_fader_without_requantizing_inputs() {
     let result = split_net_gains(&existing).unwrap();
     assert_eq!(
         result
-            .placements
+            .regions
             .iter()
-            .map(|p| p.net.db())
-            .collect::<Vec<_>>(),
-        vec![1.234, -2.345]
-    );
-    assert_eq!(
-        result
-            .placements
-            .iter()
-            .map(|p| p.region.db())
+            .map(|region| region.db())
             .collect::<Vec<_>>(),
         vec![1.2, -2.3]
     );
 
     let empty = split_net_gains(&[]).unwrap();
     assert_eq!(empty.fader, GainDb::unity());
-    assert!(empty.placements.is_empty());
+    assert!(empty.regions.is_empty());
 }
 
 #[test]
@@ -421,31 +394,23 @@ fn a_reference_rejects_a_peak_that_only_quantization_lifts_over_the_ceiling() {
 #[test]
 fn a_reference_plan_reports_invalid_inputs_and_an_out_of_range_common_gain() {
     let reference = GainReference::new(-25.0, -23.0, DEFAULT_PEAK_CEILING_DBFS).unwrap();
-    let (snapshot, measurement) = producer_in_work("other", "Tr2", None, -5.0);
-    let found = issues(plan_with_reference(
-        &id("work"),
-        &id("Tr1"),
-        &TrackMeasurement {
-            snapshot: &snapshot,
-            measurement: &measurement,
-            audible: false,
-        },
-        &reference,
-    ));
-    for issue in [
-        GainInputIssue::MissingTrack {
-            track_id: id("Tr1"),
-        },
-        GainInputIssue::WrongWork {
-            track_id: id("Tr2"),
-            actual_work_id: id("other"),
-        },
-        GainInputIssue::Inaudible {
-            track_id: id("Tr2"),
-        },
-    ] {
-        assert!(found.contains(&issue), "missing {issue:?}: {found:?}");
-    }
+    let unmeasured = producer_in_work("other", "Tr2", None, -5.0);
+    assert_eq!(
+        issues(plan_against(&reference, &unmeasured)),
+        [
+            GainInputIssue::WrongWork {
+                track_id: id("Tr2"),
+                actual_work_id: id("other"),
+            },
+            GainInputIssue::Inaudible {
+                track_id: id("Tr2"),
+            },
+            GainInputIssue::Unmeasured {
+                track_id: id("Tr2"),
+                reason: "meter has no valid windows".into(),
+            },
+        ]
+    );
 
     let extreme = GainReference::new(-60.0, -20.0, -1.0).unwrap();
     assert!(matches!(

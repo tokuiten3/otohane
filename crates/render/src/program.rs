@@ -146,7 +146,7 @@ fn add_effects(
             gain_db: split.fader.db(),
             pan: 0.0,
         });
-        for (item, gain) in lane.placements.into_iter().zip(split.placements.iter()) {
+        for (item, gain) in lane.placements.into_iter().zip(split.regions) {
             let effect = item.effect;
             let bound = item.asset;
             let asset_id = bound.id.as_str();
@@ -183,7 +183,7 @@ fn add_effects(
                 &regions,
                 &track_id,
                 media_id,
-                gain.region.db(),
+                gain.db(),
                 rate,
             )?;
             report.placement(effect, &project.se_regions[first_region]);

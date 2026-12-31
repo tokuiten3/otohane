@@ -80,14 +80,11 @@ pub fn measure_track_gain_with_reference_cached(
     verified: Option<&VerifiedAudioRegistry>,
 ) -> io::Result<ReferenceGainOutcome> {
     let work_id = Id::parse(work.work_id.clone()).map_err(invalid)?;
-    let track_id = track.snapshot.source_binding().track_id().clone();
     let method = method_identity("retained-voice-gain").map_err(invalid)?;
     let measurement = measure(track, work, &method, cache.as_ref(), session, verified)?;
-    let audible = matches!(measurement.state(), MeasurementState::Measured(_));
     let input = TrackMeasurement {
         snapshot: track.snapshot,
         measurement: &measurement,
-        audible,
     };
     let (reference, outcome) = match measurement.state() {
         MeasurementState::Measured(value) => {
@@ -101,8 +98,8 @@ pub fn measure_track_gain_with_reference_cached(
                 )
                 .map_err(invalid)?,
             };
-            let outcome = gain_plan::plan_with_reference(&work_id, &track_id, &input, &reference)
-                .map_err(invalid)?;
+            let outcome =
+                gain_plan::plan_with_reference(&work_id, &input, &reference).map_err(invalid)?;
             (Some(reference), outcome)
         }
         MeasurementState::Unmeasured { .. } | MeasurementState::NotApplicable { .. } => {
@@ -110,8 +107,8 @@ pub fn measure_track_gain_with_reference_cached(
                 GainReference::new(target_lufs, target_lufs, DEFAULT_PEAK_CEILING_DBFS)
                     .map_err(invalid)?,
             );
-            let outcome = gain_plan::plan_with_reference(&work_id, &track_id, &input, &probe_ref)
-                .map_err(invalid)?;
+            let outcome =
+                gain_plan::plan_with_reference(&work_id, &input, &probe_ref).map_err(invalid)?;
             (None, outcome)
         }
     };
@@ -146,7 +143,6 @@ pub fn measure_work_gain_for_work_cached(
         .map(|(track, measurement)| TrackMeasurement {
             snapshot: track.snapshot,
             measurement,
-            audible: matches!(measurement.state(), MeasurementState::Measured(_)),
         })
         .collect::<Vec<_>>();
     let outcome = gain_plan::plan(&work_id, &expected, &inputs).map_err(invalid)?;

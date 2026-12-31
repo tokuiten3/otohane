@@ -1056,9 +1056,9 @@ fn apply_se_common_gain(
             .map_err(invalid)?;
         let split = otohane_plan::gain_plan::split_net_gains(&net).map_err(invalid)?;
         track.gain_db = split.fader.db();
-        for (r, g) in regions.into_iter().zip(split.placements) {
-            r.gain_db = g.region.db();
-            r.instruction_gain_db = g.net.db();
+        for ((r, region), net) in regions.into_iter().zip(split.regions).zip(net) {
+            r.gain_db = region.db();
+            r.instruction_gain_db = net.db();
         }
     }
     Ok(())
