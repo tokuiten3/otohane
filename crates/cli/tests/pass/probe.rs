@@ -258,6 +258,74 @@ fn probe_connects_pcm_and_sealed_timeline_in_both_directions() {
     assert_eq!(source_only["mapping"], Value::Null);
     assert_eq!(source_only["summary"]["active_ranges"], json!([[7, 967]]));
 
+    let mapping = |segments: Value, unmapped: Value| {
+        json!({
+            "source_clock": {
+                "id": 7, "sample_rate": 48000,
+                "sha256": hash_path(&root.join("edit.wav")).unwrap().to_hex(), "frames": 384_000,
+            },
+            "build_clock": {"id": 8, "sample_rate": 48000, "frames": 4150},
+            "segments": segments,
+            "unmapped_source": unmapped,
+        })
+        .to_string()
+    };
+    assert_eq!(
+        run_build("1890:1910", 0)["mapping"].to_string(),
+        mapping(
+            json!([
+                {
+                    "program": [1890, 1900],
+                    "voice": {"kind": "voice", "source": [1897, 1907], "clip_id": "left", "gain_db": 0.0},
+                    "se": [],
+                },
+                {
+                    "program": [1900, 1910],
+                    "voice": {
+                        "kind": "crossfade", "program": [1900, 2080], "seam_frame": 2000, "law": "equal_power",
+                        "left": {
+                            "clip_id": "left", "source": [1907, 1917], "gain_db": 0.0,
+                            "weight_first": 1.0, "weight_last": 0.996_882_812_280_002_2,
+                        },
+                        "right": {
+                            "clip_id": "right", "source": [2807, 2817], "gain_db": 0.0,
+                            "weight_first": 0.0, "weight_last": 0.078_896_505_503_817_81,
+                        },
+                    },
+                    "se": [],
+                },
+            ]),
+            json!([])
+        )
+    );
+    let effect = |source: [i64; 2]| {
+        json!([{
+            "placement_id": "placement", "asset_id": "tap", "asset_clock_id": 9, "asset_sample_rate": 24000,
+            "source": source, "iteration": 1, "gain_db": -6.0, "pan": 0.0, "asset_channels": 2,
+            "measured_levels": null,
+        }])
+    };
+    assert_eq!(
+        run_build("3790:3801", 0)["mapping"].to_string(),
+        mapping(
+            json!([
+                {
+                    "program": [3790, 3800],
+                    "voice": {"kind": "voice", "source": [4697, 4707], "clip_id": "right", "gain_db": 0.0},
+                    "se": effect([14, 19]),
+                },
+                {
+                    "program": [3800, 3801],
+                    "voice": {
+                        "kind": "silence", "source": null,
+                        "gap_purpose": "declared_pause", "reference_id": "test-gap",
+                    },
+                    "se": effect([19, 20]),
+                },
+            ]),
+            json!([])
+        )
+    );
     let mapped = run_build("1850:4150", 0);
     let segments = array(&mapped["mapping"]["segments"]);
     assert_eq!(segments[0]["voice"]["source"], json!([1857, 1907]));
