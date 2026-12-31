@@ -12,7 +12,7 @@ use otohane_plan::{
     Result,
 };
 
-use crate::build_cache::{sha256_json, BuildCache, CacheKind};
+use crate::build_cache::{BuildCache, CacheKey, CacheKind};
 use crate::physical_qc::{finding, method_identity, StereoVoice, OUTPUT_CHANNELS, OUTPUT_RATE};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49,19 +49,20 @@ pub fn check_voice_seams(
         })
         .map(|(index, _, right)| (index, right.program().start().value()));
 
-    let cache_key = sha256_json(&key_document(
-        hash,
-        voice_identity_sha256,
-        otohane_foundation::product_code::current(),
-    ))
+    let cache_key = CacheKey::new(
+        CacheKind::VoiceQc,
+        SCHEMA,
+        &key_document(
+            hash,
+            voice_identity_sha256,
+            otohane_foundation::product_code::current(),
+        ),
+    )
     .map_err(|_| otohane_plan::Error::Invalid("voice seam cache key"))?;
     let cache = BuildCache::from_env();
     let cached: BTreeMap<_, _> = cache
         .as_ref()
-        .and_then(|c| {
-            c.load::<Vec<CachedSeamMeasurement>>(CacheKind::VoiceQc, &cache_key, SCHEMA)
-                .ok()
-        })
+        .and_then(|c| c.load::<Vec<CachedSeamMeasurement>>(&cache_key).ok())
         .into_iter()
         .flat_map(|hit| hit.value)
         .map(|m| ((m.seam, m.program_frame), m.levels))
@@ -133,14 +134,7 @@ pub fn check_voice_seams(
         }
     }
     if let (Some(cache), false) = (&cache, fresh.is_empty()) {
-        let _ = cache.store(
-            CacheKind::VoiceQc,
-            &cache_key,
-            SCHEMA,
-            &hash.to_hex(),
-            &fresh,
-            &[],
-        );
+        let _ = cache.store(&cache_key, &hash.to_hex(), &fresh, &[]);
     }
     Ok(out)
 }
@@ -267,7 +261,7 @@ fn key_document(
 #[test]
 fn cache_identity_is_stable() {
     assert_eq!(
-        sha256_json(&key_document(
+        crate::build_cache::sha256_json(&key_document(
             otohane_plan::snapshot::ContentHash::of(b"pcm"),
             "timeline",
             "product"

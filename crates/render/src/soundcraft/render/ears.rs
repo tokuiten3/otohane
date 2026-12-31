@@ -1,5 +1,5 @@
 use super::{SoundcraftError, WavReadback};
-use crate::projection::session::{SessionProjection, VoiceRegionProjection};
+use crate::projection::session::SessionProjection;
 use otohane_dsp::loudness::{lufs_to_energy, LoudnessMeter};
 use otohane_io::audio::Pcm24File;
 use otohane_plan::snapshot::ContentHash;
@@ -39,7 +39,12 @@ pub(super) fn measure(
     let mut sources = BTreeMap::<&str, Pcm24File>::new();
     let mut seen = std::collections::BTreeSet::new();
     let mut beds = Vec::new();
-    let mut by_block = BTreeMap::<&str, Vec<(&str, &VoiceRegionProjection)>>::new();
+    struct Turn<'a> {
+        speaker: &'a str,
+        frames: std::ops::Range<usize>,
+        overlay: bool,
+    }
+    let mut by_block = BTreeMap::<&str, Vec<Turn<'_>>>::new();
     for region in &project.regions {
         let Some(turn) = &region.utterance else {
             continue;
@@ -61,14 +66,19 @@ pub(super) fn measure(
         if let std::collections::btree_map::Entry::Vacant(entry) = sources.entry(speaker) {
             entry.insert(read(&format!("voice_{speaker}"))?);
         }
-        if turn.role == "overlay" && turn.block_id == turn.utterance_id {
-            beds.push((speaker, region));
-            continue;
+        let start = usize::try_from(region.program_start_frame).map_err(|e| e.to_string())?;
+        let length = usize::try_from(region.frame_count).map_err(|e| e.to_string())?;
+        let end = start.checked_add(length).ok_or("ear QC range overflow")?;
+        let entry = Turn {
+            speaker,
+            frames: start..end,
+            overlay: turn.role == "overlay",
+        };
+        if entry.overlay && turn.block_id == turn.utterance_id {
+            beds.push(entry);
+        } else {
+            by_block.entry(&turn.block_id).or_default().push(entry);
         }
-        by_block
-            .entry(&turn.block_id)
-            .or_default()
-            .push((speaker, region));
     }
     if by_block.is_empty() {
         return Ok(vec![]);
@@ -77,18 +87,9 @@ pub(super) fn measure(
     let se = read("se")?;
     let mut findings = Vec::new();
     for (block, regions) in by_block {
-        for &(speaker, lead) in &regions {
-            let role = &lead
-                .utterance
-                .as_ref()
-                .ok_or("missing voice utterance")?
-                .role;
-            if role == "overlay" {
-                continue;
-            }
-            let start = usize::try_from(lead.program_start_frame).map_err(|e| e.to_string())?;
-            let length = usize::try_from(lead.frame_count).map_err(|e| e.to_string())?;
-            let end = start.checked_add(length).ok_or("ear QC range overflow")?;
+        for lead in regions.iter().filter(|lead| !lead.overlay) {
+            let speaker = lead.speaker;
+            let std::ops::Range { start, end } = lead.frames;
             let meters = |ear| -> Result<_, SoundcraftError> {
                 Ok([meter(ear, rate)?, meter(ear, rate)?, meter(ear, rate)?])
             };
@@ -96,23 +97,16 @@ pub(super) fn measure(
             for first in (start..end).step_by(65536) {
                 let last = end.min(first + 65536);
                 let mut overlay = vec![0.; (last - first) * 2];
-                for &(actor, region) in regions.iter().chain(&beds) {
-                    if region
-                        .utterance
-                        .as_ref()
-                        .ok_or("missing voice utterance")?
-                        .role
-                        != "overlay"
-                        || speaker == actor
-                    {
+                for turn in regions.iter().chain(&beds) {
+                    if !turn.overlay || turn.speaker == speaker {
                         continue;
                     }
-                    let a = (region.program_start_frame as usize).max(first);
-                    let b = ((region.program_start_frame + region.frame_count) as usize).min(last);
+                    let a = turn.frames.start.max(first);
+                    let b = turn.frames.end.min(last);
                     if a < b {
                         for (sample, add) in overlay[(a - first) * 2..(b - first) * 2]
                             .iter_mut()
-                            .zip(sources[actor].read(a..b)?)
+                            .zip(sources[turn.speaker].read(a..b)?)
                         {
                             *sample += add;
                         }

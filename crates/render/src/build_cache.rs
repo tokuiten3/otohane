@@ -11,14 +11,28 @@ use crate::build_timing::{self, TimingStage};
 
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CacheMode {
-    ReadWrite,
-    Disabled,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CacheKey {
+    kind: CacheKind,
+    schema: &'static str,
+    sha256: String,
+}
+impl CacheKey {
+    pub fn new(
+        kind: CacheKind,
+        schema: &'static str,
+        document: &impl Serialize,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            kind,
+            schema,
+            sha256: sha256_json(document)?,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CacheKind {
+pub(crate) enum CacheKind {
     VoiceRender,
     VoiceQc,
     IsolatedSe,
@@ -39,12 +53,10 @@ static FORCE_DISABLED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 #[derive(Debug, Clone)]
 pub struct BuildCache {
     root: PathBuf,
-    mode: CacheMode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CacheMissReason {
-    Disabled,
     NotFound,
     SchemaMismatch,
     KeyMismatch,
@@ -285,29 +297,30 @@ fn quarantine(directory: &Path) -> io::Result<()> {
     }
 }
 
+fn private_cache_dir(path: &Path, reason: &'static str) -> io::Result<()> {
+    let check = || {
+        if !has_no_link_component(path) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
+        }
+        Ok(())
+    };
+    check()?;
+    otohane_foundation::platform::create_private_dir_all(path)?;
+    check()?;
+    otohane_foundation::platform::private_mode(path, 0o700)
+}
 impl BuildCache {
-    pub fn new(root: PathBuf) -> Self {
-        match normalize_cache_path(&root) {
-            Ok(root) => Self {
-                root,
-                mode: CacheMode::ReadWrite,
-            },
-            Err(_) => Self::disabled(),
-        }
-    }
-
-    pub fn disabled() -> Self {
-        Self {
-            root: PathBuf::new(),
-            mode: CacheMode::Disabled,
-        }
+    fn open(root: PathBuf) -> io::Result<Self> {
+        Ok(Self {
+            root: normalize_cache_path(&root)?,
+        })
     }
 
     pub fn disable_for_process() {
         FORCE_DISABLED.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
-    pub fn from_env() -> Option<Self> {
+    pub(crate) fn from_env() -> Option<Self> {
         if FORCE_DISABLED.load(std::sync::atomic::Ordering::Relaxed) {
             return None;
         }
@@ -322,7 +335,7 @@ impl BuildCache {
             .map(PathBuf::from)
         {
             return match validate_cache_root_against_home(&root, &home) {
-                Ok(validated) => Some(Self::new(validated.join("v1"))),
+                Ok(validated) => Self::open(validated.join("v1")).ok(),
                 Err(error) => {
                     static WARNED: std::sync::Once = std::sync::Once::new();
                     WARNED.call_once(|| {
@@ -338,52 +351,25 @@ impl BuildCache {
         let temp_root = otohane_foundation::tempspace::resolve_temp_root().ok()?;
         let validated =
             validate_cache_root_against_home(&temp_root.join("build-cache"), &home).ok()?;
-        Some(Self::new(validated.join("v1")))
+        Self::open(validated.join("v1")).ok()
     }
 
-    fn directory(&self, kind: CacheKind, key_sha256: &str) -> PathBuf {
-        self.root.join(kind.directory()).join(key_sha256)
+    fn directory(&self, key: &CacheKey) -> PathBuf {
+        self.root.join(key.kind.directory()).join(&key.sha256)
     }
 
-    fn key_lock(
-        &self,
-        kind: CacheKind,
-        key_sha256: &str,
-    ) -> io::Result<otohane_persistence::AcquiredLock> {
-        if !is_plain_name(key_sha256) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "cache key must be a plain file name",
-            ));
-        }
-        let locks = self.root.join("locks").join(kind.directory());
-        if !has_no_link_component(&locks) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "unsafe cache lock directory",
-            ));
-        }
-        otohane_foundation::platform::create_private_dir_all(&locks)?;
-        if !has_no_link_component(&locks) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "unsafe cache lock directory",
-            ));
-        }
-        otohane_foundation::platform::private_mode(&locks, 0o700)?;
-        otohane_persistence::lock_exclusive(locks.join(format!("{key_sha256}.lock")))
+    fn key_lock(&self, key: &CacheKey) -> io::Result<otohane_persistence::AcquiredLock> {
+        let locks = self.root.join("locks").join(key.kind.directory());
+        private_cache_dir(&locks, "unsafe cache lock directory")?;
+        otohane_persistence::lock_exclusive(locks.join(format!("{}.lock", key.sha256)))
             .map_err(|error| io::Error::other(format!("cache lock failed: {error}")))
     }
 
-    pub fn load<T: DeserializeOwned>(
+    pub(crate) fn load<T: DeserializeOwned>(
         &self,
-        kind: CacheKind,
-        key_sha256: &str,
-        schema: &str,
+        key: &CacheKey,
     ) -> Result<CacheHit<T>, CacheMissReason> {
-        let loaded = build_timing::measure(TimingStage::CacheLookup, || {
-            self.load_entry(kind, key_sha256, schema)
-        });
+        let loaded = build_timing::measure(TimingStage::CacheLookup, || self.load_entry(key));
         match &loaded {
             Ok(_) => build_timing::record_cache_hit(TimingStage::CacheLookup),
             Err(_) => build_timing::record_cache_miss(TimingStage::CacheLookup),
@@ -393,29 +379,18 @@ impl BuildCache {
 
     fn load_entry<T: DeserializeOwned>(
         &self,
-        kind: CacheKind,
-        key_sha256: &str,
-        schema: &str,
+        key: &CacheKey,
     ) -> Result<CacheHit<T>, CacheMissReason> {
-        if self.mode == CacheMode::Disabled {
-            return Err(CacheMissReason::Disabled);
-        }
-        if !is_plain_name(key_sha256) {
-            return Err(CacheMissReason::Corrupt);
-        }
         if !has_no_link_component(&self.root) {
             return Err(CacheMissReason::Io);
         }
-        let directory = self.directory(kind, key_sha256);
+        let directory = self.directory(key);
         let _lock = if directory.symlink_metadata().is_ok() {
-            Some(
-                self.key_lock(kind, key_sha256)
-                    .map_err(|_| CacheMissReason::Io)?,
-            )
+            Some(self.key_lock(key).map_err(|_| CacheMissReason::Io)?)
         } else {
             None
         };
-        let verified = verify_entry::<T>(&directory, key_sha256, schema, true);
+        let verified = verify_entry::<T>(&directory, &key.sha256, key.schema, true);
         if let Err(reason) = &verified {
             if reason.is_damaged_entry() {
                 let _ = quarantine(&directory);
@@ -429,47 +404,34 @@ impl BuildCache {
         })
     }
 
-    pub fn store<T: Serialize>(
+    pub(crate) fn store<T: Serialize>(
         &self,
-        kind: CacheKind,
-        key_sha256: &str,
-        schema: &str,
+        key: &CacheKey,
         producer_sha256: &str,
         value: &T,
         files: &[(&str, &Path)],
     ) -> io::Result<()> {
-        if self.mode == CacheMode::Disabled {
-            return Ok(());
-        }
         build_timing::measure(TimingStage::CacheWrite, || {
-            self.store_entry(kind, key_sha256, schema, producer_sha256, value, files)
+            self.store_entry(key, producer_sha256, value, files)
         })
     }
 
     fn store_entry<T: Serialize>(
         &self,
-        kind: CacheKind,
-        key_sha256: &str,
-        schema: &str,
+        key: &CacheKey,
         producer_sha256: &str,
         value: &T,
         files: &[(&str, &Path)],
     ) -> io::Result<()> {
-        if !is_plain_name(key_sha256) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "cache key must be a plain file name",
-            ));
-        }
         if !has_no_link_component(&self.root) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "unsafe build cache root",
             ));
         }
-        let final_directory = self.directory(kind, key_sha256);
-        let _lock = self.key_lock(kind, key_sha256)?;
-        match verify_entry::<serde_json::Value>(&final_directory, key_sha256, schema, false) {
+        let final_directory = self.directory(key);
+        let _lock = self.key_lock(key)?;
+        match verify_entry::<serde_json::Value>(&final_directory, &key.sha256, key.schema, false) {
             Ok(_) => return Ok(()),
             Err(CacheMissReason::NotFound) if final_directory.symlink_metadata().is_err() => {}
             Err(_) => quarantine(&final_directory)?,
@@ -477,20 +439,7 @@ impl BuildCache {
         let parent = final_directory
             .parent()
             .ok_or_else(|| io::Error::other("cache key directory has no parent"))?;
-        if !has_no_link_component(parent) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "unsafe cache parent directory",
-            ));
-        }
-        otohane_foundation::platform::create_private_dir_all(parent)?;
-        if !has_no_link_component(parent) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "unsafe cache parent directory",
-            ));
-        }
-        otohane_foundation::platform::private_mode(parent, 0o700)?;
+        private_cache_dir(parent, "unsafe cache parent directory")?;
         let stage = tempfile::Builder::new()
             .prefix(".otohane-cache-entry-")
             .tempdir_in(parent)?;
@@ -508,8 +457,8 @@ impl BuildCache {
             payloads.insert((*name).to_owned(), PayloadIdentity { byte_len, sha256 });
         }
         let manifest = CacheManifest {
-            schema: schema.to_owned(),
-            key_sha256: key_sha256.to_owned(),
+            schema: key.schema.to_owned(),
+            key_sha256: key.sha256.clone(),
             producer_sha256: producer_sha256.to_owned(),
             payloads,
             value,
@@ -526,7 +475,7 @@ impl BuildCache {
         }
     }
 
-    pub fn restore_file(&self, source: &Path, destination: &Path) -> io::Result<()> {
+    pub(crate) fn restore_file(&self, source: &Path, destination: &Path) -> io::Result<()> {
         if !has_no_link_component(source) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -555,7 +504,9 @@ mod tests {
     use super::*;
     use serde_json::{json, Value};
     use CacheMissReason::*;
-    const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    fn key() -> CacheKey {
+        CacheKey::new(KIND, "test.v1", &json!({"key":"fixture"})).unwrap()
+    }
     const KIND: CacheKind = CacheKind::VoiceRender;
     struct Fixture {
         _root: tempfile::TempDir,
@@ -566,9 +517,9 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             let root = tempfile::tempdir().unwrap();
-            let cache = BuildCache::new(root.path().join("cache"));
+            let cache = BuildCache::open(root.path().join("cache")).unwrap();
             let source = root.path().join("voice.wav");
-            let entry = cache.directory(KIND, KEY);
+            let entry = cache.directory(&key());
             let fixture = Self {
                 _root: root,
                 cache,
@@ -576,23 +527,16 @@ mod tests {
                 entry,
             };
             fs::write(&fixture.source, b"abcdef").unwrap();
-            fixture.store(&fixture.cache, json!({"x":1}));
+            fixture.store(json!({"x":1}));
             fixture
         }
-        fn store(&self, cache: &BuildCache, value: Value) {
-            cache
-                .store(
-                    KIND,
-                    KEY,
-                    "test.v1",
-                    "producer",
-                    &value,
-                    &[("voice.wav", &self.source)],
-                )
+        fn store(&self, value: Value) {
+            self.cache
+                .store(&key(), "producer", &value, &[("voice.wav", &self.source)])
                 .unwrap();
         }
         fn load(&self) -> Result<CacheHit<Value>, CacheMissReason> {
-            self.cache.load(KIND, KEY, "test.v1")
+            self.cache.load(&key())
         }
         fn assert_hit(&self, value: Value, bytes: &[u8]) {
             let hit = self.load().unwrap();
@@ -626,14 +570,14 @@ mod tests {
             .unwrap();
             assert_eq!(f.load().unwrap_err(), reason);
             fs::write(&f.source, b"repaired").unwrap();
-            f.store(&f.cache, json!({"x":2}));
+            f.store(json!({"x":2}));
             f.assert_hit(json!({"x":2}), b"repaired");
             let siblings: Vec<_> = fs::read_dir(f.entry.parent().unwrap())
                 .unwrap()
                 .map(|entry| entry.unwrap().file_name())
                 .filter(|name| name != "locks")
                 .collect();
-            assert_eq!(siblings, [std::ffi::OsString::from(KEY)]);
+            assert_eq!(siblings, [std::ffi::OsString::from(key().sha256)]);
         }
     }
     #[test]
@@ -651,21 +595,15 @@ mod tests {
         }
     }
     #[test]
-    fn published_and_disabled_entries() {
+    fn published_entries_are_reused_until_damaged() {
         let f = Fixture::new();
         f.assert_hit(json!({"x":1}), b"abcdef");
-        let disabled = BuildCache::disabled();
-        assert_eq!(
-            disabled.load::<Value>(KIND, KEY, "test.v1").unwrap_err(),
-            Disabled
-        );
-        f.store(&disabled, json!({"x":2}));
         fs::write(&f.source, b"replacement").unwrap();
-        f.store(&f.cache, json!({"x":2}));
+        f.store(json!({"x":2}));
         f.assert_hit(json!({"x":1}), b"abcdef");
         fs::remove_file(f.entry.join("manifest.json")).unwrap();
         fs::write(&f.source, b"repaired").unwrap();
-        f.store(&f.cache, json!({"x":3}));
+        f.store(json!({"x":3}));
         f.assert_hit(json!({"x":3}), b"repaired");
     }
     #[cfg(unix)]
@@ -736,7 +674,7 @@ mod tests {
                 let (fixture, start) = (&f, &barrier);
                 scope.spawn(move || {
                     start.wait();
-                    fixture.store(&fixture.cache, json!({"writer":index}));
+                    fixture.store(json!({"writer":index}));
                 });
             }
         });

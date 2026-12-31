@@ -4,7 +4,7 @@ use super::{
     wav::{restore_verified_wav, verify_soundcraft_wav},
     SoundcraftError, WavReadback,
 };
-use crate::build_cache::{sha256_json, BuildCache, CacheKind};
+use crate::build_cache::{sha256_json, BuildCache, CacheKey, CacheKind};
 use crate::build_timing::{self, TimingStage};
 use serde_json::{json, Value};
 use std::{
@@ -51,55 +51,24 @@ fn bounce_cached_voice(
     cache: &BuildCache,
     renderer_binary_sha256: &str,
     session: &SoundcraftSession,
-    mut document: Value,
+    document: Value,
     output: &Path,
     extent: i64,
     voice_timeline_sha256: Option<&str>,
     run: impl FnOnce() -> Result<String, SoundcraftError>,
 ) -> Result<WavReadback, SoundcraftError> {
-    let (mut tracks, mut media_ids) = (HashSet::new(), HashSet::new());
-    for placement in session.placements.iter().filter(|p| p.component == "voice") {
-        tracks.insert(placement.soundcraft_track_id);
-        media_ids.insert(placement.media_id.as_str());
-    }
-    if let Some(items) = document["tracks"].as_array_mut() {
-        items.retain(|track| {
-            track["kind"] == "Master" || track["id"].as_i64().is_some_and(|id| tracks.contains(&id))
-        });
-    }
-    let stem_sha256 = sha256_json(&document)?;
-    let media = || {
-        session
-            .media
-            .iter()
-            .filter(|m| media_ids.contains(m.media_id.as_str()))
-    };
-    let mut media_identity: Vec<_> = media()
-        .map(|m| {
-            json!({
-                "media_id":m.media_id,
-                "content_sha256":m.content_sha256,
-                "sample_rate":m.sample_rate,
-                "channels":m.channels,
-                "frame_count":m.frame_count,
-            })
-        })
-        .collect();
-    media_identity.sort_by_key(|value| value["media_id"].as_str().unwrap_or("").to_owned());
-    let key = sha256_json(&key_document(
-        &stem_sha256,
+    let (key, media) = voice_cache_key(
+        document,
+        session,
         renderer_binary_sha256,
         extent,
         voice_timeline_sha256,
-        &media_identity,
-        otohane_foundation::product_code::current(),
-    ))?;
-    let kind = CacheKind::VoiceRender;
-    if let Ok(hit) = cache.load::<Value>(kind, &key, SCHEMA) {
-        if media().all(|m| {
+    )?;
+    if let Ok(hit) = cache.load::<Value>(&key) {
+        if media.iter().all(|m| {
             session::file_sha256(Path::new(&m.path)).is_ok_and(|sha| sha == m.content_sha256)
         }) {
-            if let Ok(wave) = restore_verified_wav(cache, &hit, "voice.wav", output, extent) {
+            if let Ok(wave) = restore_verified_wav(cache, &hit, PAYLOAD, output, extent) {
                 return Ok(wave);
             }
         }
@@ -109,12 +78,10 @@ fn bounce_cached_voice(
         verify_soundcraft_wav(output, extent)
     })?;
     let _ = cache.store(
-        kind,
         &key,
-        SCHEMA,
         renderer_binary_sha256,
         &json!({"stored":true}),
-        &[("voice.wav", output)],
+        &[(PAYLOAD, output)],
     );
     Ok(wave)
 }
@@ -202,6 +169,58 @@ pub(super) fn join_bounce<T>(
 }
 
 const SCHEMA: &str = "otohane.voice-render.v1";
+const PAYLOAD: &str = "voice.wav";
+fn voice_cache_key<'a>(
+    mut document: Value,
+    session: &'a SoundcraftSession,
+    renderer_binary_sha256: &str,
+    extent: i64,
+    voice_timeline_sha256: Option<&str>,
+) -> Result<(CacheKey, Vec<&'a session::MediaRecord>), SoundcraftError> {
+    let (mut tracks, mut media_ids) = (HashSet::new(), HashSet::new());
+    for placement in session.placements.iter().filter(|p| p.component == "voice") {
+        tracks.insert(placement.soundcraft_track_id);
+        media_ids.insert(placement.media_id.as_str());
+    }
+    if let Some(items) = document["tracks"].as_array_mut() {
+        items.retain(|track| {
+            track["kind"] == "Master" || track["id"].as_i64().is_some_and(|id| tracks.contains(&id))
+        });
+    }
+    let stem_sha256 = sha256_json(&document)?;
+    let media: Vec<_> = session
+        .media
+        .iter()
+        .filter(|m| media_ids.contains(m.media_id.as_str()))
+        .collect();
+    let mut media_identity: Vec<_> = media
+        .iter()
+        .map(|m| {
+            json!({
+                "media_id":m.media_id,
+                "content_sha256":m.content_sha256,
+                "sample_rate":m.sample_rate,
+                "channels":m.channels,
+                "frame_count":m.frame_count,
+            })
+        })
+        .collect();
+    media_identity.sort_by_key(|value| value["media_id"].as_str().unwrap_or("").to_owned());
+    let key = CacheKey::new(
+        CacheKind::VoiceRender,
+        SCHEMA,
+        &key_document(
+            &stem_sha256,
+            renderer_binary_sha256,
+            extent,
+            voice_timeline_sha256,
+            &media_identity,
+            otohane_foundation::product_code::current(),
+        ),
+    )?;
+
+    Ok((key, media))
+}
 fn key_document(
     stem_sha256: &str,
     renderer_binary_sha256: &str,

@@ -4,7 +4,7 @@ use std::{
 };
 
 use crate::{
-    build_cache::{sha256_json, BuildCache, CacheKind},
+    build_cache::{BuildCache, CacheKey, CacheKind},
     build_timing::{self, TimingStage},
     invalid, AlignmentMetrics,
 };
@@ -35,7 +35,7 @@ pub(crate) struct CutPlan<'ir> {
     voice: Option<StereoVoice<'ir>>,
     source: &'ir AudioIdentity,
     cache: Option<BuildCache>,
-    cache_key: String,
+    cache_key: CacheKey,
     cached: Option<AlignmentMetrics>,
 }
 
@@ -107,9 +107,7 @@ impl CutPlan<'_> {
     ) -> Result<MeasurementResult<AlignmentMetrics>> {
         if let (Some(cache), None, Ok(metrics)) = (&self.cache, &self.cached, &measured) {
             let _ = cache.store(
-                CacheKind::VoiceQc,
                 &self.cache_key,
-                CACHE_SCHEMA,
                 &self.context.target().pcm_hash().to_hex(),
                 metrics,
                 &[],
@@ -198,21 +196,22 @@ pub(crate) fn plan_cut_defects<'ir>(
     let voice = voice
         .stereo_voice(ir)
         .filter(|_| crate::measurement::render_source_matches(snapshot, source));
-    let cache_key = sha256_json(&serde_json::json!({
-        "schema":CACHE_SCHEMA,
-        "voice_pcm_sha256":pcm_id.to_hex(),
-        "source_media_sha256":source.sha256().to_hex(),
-        "source_media_id":source.media().id().as_str(),
-        "voice_identity_sha256":voice_identity_sha256,
-        "product_code":otohane_foundation::product_code::current(),
-    }))?;
+    let cache_key = CacheKey::new(
+        CacheKind::VoiceQc,
+        CACHE_SCHEMA,
+        &serde_json::json!({
+            "schema":CACHE_SCHEMA,
+            "voice_pcm_sha256":pcm_id.to_hex(),
+            "source_media_sha256":source.sha256().to_hex(),
+            "source_media_id":source.media().id().as_str(),
+            "voice_identity_sha256":voice_identity_sha256,
+            "product_code":otohane_foundation::product_code::current(),
+        }),
+    )?;
     let cache = BuildCache::from_env();
-    let cached = cache.as_ref().and_then(|cache| {
-        cache
-            .load(CacheKind::VoiceQc, &cache_key, CACHE_SCHEMA)
-            .ok()
-            .map(|hit| hit.value)
-    });
+    let cached = cache
+        .as_ref()
+        .and_then(|cache| cache.load(&cache_key).ok().map(|hit| hit.value));
     Ok(CutPlan {
         ir,
         context,

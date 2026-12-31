@@ -4,7 +4,7 @@ use super::{
     wav::{restore_verified_wav, verify_soundcraft_wav},
     ProjectionRender, SoundcraftError, WavReadback,
 };
-use crate::build_cache::{sha256_json, BuildCache, CacheKind};
+use crate::build_cache::{sha256_json, BuildCache, CacheKey, CacheKind};
 use crate::build_timing::{self, TimingStage};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -14,6 +14,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const SCHEMA: &str = "otohane.isolated-se-render.v1";
+const PAYLOAD: &str = "se.wav";
 pub struct IsolatedSeRenderer {
     binary: PathBuf,
     document: Value,
@@ -158,29 +160,27 @@ impl IsolatedSeRenderer {
             }
         }
         let isolated_key_sha256 = sha256_json(&key_document)?;
-        let cache_key = sha256_json(&json!({
-            "schema":"otohane.isolated-se-render.v1",
-            "isolated_session_sha256":isolated_key_sha256,
-            "renderer_binary_sha256":self.renderer_binary_sha256,
-            "start_frame":start,
-            "end_frame":end,
-            "sample_rate":48000,
-            "channels":2,
-            "bit_depth":24,
-            "product_code":otohane_foundation::product_code::current(),
-            "media":media_identity,
-        }))?;
+        let cache_key = CacheKey::new(
+            CacheKind::IsolatedSe,
+            SCHEMA,
+            &json!({
+                "schema":SCHEMA,
+                "isolated_session_sha256":isolated_key_sha256,
+                "renderer_binary_sha256":self.renderer_binary_sha256,
+                "start_frame":start,
+                "end_frame":end,
+                "sample_rate":48000,
+                "channels":2,
+                "bit_depth":24,
+                "product_code":otohane_foundation::product_code::current(),
+                "media":media_identity,
+            }),
+        )?;
         let cache = BuildCache::from_env();
         let cached = cache.as_ref().and_then(|cache| {
-            let hit = cache
-                .load::<serde_json::Value>(
-                    CacheKind::IsolatedSe,
-                    &cache_key,
-                    "otohane.isolated-se-render.v1",
-                )
-                .ok()?;
+            let hit = cache.load::<serde_json::Value>(&cache_key).ok()?;
             build_timing::measure(TimingStage::IsolatedSeMediaVerify, verify_media).ok()?;
-            restore_verified_wav(cache, &hit, "se.wav", &output, end - start).ok()
+            restore_verified_wav(cache, &hit, PAYLOAD, &output, end - start).ok()
         });
         let result = (|| -> Result<_, SoundcraftError> {
             let wav = if let Some(wav) = cached {
@@ -200,12 +200,10 @@ impl IsolatedSeRenderer {
                 .map_err(|error| format!("{error}; SoundCraft response: {response}"))?;
                 if let Some(cache) = &cache {
                     let _ = cache.store(
-                        CacheKind::IsolatedSe,
                         &cache_key,
-                        "otohane.isolated-se-render.v1",
                         &self.renderer_binary_sha256,
                         &json!({"stored":true}),
-                        &[("se.wav", &output)],
+                        &[(PAYLOAD, &output)],
                     );
                 }
                 wav
