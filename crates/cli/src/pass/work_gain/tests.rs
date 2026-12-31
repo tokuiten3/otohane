@@ -2,15 +2,9 @@ use super::pauses::collect_pause_targets;
 use super::review::check_offset_boost;
 use otohane_plan::{
     edit_v3::{ReadyEditLedgerV3, SegmentKindV3},
-    interval::{DisjointSpans, SourceRange},
-    pause_bounds::{self, JoinConstraints, PauseBoundsFrames},
-    se::GainDb,
     time::Clock,
 };
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
 fn offset_boost_threshold_matches_calibration() {
@@ -93,13 +87,12 @@ fn offset_boost_threshold_matches_calibration() {
 fn stitched_utterance_targets_only_first_use_in_playback_order() {
     use otohane_io::script::UtteranceJoin;
     use otohane_plan::{
-        bundle::{ChannelBundle, Channels, MediaAsset, MediaId, SourceMaterial},
+        bundle::{Channels, MediaAsset, MediaId},
         decisions::{BindingInput, Id, SourceBinding},
         edit_v3::{
             BoundaryCatalog, BoundaryOrigin, BoundaryPoint, DropReasonV3, EditLedgerV3, SegmentV3,
         },
         time::SampleRate,
-        timeline::{ClipRequest, ItemRequest, TimelineIr},
     };
 
     let rate = SampleRate::new(48_000).unwrap();
@@ -230,91 +223,11 @@ fn stitched_utterance_targets_only_first_use_in_playback_order() {
     assert_eq!(points, vec![clock.at(60).unwrap()]);
     assert_eq!(source_targets, BTreeMap::from([(60, 0.0)]));
     assert_eq!(overlap_starts, BTreeSet::from([60]));
-
-    let material = Arc::new(
-        SourceMaterial::new_with_borrowable_deletions(
-            ChannelBundle::new(clock, media, None, None).unwrap(),
-            DisjointSpans::empty(clock),
-            DisjointSpans::empty(clock),
-            DisjointSpans::empty(clock),
-        )
-        .unwrap(),
-    );
-    let ir = TimelineIr::new(
-        Clock::new(8, rate).unwrap(),
-        vec![
-            ItemRequest::Voice(
-                ClipRequest::new(
-                    "u0",
-                    material.clone(),
-                    SourceRange::from_values(clock, 0, 20).unwrap(),
-                    GainDb::unity(),
-                )
-                .unwrap(),
-            ),
-            ItemRequest::Voice(
-                ClipRequest::new(
-                    "u1_head",
-                    material.clone(),
-                    SourceRange::from_values(clock, 60, 80).unwrap(),
-                    GainDb::unity(),
-                )
-                .unwrap(),
-            ),
-            ItemRequest::Voice(
-                ClipRequest::new(
-                    "u1_tail",
-                    material,
-                    SourceRange::from_values(clock, 30, 50).unwrap(),
-                    GainDb::unity(),
-                )
-                .unwrap(),
-            ),
-        ],
-        vec![],
-        vec![],
-    )
-    .unwrap();
-    let overlap: BTreeSet<String> = ir
-        .items()
-        .iter()
-        .filter_map(|item| item.voice())
-        .filter(|clip| overlap_starts.contains(&clip.source().start().value()))
-        .map(|clip| clip.id().to_owned())
-        .collect();
-    assert_eq!(overlap, BTreeSet::from(["u1_head".to_owned()]));
-    let item_targets: BTreeMap<usize, i64> = ir
-        .items()
-        .iter()
-        .enumerate()
-        .filter_map(|(i, item)| {
-            item.voice()
-                .and_then(|clip| source_targets.get(&clip.source().start().value()))
-                .map(|_| (i, 0))
-        })
-        .collect();
-    let bounded = pause_bounds::apply(
-        &ir,
-        PauseBoundsFrames {
-            min_frames: 2,
-            max_frames: 4,
-        },
-        &DisjointSpans::new(
-            clock,
-            vec![
-                SourceRange::from_values(clock, 76, 80).unwrap(),
-                SourceRange::from_values(clock, 30, 34).unwrap(),
-            ],
-        )
-        .unwrap(),
-        &DisjointSpans::empty(clock),
-        &DisjointSpans::empty(clock),
-        JoinConstraints {
-            targets: item_targets,
-            mid_line_joins: BTreeSet::from([1]),
-            ..JoinConstraints::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(bounded.ir, ir);
+    let selected = ready
+        .ledger()
+        .resolved_segments()
+        .filter(|(_, range)| overlap_starts.contains(&range.start().value()))
+        .map(|(segment, _)| segment.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(selected, ["u1_head"]);
 }

@@ -17,10 +17,10 @@ use std::{
 };
 
 pub(super) struct GainAdjustments<'a> {
-    pub(super) track_name: String,
-    pub(super) placements: BTreeMap<SePlacementId, GainDb>,
-    pub(super) by_label: &'a BTreeMap<String, GainDb>,
-    pub(super) unused_labels: BTreeSet<String>,
+    track_name: String,
+    placements: BTreeMap<SePlacementId, GainDb>,
+    by_label: &'a BTreeMap<String, GainDb>,
+    unused_labels: BTreeSet<String>,
 }
 
 impl<'a> GainAdjustments<'a> {

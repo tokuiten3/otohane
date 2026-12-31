@@ -196,7 +196,7 @@ pub(crate) fn speaker_effects(
             let stop = script
                 .lines
                 .iter()
-                .find(|l| matches!(&l.kind, LineKind::Se { mode:CueMode::Stop{start}, .. } if start == &line.id))
+                .find(|l| matches!(&l.kind, LineKind::Se { mode: CueMode::Stop { start }, .. } if start == &line.id))
                 .ok_or_else(|| invalid("missing stream stop"))?;
             let start_frame = point(&line.id)?;
             let stop_frame = point(&stop.id)?;
@@ -294,25 +294,58 @@ mod tests {
     };
     use otohane_plan::time::{Program, Source};
 
-    #[test]
-    fn speaker_effects_enforces_continuous_se_require_voice_overlap() {
-        let dir = tempfile::tempdir().expect("tempdir");
+    struct SpeakerFixture {
+        _dir: tempfile::TempDir,
+        work: Work,
+        prepared: otohane_io::work::PreparedTrack,
+        script: Script,
+    }
+
+    impl SpeakerFixture {
+        fn effects(&self, timeline: &Timeline) -> io::Result<SpeakerEffects> {
+            let rate = self.prepared.snapshot.bundle().clock().rate();
+            let clock = Clock::<Program>::new(2, rate).map_err(invalid)?;
+            speaker_effects(
+                &self.prepared,
+                &self.work.tracks[0],
+                &self.script,
+                timeline,
+                clock,
+                -23.0,
+            )
+        }
+    }
+
+    fn placement(at: EventAt) -> EventPlacement {
+        EventPlacement {
+            target: EventTarget::Utterance("L1".into()),
+            at,
+            owner: None,
+            angle: None,
+            pan: None,
+        }
+    }
+
+    fn speaker_fixture(
+        label: &str,
+        gain: &str,
+        wav_frames: usize,
+        frames: i64,
+        cues: &[(CueMode, EventAt)],
+    ) -> SpeakerFixture {
+        let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let se_wav = root.join("rain.wav");
-        let voice_wav = root.join("edit.wav");
-        otohane_audio::media::wave::write_pcm24(&se_wav, &vec![0i32; 48_000], 48_000, 1)
-            .expect("write se wav");
-        otohane_audio::media::wave::write_pcm24(&voice_wav, &vec![0i32; 48_000], 48_000, 1)
-            .expect("write voice wav");
+        for (file, len) in [("se.wav", wav_frames), ("edit.wav", 48_000)] {
+            otohane_audio::media::wave::write_pcm24(&root.join(file), &vec![0; len], 48_000, 1)
+                .unwrap();
+        }
         let labels_path = root.join("se_labels.yaml");
-        std::fs::write(&labels_path, "雨:\n  path: rain.wav\n  gain_db: -6.0\n")
-            .expect("write labels");
-        let script_path = root.join("Tr1.txt");
         std::fs::write(
-            &script_path,
-            "[SE: 雨、以降]\nこんにちは。\n[SE: 雨、停止]\n",
+            &labels_path,
+            format!("{label}:\n  path: se.wav\n  gain_db: {gain}\n"),
         )
-        .expect("write script");
+        .unwrap();
+        std::fs::write(root.join("Tr1.txt"), "こんにちは。\n").unwrap();
         std::fs::write(
             root.join("otohane.yaml"),
             concat!(
@@ -329,66 +362,57 @@ mod tests {
         )
         .expect("write work");
         let work = Work::load(root).expect("load work");
-        let definition = &work.tracks[0];
-        let labels = Labels::load_in_work(&labels_path, root, &[]).expect("load labels");
 
-        let script = Script {
+        let labels = Labels::load_in_work(&labels_path, root, &[]).unwrap();
+        let clock = Clock::<Source>::new(1, SampleRate::new(48_000).unwrap()).unwrap();
+        let mut prepared = dialogue_track(snapshot(clock, frames, hash('1'), None, None), &[]);
+        prepared.labels = Some(labels);
+        let mut script = Script {
             compiled: None,
             readings: Default::default(),
             sha256: "0".repeat(64),
-            lines: vec![
-                Line {
-                    id: "se1".into(),
-                    line_number: 1,
-                    kind: LineKind::Se {
-                        label: "雨".into(),
-                        mode: CueMode::Start,
-                    },
-                },
-                Line {
-                    id: "se2".into(),
-                    line_number: 2,
-                    kind: LineKind::Se {
-                        label: "雨".into(),
-                        mode: CueMode::Stop {
-                            start: "se1".into(),
-                        },
-                    },
-                },
-            ],
-            events: BTreeMap::from([
-                (
-                    "se1".into(),
-                    EventPlacement {
-                        target: EventTarget::Utterance("L1".into()),
-                        at: EventAt::Start,
-                        owner: None,
-                        angle: None,
-                        pan: None,
-                    },
-                ),
-                (
-                    "se2".into(),
-                    EventPlacement {
-                        target: EventTarget::Utterance("L1".into()),
-                        at: EventAt::End,
-                        owner: None,
-                        angle: None,
-                        pan: None,
-                    },
-                ),
-            ]),
+            lines: Vec::new(),
+            events: BTreeMap::new(),
         };
+        for (index, (mode, at)) in cues.iter().enumerate() {
+            let id = format!("se{}", index + 1);
+            script.events.insert(id.clone(), placement(at.clone()));
+            script.lines.push(Line {
+                id,
+                line_number: index + 1,
+                kind: LineKind::Se {
+                    label: label.into(),
+                    mode: mode.clone(),
+                },
+            });
+        }
+        SpeakerFixture {
+            _dir: dir,
+            work,
+            prepared,
+            script,
+        }
+    }
 
-        let rate = SampleRate::new(48_000).expect("rate");
-        let src_clock = Clock::<Source>::new(1, rate).expect("src clock");
-        let prog_clock = Clock::<Program>::new(2, rate).expect("prog clock");
-        let snap = snapshot(src_clock, 96_000, hash('1'), None, None);
-
-        let run_case = |onset: ContinuousSeOnset, start_frame: i64, stop_frame: i64| {
-            let mut prepared = dialogue_track(snap.clone(), &[]);
-            prepared.labels = Some(labels.clone());
-            prepared.continuous_se_onset = onset;
+    #[test]
+    fn speaker_effects_enforces_continuous_se_require_voice_overlap() {
+        let mut fixture = speaker_fixture(
+            "雨",
+            "-6.0",
+            48_000,
+            96_000,
+            &[
+                (CueMode::Start, EventAt::Start),
+                (
+                    CueMode::Stop {
+                        start: "se1".into(),
+                    },
+                    EventAt::End,
+                ),
+            ],
+        );
+        let mut run_case = |onset: ContinuousSeOnset, start_frame: i64, stop_frame: i64| {
+            fixture.prepared.continuous_se_onset = onset;
             let timeline = Timeline {
                 schema: SCHEMA.into(),
                 program_clock: 48_000,
@@ -429,8 +453,7 @@ mod tests {
                 se: vec![],
                 spacing_blocks: vec![],
             };
-            speaker_effects(&prepared, definition, &script, &timeline, prog_clock, -23.0)
-                .map(|_| ())
+            fixture.effects(&timeline).map(|_| ())
         };
 
         run_case(ContinuousSeOnset::AllowUnmasked, 0, 40_000)
@@ -456,66 +479,13 @@ mod tests {
 
     #[test]
     fn speaker_effects_preserves_unquantized_word_and_layer_gains() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
-        let se_wav = root.join("tap.wav");
-        let voice_wav = root.join("edit.wav");
-        otohane_audio::media::wave::write_pcm24(&se_wav, &vec![0i32; 4_800], 48_000, 1)
-            .expect("write se wav");
-        otohane_audio::media::wave::write_pcm24(&voice_wav, &vec![0i32; 48_000], 48_000, 1)
-            .expect("write voice wav");
-        let labels_path = root.join("se_labels.yaml");
-        std::fs::write(&labels_path, "タップ:\n  path: tap.wav\n  gain_db: -0.05\n")
-            .expect("write labels");
-        let script_path = root.join("Tr1.txt");
-        std::fs::write(&script_path, "こんにちは。\n[SE: タップ]\n").expect("write script");
-        std::fs::write(
-            root.join("otohane.yaml"),
-            concat!(
-                "schema: otohane.work.v1\n",
-                "work_id: demo\n",
-                "script: Tr1.txt\n",
-                "se:\n",
-                "  labels: se_labels.yaml\n",
-                "tracks:\n",
-                "  - id: Tr1\n",
-                "    audio:\n",
-                "      edit: edit.wav\n",
-            ),
-        )
-        .expect("write work");
-        let work = Work::load(root).expect("load work");
-        let definition = &work.tracks[0];
-        let labels = Labels::load_in_work(&labels_path, root, &[]).expect("load labels");
-        let script = Script {
-            compiled: None,
-            readings: Default::default(),
-            sha256: "0".repeat(64),
-            lines: vec![Line {
-                id: "se1".into(),
-                line_number: 2,
-                kind: LineKind::Se {
-                    label: "タップ".into(),
-                    mode: CueMode::OneShot,
-                },
-            }],
-            events: BTreeMap::from([(
-                "se1".into(),
-                EventPlacement {
-                    target: EventTarget::Utterance("L1".into()),
-                    at: EventAt::Start,
-                    owner: None,
-                    angle: None,
-                    pan: None,
-                },
-            )]),
-        };
-        let rate = SampleRate::new(48_000).expect("rate");
-        let src_clock = Clock::<Source>::new(1, rate).expect("src clock");
-        let prog_clock = Clock::<Program>::new(2, rate).expect("prog clock");
-        let snap = snapshot(src_clock, 48_000, hash('1'), None, None);
-        let mut prepared = dialogue_track(snap, &[]);
-        prepared.labels = Some(labels);
+        let fixture = speaker_fixture(
+            "タップ",
+            "-0.05",
+            4_800,
+            48_000,
+            &[(CueMode::OneShot, EventAt::Start)],
+        );
         let timeline = Timeline {
             schema: SCHEMA.into(),
             program_clock: 48_000,
@@ -529,8 +499,7 @@ mod tests {
             spacing_blocks: vec![],
         };
         let SpeakerEffects { ir, raw_gains, .. } =
-            speaker_effects(&prepared, definition, &script, &timeline, prog_clock, -23.0)
-                .expect("speaker effects");
+            fixture.effects(&timeline).expect("speaker effects");
         let SeRawGain { word_db, layer_db } = raw_gains["se:se1:0"];
         assert_eq!(word_db, -0.05);
         assert_eq!(layer_db, 0.0);

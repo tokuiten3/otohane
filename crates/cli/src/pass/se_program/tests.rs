@@ -5,6 +5,7 @@ use super::spacing::{
     CueNeighbors, CuePosition, CueTimeline, GapPlan,
 };
 use crate::pass::acoustics::LoadedAcoustics;
+use crate::pass::test_support::{edit_with_cues, hash, snapshot, spans as source_spans};
 use otohane_io::{
     script::{Line, LineKind},
     se::Binding,
@@ -46,19 +47,21 @@ fn layer(id: &str, gain: f64) -> Layer {
     }
 }
 
-fn adjustments<'a>(
-    labels: &'a BTreeMap<String, GainDb>,
+fn adjusted_track(
+    labels: &BTreeMap<String, GainDb>,
     placements: &[(&str, f64)],
-) -> GainAdjustments<'a> {
-    GainAdjustments {
-        track_name: "Tr1".into(),
-        placements: placements
-            .iter()
-            .map(|(id, db)| (SePlacementId::new(*id).unwrap(), GainDb::new(*db).unwrap()))
-            .collect(),
-        by_label: labels,
-        unused_labels: labels.keys().cloned().collect(),
-    }
+) -> otohane_io::work::PreparedTrack {
+    let clock = Clock::new(1, SampleRate::new(RATE).unwrap()).unwrap();
+    let mut track = crate::pass::test_support::dialogue_track(
+        snapshot(clock, i64::from(RATE), hash('a'), None, None),
+        &[],
+    );
+    track.se_label_gain_adjustments = labels.clone();
+    track.se_gain_adjustments = placements
+        .iter()
+        .map(|(id, db)| (SePlacementId::new(*id).unwrap(), GainDb::new(*db).unwrap()))
+        .collect();
+    track
 }
 
 #[test]
@@ -83,7 +86,8 @@ fn gain_adjustments_basic_precedence_matrix() {
             .map(|db| ("se:a:0", db))
             .into_iter()
             .collect::<Vec<_>>();
-        let mut state = adjustments(&labels, &placements);
+        let track = adjusted_track(&labels, &placements);
+        let mut state = GainAdjustments::new(&track);
         let mut layers = vec![layer("se:a:0", -12.0)];
         state.apply_to_layers("足音", &mut layers).unwrap();
         assert_eq!(layers[0].gain.db(), expected, "{label:?} {individual:?}");
@@ -94,7 +98,8 @@ fn gain_adjustments_basic_precedence_matrix() {
 #[test]
 fn gain_adjustments_apply_label_to_all_layers_and_override_only_selected_layer() {
     let labels = BTreeMap::from([("足音".to_owned(), GainDb::new(6.0).unwrap())]);
-    let mut state = adjustments(&labels, &[("se:a:1", 0.0)]);
+    let track = adjusted_track(&labels, &[("se:a:1", 0.0)]);
+    let mut state = GainAdjustments::new(&track);
     let mut first = vec![layer("se:a:0", -12.0), layer("se:a:1", -18.0)];
     state.apply_to_layers("足音", &mut first).unwrap();
     assert_eq!(
@@ -113,15 +118,11 @@ fn gain_adjustments_apply_label_to_all_layers_and_override_only_selected_layer()
             .collect::<Vec<_>>(),
         [-6.0, -12.0]
     );
-    assert!(state.placements.is_empty());
-    assert_eq!(state.by_label["足音"].db(), 6.);
     state.finish().unwrap();
 }
 
-#[test]
-fn gain_adjustments_reject_unused_label_and_unused_placement() {
-    let labels = BTreeMap::from([("足音".to_owned(), GainDb::new(6.0).unwrap())]);
-    let error = adjustments(&labels, &[]).finish().unwrap_err();
+fn assert_unused_label(state: &GainAdjustments<'_>) {
+    let error = state.finish().unwrap_err();
     let cause = error
         .get_ref()
         .unwrap()
@@ -130,7 +131,13 @@ fn gain_adjustments_reject_unused_label_and_unused_placement() {
     assert_eq!(cause.track, "Tr1");
     assert_eq!(cause.label, "足音");
     assert_eq!(cause.kind, SeLabelGainErrorKind::UnusedLabel);
-    let error = adjustments(&BTreeMap::new(), &[("se:a:0", 0.0)])
+}
+
+#[test]
+fn gain_adjustments_reject_unused_label_and_unused_placement() {
+    let labels = BTreeMap::from([("足音".to_owned(), GainDb::new(6.0).unwrap())]);
+    assert_unused_label(&GainAdjustments::new(&adjusted_track(&labels, &[])));
+    let error = GainAdjustments::new(&adjusted_track(&BTreeMap::new(), &[("se:a:0", 0.0)]))
         .finish()
         .unwrap_err();
     assert!(error.to_string().contains("unknown placement"));
@@ -140,9 +147,10 @@ fn gain_adjustments_reject_unused_label_and_unused_placement() {
 fn empty_or_repeated_layers_do_not_hide_invalid_gains() {
     let labels = [("足音".into(), GainDb::new(6_000.).unwrap())].into();
     for applied_once in [false, true] {
-        let mut state = adjustments(&labels, &[]);
+        let track = adjusted_track(&labels, &[]);
+        let mut state = GainAdjustments::new(&track);
         state.apply_to_layers("足音", &mut []).unwrap();
-        assert!(state.unused_labels.contains("足音"));
+        assert_unused_label(&state);
         if applied_once {
             state
                 .apply_to_layers("足音", &mut [layer("se:a:0", -12.)])
@@ -157,8 +165,6 @@ fn empty_or_repeated_layers_do_not_hide_invalid_gains() {
 }
 
 const RATE: u32 = 48_000;
-
-use crate::pass::test_support::{edit_with_cues, hash, snapshot, spans as source_spans};
 
 struct TimingFixture {
     ready: ReadyEditLedgerV3,

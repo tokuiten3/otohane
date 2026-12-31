@@ -221,6 +221,13 @@ pub(crate) fn dialogue_track(
     }
 }
 
+pub(crate) struct CueAnchor<'a> {
+    pub key: &'a str,
+    pub frame: i64,
+    pub role: otohane_plan::edit_v3::SeAnchorRole,
+    pub pan: Option<otohane_plan::se::Pan>,
+}
+
 pub(super) fn edit_with_cues(
     snapshot: &InputSnapshot,
     parts: &[(
@@ -229,7 +236,7 @@ pub(super) fn edit_with_cues(
         Option<otohane_plan::edit_v3::DropReasonV3>,
         Option<&str>,
     )],
-    cues: &[(&str, i64, otohane_plan::edit_v3::SeAnchorRole)],
+    cues: &[CueAnchor<'_>],
 ) -> otohane_plan::edit_v3::ReadyEditLedgerV3 {
     use edit_fixture::{drop, id};
     use otohane_plan::edit_v3::{
@@ -246,7 +253,7 @@ pub(super) fn edit_with_cues(
     let edges = parts
         .iter()
         .flat_map(|&(a, b, _, _)| [a, b])
-        .chain(cues.iter().map(|cue| cue.1))
+        .chain(cues.iter().map(|cue| cue.frame))
         .collect::<std::collections::BTreeSet<_>>();
     let points = edges
         .into_iter()
@@ -278,12 +285,12 @@ pub(super) fn edit_with_cues(
         .collect();
     let anchors = cues
         .iter()
-        .map(|&(key, frame, role)| SeAnchorV3 {
+        .map(|cue| SeAnchorV3 {
             source: None,
-            pan: None,
-            se_key: id(key),
-            boundary_id: boundary(frame),
-            role,
+            pan: cue.pan,
+            se_key: id(cue.key),
+            boundary_id: boundary(cue.frame),
+            role: cue.role,
         })
         .collect();
     EditLedgerV3::new(binding.clone(), None, catalog, segments, anchors)

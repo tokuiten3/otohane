@@ -1,6 +1,6 @@
 use std::{fs, path::Path};
 
-use crate::pass::test_support::write_wave;
+use crate::pass::test_support::{write_wave, CueAnchor};
 use otohane_io::{
     audio::{read_verified_pcm24, VerifiedPcm24},
     envelope_levels::read_verified_levels_with_window,
@@ -304,8 +304,18 @@ fn render_pauses(fixture: PauseFixture) -> RenderedPauses {
         })
         .collect::<Vec<_>>();
     let anchors = [
-        ("se:1:room%20tone", 70 * UNIT, SeAnchorRole::Start),
-        ("se:2:room%20tone", 89 * UNIT, SeAnchorRole::Stop),
+        CueAnchor {
+            key: "se:1:room%20tone",
+            frame: 70 * UNIT,
+            role: SeAnchorRole::Start,
+            pan: None,
+        },
+        CueAnchor {
+            key: "se:2:room%20tone",
+            frame: 89 * UNIT,
+            role: SeAnchorRole::Stop,
+            pan: None,
+        },
     ];
     let edit = crate::pass::test_support::edit_with_cues(
         &track.snapshot,
