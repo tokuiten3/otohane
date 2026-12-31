@@ -38,12 +38,7 @@ impl Runner<'_> {
                 pass::pack::asr::Response::standalone(path.to_owned()),
             )
         });
-        self.settings.input(track)?.dialogue_observations(
-            prepared,
-            self.settings.g2p_dictionary_sha256.as_deref(),
-            external.as_ref().or(self.settings.acquisition.as_ref()),
-            &track.audio.edit,
-        )
+        self.settings.observe(track, prepared, external.as_ref())
     }
 
     pub(super) fn transcript(
@@ -195,7 +190,7 @@ impl Runner<'_> {
         let mut published = self
             .published_reference(track, state, build)?
             .ok_or_else(|| invalid("公開済み build の解析参照がありません"))?;
-        published.locate(self.work_root)?;
+        published.locate(self.work.work_root())?;
         let report_path = dir.join("build-report.json");
         let report = pass::probe_build(&report_path)?;
         let id = ContentHash::parse_hex(&published.analysis_id).or_invalid()?;

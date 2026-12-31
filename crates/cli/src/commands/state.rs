@@ -31,11 +31,7 @@ impl Published {
             edit.locate(work)?;
         }
         for companion in &mut self.companions {
-            companion.root = locate_analysis(work, &companion.root, &companion.id)?;
-            companion.edit_ledger = locate_file(work, &companion.edit_ledger)?;
-            if let Some(edit) = &mut companion.edit {
-                edit.locate(work)?;
-            }
+            companion.locate(work)?;
         }
         Ok(())
     }
@@ -58,6 +54,25 @@ pub(super) struct EditReference {
     pub catalog: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drop_heard: Option<PathBuf>,
+}
+
+impl AnalysisReference {
+    fn locate(&mut self, work: &Path) -> io::Result<()> {
+        self.root = locate_analysis(work, &self.root, &self.id)?;
+        self.edit_ledger = locate_file(work, &self.edit_ledger)?;
+        if let Some(edit) = &mut self.edit {
+            edit.locate(work)?;
+        }
+        Ok(())
+    }
+    pub(super) fn store(&mut self, work: &Path) -> io::Result<()> {
+        self.root = store_path(work, &self.root)?;
+        self.edit_ledger = store_path(work, &self.edit_ledger)?;
+        if let Some(edit) = &mut self.edit {
+            edit.store(work)?;
+        }
+        Ok(())
+    }
 }
 
 impl EditReference {
@@ -176,6 +191,13 @@ pub(super) struct Archive {
     pub id: ContentHash,
 }
 
+fn archive_pointer(state: &Path, project: &str, id: ContentHash) -> PathBuf {
+    state
+        .join("analyses")
+        .join(crate::util::project_component(project).as_ref())
+        .join(format!("{}.json", id.to_hex()))
+}
+
 pub(super) fn register(
     state: &Path,
     work: &Path,
@@ -187,10 +209,7 @@ pub(super) fn register(
         root: store_path(work, root)?,
         analysis_id: id.to_hex(),
     };
-    let path = state
-        .join("analyses")
-        .join(crate::util::project_component(project).as_ref())
-        .join(format!("{}.json", member.analysis_id));
+    let path = archive_pointer(state, project, id);
     write_json(&path, &member)
 }
 
@@ -200,10 +219,7 @@ pub(super) fn lookup_analysis_id(
     project: &str,
     id: ContentHash,
 ) -> io::Result<Archive> {
-    let reference = state
-        .join("analyses")
-        .join(crate::util::project_component(project).as_ref())
-        .join(format!("{}.json", id.to_hex()));
+    let reference = archive_pointer(state, project, id);
     if let Some(entry) = maybe_read::<ArchiveLocation>(&reference)? {
         let root = locate_analysis(work, &entry.root, &id.to_hex())?;
         if entry.analysis_id == id.to_hex()

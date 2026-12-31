@@ -1,6 +1,20 @@
 use super::*;
 use crate::util::project_component;
 
+pub(super) enum EditFile {
+    Ledger,
+    Map,
+    DropFacts,
+}
+impl EditFile {
+    fn argument(self, args: &Arguments) -> (Option<&Path>, &'static str) {
+        match self {
+            Self::Ledger => (args.edit.as_deref(), "edit.json"),
+            Self::Map => (args.map.as_deref(), "map.json"),
+            Self::DropFacts => (args.drop_heard.as_deref(), "drop-facts.json"),
+        }
+    }
+}
 impl Runner<'_> {
     pub(super) fn analysis_root(&self, track: &Track) -> PathBuf {
         self.analysis_base
@@ -22,11 +36,10 @@ impl Runner<'_> {
         track: &Track,
         selected: bool,
     ) -> io::Result<Option<(PathBuf, EditReference)>> {
-        let edit = self.edit_path(track, selected, &self.args.edit, "edit.json")?;
+        let edit = self.edit_path(track, selected, EditFile::Ledger)?;
         let Some(edit) = edit else { return Ok(None) };
-        let catalog = self.edit_path(track, selected, &self.args.map, "map.json")?;
-        let drop_heard =
-            self.edit_path(track, selected, &self.args.drop_heard, "drop-facts.json")?;
+        let catalog = self.edit_path(track, selected, EditFile::Map)?;
+        let drop_heard = self.edit_path(track, selected, EditFile::DropFacts)?;
         Ok(Some((
             edit,
             EditReference {
@@ -40,16 +53,12 @@ impl Runner<'_> {
         &self,
         track: &Track,
         selected: bool,
-        path: &Option<PathBuf>,
-        filename: &str,
+        file: EditFile,
     ) -> io::Result<Option<PathBuf>> {
-        track_file(
-            path.as_deref()
-                .filter(|path| selected || is_track_pattern(path)),
-            track,
-            filename,
-            selected,
-        )
+        let (path, filename) = file.argument(self.args);
+        path.filter(|path| selected || is_track_pattern(path))
+            .map(|path| track_file(path, track, filename, selected))
+            .transpose()
     }
 
     pub(super) fn edit_analysis(
@@ -62,7 +71,7 @@ impl Runner<'_> {
                 let id = crate::commands::map::analysis_id(path)?;
                 return state::lookup_analysis_id(
                     &self.state_root(),
-                    self.work_root,
+                    self.work.work_root(),
                     &track.project_id,
                     id,
                 );
@@ -186,9 +195,7 @@ impl Runner<'_> {
 
     pub(super) fn transcripts(&self, track: &Track) -> io::Result<Option<RecordedScriptMatch>> {
         self.settings
-            .input(track)?
-            .script_match
-            .as_ref()
+            .recorded_script_match(track)?
             .map(|path| RecordedScriptMatch::decode(&fs::read(path)?))
             .transpose()
     }
@@ -200,16 +207,14 @@ impl Runner<'_> {
         if let Some(recorded) = transcripts {
             return Ok(Some(ScriptMatchSource::Recorded(recorded)));
         }
-        self.live_script_match(self.args.final_asr)
+        self.args
+            .final_asr
+            .then(|| self.live_script_match())
+            .transpose()
     }
-
-    pub(super) fn live_script_match(
-        &self,
-        enabled: bool,
-    ) -> io::Result<Option<ScriptMatchSource<'static>>> {
+    pub(super) fn live_script_match(&self) -> io::Result<ScriptMatchSource<'static>> {
         let prompt = self.work.resolved_settings.analysis.asr_prompt.as_deref();
-        let runtime = self.settings.final_asr(enabled, prompt)?;
-        Ok(runtime.map(ScriptMatchSource::Live))
+        self.settings.final_asr(prompt).map(ScriptMatchSource::Live)
     }
 
     pub(super) fn fallback_inspection(
@@ -237,7 +242,7 @@ impl Runner<'_> {
         work_gain_tracks: &'a [WorkGainTrack<'a>],
     ) -> io::Result<VoicePassOptions<'a>> {
         Ok(VoicePassOptions {
-            work_root: self.work_root,
+            work_root: self.work.work_root(),
             soundcraft_binary: &self.settings.soundcraft,
             output: &self.work.output,
             program_clock: program_clock(prepared)?,
@@ -292,12 +297,11 @@ fn track_pattern(value: &str) -> bool {
 }
 
 pub(super) fn track_file(
-    path: Option<&Path>,
+    path: &Path,
     track: &Track,
     filename: &str,
     allow_direct: bool,
-) -> io::Result<Option<PathBuf>> {
-    let Some(path) = path else { return Ok(None) };
+) -> io::Result<PathBuf> {
     if path.is_dir() {
         let nested = path
             .join(project_component(&track.project_id).as_ref())
@@ -306,27 +310,27 @@ pub(super) fn track_file(
             if let Some(speaker) = &track.speaker {
                 let by_track_speaker = path.join(&track.name).join(speaker).join(filename);
                 if by_track_speaker.is_file() {
-                    return Ok(Some(by_track_speaker));
+                    return Ok(by_track_speaker);
                 }
                 if allow_direct {
                     let by_speaker = path.join(speaker).join(filename);
                     if by_speaker.is_file() {
-                        return Ok(Some(by_speaker));
+                        return Ok(by_speaker);
                     }
                 }
             }
             if allow_direct {
                 let direct = path.join(filename);
                 if direct.is_file() {
-                    return Ok(Some(direct));
+                    return Ok(direct);
                 }
             }
         }
-        return Ok(Some(nested));
+        return Ok(nested);
     }
     let value = path.to_string_lossy();
     if !track_pattern(&value) {
-        return Ok(Some(path.to_owned()));
+        return Ok(path.to_owned());
     }
     let mut value = value
         .replace(
@@ -349,7 +353,7 @@ pub(super) fn track_file(
             value = value.replace(token, &number);
         }
     }
-    Ok(Some(PathBuf::from(value)))
+    Ok(PathBuf::from(value))
 }
 
 pub(super) fn gain_tracks<'a>(
@@ -400,21 +404,18 @@ mod tests {
         std::fs::write(flat.join("map.json"), "{}").unwrap();
 
         assert_eq!(
-            track_file(Some(&flat), tr3, "map.json", true).unwrap(),
-            Some(flat.join("map.json"))
+            track_file(&flat, tr3, "map.json", true).unwrap(),
+            flat.join("map.json")
         );
         assert_eq!(
-            track_file(Some(&flat), tr1, "map.json", false).unwrap(),
-            Some(flat.join("demo_Tr1").join("map.json"))
+            track_file(&flat, tr1, "map.json", false).unwrap(),
+            flat.join("demo_Tr1").join("map.json")
         );
 
         let nested = flat.join("demo_Tr3").join("map.json");
         std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
         std::fs::write(&nested, "{}").unwrap();
-        assert_eq!(
-            track_file(Some(&flat), tr3, "map.json", true).unwrap(),
-            Some(nested)
-        );
+        assert_eq!(track_file(&flat, tr3, "map.json", true).unwrap(), nested);
     }
 
     #[test]
@@ -485,20 +486,20 @@ mod tests {
         std::fs::write(map_tr1.join("a/map.json"), "{}").unwrap();
 
         assert_eq!(
-            track_file(Some(&map_tr1), tr1_a, "map.json", true).unwrap(),
-            Some(map_tr1.join("a/map.json"))
+            track_file(&map_tr1, tr1_a, "map.json", true).unwrap(),
+            map_tr1.join("a/map.json")
         );
         assert_ne!(
-            track_file(Some(&map_tr1), tr2_a, "map.json", false).unwrap(),
-            Some(map_tr1.join("a/map.json"))
+            track_file(&map_tr1, tr2_a, "map.json", false).unwrap(),
+            map_tr1.join("a/map.json")
         );
 
         let multi_track_dir = dir.path().join("maps");
         std::fs::create_dir_all(multi_track_dir.join("Tr2/a")).unwrap();
         std::fs::write(multi_track_dir.join("Tr2/a/map.json"), "{}").unwrap();
         assert_eq!(
-            track_file(Some(&multi_track_dir), tr2_a, "map.json", false).unwrap(),
-            Some(multi_track_dir.join("Tr2/a/map.json"))
+            track_file(&multi_track_dir, tr2_a, "map.json", false).unwrap(),
+            multi_track_dir.join("Tr2/a/map.json")
         );
     }
 }

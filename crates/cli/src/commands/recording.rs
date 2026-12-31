@@ -42,22 +42,22 @@ const SOUNDCRAFT: &str = "soundcraft-cli";
 pub(super) struct Settings {
     schema: String,
     pub soundcraft: PathBuf,
-    pub g2p_dictionary_sha256: Option<String>,
+    g2p_dictionary_sha256: Option<String>,
     pub acquisition: Option<Acquisition>,
     catalog: Option<PathBuf>,
     #[serde(default)]
     assets: Vec<CatalogEntry>,
     synchronization: Option<SyncProfile>,
-    pub tracks: BTreeMap<String, RecordedInput>,
+    tracks: BTreeMap<String, RecordedInput>,
     #[serde(skip)]
     default_machine_track: RecordedInput,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct RecordedInput {
+struct RecordedInput {
     asr: Option<PathBuf>,
-    pub script_match: Option<PathBuf>,
+    script_match: Option<PathBuf>,
     local_alignment: Option<PathBuf>,
     #[serde(default)]
     protected: Vec<[i64; 2]>,
@@ -290,14 +290,10 @@ impl Settings {
 
     pub fn final_asr(
         &self,
-        enabled: bool,
         prompt: Option<&str>,
-    ) -> io::Result<Option<otohane_render::cutcheck::script::CloudScriptMatch>> {
-        if !enabled {
-            return Ok(None);
-        }
-        if matches!(self.acquisition, Some(Acquisition::Installed)) {
-            super::observation::final_asr(prompt).map(Some)
+    ) -> io::Result<otohane_render::cutcheck::script::CloudScriptMatch> {
+        if self.is_installed() {
+            super::observation::final_asr(prompt)
         } else {
             Err(invalid("--final-asr requires an installed ASR route"))
         }
@@ -330,7 +326,7 @@ impl Settings {
         prepared.verify_reusable_inputs(work, track, catalog)?;
         context.verify_track_audio(track, &prepared.snapshot)?;
         context.verify_se_assets(&prepared)?;
-        if matches!(self.acquisition, Some(Acquisition::Installed))
+        if self.is_installed()
             && prepared
                 .processed_sync
                 .as_ref()
@@ -343,15 +339,31 @@ impl Settings {
         Ok(prepared)
     }
 
-    pub fn input(&self, track: &Track) -> io::Result<&RecordedInput> {
+    fn is_installed(&self) -> bool {
+        matches!(self.acquisition, Some(Acquisition::Installed))
+    }
+    pub(super) fn recorded_script_match(&self, track: &Track) -> io::Result<Option<&Path>> {
+        Ok(self.input(track)?.script_match.as_deref())
+    }
+    pub(super) fn observe(
+        &self,
+        track: &Track,
+        prepared: &PreparedTrack,
+        external: Option<&Acquisition>,
+    ) -> io::Result<(Observation, Option<RecordedDialogue>)> {
+        self.input(track)?.dialogue_observations(
+            prepared,
+            self.g2p_dictionary_sha256.as_deref(),
+            external.or(self.acquisition.as_ref()),
+            &track.audio.edit,
+        )
+    }
+    fn input(&self, track: &Track) -> io::Result<&RecordedInput> {
         let key = track
             .speaker
             .as_ref()
             .map(|speaker| format!("{}:{speaker}", track.name));
-        self.input_for_name(key.as_ref().unwrap_or(&track.name))
-    }
-
-    pub(super) fn input_for_name(&self, name: &str) -> io::Result<&RecordedInput> {
+        let name = key.as_ref().unwrap_or(&track.name);
         self.tracks
             .get(name)
             .or_else(|| {
@@ -474,7 +486,7 @@ impl RecordedInput {
         .or_invalid()
     }
 
-    pub fn dialogue_observations(
+    fn dialogue_observations(
         &self,
         track: &PreparedTrack,
         expected_dictionary: Option<&str>,
@@ -496,27 +508,34 @@ impl RecordedInput {
             Ok((observation, local))
         }
     }
+}
 
-    pub fn run_analysis(
+impl Settings {
+    pub(super) fn analyze(
         &self,
+        lane: &Track,
         track: &PreparedTrack,
         work: &Work,
         analysis_root: &Path,
-        expected_dictionary: Option<&str>,
-        acquisition: Option<&Acquisition>,
-        edit_path: &Path,
+        external: Option<&Acquisition>,
     ) -> io::Result<ContentHash> {
+        let input = self.input(lane)?;
         let (dialogue, pcm) = std::thread::scope(|scope| {
             let pcm = scope.spawn(|| pass::observe_loaded_pcm(track, work));
             (
-                self.dialogue_observations(track, expected_dictionary, acquisition, edit_path),
+                input.dialogue_observations(
+                    track,
+                    self.g2p_dictionary_sha256.as_deref(),
+                    external.or(self.acquisition.as_ref()),
+                    &lane.audio.edit,
+                ),
                 pcm.join(),
             )
         });
         let (observation, local) = dialogue?;
         let clock = track.snapshot.bundle().clock();
-        let protected = spans(clock, &self.protected)?;
-        let confirmed_clean = spans(clock, &self.confirmed_clean)?;
+        let protected = spans(clock, &input.protected)?;
+        let confirmed_clean = spans(clock, &input.confirmed_clean)?;
         let pcm = pcm.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
         pass::analyze_loaded_pcm(
             track,

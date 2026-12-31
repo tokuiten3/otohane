@@ -42,11 +42,12 @@ mod voices_gain;
 
 use inputs::{
     build_input_failure, gain_tracks, is_track_pattern, latest_analysis, unresolved_companions,
+    EditFile,
 };
 use publication::{PendingBuild, PublicationStaging};
 
 use super::{
-    arguments::{Arguments, Command},
+    arguments::{Arguments, CheckTarget, Command},
     audition_se,
     recording::{program_clock, Settings},
     report::{Report, TrackResult},
@@ -132,6 +133,113 @@ fn write_runner_metrics() -> io::Result<()> {
     Ok(())
 }
 
+fn selected_tracks<'a>(args: &Arguments, work: &'a Work) -> Result<Vec<&'a Track>, VoicePassError> {
+    let selected = work
+        .tracks
+        .iter()
+        .filter(|track| args.tracks.is_empty() || args.tracks.contains(&track.name))
+        .collect::<Vec<_>>();
+    if selected.is_empty() || (!args.tracks.is_empty() && selected.len() != args.tracks.len()) {
+        return Err(invalid("指定したトラックが作品にありません").into());
+    }
+    Ok(selected)
+}
+fn validate_selection(args: &Arguments, selected: &[&Track]) -> Result<(), VoicePassError> {
+    if matches!(&args.command, Command::Check(CheckTarget::Reports(reports)) if reports.len()!=selected.len())
+    {
+        return Err(invalid(
+            "--build-report には対象トラックごとの公開済みbuildを一つずつ指定してください",
+        )
+        .into());
+    }
+    if let Some(path) = args.command.asr_transcript() {
+        if args.command.finished_audio().is_some() {
+            if !path.symlink_metadata()?.is_file() {
+                return Err(invalid("--asr-transcript requires a single regular file").into());
+            }
+        } else {
+            let mut paths = BTreeSet::new();
+            for lane in selected.iter().flat_map(|track| track.lanes()) {
+                let file = inputs::track_file(path, &lane, "transcript.json", true)?;
+                if !paths.insert(file) {
+                    return Err(
+                        invalid("--asr-transcript requires a distinct file per lane").into(),
+                    );
+                }
+            }
+        }
+    }
+    if selected.len() > 1
+        && [&args.edit, &args.map, &args.drop_heard]
+            .into_iter()
+            .filter_map(|path| path.as_deref())
+            .any(|path| !is_track_pattern(path))
+    {
+        return Err(invalid(
+            "複数トラックの --edit / --map / --drop-heard にはフォルダかトラック別のパターンを指定してください",
+        )
+        .into());
+    }
+    Ok(())
+}
+fn track_jobs(args: &Arguments, work: &Work, count: usize) -> NonZeroUsize {
+    if args.command == Command::Build
+        && !args.draft
+        && count > 1
+        && work.resolved_settings.editing.voice.target_lufs.is_some()
+        && !work.gain_reference_path().exists()
+    {
+        NonZeroUsize::MIN
+    } else {
+        effective_jobs(args.jobs, count)
+    }
+}
+impl Runner<'_> {
+    fn compute(&self, track: &Track, attempt: Option<&Attempt>) -> ComputedTrack {
+        let mut computed = self.track(track, attempt).unwrap_or_else(|error| {
+            let mut result = TrackResult::failed(track, &self.args.command, &error);
+            result.last_attempt = attempt.cloned();
+            ComputedTrack::from_result(result)
+        });
+        if matches!(self.args.command, Command::Check(_)) {
+            computed.result.reasons.extend(
+                    self.work.unused_marker_tracks(self.work.work_root(),track)
+                        .into_iter()
+                        .map(|(speaker,path)| OutcomeReason::EditFinding {
+                            track: track.name.clone(),
+                            blocking: false,
+                            finding: serde_json::json!({"kind": "unused_marker_track", "speaker":speaker, "path": path.to_string_lossy()}),
+                        }),
+                );
+        }
+        if self.args.command == Command::Build && computed.result.artifacts.is_empty() {
+            computed.result.acceptance_inspection =
+                self.fallback_inspection(track, &computed.result.reasons);
+        }
+        computed
+    }
+}
+fn report_inputs(work: &Work, selected: &[&Track]) -> io::Result<super::report::Inputs> {
+    Ok(super::report::Inputs {
+        edit: selected
+            .iter()
+            .flat_map(|track| track.lanes())
+            .map(|lane| {
+                let id = match &lane.speaker {
+                    Some(speaker) => format!("{}:{speaker}", lane.name),
+                    None => lane.name.clone(),
+                };
+                super::report::InputAudio::read(&id, &lane.audio.edit, None)
+            })
+            .collect::<io::Result<_>>()?,
+        references: work
+            .references
+            .iter()
+            .map(super::report::InputAudio::reference)
+            .collect::<io::Result<_>>()?,
+    })
+}
+
 pub(super) fn run(
     args: Arguments,
     config: &std::sync::Arc<otohane_foundation::config::ProjectConfig>,
@@ -162,75 +270,25 @@ pub(super) fn run(
         }
         Err(error) => return Err(error.into()),
     };
-    let selected = work
-        .tracks
-        .iter()
-        .filter(|track| args.tracks.is_empty() || args.tracks.contains(&track.name))
-        .collect::<Vec<_>>();
-    if selected.is_empty() || (!args.tracks.is_empty() && selected.len() != args.tracks.len()) {
-        return Err(invalid("指定したトラックが作品にありません").into());
-    }
-    if args.command == Command::Check
-        && !args.check_build_reports.is_empty()
-        && args.check_build_reports.len() != selected.len()
-    {
-        return Err(invalid(
-            "--build-report には対象トラックごとの公開済みbuildを一つずつ指定してください",
-        )
-        .into());
-    }
-    if let Some(path) = args.command.asr_transcript() {
-        if args.command.finished_audio().is_some() {
-            if !path.symlink_metadata()?.is_file() {
-                return Err(invalid("--asr-transcript requires a single regular file").into());
-            }
-        } else {
-            let mut paths = BTreeSet::new();
-            for lane in selected.iter().flat_map(|track| track.lanes()) {
-                let file = inputs::track_file(Some(path), &lane, "transcript.json", true)?
-                    .expect("provided transcript path");
-                if !paths.insert(file) {
-                    return Err(
-                        invalid("--asr-transcript requires a distinct file per lane").into(),
-                    );
-                }
-            }
+    let selected = selected_tracks(&args, &work)?;
+    validate_selection(&args, &selected)?;
+    let audition_cache = match &args.command {
+        Command::Check(CheckTarget::Inputs { audition_cache, .. }) if work.se_labels.is_some() => {
+            Some(audition_se::Cache::load(audition_cache.as_deref())?)
         }
-    }
-    if selected.len() > 1
-        && [&args.edit, &args.map, &args.drop_heard]
-            .into_iter()
-            .filter_map(|path| path.as_deref())
-            .any(|path| !is_track_pattern(path))
-    {
-        return Err(invalid(
-            "複数トラックの --edit / --map / --drop-heard にはフォルダかトラック別のパターンを指定してください",
-        )
-        .into());
-    }
-    let audition_cache = (args.command == Command::Check
-        && args.check_build_reports.is_empty()
-        && work.se_labels.is_some())
-    .then(|| audition_se::Cache::load(args.audition_cache.as_deref()))
-    .transpose()?;
-    let _lock = (args.command == Command::Build
-        || (args.command == Command::Check && !args.check_build_reports.is_empty()))
+        _ => None,
+    };
+    let _lock = matches!(
+        args.command,
+        Command::Build | Command::Check(CheckTarget::Reports(_))
+    )
     .then(|| state::lock_work_run_in(&work.output))
     .transpose()?;
     let staging = (args.command == Command::Build && !args.draft)
         .then(|| PublicationStaging::create(&work.output))
         .transpose()?;
     let _timing = otohane_render::build_timing::install();
-    let jobs = if args.command == Command::Build
-        && !args.draft
-        && selected.len() > 1
-        && work.resolved_settings.editing.voice.target_lufs.is_some()
-        && !work.gain_reference_path().exists()
-    {
-        NonZeroUsize::MIN
-    } else {
-        effective_jobs(args.jobs, selected.len())
-    };
+    let jobs = track_jobs(&args, &work, selected.len());
     let cloud_sources = (matches!(args.command, Command::Analyze { .. })
         && jobs.get() > 1
         && settings
@@ -250,10 +308,9 @@ pub(super) fn run(
             .clone()
             .unwrap_or_else(|| otohane_io::work::state_dir(&work.output).join("analysis"))
     };
-    let mut runner = Runner {
+    let runner = Runner {
         analysis_base,
         args: &args,
-        work_root: &work_root,
         work: &work,
         settings: &settings,
         audition_cache: audition_cache.as_ref(),
@@ -263,11 +320,10 @@ pub(super) fn run(
         checked_edits: SingleFlight::default(),
         checked_voice_tracks: SingleFlight::default(),
         voice_work: SingleFlight::default(),
-        requested_builds: BTreeMap::new(),
+        requested_builds: Runner::requested_builds(&args.command, &work.output, &selected)?,
         staging,
         observation_sources: cloud_sources.as_ref().map(|(paths, _)| paths),
     };
-    runner.requested_builds = runner.validate_build_report_routes(&selected)?;
     if args.command == Command::Build && !args.draft {
         for track in &selected {
             write_json(
@@ -288,7 +344,8 @@ pub(super) fn run(
     } else {
         vec![None; selected.len()]
     };
-    let compare_se = selected.len() > 1 && matches!(args.command, Command::Status | Command::Check);
+    let compare_se =
+        selected.len() > 1 && matches!(args.command, Command::Status | Command::Check(_));
     let mut se_levels = Vec::new();
     let mut tracks = Vec::new();
     let execution = executor::execute_ordered(
@@ -298,27 +355,7 @@ pub(super) fn run(
             let _observation =
                 otohane_foundation::execution::track_observation_guard(&observation_order, index);
             let attempt = attempts[index].as_ref();
-            let mut computed = runner.track(track, attempt).unwrap_or_else(|error| {
-                let mut result = TrackResult::failed(track, &args.command, &error);
-                result.last_attempt = attempt.cloned();
-                ComputedTrack::from_result(result)
-            });
-            if args.command == Command::Check {
-                computed.result.reasons.extend(
-                    work.unused_marker_tracks(&work_root, track)
-                        .into_iter()
-                        .map(|(speaker,path)| OutcomeReason::EditFinding {
-                            track: track.name.clone(),
-                            blocking: false,
-                            finding: serde_json::json!({"kind": "unused_marker_track", "speaker":speaker, "path": path.to_string_lossy()}),
-                        }),
-                );
-            }
-            if args.command == Command::Build && computed.result.artifacts.is_empty() {
-                computed.result.acceptance_inspection =
-                    runner.fallback_inspection(track, &computed.result.reasons);
-            }
-            computed
+            runner.compute(track, attempt)
         },
         |index, computed| {
             let track = selected[index];
@@ -352,25 +389,8 @@ pub(super) fn run(
     let mut report = Report::from_tracks(args.command.stage(), tracks);
     report.se_cross_track_findings =
         se_divergence::find(&se_levels, work.resolved_settings.qc.cross_track_diff_lu);
-    if args.command == Command::Check && args.check_build_reports.is_empty() {
-        report.inputs = Some(super::report::Inputs {
-            edit: selected
-                .iter()
-                .flat_map(|track| track.lanes())
-                .map(|lane| {
-                    let id = match &lane.speaker {
-                        Some(speaker) => format!("{}:{speaker}", lane.name),
-                        None => lane.name.clone(),
-                    };
-                    super::report::InputAudio::read(&id, &lane.audio.edit, None)
-                })
-                .collect::<io::Result<_>>()?,
-            references: work
-                .references
-                .iter()
-                .map(super::report::InputAudio::reference)
-                .collect::<io::Result<_>>()?,
-        });
+    if matches!(args.command, Command::Check(CheckTarget::Inputs { .. })) {
+        report.inputs = Some(report_inputs(&work, &selected)?);
     }
     write_runner_metrics()?;
     Ok(report)
@@ -408,7 +428,6 @@ struct PendingAnalysis {
 struct Runner<'a> {
     analysis_base: PathBuf,
     args: &'a Arguments,
-    work_root: &'a Path,
     work: &'a Work,
     settings: &'a Settings,
     audition_cache: Option<&'a audition_se::Cache>,

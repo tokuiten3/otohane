@@ -3,7 +3,7 @@ use super::{
     ContentHash, EditReference, OutcomeReason, PendingAnalysis, Published, Runner, Track,
     TrackResult, VoicePassError, VoicePassOutcome,
 };
-use super::{hash_path, latest_analysis};
+use super::{hash_path, latest_analysis, CheckTarget, EditFile};
 use crate::util::{invalid, write_json, InvalidResultExt};
 use std::{
     collections::BTreeMap,
@@ -125,21 +125,28 @@ impl Runner<'_> {
             .into_iter()
             .map(|target| state::lock_work_run_in(&target))
             .collect::<io::Result<Vec<_>>>()?;
-        state::register(&self.state_root(), self.work_root, &project, &root, id)?;
+        state::register(
+            &self.state_root(),
+            self.work.work_root(),
+            &project,
+            &root,
+            id,
+        )?;
         write_json(&root.join("latest.json"), &id.to_hex())?;
         Ok(())
     }
 
-    pub(super) fn validate_build_report_routes(
-        &self,
+    pub(super) fn requested_builds(
+        command: &Command,
+        output: &Path,
         selected: &[&Track],
     ) -> io::Result<BTreeMap<String, BuildId>> {
         let mut routed = BTreeMap::new();
-        if self.args.check_build_reports.is_empty() {
+        let Command::Check(CheckTarget::Reports(reports)) = command else {
             return Ok(routed);
-        }
-        let output = fs::canonicalize(&self.work.output)?;
-        for path in &self.args.check_build_reports {
+        };
+        let output = fs::canonicalize(output)?;
+        for path in reports {
             let (report, build) = report_path(path)?;
             let mut matches = selected.iter().filter(|track| {
                 report
@@ -170,7 +177,7 @@ impl Runner<'_> {
     ) -> Result<Vec<pass::PublishedSeLevel>, VoicePassError> {
         let directory = if let Some(path) = result.artifacts.first() {
             Some(path.clone())
-        } else if self.args.command == Command::Check && result.error.is_none() {
+        } else if matches!(self.args.command, Command::Check(_)) && result.error.is_none() {
             self.published(track, &self.state_path(track), false)
                 .ok()
                 .and_then(|outcome| outcome.artifact)
@@ -311,7 +318,7 @@ impl Runner<'_> {
         published: Published,
         check_report: bool,
     ) -> Result<VoicePassOutcome, VoicePassError> {
-        let update = check_report && self.args.command == Command::Check;
+        let update = check_report && matches!(self.args.command, Command::Check(_));
         if track.voices.is_empty() {
             self.verify_edit_publication(track, published, check_report, update)
         } else {
@@ -344,7 +351,7 @@ impl Runner<'_> {
             .as_ref()
             .ok_or_else(|| invalid("missing speaker map reference"))?;
         let map = self
-            .edit_path(lane, true, &self.args.map, "map.json")?
+            .edit_path(lane, true, EditFile::Map)?
             .or_else(|| paths.catalog.clone())
             .ok_or_else(|| invalid("missing speaker map"))?;
         let heard = self.voice_drop_heard(lane, true, paths.drop_heard.clone())?;
@@ -401,10 +408,10 @@ impl Runner<'_> {
         let cast = self.work.cast();
         let verified = pass::speaker_qa::verify(&root, track, cast)?;
         let config = &verified.config;
-        published.locate(self.work_root)?;
+        published.locate(self.work.work_root())?;
         let edit = self
-            .edit_path(track, true, &self.args.edit, "edit.json")?
-            .unwrap_or_else(|| self.work_root.join(&published.edit_ledger));
+            .edit_path(track, true, EditFile::Ledger)?
+            .unwrap_or_else(|| self.work.work_root().join(&published.edit_ledger));
         let active = super::Script::load_with_cast(&track.script, cast)?;
         if config["script_sha256"] != active.sha256 {
             return Ok(VoicePassOutcome::stale());
@@ -470,7 +477,7 @@ impl Runner<'_> {
             return Ok(VoicePassOutcome::stale());
         }
         let build = BuildId::parse_hex(&published.build_id)?;
-        published.locate(self.work_root)?;
+        published.locate(self.work.work_root())?;
         self.override_publication_paths(
             track,
             true,
@@ -521,8 +528,8 @@ impl Runner<'_> {
                     .join("build-report.json"),
             )
         {
-            if let Ok(live) = self.live_script_match(true) {
-                options.script_match = live;
+            if let Ok(live) = self.live_script_match() {
+                options.script_match = Some(live);
             }
         }
         let reference = published.edit.as_ref().expect("checked published edit");
@@ -553,7 +560,7 @@ impl Runner<'_> {
         historical: bool,
     ) -> Result<bool, VoicePassError> {
         let root = self.args.analysis.as_ref().map_or_else(
-            || self.work_root.join(saved_root),
+            || self.work.work_root().join(saved_root),
             |_| self.analysis_root(lane),
         );
         if !historical && latest_analysis(&root)? != id {
@@ -581,10 +588,10 @@ impl Runner<'_> {
             };
             let track_locator = locators.get(&track.project_id);
             let is_selected = track.project_id == selected.project_id;
-            let ledger = match self.edit_path(track, is_selected, &self.args.edit, "edit.json")? {
+            let ledger = match self.edit_path(track, is_selected, EditFile::Ledger)? {
                 Some(path) => path,
                 None => match track_locator {
-                    Some(locator) => self.work_root.join(&locator.ledger),
+                    Some(locator) => self.work.work_root().join(&locator.ledger),
                     None => return Ok(false),
                 },
             };
@@ -599,10 +606,10 @@ impl Runner<'_> {
                 let lane_locator = track_locator.and_then(|locator| locator.lanes.get(speaker));
                 let audio = &lane.audio;
                 let prepared = self.prepared(&lane)?;
-                let map = match self.edit_path(&lane, is_selected, &self.args.map, "map.json")? {
+                let map = match self.edit_path(&lane, is_selected, EditFile::Map)? {
                     Some(path) => path,
                     None => match lane_locator {
-                        Some(locator) => self.work_root.join(&locator.map),
+                        Some(locator) => self.work.work_root().join(&locator.map),
                         None => return Ok(false),
                     },
                 };
@@ -611,7 +618,7 @@ impl Runner<'_> {
                     is_selected,
                     lane_locator
                         .and_then(|locator| locator.heard.as_ref())
-                        .map(|p| self.work_root.join(p)),
+                        .map(|p| self.work.work_root().join(p)),
                 )?;
                 let heard = heard
                     .as_deref()
@@ -654,17 +661,17 @@ impl Runner<'_> {
             *root = base.join(&track.project_id);
         }
         if let Some(edit) = edit {
-            let supplied = |path, filename| {
+            let supplied = |file| {
                 Ok::<_, io::Error>(
-                    self.edit_path(track, selected, path, filename)?
+                    self.edit_path(track, selected, file)?
                         .filter(|path| selected || path.is_file()),
                 )
             };
-            if let Some(path) = supplied(&self.args.edit, "edit.json")? {
+            if let Some(path) = supplied(EditFile::Ledger)? {
                 *ledger = path;
-                edit.drop_heard = supplied(&self.args.drop_heard, "drop-facts.json")?;
+                edit.drop_heard = supplied(EditFile::DropFacts)?;
             }
-            if let Some(path) = supplied(&self.args.map, "map.json")? {
+            if let Some(path) = supplied(EditFile::Map)? {
                 edit.catalog = Some(path);
             }
         }

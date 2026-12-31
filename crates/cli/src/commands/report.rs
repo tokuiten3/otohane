@@ -271,7 +271,7 @@ impl TrackResult {
         let mut report = Self::new(track, error.status(), vec![error.outcome_reason()], vec![]);
         report.error = Some(error.to_string());
         report.processed_sync = match error {
-            VoicePassError::Io(err) if *command == Command::Check => err
+            VoicePassError::Io(err) if matches!(command, Command::Check(_)) => err
                 .get_ref()
                 .and_then(|cause| cause.downcast_ref::<ProcessedSyncFailure>())
                 .map(|failure| (*failure.0).clone()),

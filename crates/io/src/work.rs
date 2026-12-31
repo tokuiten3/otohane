@@ -148,6 +148,10 @@ impl Work {
         })
     }
 
+    pub fn work_root(&self) -> &Path {
+        &self.work_root
+    }
+
     pub fn cast(&self) -> Option<&BTreeMap<String, CastMember>> {
         (!self.cast.is_empty()).then_some(&self.cast)
     }

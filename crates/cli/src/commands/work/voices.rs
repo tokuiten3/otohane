@@ -80,7 +80,7 @@ impl Runner<'_> {
 
     fn check_voice_track(&self, track: &Track) -> Result<CheckedVoiceTrack, VoicePassError> {
         let mut report = TrackResult::new(track, Status::Complete, vec![], vec![]);
-        let ledger = self.edit_path(track, true, &self.args.edit, "edit.json")?;
+        let ledger = self.edit_path(track, true, EditFile::Ledger)?;
         let cast = self.work.cast();
         let ledgers = ledger
             .as_ref()
@@ -114,13 +114,18 @@ impl Runner<'_> {
             let prepared = self.prepared(&lane)?;
             let voice = &ledgers[speaker];
             let catalog = self
-                .edit_path(&lane, true, &self.args.map, "map.json")?
+                .edit_path(&lane, true, EditFile::Map)?
                 .ok_or_else(|| invalid("missing voice map"))?;
             let map_hash = hash_path(&catalog)?;
             let id = crate::commands::map::analysis_id(&catalog)?;
             let root = if self.args.analysis.is_none() {
-                state::lookup_analysis_id(&self.state_root(), self.work_root, &lane.project_id, id)?
-                    .root
+                state::lookup_analysis_id(
+                    &self.state_root(),
+                    self.work.work_root(),
+                    &lane.project_id,
+                    id,
+                )?
+                .root
             } else {
                 self.analysis_root(&lane)
             };
@@ -324,7 +329,7 @@ impl Runner<'_> {
         selected: bool,
         previous: Option<PathBuf>,
     ) -> io::Result<Option<PathBuf>> {
-        let supplied = self.edit_path(lane, selected, &self.args.drop_heard, "drop-facts.json")?;
+        let supplied = self.edit_path(lane, selected, EditFile::DropFacts)?;
         let optional = supplied.is_some()
             && self
                 .args
@@ -353,7 +358,7 @@ impl Runner<'_> {
                 invalid(format!("missing voice edit for work gain: {}", track.name))
             })?;
             let ledger = self
-                .edit_path(track, true, &self.args.edit, "edit.json")?
+                .edit_path(track, true, EditFile::Ledger)?
                 .ok_or_else(|| invalid("missing voice gain edit"))?;
             let decisions = checked
                 .evidence
@@ -370,16 +375,16 @@ impl Runner<'_> {
                 lanes.insert(
                     speaker.to_owned(),
                     pass::speaker_qa::GainLane {
-                        archive_root: store_path(self.work_root, &evidence.archive_root)?,
+                        archive_root: store_path(self.work.work_root(), &evidence.archive_root)?,
                         analysis_id: ContentHash::parse_hex(&bound.analysis_id).or_invalid()?,
                         settings: prepared.build_settings_sha256,
                         snapshot: prepared.snapshot.identity(),
-                        map: store_path(self.work_root, &evidence.map)?,
+                        map: store_path(self.work.work_root(), &evidence.map)?,
                         map_sha256: evidence.map_hash,
                         heard: evidence
                             .heard
                             .as_deref()
-                            .map(|path| store_path(self.work_root, path))
+                            .map(|path| store_path(self.work.work_root(), path))
                             .transpose()?,
                         heard_sha256: evidence.heard_hash.clone(),
                         session: audio.recording_session.clone(),
@@ -390,7 +395,7 @@ impl Runner<'_> {
             inputs.insert(
                 track.project_id.clone(),
                 pass::speaker_qa::GainTrack {
-                    ledger: store_path(self.work_root, &ledger)?,
+                    ledger: store_path(self.work.work_root(), &ledger)?,
                     decisions,
                     lanes,
                 },
@@ -569,7 +574,7 @@ impl Runner<'_> {
         )
         .map_err(invalid)?;
         let edit = self
-            .edit_path(track, true, &self.args.edit, "edit.json")?
+            .edit_path(track, true, EditFile::Ledger)?
             .ok_or_else(|| invalid("missing voice edit"))?;
         let cast = self.work.cast();
         if !self.args.draft {
@@ -716,7 +721,7 @@ impl Runner<'_> {
                 staged_artifact,
                 published: Published {
                     analysis_root: store_path(
-                        self.work_root,
+                        self.work.work_root(),
                         &evidence
                             .first_key_value()
                             .expect("checked lanes")
@@ -730,7 +735,7 @@ impl Runner<'_> {
                         .1
                         .analysis_id
                         .clone(),
-                    edit_ledger: store_path(self.work_root, &edit)?,
+                    edit_ledger: store_path(self.work.work_root(), &edit)?,
                     edit: None,
                     build_id: build.to_hex(),
                     companions: evidence
@@ -740,12 +745,12 @@ impl Runner<'_> {
                                 catalog: Some(lane.map.clone()),
                                 drop_heard: lane.heard.clone(),
                             };
-                            paths.store(self.work_root)?;
+                            paths.store(self.work.work_root())?;
                             Ok(AnalysisReference {
                                 track: speaker.clone(),
-                                root: store_path(self.work_root, &lane.archive_root)?,
+                                root: store_path(self.work.work_root(), &lane.archive_root)?,
                                 id: timeline.lanes[speaker].analysis_id.clone(),
-                                edit_ledger: store_path(self.work_root, &edit)?,
+                                edit_ledger: store_path(self.work.work_root(), &edit)?,
                                 edit: Some(paths),
                             })
                         })

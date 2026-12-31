@@ -166,7 +166,7 @@ pub(super) enum Command {
         asr_transcript: Option<PathBuf>,
     },
     Build,
-    Check,
+    Check(CheckTarget),
     Status,
     Excerpt {
         out: PathBuf,
@@ -195,12 +195,20 @@ pub(super) enum ExcerptSelection {
     File(PathBuf),
     Lines(String),
 }
+#[derive(PartialEq, Eq)]
+pub(super) enum CheckTarget {
+    Inputs {
+        audition_cache: Option<PathBuf>,
+        require_se_audition: bool,
+    },
+    Reports(Vec<PathBuf>),
+}
 impl Command {
     pub(super) fn stage(&self) -> &'static str {
         match self {
             Self::Analyze { .. } => "analyze",
             Self::Build => "build",
-            Self::Check => "check",
+            Self::Check(_) => "check",
             Self::Status => "status",
             Self::Excerpt { .. } => "excerpt",
             Self::Transcript { .. } => "transcript",
@@ -236,11 +244,8 @@ pub(super) struct Arguments {
     pub(super) edit: Option<PathBuf>,
     pub(super) drop_heard: Option<PathBuf>,
     pub(super) map: Option<PathBuf>,
-    pub(super) check_build_reports: Vec<PathBuf>,
     pub(super) tracks: Vec<String>,
     pub(super) jobs: Option<NonZeroUsize>,
-    pub(super) audition_cache: Option<PathBuf>,
-    pub(super) require_se_audition: bool,
     pub(super) draft: bool,
     pub(super) final_asr: bool,
 }
@@ -394,13 +399,24 @@ impl Arguments {
             },
             "build" if edit.is_some() && map.is_some() => Command::Build,
             "check"
-                if match (check_build_reports.is_empty(), edit.is_some()) {
-                    (false, _) => audition_cache.is_none() && !require_se_audition,
-                    (true, true) => map.is_some(),
-                    (true, false) => analysis.is_none(),
-                } =>
+                if !check_build_reports.is_empty()
+                    && audition_cache.is_none()
+                    && !require_se_audition =>
             {
-                Command::Check
+                Command::Check(CheckTarget::Reports(check_build_reports))
+            }
+            "check"
+                if check_build_reports.is_empty()
+                    && (if edit.is_some() {
+                        map.is_some()
+                    } else {
+                        analysis.is_none()
+                    }) =>
+            {
+                Command::Check(CheckTarget::Inputs {
+                    audition_cache,
+                    require_se_audition,
+                })
             }
             "excerpt" => {
                 let source = from.as_deref().and_then(Path::to_str);
@@ -460,9 +476,6 @@ impl Arguments {
             drop_heard,
             tracks,
             jobs,
-            check_build_reports,
-            audition_cache,
-            require_se_audition,
             draft,
             final_asr,
         })
@@ -611,7 +624,9 @@ mod tests {
             ),
         ] {
             let parsed = parse(&command).unwrap();
-            assert_eq!(parsed.check_build_reports.len(), count);
+            assert!(
+                matches!(parsed.command,super::Command::Check(super::CheckTarget::Reports(paths)) if paths.len()==count)
+            );
         }
         assert!(parse(&format!(
             "{first} --build-report out/Tr1/build/build-report.json"

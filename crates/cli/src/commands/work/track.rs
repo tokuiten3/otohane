@@ -66,10 +66,12 @@ impl Runner<'_> {
             Command::Status => {
                 ComputedTrack::from_result(self.publication_result(track, &state, false, attempt)?)
             }
-            Command::Check if !self.args.check_build_reports.is_empty() => {
+            Command::Check(CheckTarget::Reports(_)) => {
                 ComputedTrack::from_result(self.publication_result(track, &state, true, attempt)?)
             }
-            Command::Check => ComputedTrack::from_result(self.check(track)?),
+            Command::Check(CheckTarget::Inputs { .. }) => {
+                ComputedTrack::from_result(self.check(track)?)
+            }
             Command::Build if !track.voices.is_empty() => self.build_voices(track)?,
             Command::Build => {
                 let prepared = self.prepared(track)?;
@@ -117,7 +119,13 @@ impl Runner<'_> {
         if let (Some(cache), Some(labels)) = (self.audition_cache, &prepared.labels) {
             let pending = audition_se::pending_labels(labels, cache);
             if !pending.is_empty() {
-                let blocking = self.args.require_se_audition;
+                let blocking = matches!(
+                    self.args.command,
+                    Command::Check(CheckTarget::Inputs {
+                        require_se_audition: true,
+                        ..
+                    })
+                );
                 if blocking {
                     report.status = Status::Incomplete;
                 }
@@ -180,7 +188,7 @@ impl Runner<'_> {
         )?;
         let pending_build =
             if let Some((build, _)) = outcome.build_id.zip(outcome.artifact.as_ref()) {
-                reference.store(self.work_root)?;
+                reference.store(self.work.work_root())?;
                 let staged_artifact = self
                     .staging
                     .as_ref()
@@ -190,20 +198,15 @@ impl Runner<'_> {
                     state: state.to_path_buf(),
                     staged_artifact,
                     published: Published {
-                        analysis_root: store_path(self.work_root, &root)?,
+                        analysis_root: store_path(self.work.work_root(), &root)?,
                         analysis_id: id.to_hex(),
-                        edit_ledger: store_path(self.work_root, &ledger)?,
+                        edit_ledger: store_path(self.work.work_root(), &ledger)?,
                         edit: Some(reference),
                         build_id: build.to_hex(),
                         companions: references
                             .into_iter()
                             .map(|mut reference| {
-                                reference.root = store_path(self.work_root, &reference.root)?;
-                                reference.edit_ledger =
-                                    store_path(self.work_root, &reference.edit_ledger)?;
-                                if let Some(edit) = &mut reference.edit {
-                                    edit.store(self.work_root)?;
-                                }
+                                reference.store(self.work.work_root())?;
                                 Ok(reference)
                             })
                             .collect::<io::Result<_>>()?,
@@ -231,24 +234,18 @@ impl Runner<'_> {
                 return Err(invalid("観測順の決定後に原音の SHA が変わりました"));
             }
         }
-        let external = inputs::track_file(
-            self.args.command.asr_transcript(),
-            track,
-            "transcript.json",
-            true,
-        )?
-        .map(|path| {
-            crate::commands::observation::Acquisition::External(pass::pack::asr::Response::new(
-                path, self.work, track,
-            ))
-        });
-        self.settings.input(track)?.run_analysis(
-            prepared,
-            self.work,
-            root,
-            self.settings.g2p_dictionary_sha256.as_deref(),
-            external.as_ref().or(self.settings.acquisition.as_ref()),
-            &track.audio.edit,
-        )
+        let external = self
+            .args
+            .command
+            .asr_transcript()
+            .map(|path| inputs::track_file(path, track, "transcript.json", true))
+            .transpose()?
+            .map(|path| {
+                crate::commands::observation::Acquisition::External(pass::pack::asr::Response::new(
+                    path, self.work, track,
+                ))
+            });
+        self.settings
+            .analyze(track, prepared, self.work, root, external.as_ref())
     }
 }
