@@ -540,7 +540,7 @@ impl Labels {
         Self::load_in_work_with_cache(path, work_root, catalog, &cache).map(Arc::unwrap_or_clone)
     }
 
-    pub fn apply_library_gain_references(
+    pub(crate) fn apply_library_gain_references(
         &mut self,
         libraries: &[LoadedSeLibrary],
     ) -> io::Result<()> {

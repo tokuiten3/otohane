@@ -275,7 +275,7 @@ impl ManifestFile {
     }
 }
 
-pub fn collect_library_catalog_entries(
+pub(crate) fn collect_library_catalog_entries(
     libraries: &[LoadedSeLibrary],
 ) -> io::Result<Vec<CatalogEntry>> {
     let mut seen: BTreeMap<&str, (&str, &str, PathBuf)> = BTreeMap::new();
