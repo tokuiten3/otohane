@@ -41,7 +41,7 @@ fn set_once<'a, T>(
 }
 
 fn set_switch(slot: &mut bool, flag: &str) -> io::Result<()> {
-    crate::util::args::switch(flag, slot).map_err(|error| flag_error(error, ""))
+    crate::util::args::switch(flag, slot).map_err(|_| invalid(format!("duplicate {flag}")))
 }
 fn flag_error(error: crate::util::args::FlagError<'_>, help: &str) -> io::Error {
     use crate::util::args::FlagError;

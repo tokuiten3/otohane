@@ -607,15 +607,12 @@ impl Request {
         let mut cursor = ArgCursor::new(args);
         let mut single: BTreeMap<&str, &str> = BTreeMap::new();
         let mut logs = Vec::new();
-        let mut switches = BTreeSet::new();
+        let (mut owner, mut diagnose) = (false, false);
         while let Some(flag) = cursor.next() {
             let bare = !cursor.has_inline_value();
             match flag {
-                "--owner-confirm" | "--diagnose" if bare => {
-                    if !switches.insert(flag) {
-                        return Err(invalid(format!("duplicate {flag}")));
-                    }
-                }
+                "--owner-confirm" if bare => super::set_switch(&mut owner, flag)?,
+                "--diagnose" if bare => super::set_switch(&mut diagnose, flag)?,
                 "--pack" | "--verdicts" | "--out" | "--merge-cache" | "--waveform-ncc-min" => {
                     let value = cursor.value().ok_or_else(|| invalid(HELP))?;
                     if single.insert(flag, value).is_some() {
@@ -629,8 +626,6 @@ impl Request {
                 _ => return Err(invalid(format!("unsupported argument {flag}\n{HELP}"))),
             }
         }
-        let owner = switches.contains("--owner-confirm");
-        let diagnose = switches.contains("--diagnose");
         if owner && !logs.is_empty() {
             return Err(invalid("--owner-confirm conflicts with --log"));
         }
