@@ -31,7 +31,7 @@ mod dialogue_gaps;
 pub(crate) mod dialogue_positions;
 pub(crate) use dialogue_gaps::{Reading, Receipt as GapInputs, FILE as DIALOGUE_GAP_FILE};
 mod build;
-pub mod destinations;
+pub(crate) mod destinations;
 mod drop_levels;
 pub use build::{finish_edit, BuildDestination};
 mod build_report;
