@@ -222,8 +222,7 @@ pub(super) fn recover(
                     || read.marker_recovery.is_some()
                     || read.segments.is_empty()
                     || read.resolution == super::SourceResolution::ResolvedParts
-                    || read.inside.neighbor_before.is_some()
-                    || read.inside.neighbor_after.is_some()
+                    || matches!(read.inside, super::InsideRead::Neighbor { .. })
                     || onset <= start
                     || onset > end
                     || marker.relation.restart_at().is_some_and(|restart_at| {

@@ -3,43 +3,38 @@ use std::ops::Range;
 
 use otohane_plan::{
     interval::{DisjointSpans, SourceRange},
-    observation::{AsrTranscript, CtcEmissions, CtcToken, Observation, LINE_READING_MIN_CTC_SCORE},
+    observation::Observation,
     time::Source,
 };
 
 use crate::dialogue::performed_sound::{classify_sound, SoundKind};
 use crate::dialogue::retake::{clause_delimiter, is_pure_retake_cue, is_speechlike};
-use crate::observation::{align_ctc, line_reading};
+use crate::observation::line_reading::{check_line_reading, MIN_LOCATED_LABELS};
 
-use super::words::{slice_text, timed_words, WordTimeline};
+use super::words::{slice_text, word_spans, WordTimeline};
 use super::{
     ctc_labels_supported, DialogueAnalysis, DialogueInput, DialogueOccurrence, DialogueRead,
-    InsideEdit, InsideEditKind, InsideRead,
+    InsideEditKind, InsideRead, Side,
 };
 use crate::Result;
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "pass the immutable project alongside the existing analysis inputs"
-)]
 pub(super) fn analyze(
-    input: &DialogueInput<'_>,
-    transcript: &AsrTranscript,
+    ctx: super::ReadingEvidence<'_>,
     occurrence: &DialogueOccurrence<'_>,
     index: usize,
     coarse: SourceRange,
-    measured: &DisjointSpans<Source>,
     output: &mut DialogueAnalysis,
-    project_config: &ProjectConfig,
 ) -> Result<InsideRead> {
+    let super::ReadingEvidence {
+        input, transcript, ..
+    } = ctx;
     let reads = &output.reads;
     let alignments = &mut output.alignments;
-    let mut inside = InsideRead::default();
     let Some((emission, emissions)) = input.emission_data() else {
-        return Ok(inside);
+        return Ok(InsideRead::Whole);
     };
     let Some(timeline) = WordTimeline::collect(input, occurrence.segments) else {
-        return Ok(inside);
+        return Ok(InsideRead::Whole);
     };
     let WordTimeline {
         words,
@@ -48,129 +43,122 @@ pub(super) fn analyze(
         ..
     } = &timeline;
     if observed.is_empty() {
-        return Ok(inside);
+        return Ok(InsideRead::Whole);
     }
-    let mut pending: Option<(usize, usize, Verdict)> = None;
+    let mut pending = None;
     if !occurrence.labels.is_empty() && observed.as_slice() != occurrence.labels {
         let hypotheses = insertions(observed, occurrence.labels, cum);
-        let mut verdicts: Vec<(usize, usize, Verdict)> = hypotheses
-            .iter()
-            .map(|&(i, j)| {
-                (
-                    i,
-                    j,
-                    classify(
-                        input,
-                        transcript,
-                        occurrence,
-                        &timeline,
-                        i,
-                        j,
-                        project_config,
-                    ),
-                )
+        let mut verdicts: Vec<_> = hypotheses
+            .into_iter()
+            .filter_map(|(i, j)| {
+                let verdict = classify(ctx, occurrence, &timeline, i, j)?;
+                Some(Insertion {
+                    words: i..j,
+                    verdict,
+                })
             })
-            .filter(|(_, _, verdict)| !matches!(verdict, Verdict::Reject))
             .collect();
         pending = match verdicts.len() {
             1 => verdicts.pop(),
             n if n > 1
                 && verdicts
                     .iter()
-                    .all(|(_, _, v)| matches!(v, Verdict::Edit(InsideEditKind::Restart))) =>
+                    .all(|v| matches!(v.verdict, Verdict::Edit(InsideEditKind::Restart))) =>
             {
-                verdicts.into_iter().min_by_key(|(i, j, _)| (*i, *j))
+                verdicts
+                    .into_iter()
+                    .min_by_key(|v| (v.words.start, v.words.end))
             }
             _ => None,
         };
         if pending.is_none() {
-            pending = edge_partial(input, transcript, occurrence, &timeline, project_config);
+            pending = edge_partial(ctx, occurrence, &timeline);
         }
     }
     let neighbor_pending = matches!(
         pending,
-        Some((_, _, Verdict::NeighborBefore | Verdict::NeighborAfter))
+        Some(Insertion {
+            verdict: Verdict::Neighbor(_),
+            ..
+        })
     );
     let restart = if neighbor_pending {
         None
     } else {
-        segment_restart_range(
-            input,
-            transcript,
-            occurrence,
-            reads,
-            &timeline,
-            coarse,
-            measured,
-            project_config,
-        )?
+        segment_restart_range(ctx, occurrence, reads, &timeline, coarse)?
     };
     if let Some(range) = restart {
-        inside.edits.push(InsideEdit {
+        return Ok(InsideRead::Edit {
             range,
             kind: InsideEditKind::Restart,
+            lexical: None,
         });
-    } else if let Some((i, j, verdict)) = pending {
-        if let Some(word_spans) = timed_words(
+    }
+    if let Some(Insertion {
+        words: indices,
+        verdict,
+    }) = pending
+    {
+        let (i, j) = (indices.start, indices.end);
+        let spans = if let Some(alignment) = super::local_alignment(
             input,
-            transcript,
             format!("inside-ctc-{index}"),
             coarse,
-            &timeline,
-            alignments,
-            emissions,
+            observed,
+            false,
         )? {
+            let spans = word_spans(transcript, &timeline, &alignment, emissions)?;
+            alignments.push(alignment);
+            spans
+        } else {
+            None
+        };
+        if let Some(word_spans) = spans {
             let span = SourceRange::from_values(
                 word_spans[0].clock(),
                 word_spans[i].start().value(),
                 word_spans[j - 1].end().value(),
             )?;
             let mut kept: Vec<usize> = (0..words.len()).collect();
-            kept.retain(|w| !(*w >= i && *w < j));
+            kept.retain(|w| !indices.contains(w));
             let kept_ranges: Vec<SourceRange> = kept.iter().map(|&w| word_spans[w]).collect();
             let endpoints = input.audible.intersects(word_spans[i])?
                 && input.audible.intersects(word_spans[j - 1])?;
             let range = extend_over_audible(span, &kept_ranges, input.audible);
             let mut safe = endpoints;
             for candidate in [span, range] {
-                safe &= coarse.contains(candidate)?
-                    && measured.contains(candidate)?
-                    && input.audible.intersects(candidate)?
-                    && !vetoed(input, transcript, occurrence, reads, candidate)?;
+                safe &= inside_edit_safe(ctx, occurrence, reads, coarse, candidate)?;
             }
             if safe {
-                match verdict {
-                    Verdict::Edit(kind) => inside.edits.push(InsideEdit { range, kind }),
-                    Verdict::NeighborBefore => inside.neighbor_before = Some(range),
-                    Verdict::NeighborAfter => inside.neighbor_after = Some(range),
-                    Verdict::Reject => {}
-                }
-                inside.lexical = kept_lexical(&word_spans, &kept);
-            }
-        }
-    }
-    if inside == InsideRead::default() && observed.as_slice() != occurrence.labels {
-        if let Some(candidate) = head_cue(
-            input,
-            transcript,
-            occurrence,
-            &timeline,
-            index,
-            (emission, emissions),
-            alignments,
-            project_config,
-        )? {
-            if inside_edit_safe(
-                input, transcript, occurrence, reads, coarse, measured, candidate,
-            )? {
-                inside.edits.push(InsideEdit {
-                    range: candidate,
-                    kind: InsideEditKind::Cue,
+                let lexical = kept_lexical(&word_spans, &kept);
+                return Ok(match verdict {
+                    Verdict::Edit(kind) => InsideRead::Edit {
+                        range,
+                        kind,
+                        lexical,
+                    },
+                    Verdict::Neighbor(side) => InsideRead::Neighbor {
+                        side,
+                        range,
+                        lexical,
+                    },
                 });
             }
         }
     }
-    Ok(inside)
+    if observed.as_slice() != occurrence.labels {
+        if let Some(candidate) = head_cue(ctx, occurrence, &timeline, index, emission, alignments)?
+        {
+            if inside_edit_safe(ctx, occurrence, reads, coarse, candidate)? {
+                return Ok(InsideRead::Edit {
+                    range: candidate,
+                    kind: InsideEditKind::Cue,
+                    lexical: None,
+                });
+            }
+        }
+    }
+    Ok(InsideRead::Whole)
 }
 
 fn insertions(observed: &[&str], script: &[&str], cum: &[usize]) -> Vec<(usize, usize)> {
@@ -203,20 +191,27 @@ fn insertions(observed: &[&str], script: &[&str], cum: &[usize]) -> Vec<(usize, 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Verdict {
     Edit(InsideEditKind),
-    NeighborBefore,
-    NeighborAfter,
-    Reject,
+    Neighbor(Side),
+}
+
+struct Insertion {
+    words: Range<usize>,
+    verdict: Verdict,
 }
 
 fn classify(
-    input: &DialogueInput<'_>,
-    transcript: &AsrTranscript,
+    ctx: super::ReadingEvidence<'_>,
     occurrence: &DialogueOccurrence<'_>,
     timeline: &WordTimeline,
     i: usize,
     j: usize,
-    project_config: &ProjectConfig,
-) -> Verdict {
+) -> Option<Verdict> {
+    let super::ReadingEvidence {
+        input,
+        transcript,
+        project_config,
+        ..
+    } = ctx;
     let script = occurrence.labels;
     let WordTimeline {
         words,
@@ -232,14 +227,14 @@ fn classify(
             .and_then(|p| input.script.get(p - 1))
         {
             if previous.labels == insertion {
-                return Verdict::NeighborBefore;
+                return Some(Verdict::Neighbor(Side::Before));
             }
         }
     }
     if j == words.len() {
         if let Some(next) = position.and_then(|p| input.script.get(p + 1)) {
             if next.labels == insertion {
-                return Verdict::NeighborAfter;
+                return Some(Verdict::Neighbor(Side::After));
             }
         }
     }
@@ -247,7 +242,7 @@ fn classify(
         .other_lines(occurrence.dialogue_id)
         .any(|labels| labels == insertion)
     {
-        return Verdict::Reject;
+        return None;
     }
     let resumed = &script[cum[i].min(script.len())..];
     for k in (i + 1)..=j {
@@ -259,26 +254,30 @@ fn classify(
             continue;
         }
         if k == j || is_pure_retake_cue(&slice_text(words, k, j, transcript), project_config) {
-            return Verdict::Edit(InsideEditKind::Restart);
+            return Some(Verdict::Edit(InsideEditKind::Restart));
         }
     }
     let text = slice_text(words, i, j, transcript);
     if is_pure_retake_cue(&text, project_config) {
-        return Verdict::Edit(InsideEditKind::Cue);
+        return Some(Verdict::Edit(InsideEditKind::Cue));
     }
     if is_speechlike(&text, project_config) {
-        return Verdict::Edit(InsideEditKind::ExtraSpeech);
+        return Some(Verdict::Edit(InsideEditKind::ExtraSpeech));
     }
-    Verdict::Reject
+    None
 }
 
 fn edge_partial(
-    input: &DialogueInput<'_>,
-    transcript: &AsrTranscript,
+    ctx: super::ReadingEvidence<'_>,
     occurrence: &DialogueOccurrence<'_>,
     timeline: &WordTimeline,
-    project_config: &ProjectConfig,
-) -> Option<(usize, usize, Verdict)> {
+) -> Option<Insertion> {
+    let super::ReadingEvidence {
+        input,
+        transcript,
+        project_config,
+        ..
+    } = ctx;
     let position = input.script_position(occurrence.dialogue_id);
     let script = occurrence.labels;
     let WordTimeline {
@@ -295,37 +294,74 @@ fn edge_partial(
     for (b, &head) in cum.iter().enumerate().take(words.len()).skip(1) {
         let (front, tail) = observed.split_at(head);
         for (kept, extra, neighbor, verdict, i, j) in [
-            (tail, front, previous, Verdict::NeighborBefore, 0, b),
-            (front, tail, next, Verdict::NeighborAfter, b, words.len()),
+            (tail, front, previous, Verdict::Neighbor(Side::Before), 0, b),
+            (
+                front,
+                tail,
+                next,
+                Verdict::Neighbor(Side::After),
+                b,
+                words.len(),
+            ),
         ] {
             if kept.is_empty() || !(script.starts_with(kept) || script.ends_with(kept)) {
                 continue;
             }
             if neighbor.is_some_and(|line| line.labels == extra) {
-                proposals.push((i, j, verdict));
+                proposals.push(Insertion {
+                    words: i..j,
+                    verdict,
+                });
             } else if is_pure_retake_cue(&slice_text(words, i, j, transcript), project_config) {
-                proposals.push((i, j, Verdict::Edit(InsideEditKind::Cue)));
+                proposals.push(Insertion {
+                    words: i..j,
+                    verdict: Verdict::Edit(InsideEditKind::Cue),
+                });
             }
         }
     }
-    match proposals.as_slice() {
-        [(i, j, verdict)] => Some((*i, *j, *verdict)),
-        _ => None,
+    if proposals.len() == 1 {
+        proposals.pop()
+    } else {
+        None
     }
 }
 
 fn inside_edit_safe(
-    input: &DialogueInput<'_>,
-    transcript: &AsrTranscript,
+    ctx: super::ReadingEvidence<'_>,
     occurrence: &DialogueOccurrence<'_>,
     reads: &[DialogueRead],
     coarse: SourceRange,
-    measured: &DisjointSpans<Source>,
     range: SourceRange,
 ) -> Result<bool> {
-    Ok(coarse.contains(range)?
-        && measured.contains(range)?
-        && !vetoed(input, transcript, occurrence, reads, range)?)
+    let super::ReadingEvidence {
+        input,
+        transcript,
+        measured,
+        ..
+    } = ctx;
+    if !coarse.contains(range)?
+        || !measured.contains(range)?
+        || !input.audible.intersects(range)?
+        || input.protected.intersects(range)?
+    {
+        return Ok(false);
+    }
+    for (index, segment) in transcript.segments.iter().enumerate() {
+        if !occurrence.segments.contains(&index) && segment.range.intersects(range)? {
+            return Ok(false);
+        }
+    }
+    for read in reads {
+        if read.held_range().intersects(range)?
+            || read
+                .lexical
+                .is_some_and(|lexical| lexical.intersects(range).unwrap_or(false))
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn segment_restart(timeline: &WordTimeline, script: &[&str]) -> Option<(usize, Range<usize>)> {
@@ -367,20 +403,19 @@ fn segment_restart(timeline: &WordTimeline, script: &[&str]) -> Option<(usize, R
     found
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "pass the immutable project alongside the existing analysis inputs"
-)]
 fn segment_restart_range(
-    input: &DialogueInput<'_>,
-    transcript: &AsrTranscript,
+    ctx: super::ReadingEvidence<'_>,
     occurrence: &DialogueOccurrence<'_>,
     reads: &[DialogueRead],
     timeline: &WordTimeline,
     coarse: SourceRange,
-    measured: &DisjointSpans<Source>,
-    project_config: &ProjectConfig,
 ) -> Result<Option<SourceRange>> {
+    let super::ReadingEvidence {
+        input,
+        transcript,
+        project_config,
+        ..
+    } = ctx;
     let Some((segment, fragment)) = segment_restart(timeline, occurrence.labels) else {
         return Ok(None);
     };
@@ -395,10 +430,7 @@ fn segment_restart_range(
         return Ok(None);
     }
     let range = target.range;
-    Ok(inside_edit_safe(
-        input, transcript, occurrence, reads, coarse, measured, range,
-    )?
-    .then_some(range))
+    Ok(inside_edit_safe(ctx, occurrence, reads, coarse, range)?.then_some(range))
 }
 
 fn cue_has_performed_sound(text: &str, project_config: &ProjectConfig) -> bool {
@@ -413,20 +445,20 @@ fn cue_has_performed_sound(text: &str, project_config: &ProjectConfig) -> bool {
         })
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "pass the immutable project alongside the existing analysis inputs"
-)]
 fn head_cue(
-    input: &DialogueInput<'_>,
-    transcript: &AsrTranscript,
+    ctx: super::ReadingEvidence<'_>,
     occurrence: &DialogueOccurrence<'_>,
     timeline: &WordTimeline,
     index: usize,
-    (emission, emissions): (&Observation, &CtcEmissions),
+    emission: &Observation,
     alignments: &mut Vec<Observation>,
-    project_config: &ProjectConfig,
 ) -> Result<Option<SourceRange>> {
+    let super::ReadingEvidence {
+        input,
+        transcript,
+        project_config,
+        ..
+    } = ctx;
     let WordTimeline {
         words,
         labels: observed,
@@ -480,7 +512,6 @@ fn head_cue(
             let located = locate_reading(
                 input,
                 emission,
-                emissions,
                 segment.range,
                 &observed[head..rest],
                 format!("inside-head-rest-ctc-{index}-{j}"),
@@ -540,12 +571,9 @@ fn head_cue(
     Ok(found)
 }
 
-pub(super) const MIN_LOCATED_LABELS: usize = 6;
-
 fn locate_reading(
     input: &DialogueInput<'_>,
     emission: &Observation,
-    emissions: &CtcEmissions,
     window: SourceRange,
     labels: &[&str],
     id: String,
@@ -554,27 +582,12 @@ fn locate_reading(
     if labels.len() < MIN_LOCATED_LABELS || !ctc_labels_supported(emission, window, labels)? {
         return Ok(None);
     }
-    let target = crate::observation::line_reading::with_wildcards(labels);
-    let observation = align_ctc(input.snapshot, emission, id, window, &target)?;
-    let located = match observation.ctc_alignment() {
-        Some(aligned) if aligned.tokens.len() == target.len() => {
-            supported_line_range(&aligned.tokens[1..target.len() - 1], emissions)?
-        }
-        _ => None,
-    };
-    alignments.push(observation);
-    Ok(located.filter(|range| range.start().value() > window.start().value()))
-}
-
-pub(super) fn supported_line_range(
-    tokens: &[CtcToken],
-    emissions: &CtcEmissions,
-) -> Result<Option<SourceRange>> {
-    Ok(
-        line_reading::lexical_score(tokens, emissions, LINE_READING_MIN_CTC_SCORE)?
-            .filter(line_reading::supported)
-            .map(|score| score.range),
-    )
+    let check = check_line_reading(input.snapshot, emission, id, window, labels)?;
+    alignments.push(check.alignment);
+    Ok(check
+        .matched
+        .map(|m| m.range)
+        .filter(|range| range.start().value() > window.start().value()))
 }
 
 fn kept_lexical(spans: &[SourceRange], kept: &[usize]) -> Option<SourceRange> {
@@ -605,69 +618,4 @@ fn extend_over_audible(
                     .any(|kept| kept.intersects(*run).unwrap_or(false))
         })
         .unwrap_or(range)
-}
-
-fn vetoed(
-    input: &DialogueInput<'_>,
-    transcript: &AsrTranscript,
-    occurrence: &DialogueOccurrence<'_>,
-    reads: &[DialogueRead],
-    range: SourceRange,
-) -> Result<bool> {
-    if !input.audible.intersects(range)? || input.protected.intersects(range)? {
-        return Ok(true);
-    }
-    for (index, segment) in transcript.segments.iter().enumerate() {
-        if !occurrence.segments.contains(&index) && segment.range.intersects(range)? {
-            return Ok(true);
-        }
-    }
-    for read in reads {
-        if read.held_range().intersects(range)?
-            || read
-                .lexical
-                .is_some_and(|lexical| lexical.intersects(range).unwrap_or(false))
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use otohane_plan::{
-        observation::CtcFrame,
-        time::{Clock, SampleRate},
-    };
-
-    fn supported_range(probability: f64) -> Option<SourceRange> {
-        let clock = Clock::<Source>::new(1, SampleRate::new(48_000).unwrap()).unwrap();
-        let range = |start, end| SourceRange::from_values(clock, start, end).unwrap();
-        let emissions = CtcEmissions {
-            labels: ["-", "a", "*"].map(str::to_owned).to_vec(),
-            blank_index: 0,
-            frames: (0..6)
-                .map(|index| CtcFrame {
-                    range: range(index * 10, index * 10 + 10),
-                    log_probs: vec![0.0; 3],
-                })
-                .collect(),
-        };
-        let tokens: Vec<_> = (0..6)
-            .map(|index| CtcToken {
-                label: "a".into(),
-                range: range(index * 10, index * 10 + 10),
-                log_probability: probability.ln(),
-            })
-            .collect();
-        supported_line_range(&tokens, &emissions).unwrap()
-    }
-
-    #[test]
-    fn supported_line_range_rejects_055_and_accepts_060() {
-        assert!(supported_range(0.55).is_none());
-        assert!(supported_range(0.60).is_some());
-    }
 }

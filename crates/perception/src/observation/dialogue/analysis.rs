@@ -32,14 +32,14 @@ pub fn analyze_dialogue(
     let mut output = DialogueAnalysis::new(input.protected.clone());
     let mut reads = ReadDiscovery::default();
     if let Some(transcript) = transcript {
-        reads.collect(
-            &input,
+        let ctx = super::ReadingEvidence {
+            input: &input,
             transcript,
-            &measured,
-            &quiet,
-            &mut output,
+            measured: &measured,
+            quiet: &quiet,
             project_config,
-        )?;
+        };
+        reads.collect(ctx, &mut output)?;
         if input.has_local_script_bindings() {
             let preliminary = compare_marker(&input, &output, &measured, Some(transcript))?;
             let proposals = marker_recovery::recover(
@@ -50,27 +50,12 @@ pub fn analyze_dialogue(
                 &output,
                 &reads.handled_midline,
             )?;
-            apply_recoveries(
-                &input,
-                transcript,
-                &measured,
-                &quiet,
-                &mut output,
-                &mut reads,
-                proposals,
-            )?;
+            apply_recoveries(ctx, &mut output, &mut reads, proposals)?;
         }
         let veto = input.protected.union(input.audible)?;
         for (index, target) in input.restart_targets.iter().enumerate() {
-            if let Some(split) = refine_restart(
-                &input,
-                transcript,
-                target,
-                index,
-                &veto,
-                &measured,
-                &mut output.alignments,
-            )? {
+            if let Some(split) = refine_restart(ctx, target, index, &veto, &mut output.alignments)?
+            {
                 output.restarts.push(split);
             }
         }

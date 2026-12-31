@@ -2,7 +2,7 @@ use otohane_foundation::config::ProjectConfig;
 use std::collections::{BTreeMap, BTreeSet};
 
 use otohane_plan::{
-    discovery::{CandidateInput, DiscoveryGroupInput, DiscoveryGroupKindInput},
+    discovery::{DiscoveryGroupInput, DiscoveryGroupKindInput},
     interval::SourceRange,
     observation::AsrTranscript,
 };
@@ -19,7 +19,7 @@ use crate::{
 pub(super) fn words_and_outside(
     read: &DialogueRead,
 ) -> Result<Option<(SourceRange, Vec<SourceRange>)>> {
-    if read.inside != InsideRead::default() {
+    if read.inside != InsideRead::Whole {
         return Ok(None);
     }
     let (None, Some(lexical)) = (read.retained, read.lexical) else {
@@ -28,8 +28,9 @@ pub(super) fn words_and_outside(
     let clock = lexical.clock();
     let rate = i64::from(clock.rate().hz());
     let (coarse_start, coarse_end) = (read.coarse.start().value(), read.coarse.end().value());
-    let start = (lexical.start().value() - (rate + 5) / 10).max(coarse_start);
-    let end = (lexical.end().value() + (rate + 2) / 5).min(coarse_end);
+    let (start, end) = super::padded(lexical);
+    let start = start.max(coarse_start);
+    let end = end.min(coarse_end);
     let least = (rate + 5) / 10;
     let mut outside = Vec::new();
     if start - coarse_start >= least {
@@ -49,13 +50,7 @@ pub(super) fn words_and_outside(
 
 fn reach(read: &DialogueRead, reads: &[DialogueRead]) -> (i64, i64) {
     let (start, end) = (read.coarse.start().value(), read.coarse.end().value());
-    let held = read
-        .boundary_issues
-        .iter()
-        .find(|issue| issue.reason != TakeBoundaryReason::OverlapsOtherSpeech)
-        .map_or((start, end), |issue| {
-            (issue.range.start().value(), issue.range.end().value())
-        });
+    let held = read.held_range();
     let others = reads.iter().filter(|other| !std::ptr::eq(*other, read));
     let floor = others
         .clone()
@@ -69,8 +64,11 @@ fn reach(read: &DialogueRead, reads: &[DialogueRead]) -> (i64, i64) {
         .min()
         .map(|s| end + (s - end) / 2);
     (
-        held.0.min(start).max(floor.unwrap_or(i64::MIN)),
-        held.1.max(end).min(ceiling.unwrap_or(i64::MAX)),
+        held.start()
+            .value()
+            .min(start)
+            .max(floor.unwrap_or(i64::MIN)),
+        held.end().value().max(end).min(ceiling.unwrap_or(i64::MAX)),
     )
 }
 
@@ -120,11 +118,7 @@ pub(super) fn make_midline_groups(
         {
             let (start, end) = (range.start().value(), range.end().value());
             let id = format!("take-{kind}-{line}-{start}-{end}");
-            output.candidates.push(CandidateInput {
-                id: id.clone(),
-                start,
-                end,
-            });
+            output.candidates.push(super::candidate(&id, range));
             candidate_ids.push(id);
         }
         let prefix_id = candidate_ids[0].clone();
@@ -148,11 +142,7 @@ pub(super) fn make_midline_groups(
         for range in pickups {
             let (start, end) = (range.start().value(), range.end().value());
             let id = format!("take-{line}-{start}-{end}");
-            output.candidates.push(CandidateInput {
-                id: id.clone(),
-                start,
-                end,
-            });
+            output.candidates.push(super::candidate(&id, range));
             moves.push(pickup_move_group(&id, &prefix_id));
             candidate_ids.push(id);
         }
@@ -243,11 +233,7 @@ pub(super) fn make_take_groups(
             .map(|(read, range)| {
                 let (start, end) = (range.start().value(), range.end().value());
                 let id = format!("take-{line}-{start}-{end}");
-                output.candidates.push(CandidateInput {
-                    id: id.clone(),
-                    start,
-                    end,
-                });
+                output.candidates.push(super::candidate(&id, range));
                 (id, is_pickup(read), range)
             })
             .collect();
@@ -282,22 +268,31 @@ fn clip_take(
     transcript: Option<&AsrTranscript>,
     project_config: &ProjectConfig,
 ) -> Result<Option<SourceRange>> {
-    let inside = &read.inside;
     let clock = range.clock();
-    let rate = i64::from(clock.rate().hz());
     let mut start = range.start().value();
     let mut end = range.end().value();
-    if let Some(neighbor) = inside.neighbor_before {
-        start = start.max(neighbor.end().value());
-        if let Some(lexical) = inside.lexical {
-            start = start.max(lexical.start().value().saturating_sub((rate + 5) / 10));
+    match read.inside {
+        InsideRead::Neighbor {
+            side: super::Side::Before,
+            range,
+            lexical,
+        } => {
+            start = start.max(range.end().value());
+            if let Some(lexical) = lexical {
+                start = start.max(super::padded(lexical).0);
+            }
         }
-    }
-    if let Some(neighbor) = inside.neighbor_after {
-        end = end.min(neighbor.start().value());
-        if let Some(lexical) = inside.lexical {
-            end = end.min(lexical.end().value().saturating_add((rate + 2) / 5));
+        InsideRead::Neighbor {
+            side: super::Side::After,
+            range,
+            lexical,
+        } => {
+            end = end.min(range.start().value());
+            if let Some(lexical) = lexical {
+                end = end.min(super::padded(lexical).1);
+            }
         }
+        _ => {}
     }
     if read.resolution == super::SourceResolution::Coarse {
         if let Some(transcript) = transcript {
@@ -336,34 +331,33 @@ pub(super) fn make_inside_groups(output: &mut DialogueAnalysis) -> Result<()> {
             continue;
         };
         for candidate_id in candidate_ids {
-            let Some(CandidateInput { start, end, .. }) = output.candidates.iter().find(
-                |candidate| matches!(candidate, CandidateInput { id, .. } if id == candidate_id),
-            ) else {
+            let Some(candidate) = output
+                .candidates
+                .iter()
+                .find(|candidate| &candidate.id == candidate_id)
+            else {
                 continue;
             };
-            if let Ok(range) = SourceRange::from_values(clock, *start, *end) {
+            if let Ok(range) = SourceRange::from_values(clock, candidate.start, candidate.end) {
                 take_ranges.push((candidate_id.clone(), range));
             }
         }
     }
     let mut ids = std::collections::BTreeSet::new();
     for (read_index, read) in output.reads.iter().enumerate() {
-        for edit in &read.inside.edits {
+        if let InsideRead::Edit { range, kind, .. } = read.inside {
             let blocked = output.reads.iter().enumerate().any(|(other_index, other)| {
                 other_index != read_index
                     && std::iter::once(other.held_range())
                         .chain(other.lexical)
-                        .chain(other.inside.lexical)
-                        .chain(other.inside.neighbor_before)
-                        .chain(other.inside.neighbor_after)
-                        .chain(other.inside.edits.iter().map(|edit| edit.range))
-                        .any(|range| range.intersects(edit.range).unwrap_or(true))
+                        .chain(other.inside.ranges())
+                        .any(|other| other.intersects(range).unwrap_or(true))
             });
             if blocked {
                 continue;
             }
-            let (start, end) = (edit.range.start().value(), edit.range.end().value());
-            let kind = match edit.kind {
+            let (start, end) = (range.start().value(), range.end().value());
+            let kind = match kind {
                 InsideEditKind::Cue => "cue",
                 InsideEditKind::Restart => "restart",
                 InsideEditKind::ExtraSpeech => "speech",
@@ -374,16 +368,14 @@ pub(super) fn make_inside_groups(output: &mut DialogueAnalysis) -> Result<()> {
             }
             let hits: Vec<_> = take_ranges
                 .iter()
-                .filter(|(_, range)| range.intersects(edit.range).unwrap_or(false))
+                .filter(|(_, take)| take.intersects(range).unwrap_or(false))
                 .collect();
             let kind = match hits.as_slice() {
                 [] => DiscoveryGroupKindInput::Span {
                     candidate_id: id.clone(),
                     take_candidate_id: None,
                 },
-                [(take_id, take_range)]
-                    if take_range.contains(edit.range)? && *take_range != edit.range =>
-                {
+                [(take_id, take_range)] if take_range.contains(range)? && *take_range != range => {
                     DiscoveryGroupKindInput::Span {
                         candidate_id: id.clone(),
                         take_candidate_id: Some(take_id.clone()),
@@ -391,11 +383,7 @@ pub(super) fn make_inside_groups(output: &mut DialogueAnalysis) -> Result<()> {
                 }
                 _ => continue,
             };
-            output.candidates.push(CandidateInput {
-                id: id.clone(),
-                start,
-                end,
-            });
+            output.candidates.push(super::candidate(&id, range));
             output.candidate_groups.push(DiscoveryGroupInput {
                 id: format!("group-{id}"),
                 kind,

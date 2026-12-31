@@ -1,4 +1,4 @@
-use super::super::{DialogueOccurrence, InsideRead, RestartTarget, RestartWord};
+use super::super::{DialogueOccurrence, RestartTarget, RestartWord};
 use super::*;
 use crate::test_scene::{self, hash, scores, Scene};
 use otohane_plan::observation::ObservationValue;
@@ -263,16 +263,13 @@ impl Fixture {
             .map(|occurrence| {
                 let coarse = transcript.segments[occurrence.segments[0]].range;
                 DialogueRead {
-                    dialogue_id: occurrence.dialogue_id.into(),
-                    segments: occurrence.segments.to_vec(),
-                    coarse,
                     lexical: Some(coarse),
                     retained: Some(coarse),
-                    alignment_index: None,
-                    marker_recovery: None,
-                    boundary_issues: Vec::new(),
-                    inside: InsideRead::default(),
-                    resolution: super::super::SourceResolution::Coarse,
+                    ..DialogueRead::coarse(
+                        occurrence.dialogue_id.into(),
+                        occurrence.segments.to_vec(),
+                        coarse,
+                    )
                 }
             })
             .collect();
@@ -355,10 +352,13 @@ fn applying_a_prefix_preserves_missing_pronunciation_before_new_issues() {
     let measured = super::super::envelope_coverage(input.envelope).unwrap();
     let quiet = measured.difference(input.audible).unwrap();
     apply_recoveries(
-        &input,
-        &transcript,
-        &measured,
-        &quiet,
+        super::super::ReadingEvidence {
+            input: &input,
+            transcript: &transcript,
+            measured: &measured,
+            quiet: &quiet,
+            project_config: &Default::default(),
+        },
         &mut baseline,
         &mut ReadDiscovery::default(),
         proposals,

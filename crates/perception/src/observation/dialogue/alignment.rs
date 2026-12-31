@@ -3,23 +3,22 @@ use super::{align_ctc, DialogueInput, RestartTarget};
 use crate::{Error, Result};
 use otohane_plan::interval::{DisjointSpans, SourceRange};
 use otohane_plan::observation::{
-    AsrPositionEvidence, AsrTranscript, CtcEmissions, CtcToken, Observation, ASR_MIN_CTC_SCORE,
+    AsrPositionEvidence, CtcEmissions, CtcToken, Observation, ASR_MIN_CTC_SCORE,
 };
 use otohane_plan::time::Source;
 
 pub(super) fn local_alignment(
     input: &DialogueInput<'_>,
-    alignments: &mut Vec<Observation>,
     id: String,
     range: SourceRange,
     labels: &[&str],
     outer_wildcards: bool,
-) -> Result<(Option<usize>, Option<SourceRange>)> {
+) -> Result<Option<Observation>> {
     let Some((emission, _)) = input.emission_data() else {
-        return Ok((None, None));
+        return Ok(None);
     };
     if !ctc_labels_supported(emission, range, labels)? {
-        return Ok((None, None));
+        return Ok(None);
     }
     let wrapped;
     let target = if outer_wildcards {
@@ -28,14 +27,17 @@ pub(super) fn local_alignment(
     } else {
         labels
     };
-    let aligned = align_ctc(input.snapshot, emission, id, range, target)?;
-    let lexical = match (aligned.ctc_alignment(), emission.ctc_emissions()) {
-        (Some(value), Some(emissions)) => lexical_range(&value.tokens, emissions)?,
-        _ => None,
-    };
-    let index = alignments.len();
-    alignments.push(aligned);
-    Ok((Some(index), lexical))
+    align_ctc(input.snapshot, emission, id, range, target).map(Some)
+}
+
+pub(super) fn aligned_lexical(
+    input: &DialogueInput<'_>,
+    alignment: &Observation,
+) -> Result<Option<SourceRange>> {
+    match (alignment.ctc_alignment(), input.emission_data()) {
+        (Some(value), Some((_, emissions))) => lexical_range(&value.tokens, emissions),
+        _ => Ok(None),
+    }
 }
 
 pub fn ctc_labels_supported(
@@ -73,14 +75,18 @@ pub(super) fn lexical_range(
 }
 
 pub(super) fn refine_restart(
-    input: &DialogueInput<'_>,
-    transcript: &AsrTranscript,
+    ctx: super::ReadingEvidence<'_>,
     target: &RestartTarget<'_>,
     index: usize,
     veto: &DisjointSpans<Source>,
-    measured: &DisjointSpans<Source>,
     alignments: &mut Vec<Observation>,
 ) -> Result<Option<RestartSplit>> {
+    let super::ReadingEvidence {
+        input,
+        transcript,
+        measured,
+        ..
+    } = ctx;
     let segment = transcript
         .segments
         .get(target.segment)
@@ -94,9 +100,8 @@ pub(super) fn refine_restart(
         .iter()
         .flat_map(|word| word.labels.iter().copied())
         .collect();
-    let (Some(alignment), Some(_)) = local_alignment(
+    let Some(alignment) = local_alignment(
         input,
-        alignments,
         format!("restart-ctc-{index}"),
         segment.range,
         &labels,
@@ -105,7 +110,12 @@ pub(super) fn refine_restart(
     else {
         return Ok(None);
     };
-    let observation = &alignments[alignment];
+    let index_in_output = alignments.len();
+    alignments.push(alignment);
+    let observation = &alignments[index_in_output];
+    if aligned_lexical(input, observation)?.is_none() {
+        return Ok(None);
+    }
     let (Some(aligned), Some((_, emissions))) =
         (observation.ctc_alignment(), input.emission_data())
     else {

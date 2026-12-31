@@ -20,6 +20,8 @@ pub struct LineReadingMatch {
     pub total_tokens: usize,
 }
 
+pub(super) const MIN_LOCATED_LABELS: usize = 6;
+
 pub(super) fn with_wildcards<'a>(labels: &[&'a str]) -> Vec<&'a str> {
     std::iter::once("*")
         .chain(labels.iter().copied())
@@ -42,16 +44,20 @@ pub fn check_line_reading(
     let target = with_wildcards(labels);
     let alignment = super::align_ctc(snapshot, emission, id, window, &target)?;
     let matched = match (alignment.ctc_alignment(), emission.ctc_emissions()) {
-        (Some(value), Some(emissions)) => {
-            lexical_score(&value.tokens, emissions, LINE_READING_MIN_CTC_SCORE)?
-        }
+        (Some(value), Some(emissions)) => supported_reading(&value.tokens, emissions)?,
         _ => None,
-    }
-    .filter(supported);
+    };
     Ok(LineReadingCheck { alignment, matched })
 }
 
-pub(super) fn supported(score: &LineReadingMatch) -> bool {
+pub(super) fn supported_reading(
+    tokens: &[CtcToken],
+    emissions: &CtcEmissions,
+) -> Result<Option<LineReadingMatch>> {
+    Ok(lexical_score(tokens, emissions, LINE_READING_MIN_CTC_SCORE)?.filter(supported))
+}
+
+fn supported(score: &LineReadingMatch) -> bool {
     score.mean_probability >= LINE_READING_MIN_CTC_SCORE
         && score.supported_tokens >= score.total_tokens.div_ceil(2)
 }

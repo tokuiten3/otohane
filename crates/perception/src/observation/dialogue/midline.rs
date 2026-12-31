@@ -1,22 +1,18 @@
-use otohane_foundation::config::ProjectConfig;
 use std::collections::{BTreeMap, BTreeSet};
 
 use otohane_plan::{
     interval::{DisjointSpans, SourceRange},
-    observation::{AsrPositionEvidence, AsrTranscript, CtcEmissions, Observation},
+    observation::{AsrPositionEvidence, AsrTranscript, Observation},
     time::Source,
 };
 
 use crate::dialogue::retake::{is_pure_retake_cue, is_speechlike};
 use crate::Result;
 
-use super::words::{slice_text, timed_words, WordTimeline};
-use super::{
-    cover, extend_sound, is_tail_pickup, point_span, DialogueInput, DialogueRead, InsideRead,
-};
+use super::words::{slice_text, word_spans, WordTimeline};
+use super::{cover, extend_sound, is_tail_pickup, point_span, DialogueInput, DialogueRead};
 
 pub(super) struct PreparedRead {
-    pub occurrence: usize,
     pub first: DialogueRead,
     pub outside: Option<SourceRange>,
     pub reread: Option<Reread>,
@@ -28,12 +24,7 @@ pub(super) struct Reread {
     pub original_suffix: Option<SourceRange>,
 }
 
-struct Context<'a> {
-    input: &'a DialogueInput<'a>,
-    transcript: &'a AsrTranscript,
-    measured: &'a DisjointSpans<Source>,
-    emissions: &'a CtcEmissions,
-}
+use super::ReadingEvidence;
 
 struct Timed {
     coarse: SourceRange,
@@ -50,25 +41,17 @@ struct StaffTrim {
 }
 
 pub(super) fn discover(
-    input: &DialogueInput<'_>,
-    transcript: &AsrTranscript,
-    measured: &DisjointSpans<Source>,
+    ctx: ReadingEvidence<'_>,
     resolved: &BTreeSet<usize>,
     alignments: &mut Vec<Observation>,
-    project_config: &ProjectConfig,
-) -> Result<Vec<PreparedRead>> {
+) -> Result<BTreeMap<usize, PreparedRead>> {
+    let input = ctx.input;
     if input.script.is_empty() || input.restart_targets.is_empty() {
-        return Ok(Vec::new());
+        return Ok(BTreeMap::new());
     }
-    let Some((_, emissions)) = input.emission_data() else {
-        return Ok(Vec::new());
-    };
-    let ctx = Context {
-        input,
-        transcript,
-        measured,
-        emissions,
-    };
+    if input.emission_data().is_none() {
+        return Ok(BTreeMap::new());
+    }
     let (owners, mut shared) = segment_owners(input);
     shared.extend(resolved);
     let mut line_counts = BTreeMap::new();
@@ -79,7 +62,7 @@ pub(super) fn discover(
         *line_counts.entry(occurrence.dialogue_id).or_insert(0usize) += 1;
     }
     let mut claimed = BTreeSet::new();
-    let mut prepared = Vec::new();
+    let mut prepared = BTreeMap::new();
     for (index, occurrence) in input.occurrences.iter().enumerate() {
         if is_tail_pickup(occurrence.segments, input.pickup_segments)
             || occurrence
@@ -113,15 +96,13 @@ pub(super) fn discover(
                 if let Some(read) = assemble_reread(
                     &ctx,
                     alignments,
-                    index,
                     occurrence.dialogue_id,
                     script,
                     &first,
                     &reread,
                     split,
-                    project_config,
                 )? {
-                    prepared.push(read);
+                    prepared.insert(index, read);
                     continue;
                 }
             }
@@ -129,43 +110,37 @@ pub(super) fn discover(
             if let Some((segment, words, split)) = reread_candidate(
                 &ctx,
                 first_segment,
-                &first,
-                occurrence.dialogue_id,
-                script,
+                LineRead {
+                    own: index,
+                    line: occurrence.dialogue_id,
+                    script,
+                    first: &first,
+                },
                 &owners,
                 &shared,
                 &claimed,
-                index,
                 &occurrence.segments[1..],
             )? {
                 if let Some(read) = assemble_reread(
                     &ctx,
                     alignments,
-                    index,
                     occurrence.dialogue_id,
                     script,
                     &first,
                     &words,
                     split,
-                    project_config,
                 )? {
                     claimed.insert(segment);
-                    prepared.push(read);
+                    prepared.insert(index, read);
                     continue;
                 }
             }
         }
         if occurrence.segments.len() == 1 && first.labels.len() > script.len() {
-            if let Some(read) = assemble_staff_trim(
-                &ctx,
-                alignments,
-                index,
-                occurrence.dialogue_id,
-                script,
-                &first,
-                project_config,
-            )? {
-                prepared.push(read);
+            if let Some(read) =
+                assemble_staff_trim(&ctx, alignments, occurrence.dialogue_id, script, &first)?
+            {
+                prepared.insert(index, read);
             }
         }
     }
@@ -173,7 +148,7 @@ pub(super) fn discover(
 }
 
 impl<'a> WordTimeline<'a> {
-    fn verified(ctx: &Context<'a>, segments: &[usize]) -> Result<Option<Self>> {
+    fn verified(ctx: &ReadingEvidence<'a>, segments: &[usize]) -> Result<Option<Self>> {
         if segments.is_empty() {
             return Ok(None);
         }
@@ -186,7 +161,7 @@ impl<'a> WordTimeline<'a> {
     }
 }
 
-impl Context<'_> {
+impl ReadingEvidence<'_> {
     fn time(&self, words: &WordTimeline<'_>) -> Result<Option<Timed>> {
         let segment = words.segments[0];
         let first = self.transcript.segments[segment].range;
@@ -208,17 +183,20 @@ impl Context<'_> {
         if !usable {
             return Ok(None);
         }
-        let mut scratch = Vec::new();
-        let Some(spans) = timed_words(
+        let Some(evidence) = super::local_alignment(
             self.input,
-            self.transcript,
             format!("midline-ctc-{segment}"),
             coarse,
-            words,
-            &mut scratch,
-            self.emissions,
+            &words.labels,
+            false,
         )?
         else {
+            return Ok(None);
+        };
+        let Some((_, emissions)) = self.input.emission_data() else {
+            return Ok(None);
+        };
+        let Some(spans) = word_spans(self.transcript, words, &evidence, emissions)? else {
             return Ok(None);
         };
         let lexical = SourceRange::from_values(
@@ -229,7 +207,6 @@ impl Context<'_> {
         if !self.input.audible.intersects(lexical)? {
             return Ok(None);
         }
-        let evidence = scratch.pop().expect("timed words record one alignment");
         Ok(Some(Timed {
             coarse,
             held,
@@ -259,12 +236,6 @@ impl Timed {
         let clock = self.held.clock();
         let range = |start: i64, end: i64| SourceRange::from_values(clock, start, end);
         Ok(DialogueRead {
-            dialogue_id: line.to_owned(),
-            segments: segments.to_vec(),
-            coarse: range(
-                self.coarse.start().value(),
-                onset.unwrap_or(self.coarse.end().value()),
-            )?,
             lexical: Some(range(
                 self.spans[0].start().value(),
                 self.spans[words_kept - 1].end().value(),
@@ -274,10 +245,14 @@ impl Timed {
                 onset.unwrap_or(self.held.end().value()),
             )?),
             alignment_index,
-            marker_recovery: None,
-            boundary_issues: Vec::new(),
-            inside: InsideRead::default(),
-            resolution: super::SourceResolution::Coarse,
+            ..DialogueRead::coarse(
+                line.to_owned(),
+                segments.to_vec(),
+                range(
+                    self.coarse.start().value(),
+                    onset.unwrap_or(self.coarse.end().value()),
+                )?,
+            )
         })
     }
 }
@@ -312,22 +287,28 @@ fn verified(
         && measured.contains(segment.range)?)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The split compares the original and competing word timelines and search constraints"
-)]
+struct LineRead<'a, 'w> {
+    own: usize,
+    line: &'a str,
+    script: &'a [&'a str],
+    first: &'w WordTimeline<'a>,
+}
+
 fn reread_candidate<'a>(
-    ctx: &Context<'a>,
+    ctx: &ReadingEvidence<'a>,
     first_segment: usize,
-    first: &WordTimeline<'a>,
-    line: &str,
-    script: &[&str],
+    read: LineRead<'a, '_>,
     owners: &BTreeMap<usize, usize>,
     shared: &BTreeSet<usize>,
     claimed: &BTreeSet<usize>,
-    own: usize,
     tail: &[usize],
 ) -> Result<Option<(usize, WordTimeline<'a>, SuffixSplit)>> {
+    let LineRead {
+        own,
+        line,
+        script,
+        first,
+    } = read;
     let mut found = None;
     for segment in (first_segment + 1)..ctx.transcript.segments.len() {
         if shared.contains(&segment) {
@@ -362,7 +343,7 @@ fn reread_candidate<'a>(
 }
 
 fn grouped_candidate<'a>(
-    ctx: &Context<'a>,
+    ctx: &ReadingEvidence<'a>,
     segments: &[usize],
     line: &str,
     script: &[&str],
@@ -457,7 +438,11 @@ fn strict_suffix(
     })
 }
 
-fn extra_onset(ctx: &Context<'_>, spans: &[SourceRange], word: usize) -> Result<Option<i64>> {
+fn extra_onset(
+    ctx: &ReadingEvidence<'_>,
+    spans: &[SourceRange],
+    word: usize,
+) -> Result<Option<i64>> {
     let extra = spans[word];
     let previous = spans[word - 1];
     let Some(run) = point_span(ctx.input.audible, extra.start().value()) else {
@@ -482,13 +467,12 @@ fn extra_onset(ctx: &Context<'_>, spans: &[SourceRange], word: usize) -> Result<
 }
 
 fn staff_trim(
-    ctx: &Context<'_>,
+    ctx: &ReadingEvidence<'_>,
     line: &str,
     script: &[&str],
     words: &WordTimeline<'_>,
     split: Option<usize>,
     spans: &[SourceRange],
-    project_config: &ProjectConfig,
 ) -> Result<Option<StaffTrim>> {
     let mut found = None;
     for (word, &head) in words
@@ -512,7 +496,9 @@ fn staff_trim(
         }
         let extra = &words.labels[head..];
         let text = slice_text(&words.words, word, words.words.len(), ctx.transcript);
-        if !(is_speechlike(&text, project_config) || is_pure_retake_cue(&text, project_config)) {
+        if !(is_speechlike(&text, ctx.project_config)
+            || is_pure_retake_cue(&text, ctx.project_config))
+        {
             continue;
         }
         let hits_line = script.get(head..).is_some_and(|rest| {
@@ -539,20 +525,14 @@ fn staff_trim(
     Ok(found)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "A recovered read combines independent lexical, acoustic and scoring evidence"
-)]
 fn assemble_reread<'a>(
-    ctx: &Context<'a>,
+    ctx: &ReadingEvidence<'a>,
     alignments: &mut Vec<Observation>,
-    occurrence: usize,
     line: &str,
     script: &[&str],
     first: &WordTimeline<'a>,
     reread: &WordTimeline<'a>,
     split: SuffixSplit,
-    project_config: &ProjectConfig,
 ) -> Result<Option<PreparedRead>> {
     let SuffixSplit {
         labels: split,
@@ -567,16 +547,8 @@ fn assemble_reread<'a>(
     if first_t.held.intersects(reread_t.held)? {
         return Ok(None);
     }
-    let trim = staff_trim(
-        ctx,
-        line,
-        script,
-        first,
-        Some(split),
-        &first_t.spans,
-        project_config,
-    )?
-    .filter(|trim| first_t.onset_ok(trim.onset));
+    let trim = staff_trim(ctx, line, script, first, Some(split), &first_t.spans)?
+        .filter(|trim| first_t.onset_ok(trim.onset));
     let head_labels = trim.map_or(first.labels.len(), |trim| trim.head_labels);
     let head_words = trim.map_or(first.words.len(), |trim| trim.head_words);
     let kept_end = trim.map_or(first_t.held.end().value(), |trim| trim.onset);
@@ -649,7 +621,6 @@ fn assemble_reread<'a>(
     alignments.push(first_t.evidence);
     alignments.push(reread_t.evidence);
     Ok(Some(PreparedRead {
-        occurrence,
         first: first_read,
         outside,
         reread: Some(Reread {
@@ -661,18 +632,16 @@ fn assemble_reread<'a>(
 }
 
 fn assemble_staff_trim<'a>(
-    ctx: &Context<'a>,
+    ctx: &ReadingEvidence<'a>,
     alignments: &mut Vec<Observation>,
-    occurrence: usize,
     line: &str,
     script: &[&str],
     first: &WordTimeline<'a>,
-    project_config: &ProjectConfig,
 ) -> Result<Option<PreparedRead>> {
     let Some(timed) = ctx.time(first)? else {
         return Ok(None);
     };
-    let Some(trim) = staff_trim(ctx, line, script, first, None, &timed.spans, project_config)?
+    let Some(trim) = staff_trim(ctx, line, script, first, None, &timed.spans)?
         .filter(|trim| timed.onset_ok(trim.onset))
     else {
         return Ok(None);
@@ -689,7 +658,6 @@ fn assemble_staff_trim<'a>(
     };
     alignments.push(timed.evidence);
     Ok(Some(PreparedRead {
-        occurrence,
         first: read,
         outside: Some(outside),
         reread: None,

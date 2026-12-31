@@ -1,13 +1,11 @@
-use otohane_foundation::config::ProjectConfig;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
 };
 
 use otohane_plan::{
-    interval::{DisjointSpans, SourceRange},
+    interval::SourceRange,
     observation::{AsrPositionEvidence, AsrTranscript, CtcEmissions, CtcToken, Observation},
-    time::Source,
 };
 
 use crate::{
@@ -21,10 +19,10 @@ use crate::{
 };
 
 use super::{
-    inside::{supported_line_range, MIN_LOCATED_LABELS},
+    super::line_reading::{supported_reading, MIN_LOCATED_LABELS},
     local_alignment, point_span,
-    words::{FlatWord, WordTimeline},
-    DialogueInput, DialogueRead, InsideRead,
+    words::WordTimeline,
+    DialogueInput, DialogueRead,
 };
 
 const VALLEY_PROMINENCE_DB: f64 = 12.0;
@@ -148,12 +146,16 @@ impl Valleys {
 }
 
 pub(super) fn resolve(
-    input: &DialogueInput<'_>,
-    transcript: &AsrTranscript,
-    measured: &DisjointSpans<Source>,
+    ctx: super::ReadingEvidence<'_>,
     alignments: &mut Vec<Observation>,
     valleys: &Valleys,
 ) -> Result<Resolved> {
+    let super::ReadingEvidence {
+        input,
+        transcript,
+        measured,
+        ..
+    } = ctx;
     let mut result = Resolved::default();
     let Some((_, emissions)) = input.emission_data() else {
         return Ok(result);
@@ -195,12 +197,7 @@ pub(super) fn resolve(
         let Some(timeline) = WordTimeline::collect(input, &[index]) else {
             continue;
         };
-        let WordTimeline {
-            words,
-            labels: observed,
-            offsets,
-            ..
-        } = &timeline;
+        let observed = &timeline.labels;
         let owner = owners.get(&index).copied();
         let previous = owners.range(..index).next_back().map(|(_, line)| *line);
         let next = owners.range((index + 1)..).next().map(|(_, line)| *line);
@@ -216,10 +213,8 @@ pub(super) fn resolve(
         {
             continue;
         }
-        let mut scratch = Vec::new();
-        let (Some(alignment), _) = local_alignment(
+        let Some(evidence) = local_alignment(
             input,
-            &mut scratch,
             format!("source-words-ctc-{index}"),
             segment.range,
             observed,
@@ -228,18 +223,16 @@ pub(super) fn resolve(
         else {
             continue;
         };
-        let Some(ctc) = scratch[alignment].ctc_alignment() else {
+        let Some(ctc) = evidence.ctc_alignment() else {
             continue;
         };
         if ctc.tokens.len() != observed.len() {
             continue;
         }
         let Some((parts, boundaries)) = lay_out(
-            input,
-            segment.range,
+            ctx,
             index,
-            words,
-            offsets,
+            &timeline,
             &ctc.tokens,
             emissions,
             valleys,
@@ -249,22 +242,17 @@ pub(super) fn resolve(
             continue;
         };
         let alignment = alignments.len();
-        alignments.append(&mut scratch);
+        alignments.push(evidence);
         for part in &parts {
             let Some(dialogue_id) = &part.dialogue_id else {
                 continue;
             };
             result.reads.push(DialogueRead {
-                dialogue_id: dialogue_id.clone(),
-                segments: vec![index],
-                coarse: part.range,
                 lexical: part.lexical,
                 retained: Some(part.range),
                 alignment_index: part.lexical.map(|_| alignment),
-                marker_recovery: None,
-                boundary_issues: Vec::new(),
-                inside: InsideRead::default(),
                 resolution: super::SourceResolution::ResolvedParts,
+                ..DialogueRead::coarse(dialogue_id.clone(), vec![index], part.range)
             });
         }
         result.replaced.insert(index);
@@ -435,21 +423,18 @@ fn short_adjacent_variant(actual: &str, expected: &str) -> bool {
         && a.iter().zip(&b).filter(|(a, b)| a != b).count() == 1
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The layout maps independent phrase alignment and neighboring range evidence"
-)]
 fn lay_out(
-    input: &DialogueInput<'_>,
-    source: SourceRange,
+    ctx: super::ReadingEvidence<'_>,
     index: usize,
-    words: &[FlatWord],
-    offsets: &[usize],
+    timeline: &WordTimeline,
     tokens: &[CtcToken],
     emissions: &CtcEmissions,
     valleys: &Valleys,
     phrases: &[Phrase],
 ) -> Result<Option<(Vec<DialogueSourceRange>, Vec<DialogueBoundary>)>> {
+    let input = ctx.input;
+    let source = ctx.transcript.segments[index].range;
+    let WordTimeline { words, offsets, .. } = timeline;
     let mut groups = Vec::new();
     let mut cursor = 0;
     for phrase in phrases.iter() {
@@ -477,7 +462,8 @@ fn lay_out(
     for group in &mut groups {
         let slice = &tokens[offsets[group.words.start]..offsets[group.words.end]];
         if slice.len() >= MIN_LOCATED_LABELS {
-            group.lexical = supported_line_range(slice, emissions)?
+            group.lexical = supported_reading(slice, emissions)?
+                .map(|m| m.range)
                 .and_then(|range| range.intersection(source).ok().flatten());
         }
     }
@@ -577,13 +563,17 @@ fn lay_out(
 }
 
 pub(super) fn attach_performed_head(
-    input: &DialogueInput<'_>,
-    transcript: &AsrTranscript,
+    ctx: super::ReadingEvidence<'_>,
     read: &mut DialogueRead,
     bound: &BTreeSet<usize>,
     unbound: &mut Vec<SourceRange>,
-    project_config: &ProjectConfig,
 ) -> Result<()> {
+    let super::ReadingEvidence {
+        input,
+        transcript,
+        project_config,
+        ..
+    } = ctx;
     let Some(index) = read.segments.first().copied() else {
         return Ok(());
     };
@@ -615,13 +605,17 @@ pub(super) fn attach_performed_head(
 }
 
 pub(super) fn reread_onset(
-    input: &DialogueInput<'_>,
-    transcript: &AsrTranscript,
+    ctx: super::ReadingEvidence<'_>,
     reads: &[DialogueRead],
     read: &DialogueRead,
     valleys: &Valleys,
-    project_config: &ProjectConfig,
 ) -> Result<Option<DialogueBoundary>> {
+    let super::ReadingEvidence {
+        input,
+        transcript,
+        project_config,
+        ..
+    } = ctx;
     let (Some(retained), Some(lexical)) = (read.retained, read.lexical) else {
         return Ok(None);
     };

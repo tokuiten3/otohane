@@ -125,11 +125,10 @@ fn gap_only_protection(
     let mut exclusions = dialogue
         .candidates
         .iter()
-        .filter_map(|candidate| match candidate {
-            CandidateInput { id, start, end } if ids.contains(id) => {
-                Some(SourceRange::from_values(extent.clock(), *start, *end).map_err(Error::from))
-            }
-            _ => None,
+        .filter(|candidate| ids.contains(&candidate.id))
+        .map(|candidate| {
+            SourceRange::from_values(extent.clock(), candidate.start, candidate.end)
+                .map_err(Error::from)
         })
         .collect::<Result<Vec<_>>>()?;
     if input.has_local_script_bindings() {
@@ -160,19 +159,17 @@ fn drop_outside_asked_by_gaps(dialogue: &mut DialogueAnalysis, gaps: &GapDiscove
     let dropped: Vec<String> = dialogue
         .candidates
         .iter()
-        .filter_map(|candidate| match candidate {
-            CandidateInput { id, start, end }
-                if id.starts_with("outside-")
-                    && asked.iter().any(|&(a, b)| a < *end && *start < b) =>
-            {
-                Some(id.clone())
-            }
-            _ => None,
+        .filter(|candidate| {
+            candidate.id.starts_with("outside-")
+                && asked
+                    .iter()
+                    .any(|&(a, b)| a < candidate.end && candidate.start < b)
         })
+        .map(|candidate| candidate.id.clone())
         .collect();
-    dialogue.candidates.retain(
-        |candidate| !matches!(candidate, CandidateInput { id, .. } if dropped.contains(id)),
-    );
+    dialogue
+        .candidates
+        .retain(|candidate| !dropped.contains(&candidate.id));
     dialogue.candidate_groups.retain(|group| {
         !matches!(&group.kind, DiscoveryGroupKindInput::Span { candidate_id, take_candidate_id: None } if dropped.contains(candidate_id))
     });
@@ -183,16 +180,12 @@ fn ask_between_takes(
     gaps: &GapDiscovery,
     audible: &DisjointSpans<Source>,
 ) -> Result<()> {
-    use otohane_plan::discovery::DiscoveryGroupInput;
-    let range_of = |candidates: &[CandidateInput], id: &str| {
-        candidates.iter().find_map(|candidate| match candidate {
-            CandidateInput {
-                id: other,
-                start,
-                end,
-            } if other == id => Some((*start, *end)),
-            _ => None,
-        })
+    let range_of = |id: &str| {
+        dialogue
+            .candidates
+            .iter()
+            .find(|candidate| candidate.id == id)
+            .map(|candidate| (candidate.start, candidate.end))
     };
     let asked: Vec<(i64, i64)> = gaps
         .candidates
@@ -209,10 +202,7 @@ fn ask_between_takes(
         else {
             continue;
         };
-        let mut reads: Vec<_> = candidate_ids
-            .iter()
-            .filter_map(|id| range_of(&dialogue.candidates, id))
-            .collect();
+        let mut reads: Vec<_> = candidate_ids.iter().filter_map(|id| range_of(id)).collect();
         reads.sort();
         for pair in reads.windows(2) {
             let (start, end) = (pair[0].1, pair[1].0);
@@ -225,24 +215,19 @@ fn ask_between_takes(
             }
             let between = SourceRange::from_values(audible.clock(), start, end)?;
             if audible.intersects(between)? {
-                added.push((dialogue_id.clone(), start, end));
+                added.push((dialogue_id.clone(), between));
             }
         }
     }
-    for (line, start, end) in added {
-        let id = format!("between-takes-{line}-{start}-{end}");
-        dialogue.candidates.push(CandidateInput {
-            id: id.clone(),
-            start,
-            end,
-        });
-        dialogue.candidate_groups.push(DiscoveryGroupInput {
-            id: format!("group-{id}"),
-            kind: DiscoveryGroupKindInput::Span {
-                candidate_id: id,
-                take_candidate_id: None,
-            },
-        });
+    for (line, range) in added {
+        dialogue.push_span(
+            format!(
+                "between-takes-{line}-{}-{}",
+                range.start().value(),
+                range.end().value()
+            ),
+            range,
+        );
     }
     Ok(())
 }

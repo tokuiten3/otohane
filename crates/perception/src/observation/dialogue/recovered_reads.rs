@@ -1,18 +1,12 @@
 use super::occurrences::ReadDiscovery;
 use super::{
-    boundaries::recovered_boundary_issues, marker_recovery, DialogueAnalysis, DialogueInput,
-    DialogueRead, DialogueSourceRange, TakeBoundaryIssue, TakeBoundaryReason,
+    boundaries::{dialogue_limits, held_boundary_issues},
+    marker_recovery, DialogueAnalysis, DialogueRead, DialogueSourceRange, TakeBoundaryReason,
 };
 use crate::{Error, Result};
-use otohane_plan::interval::DisjointSpans;
-use otohane_plan::observation::AsrTranscript;
-use otohane_plan::time::Source;
 
 pub(super) fn apply_recoveries(
-    input: &DialogueInput<'_>,
-    transcript: &AsrTranscript,
-    measured: &DisjointSpans<Source>,
-    quiet: &DisjointSpans<Source>,
+    ctx: super::ReadingEvidence<'_>,
     output: &mut DialogueAnalysis,
     discovery: &mut ReadDiscovery,
     proposals: Vec<marker_recovery::RecoveryProposal>,
@@ -29,26 +23,34 @@ pub(super) fn apply_recoveries(
             Some(alignment_index),
             proposal.evidence,
         );
-        if let Some(index) = proposal.replace_read_index {
+        let missing_pronunciation = if let Some(index) = proposal.replace_read_index {
             let original = output
                 .reads
                 .get(index)
                 .ok_or_else(|| Error::value("marker recovery lost its source read"))?;
             read.segments = original.segments.clone();
-            read.inside = original.inside.clone();
-            read.boundary_issues = original
+            read.inside = original.inside;
+            original
                 .boundary_issues
                 .iter()
-                .filter(|issue| issue.reason == TakeBoundaryReason::MissingPronunciation)
-                .map(|issue| TakeBoundaryIssue {
-                    range: proposal.retained,
-                    reason: issue.reason,
-                })
-                .collect();
-        }
-        read.boundary_issues.extend(recovered_boundary_issues(
-            input, transcript, measured, quiet, &read,
-        )?);
+                .any(|issue| issue.reason == TakeBoundaryReason::MissingPronunciation)
+        } else {
+            false
+        };
+        let limits = dialogue_limits(
+            ctx.transcript,
+            &read.segments,
+            read.coarse,
+            ctx.input.snapshot.bundle().extent(),
+        );
+        read.boundary_issues = held_boundary_issues(
+            ctx,
+            &read.segments,
+            proposal.retained,
+            proposal.lexical,
+            limits,
+            missing_pronunciation,
+        )?;
         if !read.boundary_issues.is_empty() {
             read.retained = None;
         }

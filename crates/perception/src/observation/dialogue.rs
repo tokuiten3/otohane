@@ -46,6 +46,15 @@ pub struct RestartTarget<'a> {
 }
 
 #[derive(Clone, Copy)]
+struct ReadingEvidence<'a> {
+    input: &'a DialogueInput<'a>,
+    transcript: &'a otohane_plan::observation::AsrTranscript,
+    measured: &'a DisjointSpans<Source>,
+    quiet: &'a DisjointSpans<Source>,
+    project_config: &'a otohane_foundation::config::ProjectConfig,
+}
+
+#[derive(Clone, Copy)]
 pub struct ScriptLine<'a> {
     pub id: &'a str,
     pub text: &'a str,
@@ -110,18 +119,39 @@ enum SourceResolution {
     ResolvedParts,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct InsideRead {
-    lexical: Option<SourceRange>,
-    neighbor_before: Option<SourceRange>,
-    neighbor_after: Option<SourceRange>,
-    edits: Vec<InsideEdit>,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum InsideRead {
+    #[default]
+    Whole,
+    Edit {
+        range: SourceRange,
+        kind: InsideEditKind,
+        lexical: Option<SourceRange>,
+    },
+    Neighbor {
+        side: Side,
+        range: SourceRange,
+        lexical: Option<SourceRange>,
+    },
+}
+
+impl InsideRead {
+    fn ranges(self) -> impl Iterator<Item = SourceRange> {
+        match self {
+            Self::Whole => [None, None],
+            Self::Edit { range, lexical, .. } | Self::Neighbor { range, lexical, .. } => {
+                [lexical, Some(range)]
+            }
+        }
+        .into_iter()
+        .flatten()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct InsideEdit {
-    range: SourceRange,
-    kind: InsideEditKind,
+enum Side {
+    Before,
+    After,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,6 +180,21 @@ pub struct TakeBoundaryIssue {
 }
 
 impl DialogueRead {
+    fn coarse(dialogue_id: String, segments: Vec<usize>, coarse: SourceRange) -> Self {
+        Self {
+            dialogue_id,
+            segments,
+            coarse,
+            lexical: None,
+            retained: None,
+            alignment_index: None,
+            marker_recovery: None,
+            boundary_issues: Vec::new(),
+            inside: InsideRead::default(),
+            resolution: SourceResolution::Coarse,
+        }
+    }
+
     pub fn ctc_recovered(
         dialogue_id: String,
         segments: Vec<usize>,
@@ -160,16 +205,11 @@ impl DialogueRead {
         marker_recovery: MarkerRecoveryEvidence,
     ) -> Self {
         Self {
-            dialogue_id,
-            segments,
-            coarse,
             lexical: Some(lexical),
             retained: Some(retained),
             alignment_index,
             marker_recovery: Some(marker_recovery),
-            boundary_issues: Vec::new(),
-            inside: InsideRead::default(),
-            resolution: SourceResolution::Coarse,
+            ..Self::coarse(dialogue_id, segments, coarse)
         }
     }
 
@@ -246,11 +286,7 @@ impl DialogueAnalysis {
     }
 
     pub(super) fn push_span(&mut self, id: String, range: SourceRange) {
-        self.candidates.push(CandidateInput {
-            id: id.clone(),
-            start: range.start().value(),
-            end: range.end().value(),
-        });
+        self.candidates.push(candidate(&id, range));
         self.candidate_groups.push(DiscoveryGroupInput {
             id: format!("group-{id}"),
             kind: otohane_plan::discovery::DiscoveryGroupKindInput::Span {
@@ -259,6 +295,22 @@ impl DialogueAnalysis {
             },
         });
     }
+}
+
+fn candidate(id: &str, range: SourceRange) -> CandidateInput {
+    CandidateInput {
+        id: id.to_owned(),
+        start: range.start().value(),
+        end: range.end().value(),
+    }
+}
+
+fn padded(lexical: SourceRange) -> (i64, i64) {
+    let rate = i64::from(lexical.clock().rate().hz());
+    (
+        lexical.start().value().saturating_sub((rate + 5) / 10),
+        lexical.end().value().saturating_add((rate + 2) / 5),
+    )
 }
 
 struct MidlinePiece {

@@ -13,16 +13,9 @@ fn a_retake_without_quiet_is_asked_and_its_retake_call_is_its_own_group() {
         reason: TakeBoundaryReason::MissingQuietAfter,
     };
     let read = |index, coarse, lexical| DialogueRead {
-        dialogue_id: "L1".into(),
-        segments: vec![index],
-        coarse,
         lexical: Some(lexical),
-        retained: None,
-        alignment_index: None,
-        marker_recovery: None,
         boundary_issues: vec![issue],
-        inside: InsideRead::default(),
-        resolution: super::SourceResolution::Coarse,
+        ..DialogueRead::coarse("L1".into(), vec![index], coarse)
     };
     let mut output = DialogueAnalysis {
         reads: vec![
@@ -76,16 +69,9 @@ fn overlapping_take_alternatives_report_the_clash_without_partial_groups() {
     let clock = Clock::new(1, SampleRate::new(48_000).unwrap()).unwrap();
     let range = |start, end| SourceRange::from_values(clock, start, end).unwrap();
     let read = |index, coarse, retained| DialogueRead {
-        dialogue_id: "L1".into(),
-        segments: vec![index],
-        coarse,
         lexical: Some(coarse),
         retained: Some(retained),
-        alignment_index: None,
-        marker_recovery: None,
-        boundary_issues: Vec::new(),
-        inside: InsideRead::default(),
-        resolution: super::SourceResolution::Coarse,
+        ..DialogueRead::coarse("L1".into(), vec![index], coarse)
     };
     let mut output = DialogueAnalysis {
         reads: vec![

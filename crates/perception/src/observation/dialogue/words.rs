@@ -5,7 +5,7 @@ use otohane_plan::{
     observation::{AsrTranscript, CtcEmissions, Observation},
 };
 
-use super::{lexical_range, local_alignment, DialogueInput};
+use super::{lexical_range, DialogueInput};
 use crate::Result;
 
 pub(super) struct FlatWord {
@@ -83,13 +83,10 @@ impl<'a> WordTimeline<'a> {
     }
 }
 
-pub(super) fn timed_words(
-    input: &DialogueInput<'_>,
+pub(super) fn word_spans(
     transcript: &AsrTranscript,
-    id: String,
-    coarse: SourceRange,
     timeline: &WordTimeline,
-    alignments: &mut Vec<Observation>,
+    observation: &Observation,
     emissions: &CtcEmissions,
 ) -> Result<Option<Vec<SourceRange>>> {
     let WordTimeline {
@@ -97,11 +94,6 @@ pub(super) fn timed_words(
         labels: observed,
         ..
     } = timeline;
-    let (Some(alignment), _) = local_alignment(input, alignments, id, coarse, observed, false)?
-    else {
-        return Ok(None);
-    };
-    let observation = &alignments[alignment];
     let Some(aligned) = observation.ctc_alignment() else {
         return Ok(None);
     };

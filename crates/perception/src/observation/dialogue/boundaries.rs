@@ -1,52 +1,24 @@
-use super::{
-    cover, point_span, DialogueInput, DialogueOccurrence, DialogueRead, TakeBoundaryIssue,
-    TakeBoundaryReason,
-};
+use super::{cover, point_span, DialogueOccurrence, TakeBoundaryIssue, TakeBoundaryReason};
 use crate::{Error, Result};
 use otohane_plan::decisions::Id;
-use otohane_plan::interval::{DisjointSpans, SourceRange};
+use otohane_plan::interval::SourceRange;
 use otohane_plan::observation::AsrTranscript;
-use otohane_plan::time::Source;
 
-pub(super) fn recovered_boundary_issues(
-    input: &DialogueInput<'_>,
-    transcript: &AsrTranscript,
-    measured: &DisjointSpans<Source>,
-    quiet: &DisjointSpans<Source>,
-    read: &DialogueRead,
-) -> Result<Vec<TakeBoundaryIssue>> {
-    let extent = input.snapshot.bundle().extent();
-    let held = read.held_range();
-    let lexical = read.lexical.unwrap_or(read.coarse);
-    let limits = dialogue_limits(transcript, &read.segments, read.coarse, extent);
-    held_boundary_issues(
-        input,
-        transcript,
-        measured,
-        quiet,
-        &read.segments,
-        held,
-        lexical,
-        limits,
-        false,
-    )
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The caller supplies independent acoustic and transcript evidence for the same held range"
-)]
 pub(super) fn held_boundary_issues(
-    input: &DialogueInput<'_>,
-    transcript: &AsrTranscript,
-    measured: &DisjointSpans<Source>,
-    quiet: &DisjointSpans<Source>,
+    ctx: super::ReadingEvidence<'_>,
     segments: &[usize],
     held: SourceRange,
     lexical: SourceRange,
     (left, right): (i64, i64),
     missing_pronunciation: bool,
 ) -> Result<Vec<TakeBoundaryIssue>> {
+    let super::ReadingEvidence {
+        input,
+        transcript,
+        measured,
+        quiet,
+        ..
+    } = ctx;
     let extent = input.snapshot.bundle().extent();
     let mut issues: Vec<_> = [
         (
