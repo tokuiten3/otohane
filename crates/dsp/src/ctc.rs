@@ -117,8 +117,6 @@ fn validate(emission: &Emission<'_>, targets: &[usize]) -> Result<(), String> {
     Ok(())
 }
 
-/// Returns the class of the most probable CTC path in every frame. `min_frames` is the shortest
-/// window that can hold the targets, counting a blank between repeated labels.
 fn best_path(
     emission: &Emission<'_>,
     targets: &[usize],

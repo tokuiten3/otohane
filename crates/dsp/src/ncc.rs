@@ -2,6 +2,8 @@ use std::{ops::Range, sync::Arc};
 
 use rustfft::{num_complex::Complex, Fft, FftPlanner};
 
+use crate::numeric::sum64;
+
 const PEAK_RELATIVE_TOLERANCE: f64 = 1e-12;
 
 fn real_fft_len(minimum: usize) -> Option<usize> {
@@ -24,21 +26,10 @@ fn real_fft_len(minimum: usize) -> Option<usize> {
     Some(best)
 }
 
-fn first_peak(scores: impl Iterator<Item = f64> + Clone) -> (usize, f64) {
-    let mut maximum = f64::NEG_INFINITY;
-    for (index, score) in scores.clone().enumerate() {
-        if score.is_nan() {
-            return (index, score);
-        }
-        maximum = maximum.max(score);
-    }
-    let tolerance = maximum.abs() * PEAK_RELATIVE_TOLERANCE;
+fn first_near_peak(scores: &[f64], peak: f64) -> Option<usize> {
     scores
-        .enumerate()
-        .find(|&(_, score)| {
-            score == maximum || (maximum.is_finite() && maximum - score <= tolerance)
-        })
-        .unwrap_or((0, maximum))
+        .iter()
+        .position(|&score| peak - score <= peak.abs() * PEAK_RELATIVE_TOLERANCE)
 }
 
 const BLOCK: usize = 32768;
@@ -122,6 +113,98 @@ impl Signal for &[f64] {
     }
 }
 
+struct Query {
+    centered: Vec<f64>,
+    products: Vec<f64>,
+    norm: f64,
+    residual: f64,
+    threshold: f64,
+    kernel_ready: bool,
+}
+
+impl Query {
+    fn new(window: &[f64]) -> Self {
+        let width = window.len() as f64;
+        let mean = sum64(window) / width;
+        let centered: Vec<_> = window.iter().map(|x| x - mean).collect();
+        let products: Vec<_> = centered.iter().map(|x| x * x).collect();
+        let norm = sum64(&products).sqrt();
+        Self {
+            residual: sum64(&centered).abs() / norm,
+            threshold: width * 1e-10,
+            centered,
+            products,
+            norm,
+            kernel_ready: false,
+        }
+    }
+    fn width(&self) -> usize {
+        self.centered.len()
+    }
+    fn dot(&mut self, samples: &[f64]) -> f64 {
+        for ((v, a), b) in self.products.iter_mut().zip(samples).zip(&self.centered) {
+            *v = a * b;
+        }
+        sum64(&self.products)
+    }
+}
+
+struct Hint {
+    position: usize,
+    score: f64,
+    probes: [usize; 4],
+}
+
+impl Hint {
+    fn new(
+        source: &mut impl Signal,
+        range: &Range<usize>,
+        predicted: usize,
+        query: &mut Query,
+    ) -> Option<Self> {
+        let width = query.width();
+        let position = predicted
+            .checked_sub(range.start)
+            .filter(|&p| p <= range.len() - width && p <= 120000)?;
+        let samples = source.read(range.start..range.start + position + width)?;
+        let (skipped, segment) = samples.split_at(position);
+        let mut sums = Sums::default();
+        for &v in skipped {
+            sums.add(v);
+        }
+        let begin = sums;
+        for &v in segment {
+            sums.add(v);
+        }
+        let variance = sums.variance(begin, width);
+        if variance < query.threshold || width < 8 || !width.is_multiple_of(4) {
+            return None;
+        }
+        let score = query.dot(segment) / (variance.sqrt() * query.norm);
+        if !(score > 0.9999 && score < 1.0001) {
+            return None;
+        }
+        let mut probes = [0; 4];
+        let quarter = width / 4;
+        for (i, (probe, part)) in probes
+            .iter_mut()
+            .zip(query.centered.chunks_exact(quarter))
+            .enumerate()
+        {
+            let (loudest, _) = part
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))?;
+            *probe = i * quarter + loudest;
+        }
+        Some(Self {
+            position,
+            score,
+            probes,
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct Workspace {
     plans: Option<Plans>,
@@ -133,73 +216,32 @@ impl Workspace {
     pub fn search(
         &mut self,
         source: &mut impl Signal,
-        w: &[f64],
+        window: &[f64],
         range: Range<usize>,
         predicted: Option<usize>,
     ) -> Option<(usize, f64)> {
-        use crate::numeric::sum64;
         if range.start > range.end || range.end > source.sample_count() {
             return None;
         }
         let len = range.len();
-        let width = w.len();
+        let width = window.len();
         if width == 0 || len < width {
             return Some((0, 0.));
         }
-        let mean = sum64(w) / width as f64;
-        let centered: Vec<_> = w.iter().map(|x| x - mean).collect();
-        let mut squares: Vec<_> = centered.iter().map(|x| x * x).collect();
-        let norm = sum64(&squares).sqrt();
-        if !norm.is_finite() {
+        let mut query = Query::new(window);
+        if !query.norm.is_finite() {
             return None;
         }
-        if norm <= 0. {
+        if query.norm <= 0. {
             return Some((0, 0.));
         }
-        let n = if len <= BLOCK {
+        let fft_len = if len <= BLOCK {
             real_fft_len(len.checked_add(width - 1)?)?
         } else {
             BLOCK.max(width.checked_mul(2)?.checked_next_power_of_two()?)
         };
-        let stride = n - width + 1;
-        let threshold = width as f64 * 1e-10;
-        let residual = sum64(&centered).abs() / norm;
-        let mut dot = |x: &[f64]| {
-            for ((v, a), b) in squares.iter_mut().zip(x).zip(&centered) {
-                *v = a * b;
-            }
-            sum64(&squares)
-        };
-        let hint = predicted
-            .and_then(|p| p.checked_sub(range.start))
-            .filter(|&p| p <= len - width && p <= 120000);
-        let lower = hint
-            .and_then(|p| {
-                let seg = source.read(range.start..range.start + p + width)?;
-                let mut s = Sums::default();
-                for &v in &seg[..p] {
-                    s.add(v);
-                }
-                let begin = s;
-                for &v in &seg[p..p + width] {
-                    s.add(v);
-                }
-                let var = s.variance(begin, width);
-                (var >= threshold).then(|| dot(&seg[p..p + width]) / (var.sqrt() * norm))
-            })
-            .filter(|&c| width >= 8 && width.is_multiple_of(4) && c > 0.9999 && c < 1.0001);
-        let mut probes = [0; 4];
-        if lower.is_some() {
-            for (i, part) in centered.chunks(width.div_ceil(4)).enumerate() {
-                probes[i] = i * width.div_ceil(4)
-                    + part
-                        .iter()
-                        .enumerate()
-                        .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))?
-                        .0;
-            }
-        }
-        let mut prepared = false;
+        let stride = fft_len - width + 1;
+        let hint = predicted.and_then(|p| Hint::new(source, &range, p, &mut query));
         let mut target = None;
         loop {
             let mut carry = Sums::default();
@@ -207,7 +249,8 @@ impl Workspace {
             let mut maximum = f64::NEG_INFINITY;
             let mut ambiguous = false;
             for start in (0..=len - width).step_by(stride) {
-                let block = source.read(range.start + start..range.start + len.min(start + n))?;
+                let block =
+                    source.read(range.start + start..range.start + len.min(start + fft_len))?;
                 self.sums.clear();
                 self.sums.push(carry);
                 for &v in block {
@@ -217,68 +260,15 @@ impl Workspace {
                 if !carry.sum.is_finite() || !carry.squares.is_finite() {
                     return None;
                 }
-                let count = block.len() - width + 1;
-                carry = self.sums[count];
-                self.scores.clear();
-                if let Some(bound) = lower {
-                    let mut candidates = 0;
-                    for k in 0..count {
-                        let before = self.sums[k];
-                        let after = self.sums[k + width];
-                        let var = after.variance(before, width);
-                        if var < threshold {
-                            self.scores.push(0.);
-                            continue;
-                        }
-                        let scale = var.sqrt();
-                        let avg = (after.sum - before.sum) / width as f64;
-                        let budget = 2. * (1. - bound + 1e-10) * var
-                            + 2. * avg.abs() * scale * residual
-                            + 16. * f64::EPSILON * width as f64 * after.squares;
-                        let mut distance = 0.;
-                        for &j in &probes {
-                            let d = block[k + j] - avg - centered[j] * (scale / norm);
-                            distance += d * d;
-                            if distance > budget {
-                                break;
-                            }
-                        }
-                        if distance > budget && hint != Some(start + k) {
-                            self.scores.push(0.);
-                            continue;
-                        }
-                        candidates += 1;
-                        if candidates > 64 {
-                            self.scores.clear();
-                            break;
-                        }
-                        self.scores.push(dot(&block[k..k + width]) / (scale * norm));
-                    }
-                }
-                if self.scores.is_empty() {
-                    if self.plans.as_ref().is_none_or(|p| p.data.len() != n) {
-                        self.plans = Some(Plans::new(n));
-                    }
-                    let plans = self.plans.as_mut()?;
-                    if !prepared {
-                        plans.prepare(&centered);
-                        prepared = true;
-                    }
-                    for (k, bin) in plans.correlate(block, width).iter().enumerate() {
-                        let var = self.sums[k + width].variance(self.sums[k], width);
-                        self.scores.push(if var < threshold {
-                            0.
-                        } else {
-                            (bin.re / n as f64) / (var.sqrt() * norm)
-                        });
-                    }
+                carry = self.sums[block.len() - width + 1];
+                let screened = hint
+                    .as_ref()
+                    .is_some_and(|hint| self.score_near_hint(&mut query, hint, block, start));
+                if !screened {
+                    self.score_by_fft(&mut query, block, fft_len)?;
                 }
                 if let Some(goal) = target {
-                    if let Some(k) = self
-                        .scores
-                        .iter()
-                        .position(|&v| goal - v <= f64::abs(goal) * PEAK_RELATIVE_TOLERANCE)
-                    {
+                    if let Some(k) = first_near_peak(&self.scores, goal) {
                         return Some((start + k, self.scores[k]));
                     }
                     continue;
@@ -293,17 +283,83 @@ impl Workspace {
                     let tol = high.abs() * PEAK_RELATIVE_TOLERANCE;
                     if high - best.1 > tol {
                         ambiguous = high - maximum <= tol;
-                        let (k, c) = first_peak(self.scores.iter().copied());
-                        best = (start + k, c);
+                        let k = first_near_peak(&self.scores, high)?;
+                        best = (start + k, self.scores[k]);
                     }
                     maximum = high;
                 }
             }
             if !ambiguous {
-                return best.1.is_finite().then_some(best);
+                return Some(best);
             }
             target = Some(maximum);
         }
+    }
+
+    fn score_near_hint(
+        &mut self,
+        query: &mut Query,
+        hint: &Hint,
+        block: &[f64],
+        start: usize,
+    ) -> bool {
+        let width = query.width();
+        self.scores.clear();
+        let mut candidates = 0;
+        for (k, segment) in block.windows(width).enumerate() {
+            let before = self.sums[k];
+            let after = self.sums[k + width];
+            let var = after.variance(before, width);
+            if var < query.threshold {
+                self.scores.push(0.);
+                continue;
+            }
+            let scale = var.sqrt();
+            let avg = (after.sum - before.sum) / width as f64;
+            let budget = 2. * (1. - hint.score + 1e-10) * var
+                + 2. * avg.abs() * scale * query.residual
+                + 16. * f64::EPSILON * width as f64 * after.squares;
+            let mut distance = 0.;
+            for &j in &hint.probes {
+                let d = segment[j] - avg - query.centered[j] * (scale / query.norm);
+                distance += d * d;
+                if distance > budget {
+                    break;
+                }
+            }
+            if distance > budget && hint.position != start + k {
+                self.scores.push(0.);
+                continue;
+            }
+            candidates += 1;
+            if candidates > 64 {
+                return false;
+            }
+            self.scores.push(query.dot(segment) / (scale * query.norm));
+        }
+        true
+    }
+
+    fn score_by_fft(&mut self, query: &mut Query, block: &[f64], fft_len: usize) -> Option<()> {
+        let width = query.width();
+        if self.plans.as_ref().is_none_or(|p| p.data.len() != fft_len) {
+            self.plans = Some(Plans::new(fft_len));
+        }
+        let plans = self.plans.as_mut()?;
+        if !query.kernel_ready {
+            plans.prepare(&query.centered);
+            query.kernel_ready = true;
+        }
+        self.scores.clear();
+        for (k, bin) in plans.correlate(block, width).iter().enumerate() {
+            let var = self.sums[k + width].variance(self.sums[k], width);
+            self.scores.push(if var < query.threshold {
+                0.
+            } else {
+                (bin.re / fft_len as f64) / (var.sqrt() * query.norm)
+            });
+        }
+        Some(())
     }
 }
 
@@ -430,31 +486,28 @@ mod tests {
     fn peak_width_is_relative_inclusive_and_does_not_drift() {
         let inside: f64 = 1.0 - 1e-12;
         let outside = f64::from_bits(inside.to_bits() - 1);
-        assert_eq!(first_peak([inside, 1.0].into_iter()), (0, inside));
-        assert_eq!(first_peak([outside, 1.0].into_iter()), (1, 1.0));
-        assert_eq!(
-            first_peak([0.25 * inside, 0.25].into_iter()),
-            (0, 0.25 * inside)
-        );
-        assert_eq!(first_peak([0.25 * outside, 0.25].into_iter()), (1, 0.25));
+        assert_eq!(first_near_peak(&[inside, 1.0], 1.0), Some(0));
+        assert_eq!(first_near_peak(&[outside, 1.0], 1.0), Some(1));
+        assert_eq!(first_near_peak(&[0.25 * inside, 0.25], 0.25), Some(0));
+        assert_eq!(first_near_peak(&[0.25 * outside, 0.25], 0.25), Some(1));
         let scores = [1.0 - 1.5e-12, 1.0 - 0.75e-12, 1.0];
-        assert_eq!(first_peak(scores.into_iter()), (1, scores[1]));
-        assert_eq!(first_peak([0.2, 0.9, 0.5].into_iter()), (1, 0.9));
+        assert_eq!(first_near_peak(&scores, 1.0), Some(1));
+        assert_eq!(first_near_peak(&[0.2, 0.9, 0.5], 0.9), Some(1));
+        assert_eq!(first_near_peak(&[0.0, 0.0], 0.0), Some(0));
     }
 
     #[test]
-    fn peak_keeps_zero_and_nan_behavior() {
-        assert_eq!(first_peak([0.0, 0.0].into_iter()), (0, 0.0));
-        let (position, score) = first_peak([1.0, f64::NAN, f64::NAN].into_iter());
-        assert_eq!(position, 1);
-        assert!(score.is_nan());
-        assert_eq!(
-            first_peak([1.0, f64::INFINITY].into_iter()),
-            (1, f64::INFINITY)
-        );
-        assert_eq!(
-            first_peak([f64::NEG_INFINITY, f64::NEG_INFINITY].into_iter()),
-            (0, f64::NEG_INFINITY)
-        );
+    fn nonfinite_samples_have_no_match() {
+        let window = [1.0, 0.0, -1.0];
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut search = Workspace::default();
+            for (query, source) in [
+                (&window[..], &[0.0, 1.0, 0.0, -1.0, bad][..]),
+                (&[1.0, bad], &window),
+            ] {
+                let found = search.search(&mut { source }, query, 0..source.len(), None);
+                assert_eq!(found, None, "{bad}");
+            }
+        }
     }
 }
