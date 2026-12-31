@@ -1076,7 +1076,7 @@ mod tests {
         )
         .expect("write library");
         let report = check_library(&library).expect("check");
-        let shown = root.display();
+        let shown = |name: &str| root.join(name).display().to_string();
         assert_eq!(
             report.errors,
             [
@@ -1085,13 +1085,13 @@ mod tests {
                 "loudness_reference_lufs must be a finite number".to_owned(),
                 "SE library category id \"bad cat\" must match ASCII [A-Za-z0-9._-]+".to_owned(),
                 "SE library category mapping must have non-empty value: \"bad cat\" => \"\"".to_owned(),
-                format!("invalid sounds path missing.yaml: {shown}/missing.yaml: no matching entry"),
+                format!("invalid sounds path missing.yaml: {}: no matching entry", shown("missing.yaml")),
                 "SE asset id must not be empty".to_owned(),
                 "duplicate SE asset id: \"ok\"".to_owned(),
                 "SE asset \"hex\": category \"音\" must match ASCII [A-Za-z0-9._-]+".to_owned(),
                 "SE asset \"hex\": invalid sha256 \"abc\": Invalid(\"invalid SHA256\")".to_owned(),
-                format!("SE asset \"gone\": invalid path gone.wav: {shown}/gone.wav: no matching entry"),
-                format!("SE asset \"flac\": unsupported SE audio format (WAV required): {shown}/click.wav"),
+                format!("SE asset \"gone\": invalid path gone.wav: {}: no matching entry", shown("gone.wav")),
+                format!("SE asset \"flac\": unsupported SE audio format (WAV required): {}", shown("click.wav")),
                 format!("SE asset \"other\": sha256 mismatch for ok.wav (expected {zeros}, actual {sha})"),
             ]
         );
