@@ -56,10 +56,6 @@ mod script_match;
 pub use script_match::ScriptMatchSource;
 mod script_review;
 mod se_boundaries;
-#[expect(
-    clippy::unreachable,
-    reason = "Script::se_cues yields only SE lines to the let-else pattern"
-)]
 mod se_program;
 pub(crate) mod speaker_qa;
 pub(crate) use se_program::{speaker_effects, standalone_lengths};

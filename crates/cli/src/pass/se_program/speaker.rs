@@ -3,7 +3,7 @@ use super::continuous::continuous_fade_limit;
 use super::layers::{frames, override_frames, select_layers, validated_binding, GainAdjustments};
 use crate::util::invalid;
 use otohane_io::{
-    script::{CueMode, Line, LineKind},
+    script::{CueMode, Line, LineKind, SeCue},
     work::{ContinuousSeOnset, PreparedTrack},
 };
 use otohane_plan::{
@@ -25,7 +25,10 @@ pub(crate) fn standalone_lengths(
     let mut result = BTreeMap::new();
     let mut assets = BTreeMap::new();
     let mut adjustments = GainAdjustments::new(track);
-    for (line, mode, _) in script.se_cues() {
+    for SeCue {
+        line, label, mode, ..
+    } in script.se_cues()
+    {
         let event = script
             .events
             .get(&line.id)
@@ -33,9 +36,6 @@ pub(crate) fn standalone_lengths(
         if !event.standalone {
             continue;
         }
-        let LineKind::Se { label, .. } = &line.kind else {
-            unreachable!()
-        };
         let binding = track
             .labels
             .as_ref()
@@ -110,10 +110,10 @@ pub(crate) fn speaker_effects(
             .ok_or_else(|| invalid(format!("missing SE point {id}")))
             .and_then(|&p| clock.at(p).map(Anchor::Program).map_err(invalid))
     };
-    for (line, mode, _) in script.se_cues() {
-        let LineKind::Se { label, .. } = &line.kind else {
-            unreachable!()
-        };
+    for SeCue {
+        line, label, mode, ..
+    } in script.se_cues()
+    {
         if *mode == CueMode::Stop {
             continue;
         }

@@ -171,9 +171,8 @@ pub(crate) fn script_lines_for_check(
     let id = |s: &str| Id::parse(s.to_owned()).expect("loaded scripts have valid IDs");
     let cue_aliases: BTreeMap<_, _> = script
         .se_cues()
-        .filter_map(|(line, mode, alias)| {
-            (*mode == CueMode::OneShot).then_some((line.id.as_str(), alias))
-        })
+        .filter(|cue| *cue.mode == CueMode::OneShot)
+        .map(|cue| (cue.line.id.as_str(), cue.key))
         .collect();
     script
         .lines

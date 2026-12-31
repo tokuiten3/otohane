@@ -1,6 +1,6 @@
 use super::{
     expand_track_path, extract_work_se_info, machine_home_candidate, resolve_labels,
-    InvalidResultExt, LineKind, LoadedSeLibrary, MachineConfig, Script, SE_LABELS_SCHEMA_VERSION,
+    InvalidResultExt, LoadedSeLibrary, MachineConfig, Script, SE_LABELS_SCHEMA_VERSION,
 };
 use crate::commands::audio::{options, required, Clip};
 use crate::util::invalid;
@@ -52,20 +52,17 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
             &info.root.join(expand_track_path(template, &track.id)?),
             (!info.cast.is_empty()).then_some(&info.cast),
         )?;
-        for (line, mode, id) in script.se_cues() {
-            if *mode == CueMode::Stop {
+        for cue in script.se_cues() {
+            if *cue.mode == CueMode::Stop {
                 continue;
             }
-            let LineKind::Se { label: name, .. } = &line.kind else {
-                continue;
-            };
-            let name = label(name);
-            let placement = script.events.get(&line.id);
+            let name = label(cue.label);
+            let placement = script.events.get(&cue.line.id);
             let bound = labels.as_ref().and_then(|l| l.bindings.get(&name));
             if bound.is_none() {
                 names.insert(name.clone());
             }
-            cues.push(json!({"track":track.id,"line":line.line_number,"cue_id":id,"label":name,"mode":if *mode==CueMode::Start{"continuous"}else{"one_shot"},
+            cues.push(json!({"track":track.id,"line":cue.line.line_number,"cue_id":cue.key,"label":name,"mode":if *cue.mode==CueMode::Start{"continuous"}else{"one_shot"},
                 "script_at":placement.map(|p|&p.at),"edited_time_s":null,"pan":placement.and_then(|p|p.pan),
                 "default_length_s":bound.and_then(|b|b.default_length_s.as_ref()).map(|s|s.as_str()),"state":if bound.is_some(){"bound"}else{"unresolved"}}));
         }

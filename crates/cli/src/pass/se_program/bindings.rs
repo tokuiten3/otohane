@@ -28,14 +28,14 @@ pub(in crate::pass) fn bind_ledger_anchors<'a>(
     pans: &mut BTreeMap<&'a str, Pan>,
 ) -> io::Result<BTreeMap<&'a str, SourcePoint>> {
     let mut keys = BTreeMap::new();
-    for (line, mode, alias) in track.script.se_cues() {
-        let role = match mode {
+    for cue in track.script.se_cues() {
+        let role = match cue.mode {
             CueMode::OneShot => SeAnchorRole::Point,
             CueMode::Start => SeAnchorRole::Start,
             CueMode::Stop => SeAnchorRole::Stop,
         };
-        keys.insert(line.id.clone(), (line, role));
-        keys.insert(alias, (line, role));
+        keys.insert(cue.line.id.clone(), (cue.line, role));
+        keys.insert(cue.key, (cue.line, role));
     }
     let mut bound = BTreeMap::new();
     for anchor in ledger.se_anchors() {

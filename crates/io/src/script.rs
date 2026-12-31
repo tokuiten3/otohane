@@ -79,6 +79,12 @@ pub enum LineKind {
     },
     Other(String),
 }
+pub struct SeCue<'a> {
+    pub line: &'a Line,
+    pub label: &'a str,
+    pub mode: &'a CueMode,
+    pub key: String,
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
     pub id: String,
@@ -186,7 +192,7 @@ impl Script {
         })
     }
 
-    pub fn se_cues(&self) -> impl Iterator<Item = (&Line, &CueMode, String)> {
+    pub fn se_cues(&self) -> impl Iterator<Item = SeCue<'_>> {
         self.lines
             .iter()
             .filter_map(|line| match &line.kind {
@@ -195,13 +201,20 @@ impl Script {
             })
             .enumerate()
             .map(|(index, (line, label, mode))| {
-                if self.events.contains_key(&line.id) {
-                    return (line, mode, line.id.clone());
+                let key = if self.events.contains_key(&line.id) {
+                    line.id.clone()
+                } else {
+                    let label = label
+                        .replace('%', "%25")
+                        .replace(char::is_whitespace, "%20");
+                    format!("se:{}:{label}", index + 1)
+                };
+                SeCue {
+                    line,
+                    label,
+                    mode,
+                    key,
                 }
-                let label = label
-                    .replace('%', "%25")
-                    .replace(char::is_whitespace, "%20");
-                (line, mode, format!("se:{}:{label}", index + 1))
             })
     }
 
@@ -994,8 +1007,8 @@ timeline:
         );
         let standalone_alias = script
             .se_cues()
-            .find(|(l, _, _)| l.id == standalone_se.id)
-            .map(|(_, _, alias)| alias)
+            .find(|cue| cue.line.id == standalone_se.id)
+            .map(|cue| cue.key)
             .expect("standalone SE cue");
         assert_eq!(standalone_alias, "se:1:扉");
 
