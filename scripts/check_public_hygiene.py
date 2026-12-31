@@ -178,28 +178,28 @@ def scan_git_history(rules):
         for label, _ in matches(rules, normalized):
             print(f"git:{rev[:12]}:meta: {label}")
             failures += 1
-        diff_entries = subprocess.check_output(
-            ["git", "diff-tree", "--no-commit-id", "--name-status", "-r", "--root", rev],
-            cwd=ROOT, text=True, errors="replace",
-        ).splitlines()
-        changed_paths = []
-        for entry in diff_entries:
-            parts = entry.split("\t")
-            if len(parts) >= 2:
-                status, rel = parts[0], parts[-1]
-                changed_paths.append((status, rel))
-                for label in path_matches(rel):
-                    print(f"git:{rev[:12]}:{rel}: {label}")
-                    failures += 1
+        entries = subprocess.check_output(
+            ["git", "diff-tree", "--no-commit-id", "--name-status", "-z", "--no-renames", "-r", "--root", rev],
+            cwd=ROOT,
+        ).decode("utf-8", "surrogateescape").split("\0")
+        changed_paths = list(zip(entries[:-1:2], entries[1::2], strict=True))
+        for _, rel in changed_paths:
+            for label in path_matches(rel):
+                print(f"git:{rev[:12]}:{rel}: {label}")
+                failures += 1
         patch = subprocess.check_output(
             ["git", "show", "--format=", "--unified=0", "--no-color", rev],
             cwd=ROOT,
         )
-        added_lines = [
-            line[1:]
-            for line in patch.decode("utf-8", "replace").splitlines()
-            if line.startswith("+") and not line.startswith("+++ ")
-        ]
+        added_lines = []
+        in_hunk = False
+        for line in patch.split(b"\n"):
+            if line.startswith(b"diff "):
+                in_hunk = False
+            elif line.startswith(b"@@"):
+                in_hunk = True
+            elif in_hunk and line.startswith(b"+"):
+                added_lines.append(line[1:].decode("utf-8", "replace"))
         if added_lines:
             body = unicodedata.normalize("NFKC", "\n".join(added_lines))
             for label, _ in matches(rules, body):

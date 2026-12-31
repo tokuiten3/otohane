@@ -41,6 +41,25 @@ class ScanTests(RepoTestCase):
     def scan(self, *args: str, expected: int) -> str:
         return self.verify(self.repo.hygiene(*args), expected)
 
+    def test_history_scans_added_lines_that_look_like_patch_headers(self) -> None:
+        token = "ghp_" + "a" * 36
+        self.commit_notes("++ " + token + "\n")
+        self.repo.git("rm", "notes.txt")
+        self.repo.commit()
+        output = self.scan("--git-history", expected=1)
+        self.assertIn("diff: credential", output)
+        self.assertNotIn(token, output)
+
+    def test_history_checks_unquoted_paths_and_expands_archives(self) -> None:
+        self.repo.write("日本.pem", "fixture")
+        self.repo.write("日本.gz", gzip.compress(b"ghp_" + b"a" * 36))
+        self.repo.commit()
+        self.repo.git("rm", "日本.pem", "日本.gz")
+        self.repo.commit()
+        output = self.scan("--git-history", expected=1)
+        self.assertIn("日本.pem: forbidden file", output)
+        self.assertIn("日本.gz: credential", output)
+
     def test_untracked_content_is_checked_without_echoing_tokens(self) -> None:
         self.repo.commit()
         token = "ghp_" + "a" * 36
