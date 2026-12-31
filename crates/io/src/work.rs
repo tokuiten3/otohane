@@ -301,14 +301,13 @@ pub fn decisions_path(work_root: &Path, track_name: &str) -> PathBuf {
         .join(format!("{track_name}.json"))
 }
 
-pub fn load_track_decisions(
-    work_root: &Path,
-    track_name: &str,
-) -> io::Result<Option<TrackDecisions>> {
-    config::identifier(track_name)?;
-    check_non_symlink_dir(&work_root.join("decisions"))?;
-    let path = decisions_path(work_root, track_name);
-    let mut file = match crate::filesystem::open_source(&path) {
+fn load_optional_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            check_non_symlink_dir(parent)?;
+        }
+    }
+    let mut file = match crate::filesystem::open_source(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
@@ -316,9 +315,21 @@ pub fn load_track_decisions(
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     let value = otohane_persistence::strict_json_loads(&bytes).map_err(crate::invalid)?;
-    let decisions: TrackDecisions = serde_json::from_value(value).map_err(crate::invalid)?;
-    validate_track_decisions(track_name, &decisions)?;
-    Ok(Some(decisions))
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(crate::invalid)
+}
+
+pub fn load_track_decisions(
+    work_root: &Path,
+    track_name: &str,
+) -> io::Result<Option<TrackDecisions>> {
+    config::identifier(track_name)?;
+    let decisions = load_optional_json(&decisions_path(work_root, track_name))?;
+    if let Some(decisions) = &decisions {
+        validate_track_decisions(track_name, decisions)?;
+    }
+    Ok(decisions)
 }
 
 pub fn save_track_decisions(
@@ -334,37 +345,24 @@ pub fn save_track_decisions(
     otohane_persistence::atomic_write_bytes(&path, &bytes, 0o644).map_err(io::Error::from)
 }
 
-pub fn load_gain_reference(path: &Path) -> io::Result<Option<GainReference>> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            check_non_symlink_dir(parent)?;
-        }
-    }
-    let mut file = match crate::filesystem::open_source(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    let value = otohane_persistence::strict_json_loads(&bytes).map_err(crate::invalid)?;
-    let reference: GainReference = serde_json::from_value(value).map_err(crate::invalid)?;
-    let validated = GainReference::new(
+fn validated_gain_reference(reference: &GainReference) -> io::Result<GainReference> {
+    GainReference::new(
         reference.voice_median_lufs,
         reference.output_lufs,
         reference.peak_ceiling_dbfs,
     )
-    .map_err(crate::invalid)?;
-    Ok(Some(validated))
+    .map_err(crate::invalid)
+}
+
+pub fn load_gain_reference(path: &Path) -> io::Result<Option<GainReference>> {
+    load_optional_json(path)?
+        .as_ref()
+        .map(validated_gain_reference)
+        .transpose()
 }
 
 pub fn save_gain_reference(path: &Path, reference: &GainReference) -> io::Result<()> {
-    let validated = GainReference::new(
-        reference.voice_median_lufs,
-        reference.output_lufs,
-        reference.peak_ceiling_dbfs,
-    )
-    .map_err(crate::invalid)?;
+    let validated = validated_gain_reference(reference)?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             otohane_persistence::durable_mkdirs(parent, 0o755).map_err(io::Error::from)?;
