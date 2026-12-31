@@ -10,8 +10,7 @@ use otohane_render::{
     TakeBaseline,
 };
 
-use super::{edit::dialogue_lines, VoicePassOptions};
-use crate::commands::map::v3_dialogue_positions;
+use super::{dialogue_positions::v3_dialogue_positions, edit::dialogue_lines, VoicePassOptions};
 
 pub enum ScriptMatchSource<'a> {
     Recorded(&'a RecordedScriptMatch),

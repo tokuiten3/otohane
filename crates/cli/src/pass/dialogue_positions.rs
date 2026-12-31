@@ -12,8 +12,9 @@ use otohane_plan::decisions::{
 };
 use otohane_plan::interval::SourceRange;
 
-use super::Span;
 use crate::util::{invalid, InvalidResultExt};
+
+type Span = [i64; 2];
 
 pub(crate) fn v3_dialogue_ranges(
     script: &Script,
@@ -100,7 +101,7 @@ fn bridge_mid_line_retake_gaps(
     Ok(())
 }
 
-pub(super) fn dialogue_take_ranges(discovery: &AnalysisSet) -> BTreeMap<&str, Vec<Span>> {
+pub(crate) fn dialogue_take_ranges(discovery: &AnalysisSet) -> BTreeMap<&str, Vec<Span>> {
     let mut by_line = BTreeMap::<_, Vec<_>>::new();
     let candidates: BTreeMap<_, _> = discovery
         .candidates

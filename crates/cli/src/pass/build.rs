@@ -423,7 +423,7 @@ struct Staged {
     resolved_edits: Vec<publication::ResolvedEdit>,
     se_stops: Vec<se_program::SeStopReceipt>,
     input_diagnostics: Vec<se_program::InputDiagnostic>,
-    edit_clip_ranges: Option<crate::commands::map::ClipFrameRanges>,
+    edit_clip_ranges: Option<super::build_report::ClipFrameRanges>,
     drop_proofs: BTreeMap<Id, DropProof>,
     se_notes: Vec<MeasurementResult<serde_json::Value>>,
     script_reviews: MeasurementResult<Vec<ScriptReview>>,

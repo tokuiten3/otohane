@@ -6,7 +6,8 @@ use otohane_plan::decisions::SourceBinding;
 use otohane_plan::interval::SourceRange;
 
 use super::planning::{Boundary, Plan};
-use super::{audio, planning, Chapter, ClipFrameRanges, ShortClip, Span, Take, TakeBoundaries};
+use super::{audio, planning, Chapter, ShortClip, Span, Take, TakeBoundaries};
+use crate::pass::ClipFrameRanges;
 use crate::util::{invalid, InvalidResultExt};
 
 pub(super) fn planned_clip_ranges(plan: &Plan, source: &SourceBinding) -> ClipFrameRanges {

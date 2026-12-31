@@ -24,6 +24,7 @@ pub(crate) use analysis::{
 pub use analysis::{analyze_measured_pcm, analyze_recorded, AnalysisInputs, BoundCoverage};
 pub mod dialogue;
 mod dialogue_gaps;
+pub(crate) mod dialogue_positions;
 pub(crate) use dialogue_gaps::{Reading, Receipt as GapInputs, FILE as DIALOGUE_GAP_FILE};
 mod build;
 pub mod destinations;
@@ -32,7 +33,8 @@ pub use build::finish_edit;
 pub(crate) use build::{finish_edit_with_drop_energy_cached, BuildDestination};
 mod build_report;
 pub(crate) use build_report::{
-    mix_inputs, probe_build, published_gain, published_se_levels, ProbeBuild, PublishedSeLevel,
+    mix_inputs, probe_build, published_gain, published_se_levels, ClipFrameRanges, ProbeBuild,
+    PublishedSeLevel,
 };
 mod checks;
 pub mod edit;
@@ -65,6 +67,7 @@ pub(crate) use se_program::{speaker_effects, standalone_lengths};
     )
 )]
 mod se_spacing_activity;
+pub(crate) use se_spacing_activity::SPLICE_ABSOLUTE_DBFS;
 pub(crate) mod transcript;
 mod verification;
 pub use verification::check_published_edit;

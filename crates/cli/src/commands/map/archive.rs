@@ -1,3 +1,4 @@
+use crate::pass::dialogue_positions::{self, dialogue_take_ranges};
 use crate::util::{invalid, InvalidResultExt};
 use otohane_foundation::config::ProjectConfig;
 use std::{
@@ -310,7 +311,7 @@ impl Archive {
             }
         }
         if self.refined.is_empty() {
-            let candidates = super::dialogue_take_ranges(&self.discovery);
+            let candidates = dialogue_take_ranges(&self.discovery);
             for segment in self
                 .asr
                 .iter()
@@ -348,7 +349,7 @@ impl Archive {
         script: &Script,
         project_config: &ProjectConfig,
     ) -> io::Result<BTreeMap<Id, Vec<SourceRange>>> {
-        super::v3_dialogue_ranges(
+        dialogue_positions::v3_dialogue_ranges(
             script,
             &self.source,
             &self.discovery,
@@ -530,7 +531,7 @@ mod tests {
             }],
             ..Archive::fixture(binding)
         };
-        let verify_ranges = super::super::v3_dialogue_ranges(
+        let verify_ranges = crate::pass::dialogue_positions::v3_dialogue_ranges(
             &script,
             &archive.source,
             &archive.discovery,

@@ -16,10 +16,10 @@ use otohane_plan::{decisions::SourceBinding, edit_v3::SpliceEdgeLevels, snapshot
 use serde::{Deserialize, Serialize};
 
 use super::Span;
+use crate::pass::SPLICE_ABSOLUTE_DBFS;
 use crate::wav;
 
 const LISTEN_PEAK_DBFS: f64 = -1.0;
-pub(crate) const SPLICE_ABSOLUTE_DBFS: f32 = -48.0;
 const SPLICE_FLOOR_MARGIN_DB: f32 = 20.0;
 const SPLICE_VALLEY_SEARCH_MS: i64 = 1_000;
 

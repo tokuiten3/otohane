@@ -19,10 +19,9 @@ use super::{
     acceptance, checks::CheckReceipt, digest, post_build::Inspection, read, se_program,
     work_gain::GainReceipt, ExecutableIdentity,
 };
-use crate::{
-    commands::map::ClipFrameRanges,
-    workflow::{OutcomeReason, Status},
-};
+use crate::workflow::{OutcomeReason, Status};
+
+pub(crate) type ClipFrameRanges = std::collections::BTreeMap<String, Vec<[i64; 2]>>;
 
 pub(super) const REPORT_FILE: &str = "build-report.json";
 pub(super) const REPORT_DIGEST: &str = "build-report.sha256";

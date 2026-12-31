@@ -12,6 +12,8 @@ use otohane_plan::{
 
 use super::acoustics::LoadedAcoustics;
 
+pub(crate) const SPLICE_ABSOLUTE_DBFS: f32 = -48.0;
+
 const MAX_IGNORED_SPIKE_WINDOWS: usize = 2;
 const MIN_QUIET_SHOULDER_WINDOWS: usize = 5;
 
@@ -26,7 +28,7 @@ fn channel_active_cutoff_db(levels: &[f32]) -> Option<f32> {
     }
     let nz: Vec<f32> = levels.iter().copied().filter(|&db| db > -200.0).collect();
     let (_, nz_cutoff) = quiet_cutoff_db(&nz)?;
-    Some(nz_cutoff.min(crate::commands::map::audio::SPLICE_ABSOLUTE_DBFS))
+    Some(nz_cutoff.min(SPLICE_ABSOLUTE_DBFS))
 }
 
 pub(super) fn channel_active_from_levels(

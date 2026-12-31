@@ -24,7 +24,6 @@ use planning::{Boundary, Plan, ShortReason};
 mod archive;
 pub(crate) mod audio;
 mod clips;
-mod dialogue;
 mod evidence;
 mod planning;
 mod proposal;
@@ -35,13 +34,10 @@ pub(super) mod tests;
 
 pub(crate) use clips::bind_clip_ranges;
 use clips::{render_chapters, render_short, render_takes};
-use dialogue::dialogue_take_ranges;
-pub(crate) use dialogue::{v3_dialogue_positions, v3_dialogue_ranges};
 use evidence::splice_edge_hints;
 pub(crate) use evidence::{analysis_id, edit_evidence, MapEditEvidence};
 
 type Span = [i64; 2];
-pub(crate) type ClipFrameRanges = BTreeMap<String, Vec<Span>>;
 const DRAFT: &str = "edit.draft.json";
 const MANIFEST: &str = "map.json";
 const SCHEMA: &str = "otohane.map.v1";

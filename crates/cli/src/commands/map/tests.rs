@@ -1,4 +1,5 @@
 use super::*;
+use crate::pass::dialogue_positions::v3_dialogue_ranges;
 use otohane_io::script::Line;
 use otohane_io::{analysis::SourceAsrSegment, script::LineKind};
 use otohane_plan::{

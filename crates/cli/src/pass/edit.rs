@@ -30,6 +30,7 @@ use serde_json::{json, Value};
 
 use super::{
     analysis::load_analysis,
+    dialogue_positions::v3_dialogue_positions,
     digest, drop_levels,
     finding::FindingFormat,
     publication, read, se_program,
@@ -572,7 +573,7 @@ pub(crate) fn resolve_excerpt_readings(
         &read(&build.join(analysis::FILE))?,
         source,
     )?;
-    let confirmed = map::v3_dialogue_positions(
+    let confirmed = v3_dialogue_positions(
         &track.script,
         source,
         &archived,
