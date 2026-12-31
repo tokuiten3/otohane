@@ -391,10 +391,11 @@ impl ParsedFile {
             .map(|finding| {
                 let tenths = |time: Option<f64>| time.map(|time| (time * 10.0).round() as i64);
                 let detail: Vec<_> = finding.detail.split_whitespace().collect();
+                let section = finding.section.as_ref();
                 (
-                    &finding.section_id,
+                    section.map(|section| &section.id),
                     tenths(finding.program_seconds),
-                    tenths(finding.section_seconds),
+                    tenths(section.and_then(|section| section.seconds)),
                     finding.category,
                     finding.severity,
                     detail.concat(),
@@ -439,12 +440,16 @@ fn group_listeners(keys: &[BTreeSet<String>]) -> Vec<usize> {
     groups
 }
 
+struct SectionRef {
+    id: String,
+    seconds: Option<f64>,
+}
+
 struct ParsedFinding {
     source_id: String,
     model: Option<String>,
-    section_id: Option<String>,
+    section: Option<SectionRef>,
     program_seconds: Option<f64>,
-    section_seconds: Option<f64>,
     category: Category,
     severity: Severity,
     detail: String,
@@ -543,9 +548,11 @@ fn parse_attestation(
         file.findings.push(ParsedFinding {
             source_id: source_id.into(),
             model: model.clone(),
-            section_id: Some(f.section_id),
+            section: Some(SectionRef {
+                id: f.section_id,
+                seconds: Some(f.section_time_seconds),
+            }),
             program_seconds: Some(f.program_time_seconds),
-            section_seconds: Some(f.section_time_seconds),
             category,
             severity,
             detail: f.detail,
@@ -585,13 +592,16 @@ fn parse_findings_file(path: &Path, build: &Build<'_>) -> io::Result<ParsedFile>
         for item in items {
             let (category, severity) =
                 labels(required(item, "category")?, required(item, "severity")?)?;
-            let section_id = item
-                .get("section_id")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
             let local = seconds(item, "section_time_seconds")
                 .or_else(|| seconds(item, "time_seconds"))
                 .or_else(|| seconds(item, "time_deciseconds").map(|time| time / 10.0));
+            let section = item
+                .get("section_id")
+                .and_then(Value::as_str)
+                .map(|id| SectionRef {
+                    id: id.to_owned(),
+                    seconds: local,
+                });
             let model = item
                 .get("model")
                 .and_then(Value::as_str)
@@ -601,9 +611,8 @@ fn parse_findings_file(path: &Path, build: &Build<'_>) -> io::Result<ParsedFile>
                 source_id: source_id.clone(),
                 model,
                 program_seconds: seconds(item, "program_time_seconds")
-                    .or(local.filter(|_| section_id.is_none())),
-                section_seconds: local.filter(|_| section_id.is_some()),
-                section_id,
+                    .or(local.filter(|_| section.is_none())),
+                section,
                 category,
                 severity,
                 detail: required(item, "detail")?.to_owned(),
@@ -628,9 +637,11 @@ fn parse_findings_file(path: &Path, build: &Build<'_>) -> io::Result<ParsedFile>
         file.findings.push(ParsedFinding {
             source_id: source_id.clone(),
             model: None,
-            section_id: Some(format!("part{part}")),
+            section: Some(SectionRef {
+                id: format!("part{part}"),
+                seconds: Some(deciseconds as f64 / 10.0),
+            }),
             program_seconds: None,
-            section_seconds: Some(deciseconds as f64 / 10.0),
             category,
             severity,
             detail: detail.to_owned(),
@@ -690,76 +701,71 @@ fn section_ranges(
     Ok(ranges)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mapping {
+    Mapped(u64),
+    OutOfRange,
+    UnmappedSection,
+}
+
+impl Mapping {
+    fn frame(self) -> Option<u64> {
+        match self {
+            Self::Mapped(frame) => Some(frame),
+            Self::OutOfRange | Self::UnmappedSection => None,
+        }
+    }
+
+    fn status(self) -> MappingStatus {
+        match self {
+            Self::Mapped(_) => MappingStatus::Mapped,
+            Self::OutOfRange => MappingStatus::OutOfRange,
+            Self::UnmappedSection => MappingStatus::UnmappedSection,
+        }
+    }
+}
+
 fn locate(
     item: &ParsedFinding,
-    ranges: &BTreeMap<String, Frames>,
+    section_range: impl Fn(&str) -> Option<Frames>,
     rate: f64,
     frames: u64,
-) -> (f64, Option<u64>, MappingStatus) {
-    let section = match item.section_id.as_deref() {
-        Some(id) => match ranges.get(id) {
-            Some(range) => Some(*range),
+) -> (f64, Mapping) {
+    let (bounds, section_seconds) = match &item.section {
+        None => (0.0..frames as f64, None),
+        Some(section) => match section_range(&section.id) {
+            Some([start, end]) => (start as f64..end as f64, section.seconds),
             None => {
-                let time = item
-                    .program_seconds
-                    .or(item.section_seconds)
-                    .unwrap_or_default();
-                return (time, None, MappingStatus::UnmappedSection);
+                let time = item.program_seconds.or(section.seconds);
+                return (time.unwrap_or_default(), Mapping::UnmappedSection);
             }
         },
+    };
+    let local = match section_seconds {
         None => None,
+        Some(seconds) => {
+            let time = bounds.start / rate + seconds;
+            let frame = (time * rate).round();
+            if !seconds.is_finite() || seconds < 0.0 || !bounds.contains(&frame) {
+                return (item.program_seconds.unwrap_or(time), Mapping::OutOfRange);
+            }
+            Some((time, frame))
+        }
     };
-    let [start, end] = section.unwrap_or([0, frames as i64]);
-    let local_frame = match (item.section_seconds, section) {
-        (Some(seconds), Some([sec_start, sec_end])) => {
-            if !seconds.is_finite() || seconds < 0.0 {
-                return (
-                    item.program_seconds
-                        .unwrap_or(sec_start as f64 / rate + seconds),
-                    None,
-                    MappingStatus::OutOfRange,
-                );
-            }
-            let abs_sec = sec_start as f64 / rate + seconds;
-            let lf = (abs_sec * rate).round();
-            if lf < sec_start as f64 || lf >= sec_end as f64 {
-                return (
-                    item.program_seconds.unwrap_or(abs_sec),
-                    None,
-                    MappingStatus::OutOfRange,
-                );
-            }
-            Some((abs_sec, lf))
+    let time = match (item.program_seconds, local) {
+        (Some(time), Some((_, local_frame)))
+            if ((time * rate).round() - local_frame).abs() > (rate * 0.05).max(1.0) =>
+        {
+            return (time, Mapping::OutOfRange);
         }
-        (Some(seconds), None) => {
-            return (
-                item.program_seconds.unwrap_or(seconds),
-                None,
-                MappingStatus::UnmappedSection,
-            );
-        }
-        (None, _) => None,
-    };
-    let time = match (item.program_seconds, local_frame) {
-        (Some(seconds), Some((_, lf))) => {
-            if !seconds.is_finite() {
-                return (seconds, None, MappingStatus::OutOfRange);
-            }
-            let pf = (seconds * rate).round();
-            if (pf - lf).abs() > (rate * 0.05).max(1.0) {
-                return (seconds, None, MappingStatus::OutOfRange);
-            }
-            seconds
-        }
-        (Some(seconds), None) => seconds,
-        (None, Some((abs_sec, _))) => abs_sec,
-        (None, None) => return (0.0, None, MappingStatus::UnmappedSection),
+        (Some(time), _) | (None, Some((time, _))) => time,
+        (None, None) => return (0.0, Mapping::UnmappedSection),
     };
     let frame = (time * rate).round();
-    if time.is_finite() && frame >= start as f64 && frame < end as f64 {
-        (time, Some(frame as u64), MappingStatus::Mapped)
+    if time.is_finite() && bounds.contains(&frame) {
+        (time, Mapping::Mapped(frame as u64))
     } else {
-        (time, None, MappingStatus::OutOfRange)
+        (time, Mapping::OutOfRange)
     }
 }
 
@@ -767,40 +773,33 @@ fn tally_votes(resolved: &[Located]) -> Vec<(usize, usize)> {
     resolved
         .iter()
         .map(|found| {
-            if found.vote.is_none() {
+            if found.models.is_none() {
                 return (0, 0);
             }
             let agreeing: Vec<_> = resolved
                 .iter()
                 .filter(|other| std::ptr::eq(*other, found) || found.agrees_with(other))
-                .filter_map(|other| other.vote.as_ref())
+                .filter_map(|other| Some((other.run, other.models.as_ref()?)))
                 .collect();
-            let runs: BTreeSet<_> = agreeing.iter().map(|vote| vote.run).collect();
-            let models: BTreeSet<_> = agreeing.iter().flat_map(|vote| &vote.models).collect();
+            let runs: BTreeSet<_> = agreeing.iter().map(|(run, _)| run).collect();
+            let models: BTreeSet<_> = agreeing.iter().flat_map(|(_, models)| *models).collect();
             (runs.len(), models.len())
         })
         .collect()
 }
 
-#[derive(Clone)]
-struct Vote {
-    run: usize,
-    models: BTreeSet<String>,
-}
-
 struct Located {
     run: usize,
-    vote: Option<Vote>,
+    models: Option<BTreeSet<String>>,
     item: ParsedFinding,
     seconds: f64,
-    frame: Option<u64>,
-    status: MappingStatus,
+    mapping: Mapping,
 }
 
 impl Located {
     fn agrees_with(&self, other: &Self) -> bool {
-        self.frame.is_some()
-            && other.frame.is_some()
+        self.mapping.frame().is_some()
+            && other.mapping.frame().is_some()
             && self.item.category == other.item.category
             && (self.seconds - other.seconds).abs() <= CONSENSUS_TOLERANCE_SEC
     }
@@ -1018,26 +1017,12 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
     for ((file, claims), group) in files.into_iter().zip(claims).zip(group_listeners(&keys)) {
         let next = numbers.len() + 1;
         let run = *numbers.entry(group).or_insert(next);
-        let vote = file.independent.as_ref().map(|proof| Vote {
-            run,
-            models: proof.models.clone(),
-        });
-        let file_ranges = file
+        let models = file.independent.as_ref().map(|proof| proof.models.clone());
+        let proven_ranges = file
             .pack_sha256
             .as_ref()
             .and_then(|sha| verified_pack_sections.get(sha));
-        let effective_ranges;
-        let active_ranges = match file_ranges {
-            Some(extra) => {
-                let mut merged = ranges.clone();
-                for (k, &v) in extra {
-                    merged.entry(k.clone()).or_insert(v);
-                }
-                effective_ranges = merged;
-                &effective_ranges
-            }
-            None => &ranges,
-        };
+        let section_range = |id: &str| ranges.get(id).or_else(|| proven_ranges?.get(id)).copied();
         match file.independent {
             Some(proof) => {
                 independent_runs.insert(run);
@@ -1052,24 +1037,23 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
             .findings
             .into_iter()
             .map(|item| {
-                let (seconds, frame, status) = locate(&item, active_ranges, rate_f, info.frames);
+                let (seconds, mapping) = locate(&item, section_range, rate_f, info.frames);
                 Located {
                     run,
-                    vote: vote.clone(),
+                    models: models.clone(),
                     item,
                     seconds,
-                    frame,
-                    status,
+                    mapping,
                 }
             })
             .collect();
         unmapped_findings += located
             .iter()
-            .filter(|f| f.status == MappingStatus::UnmappedSection)
+            .filter(|f| f.mapping == Mapping::UnmappedSection)
             .count();
         out_of_range_findings += located
             .iter()
-            .filter(|f| f.status == MappingStatus::OutOfRange)
+            .filter(|f| f.mapping == Mapping::OutOfRange)
             .count();
         if !seen.insert((run, claims)) {
             continue;
@@ -1109,12 +1093,12 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
     {
         let Located {
             run,
-            vote,
+            models,
             item,
             seconds: prog_sec,
-            frame,
-            status: mapping_status,
+            mapping,
         } = found;
+        let frame = mapping.frame();
         let ds = (prog_sec * 10.0).round() as u64;
         let mechanical_overlap = frame.is_some()
             && mech_ranges
@@ -1124,7 +1108,7 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
             if !item.category.preference() || item.severity == Severity::High || mechanical_overlap
             {
                 TriageBucket::MechanicalCheckRequired
-            } else if vote.is_some() && matching_runs >= 2 {
+            } else if models.is_some() && matching_runs >= 2 {
                 TriageBucket::SubjectiveConsensus
             } else {
                 TriageBucket::AwaitingConsensus
@@ -1164,12 +1148,12 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
         findings.push(ReconciledFinding {
             finding_id,
             run,
-            independent: vote.is_some(),
+            independent: models.is_some(),
             model: item.model,
-            section_id: item.section_id,
+            section_id: item.section.map(|section| section.id),
             program_time_seconds: prog_sec,
             program_frame: frame,
-            mapping_status,
+            mapping_status: mapping.status(),
             category: item.category,
             severity: item.severity,
             detail: item.detail,
@@ -1214,9 +1198,11 @@ mod tests {
         ParsedFinding {
             source_id: String::new(),
             model: None,
-            section_id: Some(section.into()),
+            section: Some(SectionRef {
+                id: section.into(),
+                seconds: Some(seconds),
+            }),
             program_seconds: None,
-            section_seconds: Some(seconds),
             category: Category::Cut,
             severity: Severity::High,
             detail: "語頭欠け".into(),
@@ -1232,79 +1218,80 @@ mod tests {
 
     #[test]
     fn later_parts_need_an_offset_and_sections_are_half_open() {
+        let place = |item: &ParsedFinding, ranges: &BTreeMap<String, Frames>| {
+            locate(item, |id| ranges.get(id).copied(), 10.0, 1000)
+        };
         let bare = section_ranges(None, &BTreeMap::new(), 10.0, 1000).unwrap();
         assert_eq!(
-            locate(&finding("part1", 1.5), &bare, 10.0, 1000),
-            (1.5, Some(15), MappingStatus::Mapped)
+            place(&finding("part1", 1.5), &bare),
+            (1.5, Mapping::Mapped(15))
         );
         assert_eq!(
-            locate(&finding("part2", 1.5), &bare, 10.0, 1000).2,
-            MappingStatus::UnmappedSection
+            place(&finding("part2", 1.5), &bare),
+            (1.5, Mapping::UnmappedSection)
         );
         let offset = section_ranges(None, &BTreeMap::from([(2, 60.0)]), 10.0, 1000).unwrap();
         assert_eq!(
-            locate(&finding("part2", 1.5), &offset, 10.0, 1000),
-            (61.5, Some(615), MappingStatus::Mapped)
+            place(&finding("part2", 1.5), &offset),
+            (61.5, Mapping::Mapped(615))
         );
         let sections = BTreeMap::from([("s".to_owned(), [100, 200])]);
-        for (seconds, status) in [
-            (0.0, MappingStatus::Mapped),
-            (9.9, MappingStatus::Mapped),
-            (10.0, MappingStatus::OutOfRange),
-            (-0.1, MappingStatus::OutOfRange),
+        for (seconds, placed) in [
+            (0.0, (10.0, Mapping::Mapped(100))),
+            (9.9, (19.9, Mapping::Mapped(199))),
+            (10.0, (20.0, Mapping::OutOfRange)),
+            (-0.5, (9.5, Mapping::OutOfRange)),
         ] {
-            assert_eq!(
-                locate(&finding("s", seconds), &sections, 10.0, 1000).2,
-                status
-            );
+            assert_eq!(place(&finding("s", seconds), &sections), placed);
         }
-        let mut unknown_section = finding("missing", 1.0);
-        unknown_section.program_seconds = Some(5.0);
-        assert_eq!(
-            locate(&unknown_section, &sections, 10.0, 1000).2,
-            MappingStatus::UnmappedSection
-        );
-        let mut mismatched_local = finding("s", 12.0);
-        mismatched_local.program_seconds = Some(15.0);
-        assert_eq!(
-            locate(&mismatched_local, &sections, 10.0, 1000).2,
-            MappingStatus::OutOfRange
-        );
-        let mut inconsistent_pair = finding("s", 2.0);
-        inconsistent_pair.program_seconds = Some(18.0);
-        assert_eq!(
-            locate(&inconsistent_pair, &sections, 10.0, 1000).2,
-            MappingStatus::OutOfRange
-        );
-        let mut consistent_pair = finding("s", 2.0);
-        consistent_pair.program_seconds = Some(12.0);
-        assert_eq!(
-            locate(&consistent_pair, &sections, 10.0, 1000),
-            (12.0, Some(120), MappingStatus::Mapped)
-        );
+        for (section, section_seconds, program_seconds, placed) in [
+            (
+                "missing",
+                Some(1.0),
+                Some(5.0),
+                (5.0, Mapping::UnmappedSection),
+            ),
+            ("missing", None, Some(5.0), (5.0, Mapping::UnmappedSection)),
+            ("missing", None, None, (0.0, Mapping::UnmappedSection)),
+            ("s", None, None, (0.0, Mapping::UnmappedSection)),
+            ("s", None, Some(12.0), (12.0, Mapping::Mapped(120))),
+            ("s", Some(12.0), Some(15.0), (15.0, Mapping::OutOfRange)),
+            ("s", Some(2.0), Some(18.0), (18.0, Mapping::OutOfRange)),
+            ("s", Some(2.0), Some(12.1), (12.1, Mapping::Mapped(121))),
+            ("s", Some(2.0), Some(12.2), (12.2, Mapping::OutOfRange)),
+        ] {
+            let mut item = finding(section, 0.0);
+            item.section.as_mut().unwrap().seconds = section_seconds;
+            item.program_seconds = program_seconds;
+            assert_eq!(place(&item, &sections), placed);
+        }
+        let mut whole_mix = finding("s", 0.0);
+        whole_mix.section = None;
+        whole_mix.program_seconds = Some(99.9);
+        assert_eq!(place(&whole_mix, &sections), (99.9, Mapping::Mapped(999)));
+        whole_mix.program_seconds = Some(100.0);
+        assert_eq!(place(&whole_mix, &sections), (100.0, Mapping::OutOfRange));
     }
 
     #[test]
     fn reference_finding_cannot_bridge_disjoint_independent_findings_into_consensus() {
         let mk = |run: usize, seconds: f64, independent: bool| Located {
             run,
-            vote: independent.then(|| Vote {
-                run,
-                models: BTreeSet::from([format!("m{run}")]),
-            }),
+            models: independent.then(|| BTreeSet::from([format!("m{run}")])),
             item: ParsedFinding {
                 source_id: String::new(),
                 model: None,
-                section_id: Some("s".into()),
+                section: Some(SectionRef {
+                    id: "s".into(),
+                    seconds: Some(seconds),
+                }),
                 program_seconds: Some(seconds),
-                section_seconds: Some(seconds),
                 category: Category::Gap,
                 severity: Severity::Low,
                 detail: "間が長い".into(),
             },
             seconds,
-            frame: Some((seconds * 10.0) as u64),
-            status: MappingStatus::Mapped,
+            mapping: Mapping::Mapped((seconds * 10.0) as u64),
         };
         let resolved = vec![mk(1, 10.0, true), mk(2, 11.8, true), mk(3, 10.9, false)];
         assert_eq!(tally_votes(&resolved), vec![(1, 1), (1, 1), (0, 0)]);
