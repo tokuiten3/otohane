@@ -29,15 +29,12 @@ use super::{
     merge_ranges, published_voice_spans, subtract, write_audio_ranges, Frames, VoiceSpan,
 };
 use crate::commands::cli_args::ArgCursor;
-use crate::util::{invalid, overlaps, sha256_hex, write_json};
-use crate::{
-    commands::cli_args::extract_json_flag,
-    pass::{
-        build_report,
-        destinations::{pack_destination_outside, WorkPaths},
-        digest, read,
-    },
+use crate::pass::{
+    build_report,
+    destinations::{pack_destination_outside, WorkPaths},
+    digest, read,
 };
+use crate::util::{invalid, overlaps, sha256_hex, write_json};
 
 pub(crate) mod asr;
 
@@ -529,8 +526,7 @@ struct DropSegmentMeta {
 }
 
 fn run_drop(args: &[String]) -> io::Result<Value> {
-    let (_, rest) = extract_json_flag(args)?;
-    let mut cursor = ArgCursor::new(&rest);
+    let mut cursor = ArgCursor::new(args);
     let work_dir = cursor.value().ok_or_else(|| invalid(HELP))?;
     let mut track_name: Option<String> = None;
     let mut speaker: Option<String> = None;
@@ -1165,8 +1161,7 @@ fn script_excerpt_for_range(
 }
 
 fn run_mix(args: &[String]) -> io::Result<Value> {
-    let (_, rest) = extract_json_flag(args)?;
-    let mut cursor = ArgCursor::new(&rest);
+    let mut cursor = ArgCursor::new(args);
     let mut build_report_path: Option<PathBuf> = None;
     let mut diff_from: Option<PathBuf> = None;
     let mut out_dir: Option<PathBuf> = None;
@@ -1422,8 +1417,7 @@ fn run_mix(args: &[String]) -> io::Result<Value> {
 }
 
 pub(crate) fn run(args: &[String]) -> io::Result<Value> {
-    let (_, rest) = extract_json_flag(args)?;
-    let (sub, tail) = rest.split_first().ok_or_else(|| invalid(HELP))?;
+    let (sub, tail) = args.split_first().ok_or_else(|| invalid(HELP))?;
     match sub.as_str() {
         "asr" => asr::run(tail),
         "drop" => run_drop(tail),

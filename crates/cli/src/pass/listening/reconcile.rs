@@ -859,17 +859,9 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
     let mut post_mix_asr_path: Option<PathBuf> = None;
     let mut out_path: Option<PathBuf> = None;
     let mut part_offsets: BTreeMap<usize, f64> = BTreeMap::new();
-    let mut json = false;
 
     while let Some(flag) = cursor.next() {
         match flag {
-            "--json" if !cursor.has_inline_value() => {
-                if json {
-                    return Err(invalid("duplicate --json"));
-                }
-                json = true;
-                continue;
-            }
             "--build-report" | "--mix-report" => {
                 if build_report_path.is_some() {
                     return Err(invalid("duplicate --build-report"));

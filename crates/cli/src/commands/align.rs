@@ -136,7 +136,6 @@ fn parse_args(args: &[String]) -> io::Result<AlignArgs> {
     let mut script: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
     let mut vtt = false;
-    let mut json = false;
     let mut star_logp: Option<f32> = None;
 
     while let Some(arg) = cursor.next() {
@@ -198,12 +197,6 @@ fn parse_args(args: &[String]) -> io::Result<AlignArgs> {
                     ));
                 }
                 star_logp = Some(parsed);
-            }
-            "--json" if bare => {
-                if json {
-                    return Err(invalid("重複した引数 --json"));
-                }
-                json = true;
             }
             other => return Err(invalid(format!("未対応の引数 {other}"))),
         }
@@ -814,7 +807,6 @@ mod tests {
             "--vtt".into(),
             "--star-logp".into(),
             "-0.5".into(),
-            "--json".into(),
         ])
         .unwrap();
         assert_eq!(
@@ -878,25 +870,6 @@ mod tests {
                 "s.txt".into(),
                 "--out".into(),
                 "out".into(),
-            ],
-            vec![
-                "--audio".into(),
-                "in.wav".into(),
-                "--script".into(),
-                "s.txt".into(),
-                "--out".into(),
-                "out".into(),
-                "--json=1".into(),
-            ],
-            vec![
-                "--audio".into(),
-                "in.wav".into(),
-                "--script".into(),
-                "s.txt".into(),
-                "--out".into(),
-                "out".into(),
-                "--json".into(),
-                "--json".into(),
             ],
         ] {
             assert!(parse_args(&bad).is_err(), "expected error for {bad:?}");

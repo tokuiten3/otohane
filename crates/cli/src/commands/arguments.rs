@@ -1,4 +1,3 @@
-use super::cli_args::extract_json_flag;
 use super::cli_args::ArgCursor;
 use crate::util::{invalid, InvalidResultExt};
 use std::{
@@ -214,7 +213,6 @@ pub(super) struct Arguments {
     pub(super) mint: Option<Option<[i64; 2]>>,
     pub(super) audition_cache: Option<PathBuf>,
     pub(super) require_se_audition: bool,
-    json: bool,
     pub(super) draft: bool,
     pub(super) final_asr: bool,
 }
@@ -238,8 +236,7 @@ fn push_id(ids: &mut Vec<String>, args: &mut ArgCursor<'_>, label: &str) -> io::
 
 impl MapArguments {
     pub(super) fn parse(args: &[String]) -> io::Result<Self> {
-        let (_, rest) = extract_json_flag(args)?;
-        let mut args = ArgCursor::new(&rest);
+        let mut args = ArgCursor::new(args);
         let work = args.value().ok_or_else(|| invalid(HELP))?;
         let (mut track, mut analysis, mut out) = (None, None, None);
         let mut speaker = None;
@@ -275,8 +272,7 @@ impl MapArguments {
 
 impl Arguments {
     pub(super) fn parse(raw: &[String]) -> io::Result<Self> {
-        let (json, rest) = extract_json_flag(raw)?;
-        let mut args = ArgCursor::new(&rest);
+        let mut args = ArgCursor::new(raw);
         use Command::*;
         let name = args.next().ok_or_else(|| invalid(HELP))?;
         let command = [Analyze, Build, Check, Status, Excerpt, Transcript, Probe]
@@ -307,14 +303,14 @@ impl Arguments {
             mint: None,
             audition_cache: None,
             require_se_audition: false,
-            json,
             draft: false,
             final_asr: false,
         };
+        let mut inline_json = false;
         while let Some(flag) = args.next() {
             let slot = match (flag, command) {
-                ("--json", _) if !options.json => {
-                    options.json = true;
+                ("--json", _) if !inline_json => {
+                    inline_json = true;
                     continue;
                 }
                 ("--draft", Build) if !options.draft => {
@@ -481,6 +477,15 @@ mod tests {
         for from in ["build", "source"] {
             let err=parse(&format!("excerpt work --track Tr1 --from {from} --lines 1-2 --out clips --asr-transcript response.json")).err().unwrap();
             assert!(err.to_string().contains("requires --from final"));
+        }
+    }
+
+    #[test]
+    fn a_switch_tolerates_one_inline_json_word() {
+        let build = "build work --edit edit.json --map map.json";
+        assert!(parse(&format!("{build} --draft=--json")).unwrap().draft);
+        for rejected in ["--draft=x", "--draft=--json --final-asr=--json"] {
+            assert!(parse(&format!("{build} {rejected}")).is_err());
         }
     }
 

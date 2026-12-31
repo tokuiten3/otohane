@@ -8,9 +8,8 @@ use otohane_io::{script::Script, work::Work};
 use otohane_plan::edit_v4::VoiceLedger;
 use serde_json::{json, Value};
 
-use super::cli_args::ArgCursor;
 use super::{
-    cli_args::{extract_json_flag, validate_identifier},
+    cli_args::{validate_identifier, ArgCursor},
     map,
 };
 use crate::pass::destinations::{speaker_map_manifest, WorkPaths};
@@ -49,9 +48,6 @@ fn set<T>(slot: &mut Option<T>, flag: &str, value: T) -> io::Result<()> {
 fn parse(cursor: &mut ArgCursor<'_>) -> io::Result<Args> {
     let mut args = Args::default();
     while let Some(flag) = cursor.next() {
-        if flag == "--json" {
-            continue;
-        }
         let mut value = || cursor.value().ok_or_else(|| invalid(HELP));
         match flag {
             "--track" => set(&mut args.track, flag, value()?.to_owned())?,
@@ -196,8 +192,7 @@ fn publish_new(out: &Path, encoded: &[u8]) -> io::Result<()> {
 }
 
 pub(crate) fn run(args: &[String]) -> io::Result<Value> {
-    let (_, rest) = extract_json_flag(args)?;
-    let mut cursor = ArgCursor::new(&rest);
+    let mut cursor = ArgCursor::new(args);
     let work_dir = cursor.value().ok_or_else(|| invalid(HELP))?;
     let args = parse(&mut cursor)?;
     let track_name = args.track.ok_or_else(|| invalid(HELP))?;
@@ -481,12 +476,11 @@ mod tests {
         )
         .expect("multi_speaker_fixture");
         let report = run(&[
-            "--json".into(),
             fixture.root.path().display().to_string(),
             "--track".into(),
             "Tr1".into(),
         ])
-        .expect("propose with leading --json");
+        .expect("propose");
         assert_eq!(report["output"], json!("edit_v4"));
     }
 

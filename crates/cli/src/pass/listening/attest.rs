@@ -591,18 +591,11 @@ impl Request {
         let mut cursor = ArgCursor::new(args);
         let mut single: BTreeMap<&str, &str> = BTreeMap::new();
         let mut logs = Vec::new();
-        let mut json = false;
         let mut owner = false;
         let mut diagnose = false;
         while let Some(flag) = cursor.next() {
             let bare = !cursor.has_inline_value();
             match flag {
-                "--json" if bare => {
-                    if json {
-                        return Err(invalid("duplicate --json"));
-                    }
-                    json = true;
-                }
                 "--owner-confirm" if bare => {
                     if owner {
                         return Err(invalid("duplicate --owner-confirm"));
@@ -972,7 +965,6 @@ mod tests {
         .is_err());
 
         for dup in [
-            &["--pack", "p", "--out", "o.json", "--json", "--json"][..],
             &[
                 "--pack",
                 "p",
@@ -980,7 +972,7 @@ mod tests {
                 "o.json",
                 "--owner-confirm",
                 "--owner-confirm",
-            ],
+            ][..],
             &[
                 "--pack",
                 "p",

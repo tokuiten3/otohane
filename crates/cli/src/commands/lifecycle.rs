@@ -16,6 +16,14 @@ struct LifecycleOptions {
 }
 
 impl LifecycleOptions {
+    fn operation(&self) -> &'static str {
+        if self.verify {
+            "install-verification"
+        } else {
+            "install"
+        }
+    }
+
     fn sources(&self) -> RuntimeSourceOverrides {
         RuntimeSourceOverrides {
             onnx_dir: self.onnx_dir.clone(),
@@ -82,11 +90,7 @@ fn install_machine(
     options: &LifecycleOptions,
     mut setup: impl FnMut(bool, bool, &str, &RuntimeSourceOverrides) -> Result<Value, SetupFailure>,
 ) -> Value {
-    let operation = if options.verify {
-        "install-verification"
-    } else {
-        "install"
-    };
+    let operation = options.operation();
     let home = match &options.machine_home {
         Some(home) => home.clone(),
         None => match default_machine_home() {
@@ -152,10 +156,6 @@ fn transcription_setup(home: &Path) -> Vec<String> {
         "クラウド ASR やローカル互換サーバーを使う場合は {} に接続先を登録してください（align や pack asr + --asr-transcript のオフライン運用のみなら不要です）。設定例は docs/setup.md にあります。",
         machine_config.display()
     )]
-}
-
-fn install_local(options: &LifecycleOptions) -> Value {
-    install_machine(options, setup_machine)
 }
 
 fn human_report(payload: &Value) -> String {
@@ -231,217 +231,94 @@ pub(super) const HELP: &str = r"otohane install [--offline] [--verify] [--machin
   --ort-lib FILE: ローカルの ONNX Runtime 共有ライブラリまたはアーカイブを明示指定します。
   --json の status、completed、issues、next_actions で結果を確認します。";
 
-enum ParseOutcome {
+enum InstallRequest {
     Help,
-    Parsed {
-        options: LifecycleOptions,
-        json_output: bool,
-    },
-    Error {
-        payload: Value,
-        json_output: bool,
-    },
+    Run(LifecycleOptions),
 }
 
-fn parse_install_args(args: &[String]) -> Option<ParseOutcome> {
-    let json_output = args.iter().any(|arg| arg == "--json");
+fn parse_install_args(args: &[String]) -> Result<InstallRequest, Value> {
+    let reject = |message: &str| Err(error_envelope("install", "ValueError", message, None));
+    let duplicate = |flag: &str| reject(&format!("duplicate {flag} option"));
     let mut words = super::cli_args::ArgCursor::new(args);
-    let mut seen_json = false;
-    if words.peek() == Some("--json") {
-        words.next();
-        seen_json = true;
-    }
-    if words.next()? != "install" {
-        return None;
-    }
     let mut options = LifecycleOptions::default();
     while let Some(word) = words.next() {
         let bare = !words.has_inline_value();
         match word {
-            "-h" | "--help" if bare => return Some(ParseOutcome::Help),
-            "--json" if bare => {
-                if seen_json {
-                    return Some(ParseOutcome::Error {
-                        payload: error_envelope(
-                            "install",
-                            "ValueError",
-                            "duplicate --json option",
-                            None,
-                        ),
-                        json_output,
-                    });
-                }
-                seen_json = true;
-            }
+            "-h" | "--help" if bare => return Ok(InstallRequest::Help),
             "--verify" if bare => {
                 if options.verify {
-                    return Some(ParseOutcome::Error {
-                        payload: error_envelope(
-                            "install",
-                            "ValueError",
-                            "duplicate --verify option",
-                            None,
-                        ),
-                        json_output,
-                    });
+                    return duplicate(word);
                 }
                 options.verify = true;
             }
             "--offline" if bare => {
                 if options.offline {
-                    return Some(ParseOutcome::Error {
-                        payload: error_envelope(
-                            "install",
-                            "ValueError",
-                            "duplicate --offline option",
-                            None,
-                        ),
-                        json_output,
-                    });
+                    return duplicate(word);
                 }
                 options.offline = true;
             }
             "--machine-home" => {
                 if options.machine_home.is_some() {
-                    return Some(ParseOutcome::Error {
-                        payload: error_envelope(
-                            "install",
-                            "ValueError",
-                            "duplicate --machine-home option",
-                            None,
-                        ),
-                        json_output,
-                    });
+                    return duplicate(word);
                 }
-                match words.value().filter(|value| !value.is_empty()) {
-                    Some(value) => options.machine_home = Some(value.into()),
-                    None => {
-                        return Some(ParseOutcome::Error {
-                            payload: error_envelope(
-                                "install",
-                                "ValueError",
-                                "--machine-home is empty; name one or omit the option",
-                                None,
-                            ),
-                            json_output,
-                        });
-                    }
-                }
+                let Some(home) = words.value().filter(|value| !value.is_empty()) else {
+                    return reject("--machine-home is empty; name one or omit the option");
+                };
+                options.machine_home = Some(home.into());
             }
             "--onnx-dir" => {
                 if options.onnx_dir.is_some() {
-                    return Some(ParseOutcome::Error {
-                        payload: error_envelope(
-                            "install",
-                            "ValueError",
-                            "duplicate --onnx-dir option",
-                            None,
-                        ),
-                        json_output,
-                    });
+                    return duplicate(word);
                 }
-                match words.value().filter(|value| !value.is_empty()) {
-                    Some(value) => options.onnx_dir = Some(PathBuf::from(value)),
-                    None => {
-                        return Some(ParseOutcome::Error {
-                            payload: error_envelope(
-                                "install",
-                                "ValueError",
-                                "--onnx-dir is empty; provide a directory or omit the option",
-                                None,
-                            ),
-                            json_output,
-                        });
-                    }
-                }
+                let Some(dir) = words.value().filter(|value| !value.is_empty()) else {
+                    return reject("--onnx-dir is empty; provide a directory or omit the option");
+                };
+                options.onnx_dir = Some(dir.into());
             }
             "--ort-lib" => {
                 if options.ort_lib.is_some() {
-                    return Some(ParseOutcome::Error {
-                        payload: error_envelope(
-                            "install",
-                            "ValueError",
-                            "duplicate --ort-lib option",
-                            None,
-                        ),
-                        json_output,
-                    });
+                    return duplicate(word);
                 }
-                match words.value().filter(|value| !value.is_empty()) {
-                    Some(value) => options.ort_lib = Some(PathBuf::from(value)),
-                    None => {
-                        return Some(ParseOutcome::Error {
-                            payload: error_envelope(
-                                "install",
-                                "ValueError",
-                                "--ort-lib is empty; provide a file or omit the option",
-                                None,
-                            ),
-                            json_output,
-                        });
-                    }
-                }
+                let Some(library) = words.value().filter(|value| !value.is_empty()) else {
+                    return reject("--ort-lib is empty; provide a file or omit the option");
+                };
+                options.ort_lib = Some(library.into());
             }
-            _ => {
-                return Some(ParseOutcome::Error {
-                    payload: error_envelope("install", "usage_error", HELP, None),
-                    json_output,
-                });
-            }
+            _ => return Err(error_envelope("install", "usage_error", HELP, None)),
         }
     }
     if options.verify && (options.onnx_dir.is_some() || options.ort_lib.is_some()) {
-        return Some(ParseOutcome::Error {
-            payload: error_envelope(
-                "install-verification",
-                "usage_error",
-                "--onnx-dir and --ort-lib cannot be combined with --verify",
-                None,
-            ),
-            json_output,
-        });
+        return Err(error_envelope(
+            options.operation(),
+            "usage_error",
+            "--onnx-dir and --ort-lib cannot be combined with --verify",
+            None,
+        ));
     }
-    Some(ParseOutcome::Parsed {
-        options,
-        json_output,
-    })
+    Ok(InstallRequest::Run(options))
 }
 
-pub(super) fn dispatch(args: &[String]) -> Option<i32> {
-    let (payload, json_output) = match parse_install_args(args)? {
-        ParseOutcome::Help => {
+pub(super) fn run(args: &[String], json: bool) -> i32 {
+    let payload = match parse_install_args(args) {
+        Ok(InstallRequest::Help) => {
             super::write_stdout(HELP);
-            return Some(0);
+            return 0;
         }
-        ParseOutcome::Error {
-            payload,
-            json_output,
-        } => (payload, json_output),
-        ParseOutcome::Parsed {
-            options,
-            json_output,
-        } => {
-            let operation = if options.verify {
-                "install-verification"
-            } else {
-                "install"
-            };
-            let payload = match crate::pass::prepare_resources()
-                .map_err(|error| ("RuntimeError", error.to_string()))
-            {
-                Err((kind, message)) => error_envelope(operation, kind, message, None),
-                Ok(()) => install_local(&options),
-            };
-            (payload, json_output)
-        }
+        Ok(InstallRequest::Run(options)) => match crate::pass::prepare_resources() {
+            Ok(()) => install_machine(&options, setup_machine),
+            Err(error) => {
+                error_envelope(options.operation(), "RuntimeError", error.to_string(), None)
+            }
+        },
+        Err(payload) => payload,
     };
-    let report = if json_output {
+    let report = if json {
         payload.to_string()
     } else {
         human_report(&payload)
     };
     super::write_stdout(&report);
-    Some(exit_code(payload["status"].as_str().unwrap_or("not_run")))
+    exit_code(payload["status"].as_str().unwrap_or("not_run"))
 }
 
 #[cfg(test)]
@@ -523,61 +400,62 @@ mod tests {
     #[test]
     fn install_parses_onnx_dir_and_ort_lib_flags() {
         let parsed = parse_install_args(&words(&[
-            "install",
             "--offline",
             "--machine-home",
             "/abs/home",
             "--onnx-dir",
             "/abs/onnx",
             "--ort-lib=/abs/libort.dylib",
-            "--json",
-        ]))
-        .expect("dispatch install");
-        assert!(matches!(parsed, ParseOutcome::Parsed { .. }));
-        if let ParseOutcome::Parsed {
-            options,
-            json_output,
-        } = parsed
-        {
-            assert!(json_output);
-            assert!(options.offline);
-            assert_eq!(options.machine_home.as_deref(), Some("/abs/home"));
-            assert_eq!(options.onnx_dir, Some(PathBuf::from("/abs/onnx")));
-            assert_eq!(options.ort_lib, Some(PathBuf::from("/abs/libort.dylib")));
-        }
+        ]));
+        let Ok(InstallRequest::Run(options)) = parsed else {
+            panic!("expected install options");
+        };
+        assert!(options.offline);
+        assert_eq!(options.machine_home.as_deref(), Some("/abs/home"));
+        assert_eq!(options.onnx_dir, Some(PathBuf::from("/abs/onnx")));
+        assert_eq!(options.ort_lib, Some(PathBuf::from("/abs/libort.dylib")));
 
-        for bad in [
-            words(&["install", "--onnx-dir="]),
-            words(&["install", "--ort-lib="]),
-            words(&["install", "--onnx-dir", "a", "--onnx-dir", "b"]),
-            words(&["install", "--ort-lib", "a", "--ort-lib", "b"]),
-            words(&["install", "--json", "--json"]),
-            words(&["--json", "install", "--json"]),
-            words(&["install", "--verify", "--verify"]),
-            words(&["install", "--offline", "--offline"]),
-            words(&["install", "--verify", "--onnx-dir", "/abs/onnx"]),
-            words(&["install", "--verify", "--ort-lib", "/abs/libort.dylib"]),
-            words(&["install", "--unknown", "--json"]),
+        for (bad, message) in [
+            (
+                &["--machine-home="][..],
+                "--machine-home is empty; name one or omit the option",
+            ),
+            (
+                &["--onnx-dir="],
+                "--onnx-dir is empty; provide a directory or omit the option",
+            ),
+            (
+                &["--ort-lib="],
+                "--ort-lib is empty; provide a file or omit the option",
+            ),
+            (
+                &["--onnx-dir", "a", "--onnx-dir", "b"],
+                "duplicate --onnx-dir option",
+            ),
+            (
+                &["--ort-lib", "a", "--ort-lib", "b"],
+                "duplicate --ort-lib option",
+            ),
+            (&["--verify", "--verify"], "duplicate --verify option"),
+            (&["--offline", "--offline"], "duplicate --offline option"),
+            (
+                &["--verify", "--onnx-dir", "/abs/onnx"],
+                "--onnx-dir and --ort-lib cannot be combined with --verify",
+            ),
+            (
+                &["--verify", "--ort-lib", "/abs/libort.dylib"],
+                "--onnx-dir and --ort-lib cannot be combined with --verify",
+            ),
+            (&["--unknown"], HELP),
         ] {
-            let outcome = parse_install_args(&bad);
-            assert!(
-                matches!(outcome, Some(ParseOutcome::Error { .. })),
-                "expected error for {bad:?}"
-            );
-            if let Some(ParseOutcome::Error {
-                payload,
-                json_output,
-            }) = outcome
-            {
-                assert_eq!(payload["status"], "not_run");
-                assert!(payload["operation"].is_string());
-                assert!(payload["completed"].is_array());
-                assert!(payload["issues"].is_array());
-                assert!(payload["next_actions"].is_array());
-                if bad.iter().any(|arg| arg == "--json") {
-                    assert!(json_output, "expected json_output=true for {bad:?}");
-                }
-            }
+            let payload = parse_install_args(&words(bad))
+                .err()
+                .unwrap_or_else(|| panic!("expected error for {bad:?}"));
+            assert_eq!(payload["status"], "not_run");
+            assert!(payload["operation"].is_string());
+            assert!(payload["completed"].is_array());
+            assert_eq!(payload["issues"][0]["message"], message);
+            assert!(payload["next_actions"].is_array());
         }
         assert!(HELP.contains("--onnx-dir"));
         assert!(HELP.contains("--ort-lib"));

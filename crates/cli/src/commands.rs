@@ -64,14 +64,14 @@ pub fn main() -> i32 {
             }
         };
     }
+    let build_command = args
+        .iter()
+        .find(|arg| arg.as_str() != "--json")
+        .is_some_and(|arg| arg == "build");
     let (json, stripped) = match cli_args::extract_json_flag(&args) {
         Ok(parsed) => parsed,
         Err(error) => {
             let json_out = args.iter().any(|arg| arg == "--json");
-            let build_command = args
-                .iter()
-                .find(|arg| arg.as_str() != "--json")
-                .is_some_and(|arg| arg == "build");
             return Report::command_error(error.into(), build_command).print(json_out);
         }
     };
@@ -83,14 +83,6 @@ pub fn main() -> i32 {
         write_stdout(&help);
         return 0;
     }
-    if stripped.first().map(String::as_str) == Some("install") {
-        let install_args = prepend_json_flag(&stripped, json);
-        if let Some(code) = lifecycle::dispatch(&install_args) {
-            return code;
-        }
-    }
-
-    let build_command = stripped.first().is_some_and(|arg| arg == "build");
     dispatch(&stripped, json)
         .unwrap_or_else(|error| Report::command_error(error, build_command).print(json))
 }
@@ -187,93 +179,54 @@ fn help_text(args: &[String]) -> Option<String> {
     }
 }
 
-fn prepend_json_flag(args: &[String], json: bool) -> Vec<String> {
-    let mut out = Vec::with_capacity(args.len() + usize::from(json));
-    if json {
-        out.push("--json".to_owned());
-    }
-    out.extend(args.iter().cloned());
-    out
-}
-
-fn append_json_flag(args: &[String], json: bool) -> Vec<String> {
-    let mut out = Vec::with_capacity(args.len() + usize::from(json));
-    out.extend(args.iter().cloned());
-    if json {
-        out.push("--json".to_owned());
-    }
-    out
-}
-
 fn dispatch(args: &[String], json: bool) -> Result<i32, VoicePassError> {
-    match args.first().map(String::as_str) {
-        Some("align") => {
-            print_artifacts(align::run(&args[1..])?, json);
-            return Ok(0);
-        }
-        Some("config") => {
-            let config_args = append_json_flag(&args[1..], json);
-            return Ok(config::run(&config_args)?);
-        }
-        Some("init") => {
-            print_artifacts(init::run(&args[1..])?, json);
-            return Ok(0);
-        }
-        Some("doctor") => {
-            print_artifacts(doctor::run(&args[1..])?, json);
-            return Ok(0);
-        }
-        Some("audio") => {
-            print_artifacts(audio::run(&args[1..])?, json);
-            return Ok(0);
-        }
-        Some("se") => {
-            print_artifacts(se::run(&args[1..])?, json);
-            return Ok(0);
-        }
-        Some("script") => {
-            print_artifacts(script::run(&args[1..])?, json);
-            return Ok(0);
-        }
-        Some("pack") => {
-            print_artifacts(pass::pack::run(&args[1..])?, json);
-            return Ok(0);
-        }
-        Some("attest") => {
-            print_artifacts(pass::attest::run(&args[1..])?, json);
-            return Ok(0);
-        }
-        Some("reconcile") => {
-            let result = pass::reconcile::run(&args[1..])?;
-            let complete = result["complete"].as_bool() == Some(true);
-            print_artifacts(result, json);
+    let Some((command, rest)) = args.split_first() else {
+        return run_work_command(args, json);
+    };
+    let report = match command.as_str() {
+        "install" => return Ok(lifecycle::run(rest, json)),
+        "align" => align::run(rest)?,
+        "config" => config::run(rest, json)?,
+        "init" => init::run(rest)?,
+        "doctor" => doctor::run(rest)?,
+        "audio" => audio::run(rest)?,
+        "se" => se::run(rest)?,
+        "script" => script::run(rest)?,
+        "pack" => pass::pack::run(rest)?,
+        "attest" => pass::attest::run(rest)?,
+        "reconcile" => {
+            let report = pass::reconcile::run(rest)?;
+            let complete = report["complete"].as_bool() == Some(true);
+            print_artifacts(&report, json);
             return Ok(if complete { 0 } else { 2 });
         }
-        Some("propose") => {
+        "propose" => {
             pass::prepare_resources()?;
-            print_artifacts(propose::run(&args[1..])?, json);
-            return Ok(0);
+            propose::run(rest)?
         }
-        Some("mix") => {
+        "mix" => {
             pass::prepare_resources()?;
-            print_artifacts(mix::run(&args[1..])?, json);
-            return Ok(0);
+            mix::run(rest)?
         }
-        Some("map") => {
-            let input = arguments::MapArguments::parse(&args[1..])?;
+        "map" => {
+            let input = arguments::MapArguments::parse(rest)?;
             pass::prepare_resources()?;
-            print_artifacts(map::run(input)?, json);
-            return Ok(0);
+            map::run(input)?
         }
-        _ => (),
-    }
+        _ => return run_work_command(args, json),
+    };
+    print_artifacts(&report, json);
+    Ok(0)
+}
+
+fn run_work_command(args: &[String], json: bool) -> Result<i32, VoicePassError> {
     let input = Arguments::parse(args)?;
     let command = match input.command {
         Command::Probe => {
             let request = probe::Request::try_from(input)?;
             pass::prepare_resources()?;
             config::load(&request.work)?;
-            print_artifacts(request.run()?, json);
+            print_artifacts(&request.run()?, json);
             return Ok(0);
         }
         Command::Analyze => work::TrackCommand::Analyze,
@@ -303,7 +256,7 @@ pub(crate) fn write_stdout(text: &str) {
     }
 }
 
-fn print_artifacts(report: serde_json::Value, json: bool) {
+fn print_artifacts(report: &serde_json::Value, json: bool) {
     if json {
         write_stdout(&report.to_string());
     } else {
@@ -511,15 +464,6 @@ mod tests {
         assert_eq!(
             dispatch(&words(&["config", "schema"]), false).expect("zero-flag schema"),
             0
-        );
-
-        let (json, stripped) =
-            cli_args::extract_json_flag(&words(&["install", "--badflag", "--json"]))
-                .expect("install trailing json");
-        assert!(json);
-        assert_eq!(
-            prepend_json_flag(&stripped, json),
-            words(&["--json", "install", "--badflag"])
         );
     }
 }

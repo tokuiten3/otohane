@@ -59,8 +59,7 @@ pub struct InitArgs {
 
 impl InitArgs {
     pub fn parse(args: &[String]) -> io::Result<Self> {
-        let (_, rest) = extract_json_flag(args)?;
-        let mut cursor = ArgCursor::new(&rest);
+        let mut cursor = ArgCursor::new(args);
         let mut dir: Option<PathBuf> = None;
         let mut work_id: Option<String> = None;
         let mut preset: Option<String> = None;
@@ -123,8 +122,7 @@ pub struct DoctorArgs {
 
 impl DoctorArgs {
     pub fn parse(args: &[String]) -> io::Result<Self> {
-        let (_, rest) = extract_json_flag(args)?;
-        let mut cursor = ArgCursor::new(&rest);
+        let mut cursor = ArgCursor::new(args);
         let mut machine_home: Option<PathBuf> = None;
 
         while let Some(word) = cursor.next() {
@@ -155,8 +153,7 @@ pub struct ScriptInspectArgs {
 
 impl ScriptInspectArgs {
     pub fn parse(args: &[String]) -> io::Result<Self> {
-        let (_, rest) = extract_json_flag(args)?;
-        let mut cursor = ArgCursor::new(&rest);
+        let mut cursor = ArgCursor::new(args);
         match cursor.next() {
             Some("inspect") if !cursor.has_inline_value() => {}
             _ => return Err(invalid(super::script::HELP)),
@@ -237,8 +234,7 @@ pub enum SeCommand {
 
 impl SeCommand {
     pub fn parse(args: &[String]) -> io::Result<Self> {
-        let (_, rest) = extract_json_flag(args)?;
-        let mut cursor = ArgCursor::new(&rest);
+        let mut cursor = ArgCursor::new(args);
         let sub = cursor.next().ok_or_else(|| invalid(super::se::HELP))?;
         if cursor.has_inline_value() {
             return Err(invalid(super::se::HELP));
@@ -448,29 +444,24 @@ impl SchemaKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConfigCommand {
     Schema {
-        kind: Option<SchemaKind>,
-        json: bool,
+        kind: SchemaKind,
     },
     Show {
         work: PathBuf,
-        json: bool,
     },
     Explain {
         work: PathBuf,
         key: Option<String>,
-        json: bool,
     },
     Validate {
         work: PathBuf,
-        json: bool,
         expect_hash: Option<String>,
     },
 }
 
 impl ConfigCommand {
-    pub fn parse(args: &[String]) -> io::Result<Self> {
-        let (json, rest) = extract_json_flag(args)?;
-        let mut cursor = ArgCursor::new(&rest);
+    pub fn parse(args: &[String], json: bool) -> io::Result<Self> {
+        let mut cursor = ArgCursor::new(args);
         let sub = cursor.next().ok_or_else(|| invalid(super::config::HELP))?;
         if cursor.has_inline_value() {
             return Err(invalid(super::config::HELP));
@@ -493,7 +484,9 @@ impl ConfigCommand {
                         other => return Err(invalid(format!("未対応の引数 {other}"))),
                     }
                 }
-                Ok(Self::Schema { kind, json })
+                Ok(Self::Schema {
+                    kind: kind.unwrap_or(SchemaKind::Work),
+                })
             }
             "show" => {
                 let mut work: Option<PathBuf> = None;
@@ -507,7 +500,7 @@ impl ConfigCommand {
                     work = Some(PathBuf::from(word));
                 }
                 let work = work.ok_or_else(|| invalid(super::config::HELP))?;
-                Ok(Self::Show { work, json })
+                Ok(Self::Show { work })
             }
             "explain" => {
                 let mut work: Option<PathBuf> = None;
@@ -525,7 +518,7 @@ impl ConfigCommand {
                     }
                 }
                 let work = work.ok_or_else(|| invalid(super::config::HELP))?;
-                Ok(Self::Explain { work, key, json })
+                Ok(Self::Explain { work, key })
             }
             "validate" => {
                 let mut work: Option<PathBuf> = None;
@@ -556,11 +549,7 @@ impl ConfigCommand {
                 if !json {
                     return Err(invalid(super::config::HELP));
                 }
-                Ok(Self::Validate {
-                    work,
-                    json,
-                    expect_hash,
-                })
+                Ok(Self::Validate { work, expect_hash })
             }
             _ => Err(invalid(super::config::HELP)),
         }
@@ -684,12 +673,7 @@ impl<'a> ArgCursor<'a> {
         allowed: &[&str],
     ) -> Result<std::collections::BTreeMap<&'a str, &'a str>, FlagError<'a>> {
         let mut options = std::collections::BTreeMap::new();
-        let mut json = false;
         while let Some(flag) = self.next() {
-            if flag == "--json" && !self.has_inline_value() && !json {
-                json = true;
-                continue;
-            }
             if !allowed.contains(&flag) {
                 return Err(FlagError::Unknown(flag));
             }
@@ -742,14 +726,12 @@ mod tests {
 
     #[test]
     fn doctor_and_init_args_parse_flags_and_reject_invalid_inputs() {
-        let doc = DoctorArgs::parse(&words(&["--json", "--machine-home=/abs/home"]))
-            .expect("doctor parse");
+        let doc = DoctorArgs::parse(&words(&["--machine-home=/abs/home"])).expect("doctor parse");
         assert_eq!(doc.machine_home, Some(PathBuf::from("/abs/home")));
         assert!(DoctorArgs::parse(&words(&["--unknown"])).is_err());
         assert!(DoctorArgs::parse(&words(&["--machine-home"])).is_err());
 
         let init = InitArgs::parse(&words(&[
-            "--json",
             "my_work",
             "--work-id",
             "demo_01",
@@ -776,14 +758,9 @@ mod tests {
 
     #[test]
     fn script_se_and_config_args_parse_and_validate() {
-        let script = ScriptInspectArgs::parse(&words(&[
-            "inspect",
-            "--json",
-            "script.txt",
-            "--work",
-            "work_dir",
-        ]))
-        .expect("script inspect");
+        let script =
+            ScriptInspectArgs::parse(&words(&["inspect", "script.txt", "--work", "work_dir"]))
+                .expect("script inspect");
         assert_eq!(script.script, PathBuf::from("script.txt"));
         assert_eq!(script.work, Some(PathBuf::from("work_dir")));
         assert!(ScriptInspectArgs::parse(&words(&[
@@ -796,8 +773,8 @@ mod tests {
         ]))
         .is_err());
 
-        let idx = SeCommand::parse(&words(&["index", "audio", "--out", "lib.yaml", "--json"]))
-            .expect("se index");
+        let idx =
+            SeCommand::parse(&words(&["index", "audio", "--out", "lib.yaml"])).expect("se index");
         assert_eq!(
             idx,
             SeCommand::Index {
@@ -811,7 +788,6 @@ mod tests {
             "--out",
             "se_labels.resolved.yaml",
             "--force",
-            "--json",
         ]))
         .expect("se resolve with force");
         assert_eq!(
@@ -834,7 +810,6 @@ mod tests {
             "rep.json",
             "--steps",
             "-6,0,6",
-            "--json",
         ]))
         .expect("se audition");
         assert!(matches!(
@@ -855,32 +830,24 @@ mod tests {
         .is_err());
 
         assert_eq!(
-            ConfigCommand::parse(&words(&["schema"])).expect("config schema zero-flag"),
+            ConfigCommand::parse(&words(&["schema"]), false).expect("config schema zero-flag"),
             ConfigCommand::Schema {
-                kind: None,
-                json: false,
+                kind: SchemaKind::Work,
             }
         );
         assert_eq!(
-            ConfigCommand::parse(&words(&["schema", "--kind", "work", "--json"]))
+            ConfigCommand::parse(&words(&["schema", "--kind", "work"]), true)
                 .expect("config schema"),
             ConfigCommand::Schema {
-                kind: Some(SchemaKind::Work),
-                json: true,
+                kind: SchemaKind::Work,
             }
         );
         assert_eq!(
-            ConfigCommand::parse(&words(&[
-                "explain",
-                "--json",
-                "work",
-                "editing.fade.cut_in_ms"
-            ]))
-            .expect("config explain"),
+            ConfigCommand::parse(&words(&["explain", "work", "editing.fade.cut_in_ms"]), true)
+                .expect("config explain"),
             ConfigCommand::Explain {
                 work: PathBuf::from("work"),
                 key: Some("editing.fade.cut_in_ms".to_owned()),
-                json: true,
             }
         );
     }
@@ -914,7 +881,6 @@ mod cursor_tests {
             "-14.0",
             "--tail=-.5",
             "--out=/tmp/out",
-            "--json",
         ]);
         let parsed = ArgCursor::new(&args)
             .options(&["--max-true-peak", "--max-lufs", "--tail", "--out"])
@@ -948,10 +914,10 @@ mod cursor_tests {
             ));
         }
 
-        let bad_json = words(&["--json=true"]);
+        let unknown = words(&["--other=true"]);
         assert!(matches!(
-            ArgCursor::new(&bad_json).options(&["--out"]),
-            Err(FlagError::Unknown("--json"))
+            ArgCursor::new(&unknown).options(&["--out"]),
+            Err(FlagError::Unknown("--other"))
         ));
     }
 }

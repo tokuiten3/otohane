@@ -499,7 +499,6 @@ mod tests {
             "--preset",
             "asmr",
             "--example",
-            "--json",
         ]))
         .expect("init example");
         assert_eq!(report["work_id"], "sample_01");
@@ -576,8 +575,7 @@ mod tests {
         fs::write(&decision_path, sentinel).expect("write decision");
 
         let work_str = work.to_string_lossy().into_owned();
-        let report =
-            run(&words(&[&work_str, "--preset", "narration", "--json"])).expect("init detect");
+        let report = run(&words(&[&work_str, "--preset", "narration"])).expect("init detect");
         assert_eq!(report["tracks"].as_array().expect("tracks").len(), 2);
         assert_eq!(report["tracks"][0]["id"], "Tr1");
         assert_eq!(report["tracks"][1]["id"], "Tr2");

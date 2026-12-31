@@ -743,13 +743,13 @@ pub(super) fn resolve_work_v1(work: &WorkV1) -> io::Result<ResolvedWorkConfig> {
     })
 }
 
-fn schema_for_kind(kind: Option<SchemaKind>) -> Value {
+fn schema_for_kind(kind: SchemaKind) -> Value {
     match kind {
-        None | Some(SchemaKind::Work) => work_schema(),
-        Some(SchemaKind::Profile) => profile_schema(),
-        Some(SchemaKind::Machine) => machine_schema(),
-        Some(SchemaKind::SeLibrary) => se_library_schema(),
-        Some(SchemaKind::SeLabels) => se_labels_schema(),
+        SchemaKind::Work => work_schema(),
+        SchemaKind::Profile => profile_schema(),
+        SchemaKind::Machine => machine_schema(),
+        SchemaKind::SeLibrary => se_library_schema(),
+        SchemaKind::SeLabels => se_labels_schema(),
     }
 }
 
@@ -813,14 +813,6 @@ fn explain_payload(work_dir: &Path, key: Option<&str>) -> io::Result<Value> {
     }
 }
 
-fn write_value(value: &Value, json: bool) {
-    if json {
-        super::write_stdout(&value.to_string());
-    } else {
-        super::write_stdout(&format!("{value:#}"));
-    }
-}
-
 fn validate_explicit_se_libraries(work: &WorkV1) -> io::Result<()> {
     for raw in &work.se_libraries {
         let path = resolve_work_path(&work.root, raw)?;
@@ -836,49 +828,34 @@ fn validate_explicit_se_libraries(work: &WorkV1) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn run(args: &[String]) -> io::Result<i32> {
-    let command = ConfigCommand::parse(args)?;
-    match command {
-        ConfigCommand::Schema { kind, json } => {
-            let schema = schema_for_kind(kind);
-            write_value(&schema, json);
-        }
-        ConfigCommand::Show { work, json } => {
-            let payload = show_payload(&work)?;
-            write_value(&payload, json);
-        }
-        ConfigCommand::Explain { work, key, json } => {
-            let payload = explain_payload(&work, key.as_deref())?;
-            write_value(&payload, json);
-        }
-        ConfigCommand::Validate {
-            work,
-            json,
-            expect_hash,
-        } => {
-            let parsed = load_work_v1(&work)?;
-            let resolved = resolve_work_v1(&parsed)?;
-            validate_explicit_se_libraries(&parsed)?;
-            if expect_hash
-                .as_deref()
-                .is_some_and(|expected| expected != resolved.config_sha256)
-            {
-                return Err(invalid(format!(
-                    "config hash mismatch: {}",
-                    resolved.config_sha256
-                )));
-            }
-            let payload = json!({
-                "valid": true,
-                "schema": WORK_SCHEMA_VERSION,
-                "config_sha256": resolved.config_sha256,
-                "effective": resolved.settings,
-                "provenance": resolved.provenance,
-            });
-            write_value(&payload, json);
+pub(super) fn run(args: &[String], json: bool) -> io::Result<Value> {
+    match ConfigCommand::parse(args, json)? {
+        ConfigCommand::Schema { kind } => Ok(schema_for_kind(kind)),
+        ConfigCommand::Show { work } => show_payload(&work),
+        ConfigCommand::Explain { work, key } => explain_payload(&work, key.as_deref()),
+        ConfigCommand::Validate { work, expect_hash } => {
+            validate_payload(&work, expect_hash.as_deref())
         }
     }
-    Ok(0)
+}
+
+fn validate_payload(work: &Path, expect_hash: Option<&str>) -> io::Result<Value> {
+    let parsed = load_work_v1(work)?;
+    let resolved = resolve_work_v1(&parsed)?;
+    validate_explicit_se_libraries(&parsed)?;
+    if expect_hash.is_some_and(|expected| expected != resolved.config_sha256) {
+        return Err(invalid(format!(
+            "config hash mismatch: {}",
+            resolved.config_sha256
+        )));
+    }
+    Ok(json!({
+        "valid": true,
+        "schema": WORK_SCHEMA_VERSION,
+        "config_sha256": resolved.config_sha256,
+        "effective": resolved.settings,
+        "provenance": resolved.provenance,
+    }))
 }
 
 #[cfg(test)]
@@ -892,27 +869,23 @@ mod tests {
     #[test]
     fn schema_kinds_return_rust_generated_schemas() {
         assert_eq!(
-            schema_for_kind(None)["properties"]["schema"]["const"],
+            schema_for_kind(SchemaKind::Work)["properties"]["schema"]["const"],
             WORK_SCHEMA_VERSION
         );
         assert_eq!(
-            schema_for_kind(Some(SchemaKind::Work))["properties"]["schema"]["const"],
-            WORK_SCHEMA_VERSION
-        );
-        assert_eq!(
-            schema_for_kind(Some(SchemaKind::Profile))["properties"]["schema"]["const"],
+            schema_for_kind(SchemaKind::Profile)["properties"]["schema"]["const"],
             PROFILE_SCHEMA_VERSION
         );
         assert_eq!(
-            schema_for_kind(Some(SchemaKind::Machine))["properties"]["schema"]["const"],
+            schema_for_kind(SchemaKind::Machine)["properties"]["schema"]["const"],
             MACHINE_SCHEMA_VERSION
         );
         assert_eq!(
-            schema_for_kind(Some(SchemaKind::SeLibrary))["properties"]["schema"]["const"],
+            schema_for_kind(SchemaKind::SeLibrary)["properties"]["schema"]["const"],
             SE_LIBRARY_SCHEMA_VERSION
         );
         assert_eq!(
-            schema_for_kind(Some(SchemaKind::SeLabels))["properties"]["schema"]["const"],
+            schema_for_kind(SchemaKind::SeLabels)["properties"]["schema"]["const"],
             SE_LABELS_SCHEMA_VERSION
         );
     }
@@ -1007,26 +980,11 @@ tracks:
         assert!(show_payload(&bad_work).is_err());
 
         let hash = shown["config_sha256"].as_str().expect("config sha");
-        let work_s = work.to_string_lossy().into_owned();
         assert_eq!(
-            run(&[
-                "validate".to_owned(),
-                work_s.clone(),
-                "--json".to_owned(),
-                "--expect-hash".to_owned(),
-                hash.to_owned(),
-            ])
-            .expect("validate v1 matching hash"),
-            0
+            validate_payload(&work, Some(hash)).expect("validate v1 matching hash")["valid"],
+            true
         );
-        assert!(run(&[
-            "validate".to_owned(),
-            work_s,
-            "--json".to_owned(),
-            "--expect-hash".to_owned(),
-            "0".repeat(64),
-        ])
-        .is_err());
+        assert!(validate_payload(&work, Some(&"0".repeat(64))).is_err());
     }
 
     #[test]
@@ -1172,9 +1130,8 @@ tracks:
                 format!("schema: otohane.work.v1\nwork_id: demo\n{field}: null\ntracks: [Tr1]\n"),
             )
             .expect("write yaml");
-            let work_s = work.to_string_lossy().into_owned();
             assert!(
-                run(&["validate".to_owned(), work_s, "--json".to_owned()]).is_err(),
+                validate_payload(&work, None).is_err(),
                 "expected config validate to reject top-level `{field}: null`"
             );
         }
@@ -1199,11 +1156,10 @@ tracks:
             ),
         )
         .expect("write valid_nulls yaml");
-        let valid_s = valid_nulls.to_string_lossy().into_owned();
         assert_eq!(
-            run(&["validate".to_owned(), valid_s, "--json".to_owned()])
-                .expect("tri-state child nulls and se: null remain valid"),
-            0
+            validate_payload(&valid_nulls, None)
+                .expect("tri-state child nulls and se: null remain valid")["valid"],
+            true
         );
     }
 
@@ -1224,9 +1180,8 @@ tracks:
                 format!("schema: otohane.work.v1\nwork_id: demo\n{snippet}tracks: [Tr1]\n"),
             )
             .expect("write yaml");
-            let work_s = work.to_string_lossy().into_owned();
             assert!(
-                run(&["validate".to_owned(), work_s, "--json".to_owned()]).is_err(),
+                validate_payload(&work, None).is_err(),
                 "expected config validate to reject {name}"
             );
         }
@@ -1244,12 +1199,7 @@ tracks:
             "schema: otohane.work.v1\nwork_id: demo\nse:\n  libraries: [missing.yaml]\ntracks: [Tr1]\n",
         )
         .expect("write missing_lib yaml");
-        assert!(run(&[
-            "validate".to_owned(),
-            missing_work.to_string_lossy().into_owned(),
-            "--json".to_owned(),
-        ])
-        .is_err());
+        assert!(validate_payload(&missing_work, None).is_err());
 
         let malformed_work = root.join("malformed_lib");
         fs::create_dir_all(&malformed_work).expect("mkdir malformed_lib");
@@ -1263,12 +1213,7 @@ tracks:
             "schema: otohane.work.v1\nwork_id: demo\nse:\n  libraries: [bad_lib.yaml]\ntracks: [Tr1]\n",
         )
         .expect("write malformed_lib yaml");
-        assert!(run(&[
-            "validate".to_owned(),
-            malformed_work.to_string_lossy().into_owned(),
-            "--json".to_owned(),
-        ])
-        .is_err());
+        assert!(validate_payload(&malformed_work, None).is_err());
 
         let valid_work = root.join("valid_lib");
         fs::create_dir_all(&valid_work).expect("mkdir valid_lib");
@@ -1283,13 +1228,9 @@ tracks:
         )
         .expect("write valid_lib yaml");
         assert_eq!(
-            run(&[
-                "validate".to_owned(),
-                valid_work.to_string_lossy().into_owned(),
-                "--json".to_owned(),
-            ])
-            .expect("valid explicit SE library passes config validate"),
-            0
+            validate_payload(&valid_work, None)
+                .expect("valid explicit SE library passes config validate")["valid"],
+            true
         );
     }
 }

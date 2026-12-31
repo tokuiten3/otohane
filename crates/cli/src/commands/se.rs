@@ -269,12 +269,11 @@ mod tests {
         let audio_s = audio.to_string_lossy().into_owned();
         let lib_s = lib_yaml.to_string_lossy().into_owned();
 
-        let indexed =
-            run(&words(&["index", &audio_s, "--out", &lib_s, "--json"])).expect("se index");
+        let indexed = run(&words(&["index", &audio_s, "--out", &lib_s])).expect("se index");
         assert_eq!(indexed["total_assets"], 2);
         assert_eq!(indexed["added"], 2);
 
-        let checked = run(&words(&["check", &lib_s, "--json"])).expect("se check");
+        let checked = run(&words(&["check", &lib_s])).expect("se check");
         assert_eq!(checked["valid"], true);
         assert_eq!(checked["asset_count"], 2);
 
@@ -356,8 +355,7 @@ tracks:
         let work_s = work.to_string_lossy().into_owned();
         let out_s = out_labels.to_string_lossy().into_owned();
 
-        let report =
-            run(&words(&["resolve", &work_s, "--out", &out_s, "--json"])).expect("se resolve");
+        let report = run(&words(&["resolve", &work_s, "--out", &out_s])).expect("se resolve");
         let brief = run(&words(&["brief", &work_s])).unwrap();
         assert_eq!(brief["cues"].as_array().unwrap().len(), 3);
         assert_eq!(brief["cues"][0]["state"], "library_candidate");
@@ -398,14 +396,8 @@ tracks:
         .expect("write yaml2");
         let work2_s = work2.to_string_lossy().into_owned();
         let home_s = home.to_string_lossy().into_owned();
-        let fallback = run(&words(&[
-            "resolve",
-            &work2_s,
-            "--machine-home",
-            &home_s,
-            "--json",
-        ]))
-        .expect("resolve via default_se_library");
+        let fallback = run(&words(&["resolve", &work2_s, "--machine-home", &home_s]))
+            .expect("resolve via default_se_library");
         assert_eq!(fallback["resolved_count"], 1);
         assert!(fallback["unresolved"].as_array().expect("empty").is_empty());
     }
@@ -415,12 +407,12 @@ tracks:
         let dir = tempfile::tempdir().expect("tempdir");
         let work = dir.path().join("example_work");
         let work_s = work.to_string_lossy().into_owned();
-        super::super::init::run(&words(&[&work_s, "--example", "--json"])).expect("init example");
+        super::super::init::run(&words(&[&work_s, "--example"])).expect("init example");
 
         let out = dir.path().join("audition_out");
         let out_s = out.to_string_lossy().into_owned();
         let manifest = run(&words(&[
-            "audition", &work_s, "--out", &out_s, "--steps", "-3,0,3", "--json",
+            "audition", &work_s, "--out", &out_s, "--steps", "-3,0,3",
         ]))
         .expect("se audition");
         assert_eq!(manifest["schema"], "otohane.se-audition.v1");
@@ -467,7 +459,6 @@ tracks:
             &cache_s,
             "--record-verdict",
             &verdict_s,
-            "--json",
         ]))
         .expect("record verdict");
         assert_eq!(recorded["entries"][0]["fit"]["status"], "verified");
@@ -540,8 +531,7 @@ tracks:
         let out_labels = work.join("se_labels.yaml");
         let work_s = work.to_string_lossy().into_owned();
         let out_s = out_labels.to_string_lossy().into_owned();
-        let report =
-            run(&words(&["resolve", &work_s, "--out", &out_s, "--json"])).expect("se resolve");
+        let report = run(&words(&["resolve", &work_s, "--out", &out_s])).expect("se resolve");
         assert_eq!(report["resolved_count"], 6);
 
         let lib = LoadedSeLibrary::load_for_work(&lib_yaml).expect("load lib");
@@ -572,11 +562,11 @@ tracks:
         let lib_yaml = root.join("se_lib/library.yaml");
         let audio_s = audio.to_string_lossy().into_owned();
         let lib_s = lib_yaml.to_string_lossy().into_owned();
-        run(&words(&["index", &audio_s, "--out", &lib_s, "--json"])).expect("se index");
+        run(&words(&["index", &audio_s, "--out", &lib_s])).expect("se index");
 
         let work = root.join("demo");
         let work_s = work.to_string_lossy().into_owned();
-        super::super::init::run(&words(&[&work_s, "--example", "--json"])).expect("init example");
+        super::super::init::run(&words(&[&work_s, "--example"])).expect("init example");
 
         let yaml_path = work.join("otohane.yaml");
         let yaml_with_lib = fs::read_to_string(&yaml_path)
@@ -591,14 +581,8 @@ tracks:
         let original_content = fs::read_to_string(&existing_labels).expect("read original labels");
         let existing_s = existing_labels.to_string_lossy().into_owned();
 
-        let err = run(&words(&[
-            "resolve",
-            &work_s,
-            "--out",
-            &existing_s,
-            "--json",
-        ]))
-        .expect_err("existing --out must fail without --force");
+        let err = run(&words(&["resolve", &work_s, "--out", &existing_s]))
+            .expect_err("existing --out must fail without --force");
         assert!(
             err.to_string().contains("output file already exists"),
             "{err}"
@@ -612,7 +596,7 @@ tracks:
         let draft_out = work.join("se_labels.resolved.yaml");
         let draft_s = draft_out.to_string_lossy().into_owned();
         let draft_report =
-            run(&words(&["resolve", &work_s, "--out", &draft_s, "--json"])).expect("resolve draft");
+            run(&words(&["resolve", &work_s, "--out", &draft_s])).expect("resolve draft");
         assert_eq!(draft_report["resolved_count"], 0);
         let warnings = draft_report["warnings"].as_array().expect("warnings array");
         assert_eq!(warnings.len(), 1);
@@ -627,7 +611,6 @@ tracks:
             "--out",
             &existing_s,
             "--force",
-            "--json",
         ]))
         .expect("resolve with --force overwrites");
         assert_eq!(forced["resolved_count"], 0);

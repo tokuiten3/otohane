@@ -38,8 +38,7 @@ mod tests {
             .join("home");
         let home_str = home.to_string_lossy().into_owned();
 
-        let report =
-            run(&words(&["--json", "--machine-home", &home_str])).expect("doctor empty home");
+        let report = run(&words(&["--machine-home", &home_str])).expect("doctor empty home");
         assert_eq!(report["schema"], DOCTOR_SCHEMA_VERSION);
         assert_eq!(report["home"], home_str);
         assert_eq!(report["capabilities"]["align"]["ready"], false);
@@ -64,8 +63,7 @@ mod tests {
             );
         }
 
-        let reordered =
-            run(&words(&["--machine-home", &home_str, "--json"])).expect("reordered flags");
+        let reordered = run(&words(&["--machine-home", &home_str])).expect("reordered flags");
         assert_eq!(reordered["schema"], report["schema"]);
         assert_eq!(reordered["home"], report["home"]);
 
@@ -168,7 +166,7 @@ api_key_file = "{}"
         .expect("install runtime");
 
         let home_str = home.to_string_lossy().into_owned();
-        let report = run(&words(&["--machine-home", &home_str, "--json"])).expect("doctor ready");
+        let report = run(&words(&["--machine-home", &home_str])).expect("doctor ready");
         assert_eq!(report["ok"], true, "{report}");
         assert_eq!(report["capabilities"]["align"]["ready"], true);
         assert_eq!(report["capabilities"]["edit"]["ready"], true);

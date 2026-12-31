@@ -50,7 +50,7 @@ mod tests {
         )
         .expect("write u2");
         let u2_str = u2_path.to_string_lossy().into_owned();
-        let u2 = run(&words(&["inspect", &u2_str, "--json"])).expect("inspect u2");
+        let u2 = run(&words(&["inspect", &u2_str])).expect("inspect u2");
         assert_eq!(u2["schema"], SCRIPT_INSPECT_SCHEMA_VERSION);
         assert_eq!(u2["mode"], "u2");
         assert_eq!(u2["track"], "Tr1");
@@ -77,10 +77,8 @@ mod tests {
         assert!(without_cast["cast"].get("b").is_none());
 
         let cast_json = r#"{"a":{"name":"葵","acting":"落ち着いた声"},"b":{"name":"凛"}}"#;
-        let with_cast = run(&words(&[
-            "inspect", "--json", &u2m_str, "--cast", cast_json,
-        ]))
-        .expect("inspect with --cast");
+        let with_cast =
+            run(&words(&["inspect", &u2m_str, "--cast", cast_json])).expect("inspect with --cast");
         assert_eq!(with_cast["mode"], "u2m");
         assert_eq!(with_cast["cast"]["a"]["display_name"], "葵");
         assert_eq!(with_cast["cast"]["a"]["acting"], "落ち着いた声");
@@ -105,10 +103,8 @@ tracks:
         )
         .expect("write work yaml");
         let work_str = work.to_string_lossy().into_owned();
-        let with_work = run(&words(&[
-            "inspect", &u2m_str, "--work", &work_str, "--json",
-        ]))
-        .expect("inspect with --work");
+        let with_work =
+            run(&words(&["inspect", &u2m_str, "--work", &work_str])).expect("inspect with --work");
         assert_eq!(with_work["mode"], "u2m");
         assert_eq!(with_work["cast"], with_cast["cast"]);
         assert_eq!(with_work["timeline"], with_cast["timeline"]);
@@ -125,8 +121,8 @@ tracks:
         )
         .expect("write uppercase compiled yaml");
         let compiled_str = compiled_upper.to_string_lossy().into_owned();
-        let compiled_out = run(&words(&["inspect", &compiled_str, "--json"]))
-            .expect("inspect uppercase compiled yaml");
+        let compiled_out =
+            run(&words(&["inspect", &compiled_str])).expect("inspect uppercase compiled yaml");
         assert_eq!(compiled_out["cast"]["a"]["display_name"], "葵");
         assert_eq!(compiled_out["timeline"][0]["display_no"], 1);
         assert_eq!(compiled_out["timeline"][1]["display_no"], 2);
