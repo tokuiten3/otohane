@@ -2,36 +2,16 @@
 use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-};
+use std::{fs, io, path::Path};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CopyErrorKind {
-    SameFile,
-    SpecialFile,
-}
-
-#[derive(Debug)]
-pub struct CopyError {
-    pub kind: CopyErrorKind,
-    pub message: String,
-}
-impl std::fmt::Display for CopyError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-impl std::error::Error for CopyError {}
 fn special(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
     if meta.is_file() || meta.is_dir() {
         return Ok(());
     }
-    Err(io::Error::other(CopyError {
-        kind: CopyErrorKind::SpecialFile,
-        message: format!("`{}` is not a regular file or directory", path.display()),
-    }))
+    Err(io::Error::other(format!(
+        "`{}` is not a regular file or directory",
+        path.display()
+    )))
 }
 pub fn clone_file_to_new(source: &fs::File, destination: &Path, mode: u32) -> io::Result<()> {
     #[cfg(target_os = "macos")]
@@ -127,7 +107,7 @@ fn copy_regular(src: &Path, dst: &Path) -> io::Result<()> {
     crate::platform::rename(staged, dst)
 }
 
-pub fn clone_copy2(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> io::Result<PathBuf> {
+pub fn clone_copy2(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> io::Result<()> {
     let src = src.as_ref();
     let mut dst = dst.as_ref().to_path_buf();
     if dst.is_dir() {
@@ -139,10 +119,9 @@ pub fn clone_copy2(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> io::Result<P
         crate::platform::path_id(&dst),
     ) {
         if a == b {
-            return Err(io::Error::other(CopyError {
-                kind: CopyErrorKind::SameFile,
-                message: format!("{src:?} and {dst:?} are the same file"),
-            }));
+            return Err(io::Error::other(format!(
+                "{src:?} and {dst:?} are the same file"
+            )));
         }
     }
     for path in [src, dst.as_path()] {
@@ -150,8 +129,7 @@ pub fn clone_copy2(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> io::Result<P
             special(path, &metadata)?;
         }
     }
-    copy_regular(src, &dst)?;
-    Ok(dst)
+    copy_regular(src, &dst)
 }
 
 #[cfg(test)]

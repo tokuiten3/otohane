@@ -1,5 +1,5 @@
 #![cfg(unix)]
-use otohane_foundation::clone_copy::*;
+use otohane_foundation::clone_copy::clone_copy2;
 use std::{fs, os::unix::fs::symlink};
 
 #[expect(clippy::disallowed_methods, reason = "Create the symlink under test")]
@@ -10,8 +10,10 @@ fn link_copied_onto_itself_is_rejected_as_same_file() {
     let link = t.path().join("link");
     symlink("target", &link).unwrap();
     let error = clone_copy2(&link, &link).unwrap_err();
-    let specific = error.get_ref().and_then(|e| e.downcast_ref::<CopyError>());
-    assert_eq!(specific.map(|e| e.kind), Some(CopyErrorKind::SameFile));
+    assert_eq!(
+        error.to_string(),
+        format!("{link:?} and {link:?} are the same file")
+    );
     assert_eq!(
         fs::read_link(&link).unwrap(),
         std::path::Path::new("target")
@@ -51,11 +53,8 @@ fn links_to_fifos_are_rejected_without_a_destination() {
     let dest = root.path().join("dest");
     let error = clone_copy2(&link, &dest).unwrap_err();
     assert_eq!(
-        error
-            .get_ref()
-            .and_then(|e| e.downcast_ref::<CopyError>())
-            .map(|e| e.kind),
-        Some(CopyErrorKind::SpecialFile)
+        error.to_string(),
+        format!("`{}` is not a regular file or directory", link.display())
     );
     assert!(!dest.exists());
 }
