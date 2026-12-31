@@ -3,10 +3,7 @@ use crate::{
     filesystem::resolve_input,
     invalid,
     settings_hash::{domain_hash, settings_hash},
-    work::{
-        document::{AudioSpec, TrackOverrides},
-        load_track_decisions, Role, Work, WorkMode,
-    },
+    work::{document::AudioSpec, load_track_decisions, Work, WorkMode},
 };
 use otohane_foundation::config::{ResolvedSettings, StageHashes};
 use otohane_plan::{
@@ -27,38 +24,6 @@ const STAGE_QC_DOMAIN: &[u8] = b"otohane.stage-hash.qc.v1\0";
 const V1_TRACK_BUILD_SETTINGS_DOMAIN: &[u8] = b"otohane-build-settings-v3-track\0";
 const INPUT_ONLY_SETTINGS_DOMAIN: &[u8] = b"otohane-build-settings-input-only-v2\0";
 
-fn unique_track<'a>(raw: &'a RawWorkV1, name: &str) -> io::Result<&'a TrackOverrides> {
-    let mut tracks = raw.tracks.iter().filter(|track| track.id == name);
-    let track = tracks.next().ok_or_else(|| invalid("unknown track"))?;
-    if tracks.next().is_some() {
-        return Err(invalid("duplicate track"));
-    }
-    Ok(track)
-}
-
-fn project_audio<T>(
-    raw: &RawWorkV1,
-    common: &AudioSpec,
-    track: &TrackOverrides,
-    project: impl Fn(AudioSpec) -> T,
-) -> (Option<T>, BTreeMap<String, T>) {
-    let voices = track.voice_specs(common, &raw.cast);
-    if voices.is_empty() {
-        (
-            Some(project(common.clone().overlay(track.audio.as_ref()))),
-            BTreeMap::new(),
-        )
-    } else {
-        (
-            None,
-            voices
-                .into_iter()
-                .map(|(speaker, audio)| (speaker, project(audio)))
-                .collect(),
-        )
-    }
-}
-
 fn build_inputs(audio: AudioSpec) -> (Option<String>, Option<String>, Option<f64>, Option<String>) {
     (
         audio.processed,
@@ -72,7 +37,7 @@ pub(super) fn v1_analysis_hash(
     raw: &RawWorkV1,
     resolved: &ResolvedSettings,
 ) -> io::Result<ContentHash> {
-    let marker_detection = raw.recording.as_ref().and_then(|r| r.marker_detection);
+    let marker_detection = raw.marker_detection();
     let payload = (
         &raw.work_id,
         &raw.cast,
@@ -86,17 +51,16 @@ pub(super) fn v1_analysis_config_for_track(
     raw: &RawWorkV1,
     resolved: &ResolvedSettings,
     track_name: &str,
-    decisions: &BTreeMap<String, TrackDecisions>,
+    decisions: Option<&TrackDecisions>,
 ) -> io::Result<ContentHash> {
-    let common = raw.audio.clone().unwrap_or_default();
-    let track = unique_track(raw, track_name)?;
+    let track = raw.track(track_name, "unknown track")?;
     let script = track.script.clone().apply(raw.script.clone());
-    let (audio_analysis, voices_analysis) =
-        project_audio(raw, &common, track, |audio| (audio.edit, audio.marker));
-    let recording_dialogue_sha256 = decisions
-        .get(track_name)
-        .and_then(|d| d.script_bindings.recording_dialogue_sha256.as_deref());
-    let marker_detection = raw.recording.as_ref().and_then(|r| r.marker_detection);
+    let (audio_analysis, voices_analysis) = raw
+        .track_audio(track)
+        .project(|audio| (audio.edit, audio.marker));
+    let recording_dialogue_sha256 =
+        decisions.and_then(|d| d.script_bindings.recording_dialogue_sha256.as_deref());
+    let marker_detection = raw.marker_detection();
     let payload = (
         &raw.work_id,
         &raw.cast,
@@ -139,11 +103,10 @@ pub(super) fn v1_stage_hashes(
     }
     let edit_hash = settings_hash(STAGE_EDIT_DOMAIN, &(analysis_hash.to_hex(), edit_tracks))?;
 
-    let common = raw.audio.clone().unwrap_or_default();
     let mut build_tracks = Vec::with_capacity(raw.tracks.len());
     for track in &raw.tracks {
         let id = track.id.as_str();
-        let (audio_build, voices_build) = project_audio(raw, &common, track, build_inputs);
+        let (audio_build, voices_build) = raw.track_audio(track).project(build_inputs);
         let overlay = track
             .overlay_gain_db
             .unwrap_or(resolved.editing.voice.overlay_gain_db);
@@ -154,11 +117,7 @@ pub(super) fn v1_stage_hashes(
             .transpose()?;
         build_tracks.push((id, audio_build, voices_build, overlay, se_overrides));
     }
-    let mute = raw
-        .recording
-        .as_ref()
-        .and_then(|r| r.mute.clone())
-        .unwrap_or_else(|| vec![Role::Delivery]);
+    let mute = raw.mute();
     let se_labels_hash = se_labels_path
         .map(crate::snapshot::hash_path)
         .transpose()?
@@ -216,17 +175,12 @@ fn v1_build_settings_for_track(
     labels: Option<&crate::se::Labels>,
     used_labels: &BTreeSet<String>,
 ) -> io::Result<ContentHash> {
-    let common = raw.audio.clone().unwrap_or_default();
-    let track = unique_track(raw, track_name)?;
-    let (audio_build, voices_build) = project_audio(raw, &common, track, build_inputs);
+    let track = raw.track(track_name, "unknown track")?;
+    let (audio_build, voices_build) = raw.track_audio(track).project(build_inputs);
     let overlay = track
         .overlay_gain_db
         .unwrap_or(resolved.editing.voice.overlay_gain_db);
-    let mute = raw
-        .recording
-        .as_ref()
-        .and_then(|r| r.mute.clone())
-        .unwrap_or_else(|| vec![Role::Delivery]);
+    let mute = raw.mute();
     let se_overrides = load_track_decisions(root, track_name)?
         .filter(|d| !d.se_overrides.is_empty())
         .map(|d| d.se_overrides_canonical_bytes().map_err(invalid))
@@ -265,23 +219,23 @@ pub(crate) fn hash_analysis_config_for_track(
     let root = resolved.parent().ok_or_else(|| invalid("config parent"))?;
     let raw = parse_work_document(&read(&resolved)?)?;
     let (settings, _, _) = resolve_v1_settings(root, &raw)?;
-    let mut decisions = BTreeMap::new();
-    if let Some(loaded) = load_track_decisions(root, track_name)? {
-        decisions.insert(track_name.to_owned(), loaded);
-    }
-    v1_analysis_config_for_track(&raw, &settings, track_name, &decisions)
+    v1_analysis_config_for_track(
+        &raw,
+        &settings,
+        track_name,
+        load_track_decisions(root, track_name)?.as_ref(),
+    )
 }
 
 impl Work {
     pub fn analysis_config_for_track(&self, track_name: &str) -> io::Result<ContentHash> {
         match &self.mode {
-            WorkMode::Edit(raw) => {
-                let mut decisions = BTreeMap::new();
-                if let Some(loaded) = load_track_decisions(&self.work_root, track_name)? {
-                    decisions.insert(track_name.to_owned(), loaded);
-                }
-                v1_analysis_config_for_track(raw, &self.resolved_settings, track_name, &decisions)
-            }
+            WorkMode::Edit(raw) => v1_analysis_config_for_track(
+                raw,
+                &self.resolved_settings,
+                track_name,
+                load_track_decisions(&self.work_root, track_name)?.as_ref(),
+            ),
             WorkMode::Final => hash_analysis_config_for_track(&self.config, track_name),
         }
     }

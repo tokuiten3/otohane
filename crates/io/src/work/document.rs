@@ -92,6 +92,26 @@ impl From<String> for TrackOverrides {
     }
 }
 
+pub enum TrackAudio {
+    Single(AudioSpec),
+    Voices(BTreeMap<String, AudioSpec>),
+}
+
+impl TrackAudio {
+    pub(super) fn project<T>(self, f: impl Fn(AudioSpec) -> T) -> (Option<T>, BTreeMap<String, T>) {
+        match self {
+            Self::Single(audio) => (Some(f(audio)), BTreeMap::new()),
+            Self::Voices(voices) => (
+                None,
+                voices
+                    .into_iter()
+                    .map(|(speaker, audio)| (speaker, f(audio)))
+                    .collect(),
+            ),
+        }
+    }
+}
+
 impl TrackOverrides {
     pub fn validate(
         &self,
@@ -138,21 +158,22 @@ impl TrackOverrides {
         Ok(())
     }
 
-    /// Audio of each speaker, or an empty map when one recording serves the whole track.
-    pub fn voice_specs(
+    pub fn track_audio(
         &self,
         common: &AudioSpec,
         cast: &BTreeMap<String, CastMember>,
-    ) -> BTreeMap<String, AudioSpec> {
+    ) -> TrackAudio {
         let base = common
             .clone()
             .overlay(self.audio.as_ref())
             .overlay(self.voices_template.as_ref());
         match &self.voices {
-            Some(voices) => voices
-                .iter()
-                .map(|(name, overrides)| (name.clone(), base.clone().overlay(Some(overrides))))
-                .collect(),
+            Some(voices) => TrackAudio::Voices(
+                voices
+                    .iter()
+                    .map(|(name, overrides)| (name.clone(), base.clone().overlay(Some(overrides))))
+                    .collect(),
+            ),
             None if self.voices_template.is_some()
                 || (!cast.is_empty()
                     && base
@@ -160,11 +181,13 @@ impl TrackOverrides {
                         .as_deref()
                         .is_some_and(|edit| edit.contains("{speaker}"))) =>
             {
-                cast.keys()
-                    .map(|name| (name.clone(), base.clone()))
-                    .collect()
+                TrackAudio::Voices(
+                    cast.keys()
+                        .map(|name| (name.clone(), base.clone()))
+                        .collect(),
+                )
             }
-            None => BTreeMap::new(),
+            None => TrackAudio::Single(base),
         }
     }
 }

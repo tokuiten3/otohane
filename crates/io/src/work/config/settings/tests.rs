@@ -687,7 +687,7 @@ tracks:
     let mut hashes = vec![stages.analysis, stages.edit, stages.build, stages.qc];
     for track in &raw.tracks {
         hashes.push(
-            v1_analysis_config_for_track(&raw, &settings, &track.id, &all)
+            v1_analysis_config_for_track(&raw, &settings, &track.id, all.get(&track.id))
                 .unwrap()
                 .to_hex(),
         );

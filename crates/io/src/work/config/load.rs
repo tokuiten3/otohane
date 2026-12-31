@@ -7,7 +7,7 @@ use crate::{
     filesystem::{open_source, resolve_input},
     invalid,
     work::{
-        document::{ReferenceSpec, TrackOverrides},
+        document::{ReferenceSpec, TrackAudio, TrackOverrides},
         gain_reference_path, load_gain_reference, load_track_decisions,
         paths::{input, output},
         AudioPaths, ReferenceAudio, Role, Track, Work, WorkMode,
@@ -20,7 +20,6 @@ use std::{
     io,
     path::{Path, PathBuf},
 };
-use unicode_normalization::UnicodeNormalization;
 
 fn validate_distinct_roles(
     seen: &mut Vec<(String, PathBuf, u64, u64)>,
@@ -65,7 +64,7 @@ fn references(
         .into_iter()
         .map(|spec| {
             identifier(&spec.id)?;
-            if !ids.insert(spec.id.nfc().collect()) {
+            if !ids.insert(spec.id.clone()) {
                 return Err(invalid(format!(
                     "reference {} repeats a track or reference id",
                     spec.id
@@ -104,19 +103,56 @@ pub struct ProbeTrack {
 }
 
 fn probe_document(root: &Path, name: &str) -> io::Result<(RawWorkV1, TrackOverrides)> {
-    let mut work = parse_work_document(&read(&super::config_path(root))?)?;
+    let work = parse_work_document(&read(&super::config_path(root))?)?;
     identifier(name)?;
-    identifier(&work.work_id)?;
-    let mut tracks = std::mem::take(&mut work.tracks)
-        .into_iter()
-        .filter(|track| track.id == name);
-    let spec = tracks
-        .next()
-        .ok_or_else(|| invalid("指定したトラックが作品にありません"))?;
-    if tracks.next().is_some() {
-        return Err(invalid("duplicate track"));
-    }
+    let spec = work
+        .track(name, "指定したトラックが作品にありません")?
+        .clone();
     Ok((work, spec))
+}
+
+fn edit_audio(
+    root: &Path,
+    name: &str,
+    spec: TrackAudio,
+) -> io::Result<(AudioPaths, BTreeMap<String, AudioPaths>)> {
+    match spec {
+        TrackAudio::Single(audio) => Ok((audio.resolve(root, name, None)?, BTreeMap::new())),
+        TrackAudio::Voices(specs) => {
+            let voices = specs
+                .into_iter()
+                .map(|(speaker, spec)| {
+                    let audio = spec.resolve(root, name, Some(&speaker))?;
+                    Ok((speaker, audio))
+                })
+                .collect::<io::Result<BTreeMap<_, _>>>()?;
+            let (_, first) = voices
+                .first_key_value()
+                .ok_or_else(|| invalid("empty voices"))?;
+            Ok((first.clone(), voices))
+        }
+    }
+}
+
+fn check_track_audio(
+    track: &Track,
+    require_delivery: bool,
+    detect_markers: bool,
+) -> io::Result<()> {
+    let mut seen = Vec::new();
+    for (speaker, paths) in track.audio_bindings() {
+        if require_delivery && paths.delivery.is_none() {
+            return Err(invalid("mute delivery requires audio.delivery"));
+        }
+        validate_distinct_roles(&mut seen, speaker, paths)?;
+        if paths.marker.is_some() && !detect_markers {
+            return Err(invalid(format!(
+                "track {}: audio.marker requires explicit recording.marker_detection settings in otohane.yaml",
+                track.name
+            )));
+        }
+    }
+    Ok(())
 }
 
 impl Work {
@@ -136,30 +172,29 @@ impl Work {
         at_boundary: bool,
     ) -> io::Result<(ProbeTrack, PathBuf)> {
         let (work, spec) = probe_document(root, name)?;
-        let common = work.audio.unwrap_or_default();
-        let mut specs = spec.voice_specs(&common, &work.cast);
-        if specs.len() > 1 && (speaker.is_none() || !at_boundary) {
-            return Err(invalid(
-                "multi-speaker source probe requires speaker and boundary_edge",
-            ));
-        }
-        let selected = match speaker {
-            Some(speaker) => Some(
-                specs
-                    .remove_entry(speaker)
-                    .ok_or_else(|| invalid("unknown source speaker"))?,
-            ),
-            None => specs.into_iter().next(),
-        };
         let mut project_id = format!("{}_{name}", work.work_id);
-        let paths = match selected {
-            Some((speaker, spec)) => {
-                project_id = format!("{project_id}:voice:{speaker}");
-                spec.resolve(root, name, Some(&speaker))?
+        let unknown = || invalid("unknown source speaker");
+        let paths = match work.track_audio(&spec) {
+            TrackAudio::Single(audio) => {
+                if speaker.is_some() {
+                    return Err(unknown());
+                }
+                audio.resolve(root, name, None)?
             }
-            None => common
-                .overlay(spec.audio.as_ref())
-                .resolve(root, name, None)?,
+            TrackAudio::Voices(mut voices) => {
+                if voices.len() > 1 && (speaker.is_none() || !at_boundary) {
+                    return Err(invalid(
+                        "multi-speaker source probe requires speaker and boundary_edge",
+                    ));
+                }
+                let (speaker, audio) = match speaker {
+                    Some(speaker) => voices.remove_entry(speaker),
+                    None => voices.pop_first(),
+                }
+                .ok_or_else(unknown)?;
+                project_id = format!("{project_id}:voice:{speaker}");
+                audio.resolve(root, name, Some(&speaker))?
+            }
         };
         let track = ProbeTrack {
             work_id: work.work_id,
@@ -207,7 +242,7 @@ impl Work {
             InputMode::Edit => WorkMode::Edit(Box::new(raw.clone())),
             InputMode::Final { .. } => WorkMode::Final,
         };
-        let marker_detection = raw.recording.as_ref().and_then(|r| r.marker_detection);
+        let marker_detection = raw.marker_detection();
         if let Some(settings) = marker_detection {
             settings.validate()?;
         }
@@ -216,8 +251,7 @@ impl Work {
         }
         let mut unique = HashSet::new();
         for track in &raw.tracks {
-            let normalized: String = track.id.nfc().collect();
-            if !unique.insert(normalized) {
+            if !unique.insert(track.id.clone()) {
                 return Err(invalid("duplicate track"));
             }
         }
@@ -226,89 +260,50 @@ impl Work {
             .as_ref()
             .and_then(|r| r.mute.as_ref())
             .is_some();
-        let mute = raw
-            .recording
-            .as_ref()
-            .and_then(|r| r.mute.clone())
-            .unwrap_or_else(|| vec![Role::Delivery]);
+        let mute = raw.mute();
         if mute.iter().copied().collect::<HashSet<_>>().len() != mute.len() {
             return Err(invalid("duplicate mute role"));
         }
-        let common = raw.audio.clone().unwrap_or_default();
+        let require_delivery = explicit_mute && mute.contains(&Role::Delivery);
         let mut tracks = Vec::new();
-        for spec in raw.tracks.clone() {
-            let specs = spec.voice_specs(&common, &raw.cast);
-            let TrackOverrides {
-                id: name,
-                script,
-                audio,
-                overlay_gain_db,
-                ..
-            } = spec;
-            identifier(&name)?;
-            let path = |v: Option<String>| v.map(|s| input(root, &s, Some(&name))).transpose();
-            if let InputMode::Final { track, .. } = &mode {
-                if *track != name {
-                    continue;
-                }
+        for spec in &raw.tracks {
+            let name = &spec.id;
+            if matches!(&mode,InputMode::Final{track,..} if *track!=name) {
+                continue;
             }
-            let script =
-                path(script.apply(raw.script.clone()))?.ok_or_else(|| invalid("missing script"))?;
-            let project_id = format!("{}_{}", raw.work_id, name);
-            let (audio, voices) = if let InputMode::Final { audio: master, .. } = &mode {
-                (
+            let script = spec
+                .script
+                .clone()
+                .apply(raw.script.clone())
+                .ok_or_else(|| invalid("missing script"))?;
+            let script = input(root, &script, Some(name))?;
+            let (audio, voices) = match &mode {
+                InputMode::Final { audio, .. } => (
                     AudioPaths {
                         recording_session: "default".into(),
                         reference_lufs: None,
-                        edit: resolve_input(master)?,
+                        edit: resolve_input(audio)?,
                         delivery: None,
                         processed: None,
                         marker: None,
                     },
                     BTreeMap::new(),
-                )
-            } else {
-                let voices = specs
-                    .into_iter()
-                    .map(|(speaker, spec)| {
-                        let audio = spec.resolve(root, &name, Some(&speaker))?;
-                        Ok((speaker, audio))
-                    })
-                    .collect::<io::Result<BTreeMap<_, _>>>()?;
-                let audio = match voices.first_key_value() {
-                    Some((_, paths)) => paths.clone(),
-                    None => common
-                        .clone()
-                        .overlay(audio.as_ref())
-                        .resolve(root, &name, None)?,
-                };
-                (audio, voices)
+                ),
+                InputMode::Edit => edit_audio(root, name, raw.track_audio(spec))?,
             };
             let track = Track {
-                project_id,
+                project_id: format!("{}_{name}", raw.work_id),
                 script,
                 audio,
                 speaker: None,
                 voices,
-                overlay_gain_db: overlay_gain_db
+                overlay_gain_db: spec
+                    .overlay_gain_db
                     .unwrap_or(resolved_settings.editing.voice.overlay_gain_db),
                 name: name.clone(),
             };
-            if !matches!(mode, InputMode::Edit) {
-                tracks.push(track);
-                continue;
-            }
-            let mut seen = Vec::new();
-            for (speaker, paths) in track.audio_bindings() {
-                if explicit_mute && mute.contains(&Role::Delivery) && paths.delivery.is_none() {
-                    return Err(invalid("mute delivery requires audio.delivery"));
-                }
-                validate_distinct_roles(&mut seen, speaker, paths)?;
-                if paths.marker.is_some() && marker_detection.is_none() {
-                    return Err(invalid(format!(
-                        "track {name}: audio.marker requires explicit recording.marker_detection settings in otohane.yaml"
-                    )));
-                }
+            if matches!(mode, InputMode::Edit) {
+                check_track_audio(&track, require_delivery, marker_detection.is_some())?;
             }
             tracks.push(track);
         }

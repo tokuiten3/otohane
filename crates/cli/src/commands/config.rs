@@ -14,7 +14,7 @@ use otohane_io::{
     filesystem::resolve_input,
     script::Script,
     work::{
-        document::{AudioSpec, ReferenceSpec, TextOverride, TrackOverrides},
+        document::{AudioSpec, ReferenceSpec, TextOverride, TrackAudio, TrackOverrides},
         expand_track_path,
         profile::load_project,
         Role,
@@ -386,20 +386,12 @@ fn parse_tracks_array(
         }
         track.validate(cast, validate_identifier)?;
 
-        let mut recordings: Vec<_> = track
-            .voice_specs(common_audio, cast)
-            .into_iter()
-            .map(|(speaker, audio)| (Some(speaker), audio))
-            .collect();
-        if recordings.is_empty() {
-            recordings.push((None, common_audio.clone().overlay(track.audio.as_ref())));
-        }
-        for (speaker, audio) in &recordings {
+        let validate = |speaker: Option<&str>, audio: &AudioSpec| -> io::Result<()> {
             let scope = match speaker {
                 Some(speaker) => format!("track {}.voices.{speaker}", track.id),
                 None => format!("track {}.audio", track.id),
             };
-            validate_audio_paths(audio, &scope, &track.id, speaker.as_deref())?;
+            validate_audio_paths(audio, &scope, &track.id, speaker)?;
             if mute_delivery && audio.delivery.is_none() {
                 return Err(invalid("mute delivery requires audio.delivery"));
             }
@@ -409,8 +401,16 @@ fn parse_tracks_array(
                     track.id
                 )));
             }
+            Ok(())
+        };
+        match track.track_audio(common_audio, cast) {
+            TrackAudio::Single(audio) => validate(None, &audio)?,
+            TrackAudio::Voices(voices) => {
+                for (speaker, audio) in voices {
+                    validate(Some(&speaker), &audio)?
+                }
+            }
         }
-
         let script = match track.script {
             TextOverride::Set(path) => Some(path),
             TextOverride::Inherit | TextOverride::Clear => None,

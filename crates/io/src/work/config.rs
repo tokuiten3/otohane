@@ -4,7 +4,7 @@ pub mod profile;
 mod settings;
 use super::paths::input;
 use super::{
-    document::{validate_finite_ref, AudioSpec, ReferenceSpec, TrackOverrides},
+    document::{validate_finite_ref, AudioSpec, ReferenceSpec, TrackAudio, TrackOverrides},
     AudioPaths, Role,
 };
 use crate::{filesystem::open_source, invalid};
@@ -108,7 +108,8 @@ fn track_entries<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<TrackOver
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RawWorkV1 {
-    schema: String,
+    #[serde(rename = "schema")]
+    _schema: serde::de::IgnoredAny,
     work_id: String,
     #[serde(default = "default_v1_output")]
     output: String,
@@ -138,6 +139,32 @@ pub(super) struct RawWorkV1 {
     references: Vec<ReferenceSpec>,
 }
 
+impl RawWorkV1 {
+    fn track(&self, name: &str, not_found: &str) -> io::Result<&TrackOverrides> {
+        let mut tracks = self.tracks.iter().filter(|track| track.id == name);
+        let track = tracks.next().ok_or_else(|| invalid(not_found))?;
+        if tracks.next().is_some() {
+            return Err(invalid("duplicate track"));
+        }
+        Ok(track)
+    }
+    fn track_audio(&self, track: &TrackOverrides) -> TrackAudio {
+        track.track_audio(
+            self.audio.as_ref().unwrap_or(&AudioSpec::default()),
+            &self.cast,
+        )
+    }
+    fn mute(&self) -> Vec<Role> {
+        self.recording
+            .as_ref()
+            .and_then(|r| r.mute.clone())
+            .unwrap_or_else(|| vec![Role::Delivery])
+    }
+    fn marker_detection(&self) -> Option<crate::observations::MarkerSettings> {
+        self.recording.as_ref().and_then(|r| r.marker_detection)
+    }
+}
+
 pub(super) fn parse_work_document(text: &str) -> io::Result<RawWorkV1> {
     let text = crate::yaml::strip_bom(text);
     let syntax: serde_yaml::Value = serde_yaml::from_str(text).map_err(invalid)?;
@@ -151,14 +178,7 @@ pub(super) fn parse_work_document(text: &str) -> io::Result<RawWorkV1> {
     if schema != WORK_SCHEMA_VERSION {
         return Err(invalid(format!("unsupported work schema: {schema}")));
     }
-    parse_work_v1(syntax)
-}
-
-fn parse_work_v1(syntax: serde_yaml::Value) -> io::Result<RawWorkV1> {
     let mut raw: RawWorkV1 = serde_yaml::from_value(syntax).map_err(invalid)?;
-    if raw.schema != WORK_SCHEMA_VERSION {
-        return Err(invalid(format!("unsupported work schema: {}", raw.schema)));
-    }
     identifier(&raw.work_id)?;
     for (key, member) in &raw.cast {
         identifier(key)?;
@@ -329,6 +349,35 @@ mod config_regression_tests {
             Work::load_final_excerpt(&work_dir, "Tr1", &work_dir.join("final.wav")).unwrap();
         assert_eq!(final_work.project.hash, project.hash);
         assert!(final_work.se_libraries.is_empty());
+    }
+
+    #[test]
+    fn probing_selects_a_speaker_before_resolving_any_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(
+            root.join("otohane.yaml"),
+            r#"schema: otohane.work.v1
+work_id: demo
+audio: {edit: missing.wav}
+tracks: [Solo, {id: Pair, voices: {a: {}, b: {}}}]
+"#,
+        )
+        .unwrap();
+        for (track, boundary, expected) in [
+            ("Solo", true, "unknown source speaker"),
+            (
+                "Pair",
+                false,
+                "multi-speaker source probe requires speaker and boundary_edge",
+            ),
+            ("Pair", true, "unknown source speaker"),
+        ] {
+            let Err(error) = Work::probe_voice(root, track, Some("unknown"), boundary) else {
+                panic!("unexpected probe success")
+            };
+            assert_eq!(error.to_string(), expected);
+        }
     }
 
     #[test]
