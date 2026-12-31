@@ -1,4 +1,5 @@
 use crate::util::{invalid, InvalidResultExt};
+use crate::wav::with_pcm_wav;
 use std::{
     collections::BTreeMap,
     fs, io,
@@ -16,7 +17,7 @@ use otohane_plan::decisions::Id;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{arguments::MapArguments, excerpt};
+use super::arguments::MapArguments;
 use archive::Archive;
 pub(crate) use archive::VoicePositions;
 use planning::{Boundary, Plan, ShortReason};
@@ -187,7 +188,7 @@ pub(crate) fn propose_lane(
         .transpose()?
         .unwrap_or_default();
     let cache = ObservationCache::discover();
-    let proposal = excerpt::with_excerpt_audio(&lane.audio.edit, sha256, |reader| {
+    let proposal = with_pcm_wav(&lane.audio.edit, sha256, |reader| {
         let info = reader.info();
         if info.sample_rate != rate
             || info.frames != frames as u64
@@ -246,7 +247,7 @@ fn render_lane_into(
     let clock = source.clock();
     let rate = clock.rate().hz();
     let frames = source.frame_count();
-    excerpt::with_excerpt_audio(&track.audio.edit, sha256, |reader| {
+    with_pcm_wav(&track.audio.edit, sha256, |reader| {
         let info = reader.info();
         if info.sample_rate != rate
             || info.frames != frames as u64

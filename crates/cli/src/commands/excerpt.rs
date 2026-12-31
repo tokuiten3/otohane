@@ -13,7 +13,7 @@ use otohane_dsp::{
 };
 use otohane_foundation::config::FadeParams;
 use otohane_io::{
-    audio::{with_verified_audio, AudioReader},
+    audio::AudioReader,
     excerpt::{Endpoint, Selection},
     script::{LineKind, Script},
 };
@@ -23,15 +23,12 @@ use sha2::{Digest, Sha256};
 
 use super::file_set::{existing_hash, FileSet, Inventory, Layout};
 use crate::pass::{GapInputs, Reading};
-use crate::wav::{read_exact_frames, seek_range};
+use crate::wav::{read_exact_frames, seek_range, with_pcm_wav};
 use crate::workflow::{OutcomeReason, Status};
 use otohane_audio::output::wav::{append_pcm24, pcm24_wave_header, riff_padding};
 use serde::Deserialize;
 
 pub(super) const REPORT: &str = "excerpt-report.json";
-const SF_FORMAT_SUBMASK: i32 = 0xffff;
-const SF_FORMAT_PCM_16: i32 = 0x0002;
-const SF_FORMAT_PCM_24: i32 = 0x0003;
 
 pub(super) struct Target {
     pub from: &'static str,
@@ -537,22 +534,6 @@ fn write_report(out: &Path, report: &Value) -> io::Result<()> {
     )
 }
 
-pub(super) fn with_excerpt_audio<T>(
-    audio: &Path,
-    sha: ContentHash,
-    read: impl FnOnce(&mut AudioReader) -> io::Result<T>,
-) -> io::Result<T> {
-    with_verified_audio(audio, sha, |reader| {
-        if !matches!(
-            reader.info().format & SF_FORMAT_SUBMASK,
-            SF_FORMAT_PCM_16 | SF_FORMAT_PCM_24
-        ) {
-            return Err(invalid("切る音は PCM 16 bit か 24 bit の WAV であること"));
-        }
-        read(reader)
-    })
-}
-
 pub(super) fn blocks(report_path: &Path, range: &str, out: &Path) -> io::Result<Outcome> {
     let report = crate::pass::probe_build(report_path)?;
     let bytes = crate::pass::read(&report_path.with_file_name("timeline.json"))?;
@@ -590,7 +571,7 @@ pub(super) fn blocks(report_path: &Path, range: &str, out: &Path) -> io::Result<
     )?;
     let staged_path = delivery.directory().join(&name);
     let mut staged = fs::File::create(&staged_path)?;
-    with_excerpt_audio(&audio, report.mix_sha256, |reader| {
+    with_pcm_wav(&audio, report.mix_sha256, |reader| {
         let info = reader.info();
         if info.frames != timeline.program_frames as u64
             || info.sample_rate != timeline.program_clock
@@ -678,7 +659,7 @@ pub(super) fn run_with_fade(
         written,
         rows: mut report_clips,
         mut reasons,
-    } = with_excerpt_audio(&target.audio, target.sha256, |reader| {
+    } = with_pcm_wav(&target.audio, target.sha256, |reader| {
         let info = reader.info();
         let channels = info.channels as usize;
         let frames = i64::try_from(info.frames).or_invalid()?;

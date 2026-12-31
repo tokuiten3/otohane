@@ -16,7 +16,7 @@ use otohane_plan::{edit_v3::minted_boundary_id, snapshot::ContentHash};
 use serde_json::{json, Value};
 use tempfile::NamedTempFile;
 
-use super::{arguments::Arguments, excerpt, map::audio::Envelope};
+use super::{arguments::Arguments, map::audio::Envelope};
 use crate::pass::{read, ProbeBuild};
 use crate::wav;
 
@@ -234,7 +234,7 @@ pub(super) fn run(args: Arguments) -> io::Result<Value> {
         mint,
         staged,
         measured_envelope,
-    } = excerpt::with_excerpt_audio(&target.audio, target.sha256, |reader| {
+    } = wav::with_pcm_wav(&target.audio, target.sha256, |reader| {
         let info = reader.info();
         if info.sample_rate != target.sample_rate
             || i64::try_from(info.frames).or_invalid()? != target.frames
