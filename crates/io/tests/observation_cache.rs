@@ -66,7 +66,18 @@ fn envelope_cache_roundtrip_preserves_bits_and_recovers_from_corruption() {
     );
 
     let entry = envelope_entry(&root);
-    assert_eq!(entry.file_name().unwrap().len(), 68);
+    assert_eq!(
+        entry.file_name().unwrap().to_str().unwrap(),
+        "646b738010986bd8aba0463c3e60e2cebf2bdd0cba9e33e7281d546aa9fc3861.bin"
+    );
+    assert_eq!(
+        hash_path(&entry).unwrap().to_hex(),
+        "0ebad7382509505f6a7b2088b7e28fd183a5ac8063e65662b3c2379766a12312"
+    );
+    assert_eq!(
+        ContentHash::of(&fs::read(&entry).unwrap()[..137]).to_hex(),
+        "b38cb0c16bf169365bd199e0b4947c174b81c3d045d92dab5948bd6ab1faaae9"
+    );
     let loaded = cache.load_envelope(cold.key()).expect("valid cache entry");
     for (cached, original) in loaded.windows().iter().zip(cold.windows().iter()) {
         assert_eq!(
@@ -342,6 +353,10 @@ fn sync_cache_roundtrip_validates_full_proof_and_recovers_from_corruption() {
         .next()
         .unwrap()
         .path();
+    assert_eq!(
+        entry.file_name().unwrap().to_str().unwrap(),
+        "ae2099c38248a91a5a85f81043c768d2b9874d0c9ba90adf42e9272302a8b938.json"
+    );
     for (pointer, value) in [
         ("/windows/1/left/lag", serde_json::json!(1)),
         (

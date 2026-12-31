@@ -292,6 +292,30 @@ fn work_v1_four_stage_hashes_do_not_cross_invalidate() {
         Some(&otohane_plan::se::GainDb::new(-3.0).unwrap())
     );
     let build_settings_before = prepared_with_override.build_settings_sha256;
+    assert_eq!(
+        base_hashes.analysis,
+        "a7b834c83343ab69909a6aa1ffc182be8a7c3ce1f1c1754c64f8bd2bbeec5f10"
+    );
+    assert_eq!(
+        base_hashes.edit,
+        "3c8f955f0e3172844b977f4d49711646162a8e58d55a37870b56b7e490a6266e"
+    );
+    assert_eq!(
+        base_hashes.build,
+        "599e78c46f58d19a0f636e8960bd0879a81438d82a14236b7c57920e38fbd5a1"
+    );
+    assert_eq!(
+        base_hashes.qc,
+        "cc77ddf62fb65a2970356a17fdb7db2992cc1f04cbb29c4e490744a1a5e6660c"
+    );
+    assert_eq!(
+        build_settings_before.to_hex(),
+        "bb4102e09e1c400b5da12b40bfa06ee675f886d69d289a58df1e594e16481f4f"
+    );
+    assert_eq!(
+        prepared_with_override.snapshot.identity().to_hex(),
+        "2e47d7d76f40dc7de3208ef10b57e41cd6c11ae46a7438fbdaa7a8e4631cfc30"
+    );
 
     decisions
         .accepted_findings
