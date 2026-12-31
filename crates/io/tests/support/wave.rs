@@ -4,6 +4,7 @@ use std::{fs, path::Path};
 pub enum Container {
     Riff,
     Rf64,
+    ExtensibleRf64,
 }
 
 fn chunk(wav: &mut Vec<u8>, id: &[u8; 4], bytes: &[u8], size: u32) {
@@ -29,13 +30,20 @@ fn wave(
     let frames = data_len / u32::from(align);
     let mut chunks = Vec::new();
     let mut fmt = Vec::new();
-    fmt.extend(format.to_le_bytes());
+    let extensible = matches!(container, Container::ExtensibleRf64);
+    fmt.extend(if extensible { 0xfffe } else { format }.to_le_bytes());
     fmt.extend(channels.to_le_bytes());
     fmt.extend(rate.to_le_bytes());
     fmt.extend((rate * u32::from(align)).to_le_bytes());
     fmt.extend(align.to_le_bytes());
     fmt.extend(bits.to_le_bytes());
-    if fact {
+    if extensible {
+        fmt.extend(22u16.to_le_bytes());
+        fmt.extend(bits.to_le_bytes());
+        fmt.extend(0u32.to_le_bytes());
+        fmt.extend(format.to_le_bytes());
+        fmt.extend([0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]);
+    } else if fact {
         fmt.extend(0u16.to_le_bytes());
     }
     chunk(&mut chunks, b"fmt ", &fmt, fmt.len() as u32);
@@ -51,7 +59,7 @@ fn wave(
             wav.extend(b"WAVE");
             data_len
         }
-        Container::Rf64 => {
+        Container::Rf64 | Container::ExtensibleRf64 => {
             wav.extend(b"RF64");
             wav.extend(u32::MAX.to_le_bytes());
             wav.extend(b"WAVE");

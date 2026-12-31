@@ -154,13 +154,13 @@ impl PreparedObservationInput {
 }
 
 pub(crate) fn prepared_pcm_range<R: Read + Seek>(reader: &mut R) -> Result<(u64, u64)> {
-    let (fmt, (data_offset, data_size)) =
-        otohane_audio::program::wav_readback::inspect_riff_wave(reader)
-            .map_err(|error| Error::runtime(error.to_string()))?;
-    if !fmt.starts_with(&PREPARED_PCM_FMT) || data_size == 0 || data_size % 2 != 0 {
+    let wave = otohane_audio::program::wav_readback::inspect_riff_wave(reader)
+        .map_err(|error| Error::runtime(error.to_string()))?;
+    if !wave.fmt.starts_with(&PREPARED_PCM_FMT) || wave.data_bytes == 0 || wave.data_bytes % 2 != 0
+    {
         return Err(Error::runtime("invalid prepared 16 kHz PCM WAV"));
     }
-    Ok((data_offset, data_size))
+    Ok((wave.data_offset, wave.data_bytes))
 }
 
 pub fn prepare_observation_input(

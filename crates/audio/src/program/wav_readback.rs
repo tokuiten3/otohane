@@ -1,9 +1,7 @@
 use otohane_foundation::{Error, Result};
 use std::io::{Read, Seek, SeekFrom};
 
-pub fn reader_version() -> String {
-    "2/rust-riff".into()
-}
+pub const READER_VERSION: &str = "2/rust-riff";
 
 fn io_error(e: std::io::Error) -> Error {
     Error::new(e.to_string())
@@ -12,11 +10,15 @@ fn u32le(b: &[u8]) -> u32 {
     u32::from_le_bytes([b[0], b[1], b[2], b[3]])
 }
 
-/// Visits each chunk with its FourCC, payload offset, and a reader bounded to the payload.
-pub fn walk_riff_wave<R: Read + Seek>(
-    handle: &mut R,
-    mut visit: impl FnMut([u8; 4], u64, &mut std::io::Take<&mut R>) -> Result<()>,
-) -> Result<()> {
+pub struct RiffWave {
+    pub fmt: Vec<u8>,
+    pub data_offset: u64,
+    pub data_bytes: u64,
+}
+
+pub fn inspect_riff_wave<R: Read + Seek>(handle: &mut R) -> Result<RiffWave> {
+    let mut fmt = None;
+    let mut data = None;
     handle.seek(SeekFrom::Start(0)).map_err(io_error)?;
     let mut header = [0u8; 12];
     if handle.read_exact(&mut header).is_err() || &header[..4] != b"RIFF" || &header[8..] != b"WAVE"
@@ -41,28 +43,13 @@ pub fn walk_riff_wave<R: Read + Seek>(
         if next > end {
             return Err(Error::new("truncated WAV chunk or missing padding"));
         }
-        visit(
-            [chunk[0], chunk[1], chunk[2], chunk[3]],
-            offset,
-            &mut handle.take(size),
-        )?;
-        pos = next;
-    }
-    Ok(())
-}
-
-pub fn inspect_riff_wave<R: Read + Seek>(handle: &mut R) -> Result<(Vec<u8>, (u64, u64))> {
-    let mut fmt = None;
-    let mut data = None;
-    walk_riff_wave(handle, |id, offset, payload| {
-        let size = payload.limit();
-        match &id {
+        match &chunk[..4] {
             b"fmt " => {
                 if fmt.is_some() || size < 16 {
                     return Err(Error::new("invalid or duplicate fmt chunk"));
                 }
                 let mut bytes = vec![0; size.min(40) as usize];
-                payload.read_exact(&mut bytes).map_err(io_error)?;
+                handle.read_exact(&mut bytes).map_err(io_error)?;
                 fmt = Some(bytes);
             }
             b"data" => {
@@ -73,8 +60,13 @@ pub fn inspect_riff_wave<R: Read + Seek>(handle: &mut R) -> Result<(Vec<u8>, (u6
             }
             _ => (),
         }
-        Ok(())
-    })?;
+        pos = next;
+    }
     fmt.zip(data)
+        .map(|(fmt, (data_offset, data_bytes))| RiffWave {
+            fmt,
+            data_offset,
+            data_bytes,
+        })
         .ok_or_else(|| Error::new("WAV requires fmt and data chunks"))
 }

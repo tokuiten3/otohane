@@ -109,7 +109,7 @@ impl RateKey {
                 implementation: "otohane-rust-polyphase".into(),
                 crate_version: env!("CARGO_PKG_VERSION").into(),
                 product_code: otohane_foundation::product_code::current().into(),
-                reader_version: otohane_audio::program::wav_readback::reader_version(),
+                reader_version: otohane_audio::program::wav_readback::READER_VERSION.into(),
             },
         }
     }
@@ -189,7 +189,12 @@ pub fn timeline_rate_media(
         let (samples, clipped_samples) =
             convert(&read_all_frames(reader)?, info.channels as usize, &filter)?;
         fs::create_dir_all(&directory)?;
-        write_pcm24(&path, &samples, target_rate, info.channels as i32)?;
+        write_pcm24(
+            &path,
+            &samples,
+            target.hz(),
+            u16::try_from(info.channels).map_err(io::Error::other)?,
+        )?;
         let record = RateRecord {
             spec_id: SPEC_ID.into(),
             key,

@@ -28,8 +28,9 @@ pub(super) fn scan_soundcraft_wav(
     mut consume: impl FnMut(&[u8]) -> std::io::Result<()>,
 ) -> Result<WavReadback, SoundcraftError> {
     let mut file = std::fs::File::open(path).map_err(|e| SoundcraftError::io_path(e, path))?;
-    let (fmt, (offset, size)) = otohane_audio::program::wav_readback::inspect_riff_wave(&mut file)
+    let wave = otohane_audio::program::wav_readback::inspect_riff_wave(&mut file)
         .map_err(|e| e.message)?;
+    let fmt = &wave.fmt;
     let u16le = |i| u16::from_le_bytes([fmt[i], fmt[i + 1]]);
     let u32le = |i| u32::from_le_bytes([fmt[i], fmt[i + 1], fmt[i + 2], fmt[i + 3]]);
     if ![1, 0xfffe].contains(&u16le(0))
@@ -40,7 +41,7 @@ pub(super) fn scan_soundcraft_wav(
     if u64::try_from(frame_count)
         .ok()
         .and_then(|n| n.checked_mul(6))
-        != Some(size)
+        != Some(wave.data_bytes)
     {
         return Err("WAV PCM data length mismatch".into());
     }
@@ -67,11 +68,11 @@ pub(super) fn scan_soundcraft_wav(
     file.seek(SeekFrom::Start(0))?;
     let mut whole = Sha256::new();
     let mut digest = Sha256::new();
-    if std::io::copy(&mut (&mut file).take(offset), &mut whole)? != offset {
+    if std::io::copy(&mut (&mut file).take(wave.data_offset), &mut whole)? != wave.data_offset {
         return Err("WAV header truncated".into());
     }
     let mut buf = [0u8; 4096 * 6];
-    let mut remaining = size;
+    let mut remaining = wave.data_bytes;
     while remaining > 0 {
         let n = remaining.min(buf.len() as u64) as usize;
         file.read_exact(&mut buf[..n])?;

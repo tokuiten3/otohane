@@ -274,12 +274,7 @@ struct OpenedAudio {
 
 impl OpenedAudio {
     fn open(input: &AudioInput, proof: Option<AudioProof>) -> io::Result<Self> {
-        const SF_FORMAT_SUBMASK: i32 = 0xffff;
-        const SF_FORMAT_PCM_24: i32 = 0x0003;
-
         let mut source = StableSource::open(&input.path)?;
-        let layout = crate::riff::probe_layout(source.file())?;
-        source.file().seek(SeekFrom::Start(0))?;
         let reader = AudioReader::open_file(source.file().try_clone()?)?;
         let info = reader.info();
         let verified = proof.as_ref().map(|entry| &entry.file);
@@ -294,16 +289,9 @@ impl OpenedAudio {
                 return Err(invalid("verified audio changed before preparation"));
             }
         }
-        let pcm24_fast_path = layout.encoding == crate::riff::WaveEncoding::Pcm24
-            && info.format & SF_FORMAT_SUBMASK == SF_FORMAT_PCM_24
-            && (layout.sample_rate, layout.channels, layout.frames)
-                == (info.sample_rate, info.channels, info.frames)
-            && info
-                .frames
-                .checked_mul(u64::from(info.channels))
-                .and_then(|samples| samples.checked_mul(3))
-                == Some(layout.data_bytes)
-            && layout.data_offset < source.byte_len();
+        let layout = reader.layout();
+        let pcm24_fast_path =
+            !layout.extensible && info.is_pcm24() && layout.data_offset < source.byte_len();
         let media = media_asset(&input.id, info)?;
         let hash = if let Some(entry) = verified {
             entry.sha256

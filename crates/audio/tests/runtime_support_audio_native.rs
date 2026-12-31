@@ -1,5 +1,5 @@
-use otohane_audio::{media::audio_io::sound_info, program::wav_readback::walk_riff_wave};
-use std::io::{Cursor, Read};
+use otohane_audio::{media::audio_io::sound_info, program::wav_readback::inspect_riff_wave};
+use std::io::Cursor;
 
 #[test]
 fn float32_native_read() {
@@ -11,35 +11,15 @@ fn float32_native_read() {
     bytes.extend(b"LGWV\x03\0\0\0abc\0");
     let riff_size = (bytes.len() - 8) as u32;
     bytes[4..8].copy_from_slice(&riff_size.to_le_bytes());
-    let mut chunks = Vec::new();
-    walk_riff_wave(&mut Cursor::new(&bytes), |id, offset, reader| {
-        chunks.push((id, offset, reader.limit()));
-        if &id == b"data" || &id == b"LGWV" {
-            let mut payload = Vec::new();
-            reader.read_to_end(&mut payload).unwrap();
-            if &id == b"LGWV" {
-                assert_eq!(payload, b"abc");
-            } else {
-                assert_eq!(
-                    payload,
-                    samples
-                        .into_iter()
-                        .flat_map(f32::to_le_bytes)
-                        .collect::<Vec<_>>()
-                );
-            }
-        }
-        Ok(())
-    })
-    .unwrap();
+    let wave = inspect_riff_wave(&mut Cursor::new(&bytes)).unwrap();
+    assert_eq!(wave.fmt, bytes[20..36]);
+    assert_eq!((wave.data_offset, wave.data_bytes), (56, 16));
     assert_eq!(
-        chunks,
-        [
-            (*b"fmt ", 20, 16),
-            (*b"fact", 44, 4),
-            (*b"data", 56, 16),
-            (*b"LGWV", 80, 3)
-        ]
+        &bytes[56..72],
+        samples
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect::<Vec<_>>()
     );
     std::fs::write(&path, bytes).unwrap();
     let info = sound_info(&path).unwrap();

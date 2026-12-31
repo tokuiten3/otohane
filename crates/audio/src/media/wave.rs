@@ -10,38 +10,37 @@ pub struct AudioInfo {
     pub format: i32,
 }
 
+impl AudioInfo {
+    pub fn is_pcm24(self) -> bool {
+        self.format & 0xffff == 3
+    }
+}
+
+pub use super::riff::WaveLayout;
+
 pub struct AudioReader {
     decoder: BufReader<File>,
-    offset: u64,
-    width: usize,
-    info: AudioInfo,
+    layout: WaveLayout,
     remaining: Option<u64>,
 }
 impl AudioReader {
     pub fn open(mut file: File) -> io::Result<Self> {
         let layout = super::riff::probe_layout(&mut file)?;
-        let offset = layout.data_offset;
-        let width = layout.width;
-        let info = AudioInfo {
-            sample_rate: layout.sample_rate,
-            channels: layout.channels,
-            frames: layout.frames,
-            format: layout.format,
-        };
-        file.seek(SeekFrom::Start(offset))?;
+        file.seek(SeekFrom::Start(layout.data_offset))?;
         Ok(Self {
             decoder: BufReader::new(file),
-            offset,
-            width,
-            info,
-            remaining: Some(info.frames),
+            layout,
+            remaining: Some(layout.info.frames),
         })
     }
+    pub fn layout(&self) -> &WaveLayout {
+        &self.layout
+    }
     pub fn info(&self) -> AudioInfo {
-        self.info
+        self.layout.info
     }
     pub fn seek_frame(&mut self, frame: u64) -> io::Result<()> {
-        if frame > self.info.frames {
+        if frame > self.layout.info.frames {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "audio seek is out of bounds",
@@ -49,13 +48,14 @@ impl AudioReader {
         }
         self.remaining = None;
         self.decoder.seek(SeekFrom::Start(
-            self.offset + frame * u64::from(self.info.channels) * self.width as u64,
+            self.layout.data_offset
+                + frame * u64::from(self.layout.info.channels) * self.layout.width as u64,
         ))?;
-        self.remaining = Some(self.info.frames - frame);
+        self.remaining = Some(self.layout.info.frames - frame);
         Ok(())
     }
     pub fn read_frames(&mut self, buffer: &mut [f64]) -> io::Result<usize> {
-        let channels = self.info.channels as usize;
+        let channels = self.layout.info.channels as usize;
         if !buffer.len().is_multiple_of(channels) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -74,11 +74,14 @@ impl AudioReader {
         }
         self.remaining = None;
         let mut bytes = [0u8; 8192];
-        for chunk in buffer[..requested * channels].chunks_mut(bytes.len() / self.width) {
-            let payload = &mut bytes[..chunk.len() * self.width];
+        for chunk in buffer[..requested * channels].chunks_mut(bytes.len() / self.layout.width) {
+            let payload = &mut bytes[..chunk.len() * self.layout.width];
             self.decoder.read_exact(payload)?;
-            for (dst, b) in chunk.iter_mut().zip(payload.chunks_exact(self.width)) {
-                *dst = match self.info.format & 0xffff {
+            for (dst, b) in chunk
+                .iter_mut()
+                .zip(payload.chunks_exact(self.layout.width))
+            {
+                *dst = match self.layout.info.format & 0xffff {
                     5 => (f64::from(b[0]) - 128.) / 128.,
                     2 => f64::from(i16::from_le_bytes([b[0], b[1]])) / 32768.,
                     3 => f64::from(i32::from_le_bytes([0, b[0], b[1], b[2]])) / 2147483648.,
@@ -102,8 +105,8 @@ impl AudioReader {
     }
 }
 
-pub fn write_pcm24(path: &Path, samples: &[i32], rate: i32, channels: i32) -> io::Result<()> {
-    if channels <= 0 || rate <= 0 || !samples.len().is_multiple_of(channels as usize) {
+pub fn write_pcm24(path: &Path, samples: &[i32], rate: u32, channels: u16) -> io::Result<()> {
+    if channels == 0 || rate == 0 || !samples.len().is_multiple_of(channels as usize) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid PCM24 geometry",
@@ -111,8 +114,8 @@ pub fn write_pcm24(path: &Path, samples: &[i32], rate: i32, channels: i32) -> io
     }
     let header = crate::output::wav::pcm24_wave_header(
         (samples.len() / channels as usize) as u64,
-        rate as u32,
-        u16::try_from(channels).map_err(io::Error::other)?,
+        rate,
+        channels,
     )?;
     let mut writer = BufWriter::new(File::create(path)?);
     writer.write_all(&header)?;

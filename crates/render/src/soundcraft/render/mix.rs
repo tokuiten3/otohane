@@ -341,9 +341,8 @@ mod meters;
 
 fn trim_preroll(path: &Path, frames: i64, skip: i64) -> io::Result<()> {
     let mut input = fs::File::open(path)?;
-    let (_, (offset, _)) =
-        inspect_riff_wave(&mut input).map_err(|e| io::Error::other(e.message))?;
-    input.seek(SeekFrom::Start(offset + skip as u64 * 6))?;
+    let wave = inspect_riff_wave(&mut input).map_err(|e| io::Error::other(e.message))?;
+    input.seek(SeekFrom::Start(wave.data_offset + skip as u64 * 6))?;
     let mut trimmed = tempfile::NamedTempFile::new_in(
         path.parent()
             .ok_or_else(|| io::Error::other("missing preview directory"))?,

@@ -13,8 +13,8 @@ use std::{
 
 pub const HELP: &str = "init: 作品ディレクトリに最小構成の otohane.yaml を生成します。\n  otohane init [DIR] [--work-id ID] [--preset default|narration|dialogue|asmr] [--example] [--json]";
 
-const EXAMPLE_RATE: i32 = 48_000;
-const EXAMPLE_CHANNELS: i32 = 2;
+const EXAMPLE_RATE: u32 = 48_000;
+const EXAMPLE_CHANNELS: u16 = 2;
 
 pub fn run(args: &[String]) -> io::Result<Value> {
     let parsed = InitArgs::parse(args)?;

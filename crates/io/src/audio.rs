@@ -125,14 +125,12 @@ impl Pcm24File {
     }
 
     fn probe(source: &mut StableSource) -> io::Result<(AudioInfo, u64)> {
-        let layout = crate::riff::probe_layout(source.file())?;
-        let info = AudioReader::open_file(source.file().try_clone()?)?.info();
-        if info.format & 0xffff != 3
-            || layout.data_bytes != info.frames * u64::from(info.channels) * 3
-        {
+        let reader = AudioReader::open_file(source.file().try_clone()?)?;
+        let layout = reader.layout();
+        if !layout.info.is_pcm24() {
             return Err(crate::invalid("expected a PCM24 WAV"));
         }
-        Ok((info, layout.data_offset))
+        Ok((layout.info, layout.data_offset))
     }
 
     pub fn scan(
@@ -231,11 +229,9 @@ fn decode(bytes: &[u8], samples: &mut [f64]) {
 }
 
 pub fn read_verified_pcm24(path: &Path, expected_wav: ContentHash) -> io::Result<VerifiedPcm24> {
-    const SF_FORMAT_SUBMASK: i32 = 0xffff;
-    const SF_FORMAT_PCM_24: i32 = 0x0003;
     with_verified_audio(path, expected_wav, |reader| {
         let info = reader.info();
-        if info.format & SF_FORMAT_SUBMASK != SF_FORMAT_PCM_24 {
+        if !info.is_pcm24() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "expected a PCM24 WAV",

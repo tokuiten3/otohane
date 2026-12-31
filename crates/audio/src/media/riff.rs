@@ -28,24 +28,15 @@ fn seek_forward(file: &mut File, n: u64) -> io::Result<()> {
     Ok(())
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WaveEncoding {
-    Pcm24,
-    Other,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WaveLayout {
-    pub sample_rate: u32,
-    pub channels: u32,
-    pub frames: u64,
-    pub encoding: WaveEncoding,
-    pub format: i32,
-    pub width: usize,
+    pub info: super::wave::AudioInfo,
+    pub extensible: bool,
+    pub(super) width: usize,
     pub data_offset: u64,
     pub data_bytes: u64,
 }
 
-pub fn probe_layout(file: &mut File) -> io::Result<WaveLayout> {
+pub(super) fn probe_layout(file: &mut File) -> io::Result<WaveLayout> {
     file.seek(SeekFrom::Start(0))?;
     let size = file.metadata()?.len();
     let mut header = [0; 12];
@@ -205,11 +196,6 @@ pub fn probe_layout(file: &mut File) -> io::Result<WaveLayout> {
         return Err(bad("RF64 sample count disagrees with data"));
     }
     file.seek(SeekFrom::Start(0))?;
-    let encoding = if !extensible && tag == 1 && bits == 24 {
-        WaveEncoding::Pcm24
-    } else {
-        WaveEncoding::Other
-    };
     let subtype = match (tag, bits) {
         (1, 8) => 5,
         (1, 16) => 2,
@@ -227,12 +213,14 @@ pub fn probe_layout(file: &mut File) -> io::Result<WaveLayout> {
         0x010000
     };
     Ok(WaveLayout {
-        format: major | subtype,
+        info: super::wave::AudioInfo {
+            format: major | subtype,
+            sample_rate: rate as u32,
+            channels: channels as u32,
+            frames,
+        },
+        extensible,
         width: width as usize,
-        sample_rate: rate as u32,
-        channels: channels as u32,
-        frames,
-        encoding,
         data_offset: data_offset.ok_or_else(|| bad("missing data offset"))?,
         data_bytes: data,
     })

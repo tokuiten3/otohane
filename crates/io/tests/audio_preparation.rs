@@ -130,9 +130,11 @@ fn pcm24_preparation_hashes_once_without_full_decode_and_reuse_rechecks_source()
 #[test]
 fn rf64_pcm24_and_riff_pcm16_report_format_specific_io() {
     let _guard = test_lock();
-    for (container, bits, hashes, decoded) in
-        [(Container::Rf64, 24, 1, 0), (Container::Riff, 16, 2, 4_800)]
-    {
+    for (container, bits, hashes, decoded) in [
+        (Container::Rf64, 24, 1, 0),
+        (Container::ExtensibleRf64, 24, 2, 4_800),
+        (Container::Riff, 16, 2, 4_800),
+    ] {
         let (temp, work, options) = fixture();
         let path = temp.path().join("voice1.wav");
         fixture_audio(&path, container, bits);

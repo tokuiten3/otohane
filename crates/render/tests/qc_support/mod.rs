@@ -172,7 +172,7 @@ impl<T> std::ops::Deref for Scanned<T> {
 
 fn scanned<T>(
     samples: &[f64],
-    rate: i32,
+    rate: u32,
     scan: impl FnOnce(&Path, ContentHash) -> std::io::Result<T>,
 ) -> Scanned<T> {
     let directory = tempfile::tempdir().unwrap();
@@ -197,6 +197,6 @@ pub fn mix_wav(samples: &[f64]) -> Scanned<RenderedMix> {
     scanned(samples, 48_000, RenderedMix::scan)
 }
 
-pub fn mix_wav_at(samples: &[f64], rate: i32) -> Scanned<RenderedMix> {
+pub fn mix_wav_at(samples: &[f64], rate: u32) -> Scanned<RenderedMix> {
     scanned(samples, rate, RenderedMix::scan)
 }
