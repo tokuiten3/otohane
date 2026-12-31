@@ -1,6 +1,6 @@
 ---
 name: otohane-dev
-description: Develop, test, and verify changes to the otohane Rust workspace, Python check harness, formal models, and cross-platform builds.
+description: Develop, test, and verify changes to the otohane Rust workspace, Python check harness, formal models, and cross-platform builds, and run the pre-release checklist.
 ---
 
 # Develop otohane
@@ -49,6 +49,17 @@ python3 scripts/check_public_hygiene.py --require-local-rules --git-history
 3. **No symlinks.** `check_public_hygiene.py` rejects symlinks in tracked files.
 4. **DCO 1.1 required.** Sign every commit with `git commit -s` (see [CONTRIBUTING.md](../../../.github/CONTRIBUTING.md)).
 5. **Comments.** Keep only legal notices and attribution, immutable external constraints, `SAFETY:` justifications and scoped lint reasons, public API contracts, or issue and RFC links. Write all comments in English.
+
+## Release checklist
+
+Before tagging a release or publishing a significant change, run the full verification suite, the license audit, and the hygiene check above. The hygiene scanner rejects symlinks, local machine paths, credentials, forbidden files, and private tracker tokens. Then cover what those commands do not:
+
+1. Update [THIRD_PARTY.md](../../../THIRD_PARTY.md) if any dependency or external model attribution changed.
+2. Cross-check Windows x64 whenever the `x86_64-pc-windows-gnu` toolchain is available:
+   ```sh
+   cargo check --tests --locked --target x86_64-pc-windows-gnu --workspace
+   ```
+3. Build distributable binaries in CI or with `--remap-path-prefix`. Never distribute binaries built from a local machine path that contains a username.
 
 ## Optional engineering plugins
 

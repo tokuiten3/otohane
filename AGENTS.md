@@ -1,6 +1,6 @@
 # Develop otohane
 
-Follow the [development skill](.agents/skills/otohane-dev/SKILL.md) for workspace rules and verification commands. Update the matching model under `formal/` whenever you change a modeled protocol. Before publication, run through the [release checklist](.agents/skills/otohane-release-hygiene/SKILL.md).
+Follow the [development skill](.agents/skills/otohane-dev/SKILL.md) for workspace rules and verification commands. Update the matching model under `formal/` whenever you change a modeled protocol. Before publication, run through the [release checklist](.agents/skills/otohane-dev/SKILL.md#release-checklist).
 
 ```sh
 cargo build --locked --bin otohane
