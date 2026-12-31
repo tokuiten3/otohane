@@ -7,7 +7,7 @@ use std::{
 
 use otohane_foundation::config::ContinuousSeOnset;
 use otohane_io::{
-    build_artifacts::{publish_build, BuildCheckout, BuildId, BuildInputs, BuildPublication},
+    build_artifacts::{publish_build, BuildCheckout, BuildPublication},
     work::{PauseBoundsConfig, PreparationContext, PreparedTrack, Work},
 };
 use otohane_plan::{
@@ -36,7 +36,7 @@ use super::{
     checks::{check_receipts, erase, erase_with_findings, required_measurements},
     edit::{self, DropEnergyCheck, EDIT_FILE},
     gain_reference,
-    identity::{build_decisions_binding, drop_proof_contract, script_match_contract},
+    identity::{script_match_contract, VoiceBuildIdentity},
     post_build, publication,
     script_match::{script_match_inputs, script_match_takes},
     se_program::{self, PlannedSe},
@@ -217,28 +217,25 @@ fn publish_voice_pass(
         track_decisions.as_ref(),
     )?;
     let decisions_hash = edit::identity(&active)?;
-    let contract = script_match_contract(
-        options.script_match.as_ref(),
-        match evidence.qc.cutcheck_script.state() {
-            MeasurementState::Unmeasured { reason } => Some(reason),
-            _ => None,
-        },
-    )?;
-    let contract = drop_proof_contract(contract, &staged.drop_proofs)?;
-    let contract = qc_policy_contract(contract, work)?;
-    let id = BuildId::from_inputs(BuildInputs {
+    let unmeasured = match evidence.qc.cutcheck_script.state() {
+        MeasurementState::Unmeasured { reason } => Some(reason.as_str()),
+        _ => None,
+    };
+    let id = VoiceBuildIdentity {
         snapshot: snapshot.identity(),
         timeline: evidence.timeline_sha256,
         renderer,
-        product_code_sha: ExecutableIdentity::product_code_sha(),
-        check_contract: contract,
-        analysis: analysis_id,
-        decisions: build_decisions_binding(
-            decisions_hash,
-            &staged.gain,
-            track.build_settings_sha256,
-        )?,
-    });
+        analysis_id,
+        decisions: decisions_hash,
+        settings: track.build_settings_sha256,
+        gain: &staged.gain,
+        drop_proofs: &staged.drop_proofs,
+        local_voice_diff_lu: work.resolved_settings.qc.local_voice_diff_lu,
+    }
+    .build_id(script_match_contract(
+        options.script_match.as_ref(),
+        unmeasured,
+    )?)?;
     let checks = check_receipts(&evidence.qc, &staged.script_reviews, &staged.se_notes);
     let inspection = post_build::measured(
         post_build::InspectionContext {
@@ -374,15 +371,6 @@ fn publish_voice_pass(
     result.build_id = Some(id);
     result.artifact = Some(path);
     Ok(result)
-}
-
-pub(super) fn qc_policy_contract(existing: ContentHash, work: &Work) -> io::Result<ContentHash> {
-    let raw = work.resolved_settings.qc.local_voice_diff_lu;
-    let limit = if raw == 0.0 { 0.0 } else { raw };
-    Ok(ContentHash::of(
-        serde_json::to_vec(&("otohane.qc-policy.v1", existing.to_hex(), limit.to_bits()))
-            .or_invalid()?,
-    ))
 }
 
 struct Staged {
@@ -584,33 +572,5 @@ mod tests {
         ] {
             assert_ne!(base, changed);
         }
-    }
-
-    #[test]
-    fn qc_policy_contract_changes_with_local_voice_diff_lu_only() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        std::fs::write(root.join("Tr1.txt"), "こんにちは\n").unwrap();
-        std::fs::write(root.join("Tr1.wav"), b"").unwrap();
-        let write_work = |qc: &str| {
-            std::fs::write(
-                root.join("otohane.yaml"),
-                format!(
-                    "schema: otohane.work.v1\nwork_id: demo\nscript: '{{track}}.txt'\naudio: {{ edit: '{{track}}.wav' }}\ntracks: [Tr1]\n{qc}"
-                ),
-            )
-            .unwrap();
-            otohane_io::work::Work::load(root).unwrap()
-        };
-        let base_work = write_work("qc: { local_voice_diff_lu: 6.0 }\n");
-        let tighter_work = write_work("qc: { local_voice_diff_lu: 2.0 }\n");
-        assert_eq!(
-            base_work.stage_hashes.build,
-            tighter_work.stage_hashes.build
-        );
-        let seed = otohane_plan::snapshot::ContentHash::from([7; 32]);
-        let base_contract = super::qc_policy_contract(seed, &base_work).unwrap();
-        let tighter_contract = super::qc_policy_contract(seed, &tighter_work).unwrap();
-        assert_ne!(base_contract, tighter_contract);
     }
 }

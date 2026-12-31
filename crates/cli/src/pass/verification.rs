@@ -6,7 +6,7 @@ use std::{
 };
 
 use otohane_io::{
-    build_artifacts::{inspect_build, BuildArtifacts, BuildId, BuildInputs, QcReuse},
+    build_artifacts::{inspect_build, BuildArtifacts, BuildId, QcReuse},
     snapshot::hash_path,
     timeline,
     work::{PreparationContext, PreparedTrack, Work},
@@ -31,7 +31,7 @@ use super::{
     checks::{check_receipts, required_names, CheckReceipt, SCRIPT_MATCH_CHECK},
     edit::{self, CheckedEdit, EDIT_FILE},
     gain_reference,
-    identity::{build_decisions_binding, drop_proof_contract, script_match_contract},
+    identity::{script_match_contract, VoiceBuildIdentity},
     post_build, publication, read,
     script_match::{script_match_inputs, script_match_takes},
     se_program::PlannedSe,
@@ -251,29 +251,22 @@ fn verify_publication(
     let ledger = &merged_ledger;
     let decisions_hash = edit::identity(ledger)?;
     let settings = context.track.build_settings_sha256;
-    let binding = build_decisions_binding(decisions_hash, context.gain, settings)?;
-    let expected_id_with_provider = |unmeasured, sealed_provider: Option<&str>| {
-        let contract = if let Some(provider) = sealed_provider {
-            ContentHash::of(
-                serde_json::to_vec(&(required_names(), provider, unmeasured)).or_invalid()?,
-            )
-        } else {
-            script_match_contract(context.options.script_match.as_ref(), unmeasured)?
-        };
-        let contract = drop_proof_contract(contract, ready.drop_proofs())?;
-        let contract = super::build::qc_policy_contract(contract, context.work)?;
-        Ok::<_, io::Error>(BuildId::from_inputs(BuildInputs {
-            snapshot: snapshot.identity(),
-            timeline,
-            renderer: context.renderer,
-            product_code_sha: ExecutableIdentity::product_code_sha(),
-            check_contract: contract,
-            analysis: analysis_id,
-            decisions: binding,
-        }))
+    let identity = VoiceBuildIdentity {
+        snapshot: snapshot.identity(),
+        timeline,
+        renderer: context.renderer,
+        analysis_id,
+        decisions: decisions_hash,
+        settings,
+        gain: context.gain,
+        drop_proofs: ready.drop_proofs(),
+        local_voice_diff_lu: context.work.resolved_settings.qc.local_voice_diff_lu,
     };
-    let measured_id = expected_id_with_provider(None, None)?;
-    let build_id = requested_build.unwrap_or(measured_id);
+    let source = context.options.script_match.as_ref();
+    let build_id = match requested_build {
+        Some(build) => build,
+        None => identity.build_id(script_match_contract(source, None)?)?,
+    };
     let inspected = match inspect_build(&context.output, build_id, context.executable.checkout())? {
         BuildArtifacts::Missing => {
             return Ok(VoicePassOutcome::incomplete([OutcomeReason::MissingReport]))
@@ -316,7 +309,13 @@ fn verify_publication(
         } else {
             None
         };
-    if build_id != expected_id_with_provider(unmeasured, sealed_final_asr_provider)?
+    let script_match = match sealed_final_asr_provider {
+        Some(provider) => ContentHash::of(
+            serde_json::to_vec(&(required_names(), provider, unmeasured)).or_invalid()?,
+        ),
+        None => script_match_contract(source, unmeasured)?,
+    };
+    if build_id != identity.build_id(script_match)?
         || report.build_id != build_id.to_hex()
         || report.build_settings_sha256.as_deref() != Some(settings.to_hex().as_str())
         || report.analysis_id != analysis_id.to_hex()

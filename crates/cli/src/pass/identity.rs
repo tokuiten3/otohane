@@ -3,9 +3,12 @@ use std::{collections::BTreeMap, io};
 
 use sha2::{Digest, Sha256};
 
+use otohane_io::build_artifacts::{BuildId, BuildInputs};
 use otohane_plan::{decisions::Id, edit_v3::DropProof, snapshot::ContentHash};
 
-use super::{checks::required_names, work_gain::GainReceipt, ScriptMatchSource};
+use super::{
+    checks::required_names, work_gain::GainReceipt, ExecutableIdentity, ScriptMatchSource,
+};
 
 pub(super) fn bound_hash(domain: &[u8], parts: &[&[u8]]) -> ContentHash {
     let mut digest = Sha256::new();
@@ -14,6 +17,34 @@ pub(super) fn bound_hash(domain: &[u8], parts: &[&[u8]]) -> ContentHash {
         digest.update(part);
     }
     ContentHash::from(digest)
+}
+
+pub(super) struct VoiceBuildIdentity<'a> {
+    pub snapshot: ContentHash,
+    pub timeline: ContentHash,
+    pub renderer: ContentHash,
+    pub analysis_id: ContentHash,
+    pub decisions: ContentHash,
+    pub settings: ContentHash,
+    pub gain: &'a GainReceipt,
+    pub drop_proofs: &'a BTreeMap<Id, DropProof>,
+    pub local_voice_diff_lu: f64,
+}
+
+impl VoiceBuildIdentity<'_> {
+    pub(super) fn build_id(&self, script_match: ContentHash) -> io::Result<BuildId> {
+        let contract = drop_proof_contract(script_match, self.drop_proofs)?;
+        let contract = qc_policy_contract(contract, self.local_voice_diff_lu)?;
+        Ok(BuildId::from_inputs(BuildInputs {
+            snapshot: self.snapshot,
+            timeline: self.timeline,
+            renderer: self.renderer,
+            product_code_sha: ExecutableIdentity::product_code_sha(),
+            check_contract: contract,
+            analysis: self.analysis_id,
+            decisions: build_decisions_binding(self.decisions, self.gain, self.settings)?,
+        }))
+    }
 }
 
 pub(super) fn script_match_contract(
@@ -32,7 +63,7 @@ pub(super) fn script_match_contract(
     Ok(ContentHash::of(contract.or_invalid()?))
 }
 
-pub(super) fn drop_proof_contract(
+fn drop_proof_contract(
     existing: ContentHash,
     proofs: &BTreeMap<Id, DropProof>,
 ) -> io::Result<ContentHash> {
@@ -44,7 +75,19 @@ pub(super) fn drop_proof_contract(
     ))
 }
 
-pub(super) fn build_decisions_binding(
+fn qc_policy_contract(existing: ContentHash, local_voice_diff_lu: f64) -> io::Result<ContentHash> {
+    let limit = if local_voice_diff_lu == 0.0 {
+        0.0
+    } else {
+        local_voice_diff_lu
+    };
+    Ok(ContentHash::of(
+        serde_json::to_vec(&("otohane.qc-policy.v1", existing.to_hex(), limit.to_bits()))
+            .or_invalid()?,
+    ))
+}
+
+fn build_decisions_binding(
     decisions: ContentHash,
     gain: &GainReceipt,
     settings: ContentHash,
@@ -99,5 +142,36 @@ mod tests {
                 ContentHash::of(format!("[{names},{binding}]"))
             );
         }
+    }
+
+    #[test]
+    fn qc_policy_contract_changes_with_local_voice_diff_lu_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("Tr1.txt"), "こんにちは\n").unwrap();
+        std::fs::write(root.join("Tr1.wav"), b"").unwrap();
+        let write_work = |qc: &str| {
+            std::fs::write(
+                root.join("otohane.yaml"),
+                format!(
+                    "schema: otohane.work.v1\nwork_id: demo\nscript: '{{track}}.txt'\naudio: {{ edit: '{{track}}.wav' }}\ntracks: [Tr1]\n{qc}"
+                ),
+            )
+            .unwrap();
+            otohane_io::work::Work::load(root).unwrap()
+        };
+        let base_work = write_work("qc: { local_voice_diff_lu: 6.0 }\n");
+        let tighter_work = write_work("qc: { local_voice_diff_lu: 2.0 }\n");
+        assert_eq!(
+            base_work.stage_hashes.build,
+            tighter_work.stage_hashes.build
+        );
+        let seed = ContentHash::from([7; 32]);
+        let base_contract =
+            qc_policy_contract(seed, base_work.resolved_settings.qc.local_voice_diff_lu).unwrap();
+        let tighter_contract =
+            qc_policy_contract(seed, tighter_work.resolved_settings.qc.local_voice_diff_lu)
+                .unwrap();
+        assert_ne!(base_contract, tighter_contract);
     }
 }
