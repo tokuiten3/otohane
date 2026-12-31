@@ -126,10 +126,8 @@ impl Timeline {
             schema: SCHEMA.into(),
             program_clock: rate,
             projected_lines: script
-                .lines
-                .iter()
-                .filter(|l| matches!(l.kind, crate::script::LineKind::Dialogue(_)))
-                .map(|l| (l.line_number, l.id.clone()))
+                .dialogue()
+                .map(|(line, _)| (line.line_number, line.id.clone()))
                 .collect(),
             program_frames: 0,
             lanes: BTreeMap::new(),

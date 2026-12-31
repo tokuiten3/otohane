@@ -1,11 +1,7 @@
 use crate::util::{invalid, InvalidResultExt};
 use std::{collections::BTreeMap, io};
 
-use otohane_io::{
-    analysis::AnalysisArtifact,
-    script::{LineKind, Script},
-    work::PreparedTrack,
-};
+use otohane_io::{analysis::AnalysisArtifact, script::Script, work::PreparedTrack};
 use otohane_plan::{edit_v3::ReadyEditLedgerV3, interval::SourceRange};
 use otohane_render::{
     cutcheck::script::{
@@ -77,10 +73,8 @@ fn take_baselines(
 ) -> io::Result<BTreeMap<usize, TakeBaseline>> {
     let mut baselines = BTreeMap::new();
     let mut lines = BTreeMap::new();
-    for line in &script.lines {
-        if matches!(line.kind, LineKind::Dialogue(_)) {
-            lines.entry(line.id.as_str()).or_insert(line);
-        }
+    for (line, _) in script.dialogue() {
+        lines.entry(line.id.as_str()).or_insert(line);
     }
     for (dialogue, answer, adopted) in dialogue_lines(ready.ledger()) {
         let line = *lines.get(dialogue.as_str()).ok_or_else(|| {

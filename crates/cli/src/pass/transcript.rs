@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-use otohane_io::{script::LineKind, work::PreparedTrack};
+use otohane_io::work::PreparedTrack;
 use otohane_perception::observation::dialogue::DialogueRead;
 use otohane_plan::{
     bundle::Channels,
@@ -281,23 +281,19 @@ pub(crate) fn build(
     }
     let script_lines = track
         .script
-        .lines
-        .iter()
-        .filter_map(|line| match &line.kind {
-            LineKind::Dialogue(expected_text) => Some(ScriptLinePosition {
-                line_id: line.id.clone(),
-                line_number: line.line_number,
-                expected_text: expected_text.clone(),
-                position_status: if ambiguous_lines.contains(&line.id) {
-                    PositionStatus::Ambiguous
-                } else if readings.contains_key(&line.id) {
-                    PositionStatus::Positioned
-                } else {
-                    PositionStatus::Unpositioned
-                },
-                readings: readings.get(&line.id).cloned().unwrap_or_default(),
-            }),
-            _ => None,
+        .dialogue()
+        .map(|(line, expected_text)| ScriptLinePosition {
+            line_id: line.id.clone(),
+            line_number: line.line_number,
+            expected_text: expected_text.to_owned(),
+            position_status: if ambiguous_lines.contains(&line.id) {
+                PositionStatus::Ambiguous
+            } else if readings.contains_key(&line.id) {
+                PositionStatus::Positioned
+            } else {
+                PositionStatus::Unpositioned
+            },
+            readings: readings.get(&line.id).cloned().unwrap_or_default(),
         })
         .collect::<Vec<_>>();
 

@@ -4,7 +4,7 @@ use std::{
     io,
 };
 
-use otohane_io::{script::LineKind, work::PreparedTrack};
+use otohane_io::work::PreparedTrack;
 use otohane_perception::dialogue::{
     align_with_retakes,
     kana::{fold_text, normalized_distance},
@@ -31,14 +31,10 @@ pub(in crate::pass) fn aligned_positions(
     };
     let script: Vec<_> = track
         .script
-        .lines
-        .iter()
-        .filter_map(|line| match &line.kind {
-            LineKind::Dialogue(text) => Some(ScriptLine {
-                node_id: line.id.clone(),
-                text,
-            }),
-            _ => None,
+        .dialogue()
+        .map(|(line, text)| ScriptLine {
+            node_id: line.id.clone(),
+            text,
         })
         .collect();
     let ids: Vec<_> = (0..transcript.segments.len())

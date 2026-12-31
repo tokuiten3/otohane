@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use otohane_io::{observations::observe_edit_envelope, script::LineKind, work::PreparedTrack};
+use otohane_io::{observations::observe_edit_envelope, work::PreparedTrack};
 use otohane_perception::dialogue::kana::fold_text;
 pub(super) use otohane_perception::dialogue::looks_nonverbal;
 use otohane_perception::observation::{
@@ -102,22 +102,17 @@ fn with_local_input<T>(
         coarse,
         recorded,
     } = *inputs;
-    let script: BTreeMap<_, _> = track
+    let script: Vec<_> = track
         .script
-        .lines
-        .iter()
-        .filter_map(|line| match &line.kind {
-            LineKind::Dialogue(text) => Some((line.id.as_str(), text.as_str())),
-            _ => None,
-        })
+        .dialogue()
+        .map(|(line, text)| (line.id.as_str(), text))
         .collect();
+    let ids: BTreeSet<_> = script.iter().map(|&(id, _)| id).collect();
     let line_labels: BTreeMap<_, _> = recorded
         .line_romanizations
         .iter()
         .map(|(line, text)| {
-            if !script.contains_key(line.as_str())
-                || text.is_empty()
-                || text.contains(char::is_whitespace)
+            if !ids.contains(line.as_str()) || text.is_empty() || text.contains(char::is_whitespace)
             {
                 return Err(invalid("記録済み G2P の台詞IDまたは読みが不正です"));
             }
@@ -139,26 +134,16 @@ fn with_local_input<T>(
             })
         })
         .collect();
-    let script_readings: Vec<_> = track
-        .script
-        .lines
+    let script_readings: Vec<_> = script
         .iter()
-        .filter(|line| matches!(&line.kind, LineKind::Dialogue(_)))
-        .map(|line| {
-            (
-                line.id.as_str(),
-                line_labels
-                    .get(line.id.as_str())
-                    .map_or(&[][..], Vec::as_slice),
-            )
-        })
+        .map(|&(id, _)| (id, line_labels.get(id).map_or(&[][..], Vec::as_slice)))
         .collect();
-    let script_kana_counts: Vec<_> = script_readings
+    let script_kana_counts: Vec<_> = script
         .iter()
-        .map(|(id, _)| {
+        .map(|&(id, text)| {
             super::line_coverage::ctc_reading_kana_count(
-                script[id],
-                recorded.line_words.get(*id).map(Vec::as_slice),
+                text,
+                recorded.line_words.get(id).map(Vec::as_slice),
                 project_config,
             )
         })
@@ -173,10 +158,7 @@ fn with_local_input<T>(
         protected,
         occurrences: &occurrences,
         restart_targets: &[],
-        script: &script_readings
-            .iter()
-            .map(|(id, _)| script[id])
-            .collect::<Vec<_>>(),
+        script: &script.iter().map(|&(_, text)| text).collect::<Vec<_>>(),
         script_readings: &script_readings,
         script_kana_counts: &script_kana_counts,
         pickup_segments: coarse.pickup_segments.as_slice(),

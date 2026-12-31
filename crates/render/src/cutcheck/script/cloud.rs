@@ -83,10 +83,10 @@ pub(super) fn compare(
     let windows = document["windows"]
         .as_array()
         .ok_or_else(|| invalid("missing ASR windows"))?;
-    let lines: Vec<_> = dialogue(input.script).collect();
+    let lines: Vec<_> = input.script.dialogue().collect();
     let mut texts: Vec<_> = lines
         .iter()
-        .map(|(_, s)| s.as_str())
+        .map(|&(_, text)| text)
         .chain(source.iter().map(|s| s.text.as_str()))
         .collect();
     for w in windows {
@@ -103,8 +103,8 @@ pub(super) fn compare(
         .zip(&mut readings)
         .filter(|(_, k)| !k.is_empty())
         .map(|((line, text), kana)| ScriptLine {
-            line,
-            text: text.clone(),
+            line: line.line_number,
+            text: text.to_owned(),
             kana,
         })
         .collect();

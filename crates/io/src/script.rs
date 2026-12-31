@@ -138,6 +138,13 @@ impl Script {
             .collect()
     }
 
+    pub fn dialogue(&self) -> impl Iterator<Item = (&Line, &str)> {
+        self.lines.iter().filter_map(|line| match &line.kind {
+            LineKind::Dialogue(text) => Some((line, text.as_str())),
+            _ => None,
+        })
+    }
+
     pub fn se_cues(&self) -> impl Iterator<Item = (&Line, &CueMode, String)> {
         self.lines
             .iter()
@@ -831,14 +838,7 @@ mod tests {
         let loaded = Script::load(&path).expect("Script::load u2");
         let inspected = Script::inspect(&path, None).expect("Script::inspect u2");
 
-        let loaded_dialogues: Vec<&str> = loaded
-            .lines
-            .iter()
-            .filter_map(|l| match &l.kind {
-                LineKind::Dialogue(s) => Some(s.as_str()),
-                _ => None,
-            })
-            .collect();
+        let loaded_dialogues: Vec<&str> = loaded.dialogue().map(|(_, text)| text).collect();
         let inspect_dialogues: Vec<&str> = inspected
             .timeline
             .iter()

@@ -158,10 +158,8 @@ pub(super) fn plan_pauses(
     let borrowable = DisjointSpans::new(clock, wait_drops(ready).collect()).map_err(invalid)?;
     let dialogue_lines: BTreeSet<_> = track
         .script
-        .lines
-        .iter()
-        .filter(|line| matches!(line.kind, LineKind::Dialogue(_)))
-        .map(|line| line.id.as_str())
+        .dialogue()
+        .map(|(line, _)| line.id.as_str())
         .collect();
     let positioned = &archive.analysis.dialogue_positions;
     let adopted = adopted_dialogue(ready.ledger());

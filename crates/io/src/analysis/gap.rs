@@ -18,7 +18,7 @@ use otohane_plan::{
 };
 use sha2::{Digest, Sha256};
 
-use crate::{script::LineKind, work::PreparedTrack};
+use crate::work::PreparedTrack;
 
 use super::{
     invalid, AnalysisArtifact, Candidate, CandidateGeometry, Dialogue, DiscoveryGroup,
@@ -132,14 +132,10 @@ pub fn from_observations(
         .collect::<Vec<_>>();
     let dialogue: Vec<_> = track
         .script
-        .lines
-        .iter()
-        .filter_map(|line| match &line.kind {
-            LineKind::Dialogue(text) => Some(Dialogue {
-                dialogue_id: line.id.clone(),
-                text: text.clone(),
-            }),
-            _ => None,
+        .dialogue()
+        .map(|(line, text)| Dialogue {
+            dialogue_id: line.id.clone(),
+            text: text.to_owned(),
         })
         .collect();
     let marker = snapshot.audio(AudioRole::Marker).map(|audio| MarkerFile {

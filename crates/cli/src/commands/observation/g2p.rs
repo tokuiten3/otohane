@@ -6,7 +6,7 @@ use crate::{
     },
     workflow::observation_unavailable,
 };
-use otohane_io::{script::LineKind, work::PreparedTrack};
+use otohane_io::work::PreparedTrack;
 use otohane_perception::{
     asr_alignment::{AsrUnit, Morpheme},
     replay::ReplayStore,
@@ -210,18 +210,10 @@ impl<'a> G2pInput<'a> {
     fn script_lines(track: &'a PreparedTrack) -> BTreeMap<&'a str, &'a str> {
         track
             .script
-            .lines
-            .iter()
-            .filter_map(|line| match &line.kind {
-                LineKind::Dialogue(text) => Some((
-                    line.id.as_str(),
-                    track
-                        .script
-                        .readings
-                        .get(&line.id)
-                        .map_or(text.as_str(), |r| r.0.as_str()),
-                )),
-                _ => None,
+            .dialogue()
+            .map(|(line, text)| {
+                let reading = track.script.readings.get(&line.id);
+                (line.id.as_str(), reading.map_or(text, |r| r.0.as_str()))
             })
             .collect()
     }

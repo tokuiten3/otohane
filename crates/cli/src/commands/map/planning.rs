@@ -810,15 +810,13 @@ fn recovered_reading_edges(archive: &Archive) -> io::Result<RecoveredReadingEdge
 
 pub(super) fn unique_line_text(script: &Script) -> BTreeMap<String, Option<&str>> {
     let mut lines = BTreeMap::new();
-    for line in &script.lines {
-        if let LineKind::Dialogue(text) = &line.kind {
-            let text = fold_text(text);
-            if !text.is_empty() {
-                lines
-                    .entry(text)
-                    .and_modify(|id| *id = None)
-                    .or_insert(Some(line.id.as_str()));
-            }
+    for (line, text) in script.dialogue() {
+        let text = fold_text(text);
+        if !text.is_empty() {
+            lines
+                .entry(text)
+                .and_modify(|id| *id = None)
+                .or_insert(Some(line.id.as_str()));
         }
     }
     lines

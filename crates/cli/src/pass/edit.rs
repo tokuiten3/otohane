@@ -640,12 +640,8 @@ fn augment_verified_retake_ranges(
     evidence: &mut otohane_plan::edit_v3::CheckEvidence,
 ) {
     let script_texts: BTreeMap<&str, &str> = script
-        .lines
-        .iter()
-        .filter_map(|line| match &line.kind {
-            LineKind::Dialogue(text) => Some((line.id.as_str(), text.as_str())),
-            _ => None,
-        })
+        .dialogue()
+        .map(|(line, text)| (line.id.as_str(), text))
         .collect();
     let segments: Vec<_> = ledger.resolved_segments().collect();
     let hz = i64::from(ledger.binding().clock().rate().hz());

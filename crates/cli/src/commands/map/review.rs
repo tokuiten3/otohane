@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use otohane_io::script::{LineKind, Script};
+use otohane_io::script::Script;
 use otohane_perception::dialogue::kana::fold_text;
 use otohane_plan::edit_v3::{EditLedgerV3, SegmentKindV3};
 use serde::{Deserialize, Serialize};
@@ -107,12 +107,8 @@ pub(super) fn review(
     short: &[ShortRequest],
 ) -> Review {
     let dialogue: Vec<(&str, String)> = script
-        .lines
-        .iter()
-        .filter_map(|line| match &line.kind {
-            LineKind::Dialogue(text) => Some((line.id.as_str(), fold_text(text))),
-            _ => None,
-        })
+        .dialogue()
+        .map(|(line, text)| (line.id.as_str(), fold_text(text)))
         .collect();
     let order: BTreeMap<&str, usize> = dialogue
         .iter()

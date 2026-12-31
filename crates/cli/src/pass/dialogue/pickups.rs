@@ -4,7 +4,7 @@ use std::{
     io,
 };
 
-use otohane_io::{script::LineKind, work::PreparedTrack};
+use otohane_io::work::PreparedTrack;
 use otohane_perception::dialogue::{
     kana::kana_axes,
     performed_sound::{classify_sound, SoundKind},
@@ -144,12 +144,8 @@ impl TailPickupDiscovery<'_> {
     ) {
         let script: Vec<_> = track
             .script
-            .lines
-            .iter()
-            .filter_map(|line| match &line.kind {
-                LineKind::Dialogue(text) => Some((line.id.as_str(), text.as_str())),
-                _ => None,
-            })
+            .dialogue()
+            .map(|(line, text)| (line.id.as_str(), text))
             .collect();
         let mut claimed: BTreeSet<_> = coarse
             .lines
@@ -275,16 +271,8 @@ pub(in crate::pass) fn discover_tail_pickups<'a>(
 ) -> Option<TailPickupDiscovery<'a>> {
     let script: Vec<_> = track
         .script
-        .lines
-        .iter()
-        .filter_map(|line| match &line.kind {
-            LineKind::Dialogue(text)
-                if classify_sound(text, &track.project) == SoundKind::Words =>
-            {
-                Some((line, text.as_str()))
-            }
-            _ => None,
-        })
+        .dialogue()
+        .filter(|(_, text)| classify_sound(text, &track.project) == SoundKind::Words)
         .collect();
     let (last, earlier) = script.split_last()?;
     let (last_line, last_text) = *last;

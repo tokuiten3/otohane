@@ -110,12 +110,8 @@ fn line_takes(archive: &Archive, script: &Script) -> io::Result<BTreeMap<String,
     let source = &archive.source;
     let by_text = unique_line_text(script);
     let text_of: BTreeMap<&str, String> = script
-        .lines
-        .iter()
-        .filter_map(|line| match &line.kind {
-            LineKind::Dialogue(text) => Some((line.id.as_str(), fold_text(text))),
-            _ => None,
-        })
+        .dialogue()
+        .map(|(line, text)| (line.id.as_str(), fold_text(text)))
         .collect();
     let complete = |line: &str, heard: &str| {
         text_of

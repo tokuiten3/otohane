@@ -640,10 +640,8 @@ pub(super) fn run_with_fade(
     }
     let dialogue: Vec<(usize, &str)> = inputs
         .script
-        .lines
-        .iter()
-        .filter(|line| matches!(line.kind, LineKind::Dialogue(_)))
-        .map(|line| (line.line_number, line.id.as_str()))
+        .dialogue()
+        .map(|(line, _)| (line.line_number, line.id.as_str()))
         .collect();
     let lines = Lines {
         kinds: inputs

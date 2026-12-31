@@ -29,8 +29,6 @@ fn generated_se_boundaries_preserve_voice_and_performance_geometry() {
 #[test]
 #[ignore = "requires the real SoundCraft CLI"]
 fn selected_se_anchors_reach_both_outputs_and_review_check() {
-    use otohane_io::script::LineKind;
-
     let binary = binary();
     let fixture = se_fixture_inner(false, Some((3, 9.0)), false);
     let asr = verified_speech(
@@ -44,9 +42,8 @@ fn selected_se_anchors_reach_both_outputs_and_review_check() {
     let ordinary: Vec<_> = fixture
         .track
         .script
-        .lines
-        .iter()
-        .filter(|line| matches!(line.kind, LineKind::Dialogue(_)))
+        .dialogue()
+        .map(|(line, _)| line)
         .collect();
     assert_eq!(
         archive.dialogue_positions[&ordinary[0].id][0].end().value(),

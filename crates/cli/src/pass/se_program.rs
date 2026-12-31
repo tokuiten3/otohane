@@ -485,10 +485,8 @@ mod single_speaker_pan_override_tests {
         let catalog = BoundaryCatalog::new(&binding, points).expect("catalog");
         let dialogue_ids: Vec<Id> = prepared
             .script
-            .lines
-            .iter()
-            .filter(|line| matches!(line.kind, otohane_io::script::LineKind::Dialogue(_)))
-            .map(|line| Id::parse(line.id.clone()).expect("dialogue id"))
+            .dialogue()
+            .map(|(line, _)| Id::parse(line.id.clone()).expect("dialogue id"))
             .collect();
         let segment = SegmentV3 {
             id: Id::parse("seg-0".into()).expect("seg id"),

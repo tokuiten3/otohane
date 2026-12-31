@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, io, path::Path};
 
-use otohane_io::script::{LineKind, Script};
+use otohane_io::script::Script;
 use otohane_plan::{
     decisions::Severity,
     measurement::{MeasurementResult, MeasurementState, RenderScope},
@@ -179,13 +179,6 @@ pub(crate) struct ScriptMatchAudio<'a> {
     pub voice_frames: usize,
 }
 
-fn dialogue(script: &Script) -> impl Iterator<Item = (usize, &String)> {
-    script.lines.iter().filter_map(|line| match &line.kind {
-        LineKind::Dialogue(text) => Some((line.line_number, text)),
-        _ => None,
-    })
-}
-
 pub(crate) fn check_script_match(
     snapshot: &InputSnapshot,
     output_duration_s: f64,
@@ -294,18 +287,22 @@ fn compare(
                 .into(),
         );
     }
-    if dialogue(input.script)
-        .map(|(line, _)| line)
+    if input
+        .script
+        .dialogue()
+        .map(|(line, _)| line.line_number)
         .ne(document.script_kana.keys().copied())
     {
         return Err("recorded script readings do not cover the snapshot dialogue lines".into());
     }
-    let lines: Vec<_> = dialogue(input.script)
+    let lines: Vec<_> = input
+        .script
+        .dialogue()
         .filter_map(|(line, text)| {
-            let kana = &document.script_kana[&line];
+            let kana = &document.script_kana[&line.line_number];
             (!kana.is_empty()).then(|| ScriptLine {
-                line,
-                text: text.clone(),
+                line: line.line_number,
+                text: text.to_owned(),
                 kana: kana.clone(),
             })
         })

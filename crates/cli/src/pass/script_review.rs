@@ -2,10 +2,7 @@ use crate::util::InvalidResultExt;
 use otohane_foundation::config::ProjectConfig;
 use std::{collections::BTreeMap, io};
 
-use otohane_io::{
-    analysis::AnalysisArtifact,
-    script::{LineKind, Script},
-};
+use otohane_io::{analysis::AnalysisArtifact, script::Script};
 use otohane_perception::dialogue::{
     kana::kana_axes,
     retake::{
@@ -47,14 +44,7 @@ pub(super) fn measure(
         .into_iter()
         .map(|(_, text)| text.chars().collect())
         .collect::<Vec<_>>();
-    let dialogue: Vec<_> = script
-        .lines
-        .iter()
-        .filter_map(|line| match &line.kind {
-            LineKind::Dialogue(text) => Some((line, text.as_str())),
-            _ => None,
-        })
-        .collect();
+    let dialogue: Vec<_> = script.dialogue().collect();
     let texts = dialogue
         .iter()
         .map(|(_, text)| *text)

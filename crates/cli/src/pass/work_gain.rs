@@ -1,6 +1,4 @@
 #[cfg(test)]
-use otohane_io::script::LineKind;
-#[cfg(test)]
 use otohane_plan::{
     interval::{DisjointSpans, SourceRange},
     time::Source,

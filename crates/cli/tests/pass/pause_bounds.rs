@@ -286,11 +286,7 @@ fn render_pauses(fixture: PauseFixture) -> RenderedPauses {
     let track = prepare(&work);
     let archive = load_analysis(&analysis, &track.snapshot, id).unwrap();
     let stops = [0, 12, 16, 36, 40, 56, 60, 80, 84, 100, 104, 120];
-    let mut lines = track
-        .script
-        .lines
-        .iter()
-        .filter(|line| matches!(line.kind, LineKind::Dialogue(_)));
+    let mut lines = track.script.dialogue().map(|(line, _)| line);
     let parts = stops
         .windows(2)
         .enumerate()

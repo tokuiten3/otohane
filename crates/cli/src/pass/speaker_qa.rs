@@ -564,22 +564,16 @@ pub(crate) fn projection(
                 continue;
             }
             let (line, text) = selected
-                .lines
-                .iter()
-                .find_map(|l| match &l.kind {
-                    otohane_io::script::LineKind::Dialogue(text) if l.id == clip.utterance_id => {
-                        Some((l.line_number, text))
-                    }
-                    _ => None,
-                })
+                .dialogue()
+                .find(|(line, _)| line.id == clip.utterance_id)
                 .ok_or_else(|| invalid("missing placed dialogue in script"))?;
             entries.push((
                 clip.program[0],
-                line,
+                line.line_number,
                 speaker,
                 &clip.block_id,
                 &clip.utterance_id,
-                text.clone(),
+                text.to_owned(),
             ));
         }
     }
@@ -1257,17 +1251,12 @@ pub(crate) fn short_repeats(
     rate: u32,
     segments: &[(i64, i64, &str)],
 ) -> Vec<otohane_render::cutcheck::script_review::short_duplicate::ShortDuplicate> {
-    use otohane_io::script::LineKind;
     use otohane_perception::dialogue::kana::kana_axes;
     use otohane_render::cutcheck::script_review::{self, short_duplicate};
 
     let raw_lines: Vec<(&str, &str)> = script
-        .lines
-        .iter()
-        .filter_map(|line| match &line.kind {
-            LineKind::Dialogue(text) => Some((line.id.as_str(), text.as_str())),
-            _ => None,
-        })
+        .dialogue()
+        .map(|(line, text)| (line.id.as_str(), text))
         .collect();
     if raw_lines.is_empty() {
         return Vec::new();

@@ -788,11 +788,7 @@ fn speaker_workflow(soundcraft: Option<std::path::PathBuf>) {
             let qa = &production_doc["speakers"]["measurements"][speaker];
             let mut script = otohane_io::script::Script::load(&root.join("script.yaml")).unwrap();
             script.retain_voice(speaker).unwrap();
-            let line = script
-                .lines
-                .iter()
-                .find(|l| matches!(l.kind, otohane_io::script::LineKind::Dialogue(_)))
-                .unwrap();
+            let (line, _) = script.dialogue().next().unwrap();
             let transcript = json!({"text":text,"times":(0..text.chars().count()).map(|i|0.2+i as f64*0.05).collect::<Vec<_>>()});
             use otohane_render::cutcheck::script::{
                 PARAKEET_MODEL_SHA256, PARAKEET_VOCABULARY_SHA256,

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::io;
 
 use otohane_io::analysis::SourceAsrSegment;
-use otohane_io::script::{LineKind, Script};
+use otohane_io::script::Script;
 use otohane_perception::dialogue::kana::{kana_axes, normalized_distance, KanaAxes};
 use otohane_perception::dialogue::looks_nonverbal;
 use otohane_perception::dialogue::performed_sound::is_nonlexical;
@@ -196,21 +196,17 @@ fn add_retake_positions(
     project_config: &ProjectConfig,
 ) {
     let lines: BTreeMap<_, _> = script
-        .lines
-        .iter()
-        .filter_map(|line| {
-            let LineKind::Dialogue(text) = &line.kind else {
-                return None;
-            };
+        .dialogue()
+        .map(|(line, text)| {
             let clauses = lexical_clauses(text, rate, project_config);
             let views = (0..clauses.len())
                 .flat_map(|start| (start + 1..=clauses.len()).map(move |end| (start, end)))
                 .map(|(start, end)| Counted::new(kana_axes(&clauses[start..end].concat())))
                 .collect::<Vec<_>>();
-            Some((
+            (
                 line.id.as_str(),
                 (views, Counted::new(kana_axes(&clauses.concat()))),
-            ))
+            )
         })
         .collect();
     let lexical_asr = asr.iter().filter(|segment| {
