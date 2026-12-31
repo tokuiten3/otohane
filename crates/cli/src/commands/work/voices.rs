@@ -1265,7 +1265,7 @@ mod overlay_gain_tests {
             median: -24.0,
             levels: BTreeMap::from([
                 (("A".into(), "s1".into()), -24.0),
-                (("B".into(), "s1".into()), -23.0), // session offset = -1.0 dB -> overlay composite -145.0 dB
+                (("B".into(), "s1".into()), -23.0),
             ]),
         };
         apply_session_levels(&mut project, &voices, &levels).unwrap();
@@ -1278,7 +1278,6 @@ mod overlay_gain_tests {
         );
         assert_eq!(project.tracks[1].gain_db + project.regions[2].gain_db, -1.0);
 
-        // Adding negative common gain continues to stay within SoundCraft bounds.
         distribute_voice_track_gains(&mut project, -5.0).unwrap();
         assert_eq!(project.tracks[1].gain_db, -6.0);
         assert_eq!(project.regions[1].gain_db, -144.0);
@@ -1296,7 +1295,7 @@ mod overlay_gain_tests {
             median: -180.0,
             levels: BTreeMap::from([
                 (("A".into(), "s1".into()), -180.0),
-                (("B".into(), "s1".into()), -30.0), // session offset = -150.0 dB -> overlay composite -294.0 dB < -288.0 dB
+                (("B".into(), "s1".into()), -30.0),
             ]),
         };
         let err = apply_session_levels(&mut project, &voices, &levels).unwrap_err();

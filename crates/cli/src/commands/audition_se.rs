@@ -828,7 +828,6 @@ mod tests {
         let state_dir = output.join(STATE_DIR);
         fs::create_dir_all(&state_dir).expect("mkdir state");
 
-        // Quantizes common gain to 0.1 dB matching gain_plan::quantize.
         fs::write(
             state_dir.join("gain-reference.json"),
             r#"{"schema":"otohane.gain-reference.v1","voice_median_lufs":-25.0,"output_lufs":-23.04,"peak_ceiling_dbfs":-1.0}"#,
@@ -837,7 +836,6 @@ mod tests {
         let reference = MixReference::load_explicit(&output, &[], None).expect("load quantized");
         assert_eq!(reference.common_gain_db, 2.0);
 
-        // Rejects common_gain_db outside [-30, 30].
         fs::write(
             state_dir.join("gain-reference.json"),
             r#"{"schema":"otohane.gain-reference.v1","voice_median_lufs":-60.0,"output_lufs":-20.0,"peak_ceiling_dbfs":-1.0}"#,
@@ -845,7 +843,6 @@ mod tests {
         .expect("write out-of-range ref");
         assert!(MixReference::load_explicit(&output, &[], None).is_err());
 
-        // Rejects invalid schema / peak_ceiling_dbfs > 0.
         fs::write(
             state_dir.join("gain-reference.json"),
             r#"{"voice_median_lufs":-30.0,"output_lufs":-23.0,"peak_ceiling_dbfs":-1.0}"#,
@@ -1063,13 +1060,11 @@ mod tests {
             .iter()
             .find(|e| e["label"] == "クリック")
             .expect("click entry");
-        // Standard voice median = -23.0, inherited library ref = -33.0 => -10.0 + (-23.0 - -33.0) = 0.0 dB.
         assert_eq!(click["label_gain_db"].as_f64(), Some(0.0));
         assert_eq!(
             click["sources"][0]["audio"]["provisional_mix"]["requested_gain_db"].as_f64(),
             Some(0.0)
         );
-        // Unreferenced direct path gain -6.04 is quantized via se_mix_gain to -6.0 dB.
         let unref = entries
             .iter()
             .find(|e| e["label"] == "未参照")
@@ -1126,7 +1121,6 @@ mod tests {
             ),
         )
         .expect("write work");
-        // Common gain = +1.0 dB (-23.0 - (-24.0)).
         fs::write(
             work.join("build").join(STATE_DIR).join("gain-reference.json"),
             r#"{"schema":"otohane.gain-reference.v1","voice_median_lufs":-24.0,"output_lufs":-23.0,"peak_ceiling_dbfs":-1.0}"#,
@@ -1151,7 +1145,6 @@ mod tests {
             .iter()
             .find(|e| e["label"] == "タップ")
             .expect("tap entry");
-        // word -0.05 + layer 0.0 + common +1.0 = +0.95 -> +1.0 dB (single se_mix_gain round).
         assert_eq!(
             tap["sources"][0]["audio"]["provisional_mix"]["requested_gain_db"].as_f64(),
             Some(1.0)
@@ -1231,7 +1224,6 @@ mod tests {
         .expect("direct-path-only work must ignore broken machine default library");
         assert_eq!(manifest["entries"].as_array().expect("entries").len(), 1);
 
-        // Contrast: a work that DOES reference a library asset ID attempts to read the default library and fails on the broken file.
         fs::write(
             work.join("se_labels.yaml"),
             concat!(

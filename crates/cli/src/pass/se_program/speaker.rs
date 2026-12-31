@@ -439,11 +439,9 @@ mod tests {
                 .map(|_| ())
         };
 
-        // Active voice is [10_000, 50_000]. Unmasked start at 0..40_000 passes under AllowUnmasked.
         run_case(ContinuousSeOnset::AllowUnmasked, 0, 40_000)
             .expect("allow_unmasked permits unmasked start");
 
-        // Unmasked start at 0..40_000 fails under RequireVoiceOverlap.
         let err_start = run_case(ContinuousSeOnset::RequireVoiceOverlap, 0, 40_000)
             .expect_err("unmasked start must fail");
         assert!(
@@ -451,7 +449,6 @@ mod tests {
             "{err_start}"
         );
 
-        // Unmasked stop at 15_000..70_000 fails under RequireVoiceOverlap.
         let err_stop = run_case(ContinuousSeOnset::RequireVoiceOverlap, 15_000, 70_000)
             .expect_err("unmasked stop must fail");
         assert!(
@@ -459,7 +456,6 @@ mod tests {
             "{err_stop}"
         );
 
-        // Both start and stop overlapping active voice [10_000, 50_000] succeeds.
         run_case(ContinuousSeOnset::RequireVoiceOverlap, 15_000, 45_000)
             .expect("overlapped start and stop must succeed");
     }

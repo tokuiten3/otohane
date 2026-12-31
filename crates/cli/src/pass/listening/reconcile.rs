@@ -1546,7 +1546,6 @@ mod tests {
             serde_json::json!([])
         );
 
-        // Writing --out inside the sealed build directory must be rejected.
         let inside_build = build_dir.join("reconcile.json");
         let err = run(&[
             "--build-report".into(),

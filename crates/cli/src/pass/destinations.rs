@@ -288,7 +288,6 @@ mod tests {
         assert!(pack_destination_outside(&inside, &[&build_root]).is_err());
         assert!(!build_root.join("sub").exists());
 
-        // Traversal through a nonexistent sibling must be rejected before creating any directory.
         let traversal = root
             .path()
             .join("ghost")
@@ -300,7 +299,6 @@ mod tests {
         assert!(!root.path().join("ghost").exists());
         assert!(!build_root.join("sub").exists());
 
-        // Multiple protected roots must all be enforced.
         let inside_prev = prev_root.join("sub").join("pack");
         assert!(pack_destination_outside(
             &inside_prev,

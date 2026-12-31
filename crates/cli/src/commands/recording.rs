@@ -420,7 +420,6 @@ fn resolve_installed_soundcraft(
 
 fn find_soundcraft(explicit: Option<&OsStr>, path: Option<&OsStr>) -> Option<PathBuf> {
     if let Some(value) = explicit.filter(|value| !value.is_empty()) {
-        // `require_soundcraft` rejects an unusable path; commands that never render ignore it.
         return Some(std::path::absolute(value).map_or_else(
             |_| PathBuf::from(value),
             |path| path.canonicalize().unwrap_or(path),
@@ -475,7 +474,6 @@ impl RecordedInput {
                 Ok(AsrSegment {
                     text: segment.text,
                     range: SourceRange::from_values(clock, start, end).or_invalid()?,
-
                     position: if segment.position_verified {
                         AsrPositionEvidence::ProviderVerified
                     } else {

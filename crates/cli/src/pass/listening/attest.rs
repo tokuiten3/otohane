@@ -940,7 +940,6 @@ mod tests {
         fs::create_dir_all(root.path().join("baz.receipts")).expect("create baz.receipts");
         fs::write(&verdicts_inside, "{}").expect("write verdicts");
 
-        // --out bar.receipts collides with its own receipt::root_for(out).
         let err = Request::load(&words(&[
             "--pack",
             &pack.display().to_string(),
@@ -951,7 +950,6 @@ mod tests {
         .expect("expected self collision");
         assert!(err.to_string().contains(".receipts"), "{err}");
 
-        // --out foo.json --pack foo.receipts collides on receipt::root_for(out).
         assert!(Request::load(&words(&[
             "--pack",
             &pack.display().to_string(),
@@ -960,7 +958,6 @@ mod tests {
         ]))
         .is_err());
 
-        // Input inside receipt::root_for(out) must also be rejected.
         let other_pack = root.path().join("other-pack");
         fs::create_dir(&other_pack).expect("create other-pack");
         let baz_json = root.path().join("baz.json");
@@ -974,7 +971,6 @@ mod tests {
         ]))
         .is_err());
 
-        // Duplicate switches are rejected cleanly.
         for dup in [
             &["--pack", "p", "--out", "o.json", "--json", "--json"][..],
             &[
@@ -1000,7 +996,6 @@ mod tests {
             assert!(err.to_string().contains("duplicate"), "{err}");
         }
 
-        // Passing a switch token in a flag value position must fail instead of being stripped.
         assert!(Request::load(&words(&[
             "--pack",
             "p",

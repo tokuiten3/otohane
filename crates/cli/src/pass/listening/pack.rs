@@ -1636,7 +1636,6 @@ mod tests {
         let report_a = write_sealed_build(&build_a, &build_id_a, &timeline);
         let report_b = write_sealed_build(&build_b, &build_id_b, &timeline);
 
-        // Create a sealed mix-report.json in a separate mix directory referencing build_a.
         let mix_dir = root.path().join("finished-mix");
         fs::create_dir(&mix_dir).expect("create mix_dir");
         fs::write(
@@ -1664,7 +1663,6 @@ mod tests {
         )
         .expect("write mix-report.sha256");
 
-        // Writing inside mix-report's own dir must fail without creating subdirectories.
         assert!(run(&[
             "mix".into(),
             "--mix-report".into(),
@@ -1676,7 +1674,6 @@ mod tests {
         .is_err());
         assert!(!mix_dir.join("sub").exists());
 
-        // Writing inside --diff-from's sealed build dir must also fail cleanly.
         assert!(run(&[
             "mix".into(),
             "--build-report".into(),

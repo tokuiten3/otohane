@@ -358,7 +358,6 @@ mod tests {
             assert!(rendered.is_some(), "expected help for {valid:?}");
         }
 
-        // With --json extracted upfront, doctor --json --help and pack --json asr --help resolve cleanly.
         for with_json in [
             &["doctor", "--json", "--help"][..],
             &["--json", "doctor", "--help"],
@@ -374,7 +373,6 @@ mod tests {
             );
         }
 
-        // Unknown subcommands must not match help.
         assert!(help_text(&words(&["pack", "bogus", "--help"])).is_none());
         assert!(help_text(&words(&["config", "bogus", "--help"])).is_none());
         assert!(help_text(&words(&["bogus", "--help"])).is_none());
@@ -518,7 +516,6 @@ mod tests {
             0
         );
 
-        // Zero-flag config schema also succeeds cleanly.
         assert_eq!(
             dispatch(&words(&["config", "schema"]), false).expect("zero-flag schema"),
             0

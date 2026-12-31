@@ -475,7 +475,6 @@ mod tests {
         let mut cursor = ArgCursor::new(&empty_path);
         assert!(parse(&mut cursor).is_err());
 
-        // Leading --json before <work> works end-to-end.
         let fixture = multi_speaker_fixture(
             &[([48_000, 96_000], "はじめのことばです")],
             &[([48_000, 96_000], "つぎのことばです")],

@@ -654,25 +654,21 @@ mod single_speaker_pan_override_tests {
         let (ready, ir, acoustics, empty) = ready_ledger_and_ir(
             &prepared,
             &[
-                // Ledger anchor pan 0.2 overridden by cue override (0.5).
                 (
                     se_ids[0].as_str(),
                     12_000,
                     Some(Pan::new(0.2).expect("pan")),
                 ),
-                // Ledger anchor pan 0.2 overridden by label override (-0.4).
                 (
                     se_ids[1].as_str(),
                     24_000,
                     Some(Pan::new(0.2).expect("pan")),
                 ),
-                // No decision override -> keeps ledger anchor pan (0.3).
                 (
                     se_ids[2].as_str(),
                     36_000,
                     Some(Pan::new(0.3).expect("pan")),
                 ),
-                // Multi-layer cue overridden to -0.8.
                 (
                     se_ids[3].as_str(),
                     48_000,
