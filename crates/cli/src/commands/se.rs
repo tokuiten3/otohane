@@ -1,9 +1,5 @@
 mod preparation;
-use super::{
-    audition_se::{run_explicit, AuditionRequest},
-    cli_args::SeCommand,
-    config::extract_work_se_info,
-};
+use super::{audition_se::run_explicit, cli_args::SeCommand, config::extract_work_se_info};
 use crate::util::{invalid, InvalidResultExt};
 use otohane_foundation::config::MachineConfig;
 use otohane_io::{
@@ -51,21 +47,7 @@ pub fn run(args: &[String]) -> io::Result<Value> {
             machine_home,
             force,
         } => run_resolve(&work, out.as_deref(), machine_home.as_deref(), force),
-        SeCommand::Audition {
-            work,
-            out,
-            build_report,
-            steps,
-            cache,
-            record_verdict,
-        } => run_explicit(AuditionRequest {
-            work,
-            out,
-            build_report,
-            steps,
-            cache,
-            record_verdict,
-        }),
+        SeCommand::Audition(request) => run_explicit(request),
     }
 }
 

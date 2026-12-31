@@ -141,28 +141,35 @@ impl Cache {
     }
 }
 
-pub(super) struct CacheUpdate {
-    _lock: File,
-    path: PathBuf,
-    pub cache: Cache,
+pub(super) struct Session {
+    pub(super) cache: Cache,
+    commit: Option<(File, PathBuf)>,
 }
 
-impl CacheUpdate {
-    pub(super) fn open(path: &Path) -> io::Result<Self> {
+impl Session {
+    pub(super) fn read(path: Option<&Path>) -> io::Result<Self> {
+        Ok(Self {
+            cache: Cache::load(path)?,
+            commit: None,
+        })
+    }
+    pub(super) fn record(path: &Path, submitted: Vec<Submitted>) -> io::Result<Self> {
         let parent = path
             .parent()
             .ok_or_else(|| invalid("--cache の親ディレクトリがありません"))?;
         fs::create_dir_all(parent)?;
         let file = otohane_persistence::lock_directory(parent)?;
-        let cache = Cache::load(Some(path))?;
+        let mut cache = Cache::load(Some(path))?;
+        cache.record(submitted);
         Ok(Self {
-            _lock: file,
-            path: path.to_owned(),
             cache,
+            commit: Some((file, path.to_owned())),
         })
     }
-
-    pub(super) fn save(&self) -> io::Result<()> {
-        self.cache.save(&self.path)
+    pub(super) fn save(self) -> io::Result<()> {
+        if let Some((_lock, path)) = self.commit {
+            self.cache.save(&path)?;
+        }
+        Ok(())
     }
 }

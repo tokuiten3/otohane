@@ -185,7 +185,7 @@ impl ScriptInspectArgs {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum SeCommand {
+pub(super) enum SeCommand {
     Index {
         dir: PathBuf,
         out: PathBuf,
@@ -199,18 +199,11 @@ pub enum SeCommand {
         machine_home: Option<PathBuf>,
         force: bool,
     },
-    Audition {
-        work: PathBuf,
-        out: PathBuf,
-        build_report: Option<PathBuf>,
-        steps: Vec<f64>,
-        cache: Option<PathBuf>,
-        record_verdict: Option<PathBuf>,
-    },
+    Audition(super::audition_se::AuditionRequest),
 }
 
 impl SeCommand {
-    pub fn parse(args: &[String]) -> io::Result<Self> {
+    pub(super) fn parse(args: &[String]) -> io::Result<Self> {
         let mut cursor = ArgCursor::new(args);
         let sub = cursor.next().ok_or_else(|| invalid(super::se::HELP))?;
         if cursor.has_inline_value() {
@@ -330,14 +323,16 @@ impl SeCommand {
                 if record_verdict.is_some() && cache.is_none() {
                     return Err(invalid("--record-verdict には --cache が必要です"));
                 }
-                Ok(Self::Audition {
+                Ok(Self::Audition(super::audition_se::AuditionRequest {
                     work,
                     out,
                     build_report,
                     steps: steps.unwrap_or_default(),
-                    cache,
-                    record_verdict,
-                })
+                    cache: cache.map(|path| super::audition_se::AuditionCache {
+                        path,
+                        record_verdict,
+                    }),
+                }))
             }
             _ => Err(invalid(super::se::HELP)),
         }
@@ -759,10 +754,7 @@ mod tests {
         .expect("se audition");
         assert!(matches!(
             aud,
-            SeCommand::Audition {
-                build_report: Some(_),
-                ..
-            }
+            SeCommand::Audition(request) if request.build_report.is_some()
         ));
         assert!(SeCommand::parse(&words(&[
             "audition",

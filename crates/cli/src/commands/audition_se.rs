@@ -28,13 +28,19 @@ const MANIFEST: &str = "audition-manifest.json";
 const SCHEMA: &str = "otohane.se-audition.v1";
 const STANDARD_VOICE_LUFS: f64 = -23.0;
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct AuditionCache {
+    pub(super) path: PathBuf,
+    pub(super) record_verdict: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct AuditionRequest {
     pub(super) work: PathBuf,
     pub(super) out: PathBuf,
     pub(super) build_report: Option<PathBuf>,
     pub(super) steps: Vec<f64>,
-    pub(super) cache: Option<PathBuf>,
-    pub(super) record_verdict: Option<PathBuf>,
+    pub(super) cache: Option<AuditionCache>,
 }
 
 #[derive(Serialize)]
@@ -197,171 +203,192 @@ impl MixReference {
     }
 }
 
+enum UseMaterial<'a> {
+    Asset(&'a Layer),
+    Pattern { number: usize, layers: &'a [Layer] },
+}
+impl<'a> UseMaterial<'a> {
+    fn layers(&self) -> &'a [Layer] {
+        match self {
+            Self::Asset(layer) => std::slice::from_ref(*layer),
+            Self::Pattern { layers, .. } => layers,
+        }
+    }
+    fn number(&self) -> Option<usize> {
+        match self {
+            Self::Asset(_) => None,
+            Self::Pattern { number, .. } => Some(*number),
+        }
+    }
+}
+
+struct RenderPass<'a> {
+    out: &'a Path,
+    prefix: &'a str,
+    common_gain_db: f64,
+    label_gain_db: f64,
+    converted_dir: Option<&'a Path>,
+    offsets: &'a [f64],
+    assets: &'a mut BTreeMap<ContentHash, levels::AssetLevels>,
+}
+
 struct Use<'a> {
     role: &'a str,
-    pattern_number: Option<usize>,
+    material: UseMaterial<'a>,
     binding: &'a Binding,
-    layers: &'a [Layer],
     cache_key: String,
 }
 
 impl<'a> Use<'a> {
-    fn new(
-        role: &'a str,
-        binding: &'a Binding,
-        pattern_number: Option<usize>,
-        layers: &'a [Layer],
-    ) -> Self {
+    fn new(role: &'a str, binding: &'a Binding, material: UseMaterial<'a>) -> Self {
         fn range(layer: &Layer) -> (ContentHash, u64, u64) {
             (layer.asset.sha256, layer.start, layer.end)
         }
-        let key = if let Some(number) = pattern_number {
-            let composition = layers
-                .iter()
-                .map(|layer| {
-                    (
-                        range(layer),
-                        layer.at_s.as_str().trim(),
-                        layer.gain_db.unwrap_or(0.0) + 0.0,
-                    )
-                })
-                .collect::<Vec<_>>();
-            json!([role, number, composition])
-        } else {
-            let (sha, start, end) = range(&layers[0]);
-            json!([sha, start, end, role])
+        let key = match &material {
+            UseMaterial::Pattern { number, layers } => {
+                let composition = layers
+                    .iter()
+                    .map(|layer| {
+                        (
+                            range(layer),
+                            layer.at_s.as_str().trim(),
+                            layer.gain_db.unwrap_or(0.0) + 0.0,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                json!([role, number, composition])
+            }
+            UseMaterial::Asset(layer) => {
+                let (sha, start, end) = range(layer);
+                json!([sha, start, end, role])
+            }
         };
         Self {
             role,
-            pattern_number,
+            material,
             binding,
-            layers,
             cache_key: digest(&key),
         }
     }
 
-    fn mix_gain_db(
-        &self,
-        common_gain_db: f64,
-        label_gain_db: f64,
-        layer_gain_db: f64,
-    ) -> io::Result<f64> {
-        se_mix_gain(common_gain_db, label_gain_db, layer_gain_db)
-            .map(|gain| gain.db())
-            .map_err(invalid)
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "The audition compares independent source, placement and output parameters"
-    )]
-    fn render(
-        &self,
-        out: &Path,
-        prefix: &str,
-        common_gain_db: f64,
-        label_gain_db: f64,
-        converted_dir: Option<&Path>,
-        offsets: &[f64],
-        assets: &mut BTreeMap<ContentHash, levels::AssetLevels>,
-    ) -> io::Result<Entry<'a>> {
-        let mut sources = Vec::new();
-        let mut pattern = Vec::new();
-        let mut warnings = Vec::new();
-        let mut steps = Vec::new();
-        let label_mix_db = self.mix_gain_db(common_gain_db, label_gain_db, 0.0)?;
-        let mut pattern_mix = self.pattern_number.is_some().then(Vec::new);
-        for (i, layer) in self.layers.iter().enumerate() {
-            let at_s = layer.at_s.as_str().trim().parse::<f64>().map_err(invalid)?;
-            let gain_db = layer.gain_db.unwrap_or(0.0);
-            let layer_mix_db = self.mix_gain_db(common_gain_db, label_gain_db, gain_db)?;
-            let layer_number = self.pattern_number.map(|_| i + 1);
-            let (samples, warning) =
-                wav::read_source(layer, assets, self.role, self.pattern_number, layer_number)?;
-            warnings.extend(warning);
-            let name = match self.pattern_number {
-                Some(_) => format!("{prefix}-layer-{:02}", i + 1),
-                None => prefix.to_owned(),
-            };
-            let audio = wav::write_pair(
-                out,
-                &name,
-                &samples,
-                layer.asset.rate,
-                layer.asset.channels,
-                layer_mix_db,
-                None,
-            )?;
-            if self.pattern_number.is_some() {
-                let provisional = pattern_mix
-                    .as_mut()
-                    .map(|mix| (mix, layer_mix_db - label_mix_db));
-                wav::add_layer(
-                    &mut pattern,
-                    layer,
-                    &samples,
-                    gain_db,
-                    converted_dir,
-                    provisional,
-                )?;
-            } else {
-                steps = wav::write_steps(
-                    out,
-                    prefix,
-                    &samples,
-                    layer.asset.rate,
-                    layer.asset.channels,
-                    layer_mix_db,
-                    offsets,
-                )?;
-            }
-            sources.push(Source {
-                layer_number,
-                asset_id: &layer.asset.id,
-                asset_path: &layer.asset.path,
-                asset_sha256: layer.asset.sha256,
-                source_start_frames: layer.start,
-                source_end_frames: layer.end,
-                source_sample_rate: layer.asset.rate,
-                at_s,
-                layer_gain_db: gain_db,
-                audio,
-            });
-        }
-        let pattern_audio = if self.pattern_number.is_some() {
-            let pair = wav::write_pair(
-                out,
-                prefix,
-                &pattern,
-                wav::PATTERN_RATE,
-                2,
-                label_mix_db,
-                pattern_mix.as_deref(),
-            )?;
-            steps = wav::write_steps(
-                out,
-                prefix,
-                pattern_mix.as_deref().unwrap_or(&pattern),
-                wav::PATTERN_RATE,
-                2,
-                label_mix_db,
-                offsets,
-            )?;
-            Some(pair)
-        } else {
-            None
-        };
-        Ok(Entry {
+    fn render(&self, pass: RenderPass<'_>, fit: Value) -> io::Result<Entry<'a>> {
+        let mut entry = Entry {
             label: self.role,
             role: self.role,
-            pattern_number: self.pattern_number,
-            label_gain_db,
+            pattern_number: self.material.number(),
+            label_gain_db: pass.label_gain_db,
             cache_key: self.cache_key.clone(),
-            sources,
-            pattern_audio,
-            steps,
-            warnings,
-        })
+            sources: Vec::new(),
+            pattern_audio: None,
+            steps: Vec::new(),
+            warnings: Vec::new(),
+            fit,
+        };
+        let label_mix = mix_gain_db(pass.common_gain_db, pass.label_gain_db, 0.)?;
+        match self.material {
+            UseMaterial::Asset(layer) => pass.render_asset(layer, &mut entry)?,
+            UseMaterial::Pattern { layers, .. } => {
+                pass.render_pattern(layers, label_mix, &mut entry)?
+            }
+        }
+        Ok(entry)
+    }
+}
+
+fn mix_gain_db(common: f64, label: f64, layer: f64) -> io::Result<f64> {
+    se_mix_gain(common, label, layer)
+        .map(|gain| gain.db())
+        .map_err(invalid)
+}
+
+impl RenderPass<'_> {
+    fn render_layer<'a>(
+        &mut self,
+        layer: &'a Layer,
+        number: Option<usize>,
+        entry: &mut Entry<'a>,
+    ) -> io::Result<(Vec<f64>, f64)> {
+        let at_s = layer.at_s.as_str().trim().parse::<f64>().map_err(invalid)?;
+        let gain_db = layer.gain_db.unwrap_or(0.);
+        let gain = mix_gain_db(self.common_gain_db, self.label_gain_db, gain_db)?;
+        let (samples, warning) =
+            wav::read_source(layer, self.assets, entry.role, entry.pattern_number, number)?;
+        entry.warnings.extend(warning);
+        let name = number.map(|n| format!("{}-layer-{n:02}", self.prefix));
+        let audio = wav::write_pair(
+            self.out,
+            name.as_deref().unwrap_or(self.prefix),
+            &samples,
+            layer.asset.rate,
+            layer.asset.channels,
+            gain,
+            None,
+        )?;
+        entry.sources.push(Source {
+            layer_number: number,
+            asset_id: &layer.asset.id,
+            asset_path: &layer.asset.path,
+            asset_sha256: layer.asset.sha256,
+            source_start_frames: layer.start,
+            source_end_frames: layer.end,
+            source_sample_rate: layer.asset.rate,
+            at_s,
+            layer_gain_db: gain_db,
+            audio,
+        });
+        Ok((samples, gain))
+    }
+    fn render_asset<'a>(mut self, layer: &'a Layer, entry: &mut Entry<'a>) -> io::Result<()> {
+        let (samples, gain) = self.render_layer(layer, None, entry)?;
+        entry.steps = wav::write_steps(
+            self.out,
+            self.prefix,
+            &samples,
+            layer.asset.rate,
+            layer.asset.channels,
+            gain,
+            self.offsets,
+        )?;
+        Ok(())
+    }
+    fn render_pattern<'a>(
+        mut self,
+        layers: &'a [Layer],
+        label_mix: f64,
+        entry: &mut Entry<'a>,
+    ) -> io::Result<()> {
+        let mut pattern = Vec::new();
+        let mut mix = Vec::new();
+        for (i, layer) in layers.iter().enumerate() {
+            let (samples, gain) = self.render_layer(layer, Some(i + 1), entry)?;
+            wav::add_layer(
+                &mut pattern,
+                layer,
+                &samples,
+                self.converted_dir,
+                &mut mix,
+                gain - label_mix,
+            )?;
+        }
+        entry.pattern_audio = Some(wav::write_pair(
+            self.out,
+            self.prefix,
+            &pattern,
+            wav::PATTERN_RATE,
+            2,
+            label_mix,
+            Some(&mix),
+        )?);
+        entry.steps = wav::write_steps(
+            self.out,
+            self.prefix,
+            &mix,
+            wav::PATTERN_RATE,
+            2,
+            label_mix,
+            self.offsets,
+        )?;
+        Ok(())
     }
 }
 
@@ -391,6 +418,7 @@ struct Entry<'a> {
     pattern_audio: Option<wav::Pair>,
     steps: Vec<wav::Step>,
     warnings: Vec<levels::SliceWarning>,
+    fit: Value,
 }
 
 fn label_uses(labels: Option<&Labels>) -> Vec<Use<'_>> {
@@ -398,15 +426,19 @@ fn label_uses(labels: Option<&Labels>) -> Vec<Use<'_>> {
     for (role, binding) in labels.iter().flat_map(|labels| &labels.bindings) {
         match &binding.material {
             Material::Asset(layer) => {
-                uses.push(Use::new(role, binding, None, std::slice::from_ref(layer)));
+                uses.push(Use::new(role, binding, UseMaterial::Asset(layer)));
             }
             Material::Patterns(patterns) => {
-                uses.extend(
-                    patterns
-                        .iter()
-                        .enumerate()
-                        .map(|(index, layers)| Use::new(role, binding, Some(index + 1), layers)),
-                );
+                uses.extend(patterns.iter().enumerate().map(|(index, layers)| {
+                    Use::new(
+                        role,
+                        binding,
+                        UseMaterial::Pattern {
+                            number: index + 1,
+                            layers,
+                        },
+                    )
+                }));
             }
         }
     }
@@ -510,32 +542,60 @@ fn run_explicit_with_machine_home(
         labels.as_ref(),
         reference,
         protected,
-        &request.out,
-        &request.steps,
-        request.cache.as_deref(),
-        request.record_verdict.as_deref(),
+        &request,
     )
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Audition execution binds independent work, label, reference, cache, and output inputs"
-)]
+struct Pack {
+    out: PathBuf,
+    audio_rel: String,
+    audio_dir: PathBuf,
+    manifest: PathBuf,
+}
+impl Pack {
+    fn resolve(out_arg: &Path, generation: &str, protected: &[PathBuf]) -> io::Result<Self> {
+        let out = destination(out_arg)?;
+        let audio_rel = format!("audio-{generation}");
+        let audio_dir = out.join(&audio_rel);
+        let manifest = out.join(MANIFEST);
+        reject_protected(&out, protected)?;
+        reject_protected(&manifest, protected)?;
+        if protected.iter().any(|input| input.starts_with(&audio_dir)) {
+            return Err(invalid(
+                "試聴パックの音声ディレクトリが正本と重なっています",
+            ));
+        }
+        if destination(&audio_dir)? != audio_dir || destination(&manifest)? != manifest {
+            return Err(invalid("試聴パックの出力先に別の場所への参照があります"));
+        }
+
+        Ok(Self {
+            out,
+            audio_rel,
+            audio_dir,
+            manifest,
+        })
+    }
+}
+
 fn execute_audition(
     work_id: &str,
     labels: Option<&Labels>,
     reference: MixReference,
     mut protected: Vec<PathBuf>,
-    out_arg: &Path,
-    steps: &[f64],
-    cache_arg: Option<&Path>,
-    record_verdict_arg: Option<&Path>,
+    request: &AuditionRequest,
 ) -> io::Result<Value> {
+    let steps = &request.steps;
+    let cache_arg = request.cache.as_ref().map(|cache| cache.path.as_path());
+    let record_verdict_arg = request
+        .cache
+        .as_ref()
+        .and_then(|cache| cache.record_verdict.as_deref());
     let common_gain_db = reference.common_gain_db;
     let uses = label_uses(labels);
     let paths: BTreeSet<_> = uses
         .iter()
-        .flat_map(|usage| usage.layers)
+        .flat_map(|usage| usage.material.layers())
         .map(|layer| &layer.asset.path)
         .collect();
     for path in paths {
@@ -568,21 +628,12 @@ fn execute_audition(
     } else {
         digest(&json!([SCHEMA, common_gain_db, gains, steps]))
     };
-    let out = destination(out_arg)?;
-    let audio_rel = format!("audio-{generation}");
-    let audio_dir = out.join(&audio_rel);
-    let manifest = out.join(MANIFEST);
-    reject_protected(&out, &protected)?;
-    reject_protected(&manifest, &protected)?;
-    if protected.iter().any(|input| input.starts_with(&audio_dir)) {
-        return Err(invalid(
-            "試聴パックの音声ディレクトリが正本と重なっています",
-        ));
-    }
-    if destination(&audio_dir)? != audio_dir || destination(&manifest)? != manifest {
-        return Err(invalid("試聴パックの出力先に別の場所への参照があります"));
-    }
-
+    let Pack {
+        out,
+        audio_rel,
+        audio_dir,
+        manifest,
+    } = Pack::resolve(&request.out, &generation, &protected)?;
     let verdicts = record_verdict_arg
         .map(|path| {
             let path = fs::canonicalize(path)?;
@@ -609,29 +660,19 @@ fn execute_audition(
         }
     }
 
-    let mut update = if let (Some(path), Some((_, verdicts))) = (&cache_path, verdicts) {
-        let mut update = cache::CacheUpdate::open(path)?;
-        update.cache.record(verdicts);
-        Some(update)
-    } else {
-        None
+    let session = match (cache_path.as_deref(), verdicts) {
+        (Some(path), Some((_, submitted))) => cache::Session::record(path, submitted)?,
+        (path, _) => cache::Session::read(path)?,
     };
-    let read_only;
-    let cache = if let Some(update) = update.as_mut() {
-        &update.cache
-    } else {
-        read_only = cache::Cache::load(cache_path.as_deref())?;
-        &read_only
-    };
-
+    let cache = &session.cache;
     fs::create_dir_all(&out)?;
     let staged = tempfile::tempdir_in(&out)?;
     let staged_audio = staged.path().join(&audio_rel);
     fs::create_dir(&staged_audio)?;
     let converted = uses
         .iter()
-        .filter(|usage| usage.pattern_number.is_some())
-        .flat_map(|usage| usage.layers)
+        .filter(|usage| usage.material.number().is_some())
+        .flat_map(|usage| usage.material.layers())
         .any(|layer| layer.asset.rate != wav::PATTERN_RATE)
         .then(|| {
             tempfile::Builder::new()
@@ -647,45 +688,41 @@ fn execute_audition(
         .enumerate()
         .map(|(index, (usage, label_gain_db))| {
             let prefix = format!("{audio_rel}/{:03}", index + 1);
-            let entry = usage
+            usage
                 .render(
-                    staged.path(),
-                    &prefix,
-                    common_gain_db,
-                    label_gain_db,
-                    converted_dir,
-                    steps,
-                    &mut assets,
+                    RenderPass {
+                        out: staged.path(),
+                        prefix: &prefix,
+                        common_gain_db,
+                        label_gain_db,
+                        converted_dir,
+                        offsets: steps,
+                        assets: &mut assets,
+                    },
+                    cache.fit(&usage.cache_key),
                 )
                 .map_err(|error| {
                     invalid(format!(
                         "SE {:?}, pattern {:?}: {error}",
-                        usage.role, usage.pattern_number
+                        usage.role,
+                        usage.material.number()
                     ))
-                })?;
-            let mut value = serde_json::to_value(entry).map_err(invalid)?;
-            value["fit"] = cache.fit(&usage.cache_key);
-            Ok(value)
+                })
         })
         .collect::<io::Result<Vec<_>>>()?;
-    let warnings: Vec<_> = entries
-        .iter()
-        .filter_map(|entry| entry["warnings"].as_array())
-        .flatten()
-        .collect();
+    let warnings: Vec<_> = entries.iter().flat_map(|entry| &entry.warnings).collect();
+    let encoded = serde_json::to_value(&entries).map_err(invalid)?;
     let result = json!({
         "schema": SCHEMA,
         "work_id": work_id,
         "mix_reference": reference,
-        "entries": entries,
+        "entries":encoded,
         "warnings": warnings,
     });
     if !uses.is_empty() {
         publish_generation(&audio_dir, &staged_audio)?;
     }
-    if let Some(update) = update {
-        update.save()?;
-    }
+    session.save()?;
     crate::util::write_json(&manifest, &result)?;
     Ok(result)
 }
@@ -1018,7 +1055,6 @@ mod tests {
             build_report: None,
             steps: vec![0.0],
             cache: None,
-            record_verdict: None,
         })
         .expect("run audition");
         let entries = manifest["entries"].as_array().expect("entries");
@@ -1101,7 +1137,6 @@ mod tests {
                 build_report: None,
                 steps: vec![0.0],
                 cache: None,
-                record_verdict: None,
             },
             None,
         )
@@ -1183,7 +1218,6 @@ mod tests {
                 build_report: None,
                 steps: vec![0.0],
                 cache: None,
-                record_verdict: None,
             },
             Some(&machine_home),
         )
@@ -1208,7 +1242,6 @@ mod tests {
                 build_report: None,
                 steps: vec![0.0],
                 cache: None,
-                record_verdict: None,
             },
             Some(&machine_home),
         )

@@ -153,19 +153,22 @@ pub(super) fn add_layer(
     pattern: &mut Vec<f64>,
     layer: &Layer,
     samples: &[f64],
-    gain_db: f64,
     converted_dir: Option<&Path>,
-    mut provisional: Option<(&mut Vec<f64>, f64)>,
+    mix: &mut Vec<f64>,
+    mix_relative_db: f64,
 ) -> io::Result<()> {
     let at = usize::try_from(layer.at_s.to_frame(PATTERN_RATE)?).map_err(invalid)?;
     let channels = layer.asset.channels as usize;
     let pan_db = if channels == 1 { MONO_CENTER_DB } else { 0.0 };
-    let gain = amplitude(gain_db + pan_db);
+    let gain = amplitude(layer.gain_db.unwrap_or(0.) + pan_db);
     let converted;
     let samples = if layer.asset.rate == PATTERN_RATE {
         samples
     } else {
-        converted = read_converted_range(layer, converted_dir.expect("conversion directory"))?;
+        converted = read_converted_range(
+            layer,
+            converted_dir.ok_or_else(|| invalid("missing conversion directory"))?,
+        )?;
         converted.as_slice()
     };
     for output_channel in 0..2 {
@@ -176,9 +179,13 @@ pub(super) fn add_layer(
             .step_by(channels)
             .copied();
         add_channel(pattern, at, output_channel, gain, input.clone())?;
-        if let Some((mix, db)) = &mut provisional {
-            add_channel(mix, at, output_channel, amplitude(*db + pan_db), input)?;
-        }
+        add_channel(
+            mix,
+            at,
+            output_channel,
+            amplitude(mix_relative_db + pan_db),
+            input,
+        )?;
     }
     Ok(())
 }
