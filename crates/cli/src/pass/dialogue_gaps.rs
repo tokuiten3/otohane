@@ -347,6 +347,16 @@ mod tests {
             Some(0),
             evidence,
         );
+        let mut mixed = asr.clone();
+        mixed.segments[0].position = AsrPositionEvidence::Unverified;
+        for (segments, count) in [(vec![1], 1), (vec![0, 1], 0), (vec![2], 0), (vec![], 0)] {
+            let mut candidate = read.clone();
+            candidate.segments = segments;
+            assert_eq!(
+                crate::pass::transcript::verified_reads(&mixed, vec![candidate]).len(),
+                count
+            );
+        }
         let ranges = |refined: &[DialogueRead]| -> Vec<_> {
             collect_readings(&asr, &coarse, refined)
                 .into_iter()

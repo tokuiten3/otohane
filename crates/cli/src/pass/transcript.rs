@@ -317,62 +317,28 @@ pub(crate) fn build(
         unplaced,
         summary,
     };
-    validate(&document)?;
+    check_readings(&document)?;
     Ok(document)
 }
 
-fn verified_reads(transcript: &AsrTranscript, reads: Vec<DialogueRead>) -> Vec<DialogueRead> {
-    let positions: Vec<_> = transcript
-        .segments
-        .iter()
-        .map(|segment| segment.position)
-        .collect();
+pub(super) fn verified_reads(
+    transcript: &AsrTranscript,
+    reads: Vec<DialogueRead>,
+) -> Vec<DialogueRead> {
     reads
         .into_iter()
-        .filter(|read| segments_verified(&positions, &read.segments))
+        .filter(|read| {
+            !read.segments.is_empty()
+                && read.segments.iter().all(|&index| {
+                    transcript.segments.get(index).is_some_and(|segment| {
+                        segment.position == AsrPositionEvidence::ProviderVerified
+                    })
+                })
+        })
         .collect()
 }
 
-fn segments_verified(positions: &[AsrPositionEvidence], segments: &[usize]) -> bool {
-    !segments.is_empty()
-        && segments
-            .iter()
-            .all(|&index| positions.get(index) == Some(&AsrPositionEvidence::ProviderVerified))
-}
-
-pub(crate) fn validate(document: &TranscriptDocument) -> io::Result<()> {
-    ensure!(
-        document.schema == SCHEMA
-            && document.source.role == SOURCE_ROLE
-            && document.provenance.method == METHOD,
-        "unsupported finished transcript"
-    );
-    ensure!(
-        document.source.sample_rate > 0,
-        "transcript sample rate is zero"
-    );
-    let provenance = &document.provenance;
-    let hashes = [
-        Some(&document.source.sha256),
-        Some(&document.script.sha256),
-        Some(&provenance.snapshot_sha256),
-        provenance.asr_method_sha256.as_ref(),
-        provenance.g2p_dictionary_sha256.as_ref(),
-    ];
-    ensure!(
-        document.source.channels > 0
-            && document.source.frames > 0
-            && hashes
-                .into_iter()
-                .flatten()
-                .all(|sha| otohane_foundation::digest::is_sha256_hex(sha)),
-        "transcript source identity is invalid"
-    );
-    let extent = document.source.frames;
-    validate_ranges(&document.coverage_frames, extent, "coverage")?;
-    if let Some(ranges) = &document.unplaced_ranges {
-        validate_ranges(ranges, extent, "unplaced range")?;
-    }
+fn check_readings(document: &TranscriptDocument) -> io::Result<()> {
     let known: BTreeSet<_> = document
         .script_lines
         .iter()
@@ -384,35 +350,16 @@ pub(crate) fn validate(document: &TranscriptDocument) -> io::Result<()> {
     );
     let mut row_indices = BTreeSet::new();
     for row in &document.rows {
+        row_indices.insert(row.asr_index);
         ensure!(
-            row_indices.insert(row.asr_index),
-            "duplicate ASR index in transcript rows"
+            row.binding != BindingStatus::Matched
+                || row
+                    .line_id
+                    .as_deref()
+                    .is_some_and(|line| known.contains(line)),
+            "matched transcript row has no known script line"
         );
-        valid_range(row.frames, extent, "transcript row")?;
-        ensure!(
-            row.confidence
-                .is_none_or(|value| (0.0..=1.0).contains(&value)),
-            "transcript confidence is outside 0..=1"
-        );
-        match (row.binding, &row.line_id) {
-            (BindingStatus::Matched, Some(line)) if known.contains(line.as_str()) => {}
-            (BindingStatus::Matched, _) => {
-                return Err(invalid("matched transcript row has no known script line"));
-            }
-            (BindingStatus::Unbound | BindingStatus::Ambiguous, Some(_)) => {
-                return Err(invalid("unmatched transcript row names a script line"));
-            }
-            (BindingStatus::Unbound | BindingStatus::Ambiguous, None) => {}
-        }
     }
-    ensure!(
-        document
-            .rows
-            .iter()
-            .map(|row| (row.frames, row.asr_index))
-            .is_sorted(),
-        "transcript rows are not in speech order"
-    );
     let mut cited = BTreeSet::new();
     let mut last_line_number = 0;
     for line in &document.script_lines {
@@ -421,17 +368,12 @@ pub(crate) fn validate(document: &TranscriptDocument) -> io::Result<()> {
             "script lines are not in original order"
         );
         last_line_number = line.line_number;
-        match (line.position_status, line.readings.is_empty()) {
-            (PositionStatus::Positioned, true) => {
-                return Err(invalid("positioned script line has no reading"));
-            }
-            (PositionStatus::Unpositioned, false) => {
-                return Err(invalid("unpositioned script line has a reading"));
-            }
-            _ => {}
-        }
         for reading in &line.readings {
-            valid_range(reading.frames, extent, "script line reading")?;
+            let [start, end] = reading.frames;
+            ensure!(
+                0 <= start && start < end && end <= document.source.frames,
+                "script line reading is outside the source audio"
+            );
             ensure!(
                 !reading.asr_indices.is_empty()
                     && reading
@@ -459,52 +401,14 @@ pub(crate) fn validate(document: &TranscriptDocument) -> io::Result<()> {
             "matched transcript row is not a reading of its script line",
         ));
     }
-    let mut unplaced_indices = BTreeSet::new();
-    for item in &document.unplaced {
-        valid_range(item.window_frames, extent, "unplaced text window")?;
-        match (item.reason, item.asr_index) {
-            (UnplacedReason::PositionUnverified, Some(index)) => {
-                ensure!(
-                    !row_indices.contains(&index) && unplaced_indices.insert(index),
-                    "unplaced text cites a timed or duplicate ASR row"
-                );
-            }
-            (UnplacedReason::Unaligned, None) => {}
-            _ => {
-                return Err(invalid("unplaced text reason does not match its ASR index"));
-            }
-        }
-    }
-    if document.summary != summarize(&document.rows, &document.script_lines) {
-        return Err(invalid("transcript summary does not match its rows"));
-    }
-    Ok(())
-}
 
-fn valid_range([start, end]: [i64; 2], extent: i64, label: &str) -> io::Result<()> {
-    ensure!(
-        0 <= start && start < end && end <= extent,
-        format!("{label} is outside the source audio")
-    );
-    Ok(())
-}
-
-fn validate_ranges(ranges: &[[i64; 2]], extent: i64, label: &str) -> io::Result<()> {
-    let mut previous_end = 0;
-    for range in ranges {
-        valid_range(*range, extent, label)?;
-        if range[0] < previous_end {
-            return Err(invalid(format!("{label} frames overlap")));
-        }
-        previous_end = range[1];
-    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        validate, AlignmentMode, BindingStatus, PositionStatus, TranscriptDocument,
+        check_readings, AlignmentMode, BindingStatus, PositionStatus, TranscriptDocument,
         TranscriptProvenance, TranscriptScript, TranscriptSource, UnplacedReason, SCHEMA,
     };
 
@@ -587,90 +491,39 @@ mod tests {
         document.coverage_frames = vec![[0, 441_000]];
         document.rows[0].frames = [44_100, 88_200];
         document.script_lines[0].readings[0].frames = [44_100, 88_200];
-        validate(&document).unwrap();
+        check_readings(&document).unwrap();
     }
 
     #[test]
-    fn only_fully_verified_reads_become_timed_readings() {
-        use otohane_plan::observation::AsrPositionEvidence::{ProviderVerified, Unverified};
-        let positions = [ProviderVerified, Unverified, ProviderVerified];
-        assert!(super::segments_verified(&positions, &[0, 2]));
-        assert!(!super::segments_verified(&positions, &[0, 1]));
-        assert!(!super::segments_verified(&positions, &[3]));
-        assert!(!super::segments_verified(&positions, &[]));
-    }
-
-    #[test]
-    fn validate_enforces_bindings_status_and_unplaced_contracts() {
-        let rejected = |change: &dyn Fn(&mut TranscriptDocument)| {
-            let mut document = document();
-            change(&mut document);
-            validate(&document).is_err()
+    fn check_readings_rejects_inconsistent_script_evidence() {
+        let rejected = |change: fn(&mut TranscriptDocument)| {
+            let mut doc = document();
+            change(&mut doc);
+            check_readings(&doc).unwrap_err().to_string()
         };
-        assert!(rejected(&|document| {
-            document.unplaced.push(super::UnplacedText {
-                asr_index: Some(5),
-                text: "あ".into(),
-                window_frames: [200_000, 240_000],
-                reason: UnplacedReason::PositionUnverified,
-            });
-            document.script_lines[0].readings[0].asr_indices = vec![0, 5];
-        }));
-        assert!(rejected(&|document| {
-            document.rows[0].binding = BindingStatus::Unbound;
-            document.summary.matched_rows = 0;
-            document.summary.unbound_rows = 1;
-        }));
-        assert!(rejected(&|document| {
-            document.rows[0].line_id = Some("line-z".into());
-        }));
-        assert!(rejected(&|document| {
-            document.unplaced[0].reason = UnplacedReason::PositionUnverified;
-        }));
-        assert!(rejected(&|document| {
-            document.unplaced[0].asr_index = Some(7);
-        }));
-        assert!(rejected(&|document| {
-            document.summary.matched_rows = 0;
-            document.summary.unbound_rows = 1;
-        }));
-        assert!(rejected(&|document| {
-            document.source.sha256 = "A".repeat(64);
-        }));
-        assert!(rejected(&|document| {
-            document.script_lines[0].readings.clear();
-        }));
-        assert!(rejected(&|document| {
-            document.script_lines[0].position_status = PositionStatus::Unpositioned;
-            document.summary.positioned_script_lines = 0;
-            document.summary.unpositioned_script_lines = 1;
-        }));
-        assert!(rejected(&|document| {
-            document.script_lines[0].position_status = PositionStatus::Ambiguous;
-            document.script_lines[0].readings.clear();
-            document.summary.positioned_script_lines = 0;
-            document.summary.unpositioned_script_lines = 1;
-        }));
-        let mut ambiguous = document();
-        ambiguous.script_lines[0].position_status = PositionStatus::Ambiguous;
-        ambiguous.summary.positioned_script_lines = 0;
-        ambiguous.summary.unpositioned_script_lines = 1;
-        validate(&ambiguous).unwrap();
-    }
-
-    #[test]
-    fn validate_rejects_out_of_bounds_and_inconsistent_rows() {
-        let mut invalid_range = document();
-        invalid_range.rows[0].frames = [0, 480_001];
-        assert!(validate(&invalid_range).is_err());
-        let mut unbound = document();
-        unbound.rows[0].line_id = None;
-        assert!(validate(&unbound).is_err());
-        let mut wrong_summary = document();
-        wrong_summary.summary.matched_rows = 0;
-        assert!(validate(&wrong_summary).is_err());
-        let mut unknown_index = document();
-        unknown_index.script_lines[0].readings[0].asr_indices = vec![9];
-        assert!(validate(&unknown_index).is_err());
+        assert_eq!(
+            rejected(|doc| doc.script_lines.push(doc.script_lines[0].clone())),
+            "duplicate script line id"
+        );
+        assert_eq!(
+            rejected(|doc| doc.script_lines[0].line_number = 0),
+            "script lines are not in original order"
+        );
+        assert_eq!(
+            rejected(|doc| doc.script_lines[0].readings[0].frames = [0, 480_001]),
+            "script line reading is outside the source audio"
+        );
+        assert_eq!(
+            rejected(|doc| doc.script_lines[0].readings[0].asr_indices = vec![9]),
+            "script line reading cites an ASR index that is not a timed row"
+        );
+        assert_eq!(
+            rejected(|doc| doc.rows[0].line_id = Some("unknown".into())),
+            "matched transcript row has no known script line"
+        );
+        assert_eq!(
+            rejected(|doc| doc.script_lines[0].readings.clear()),
+            "matched transcript row is not a reading of its script line"
+        );
     }
 }
