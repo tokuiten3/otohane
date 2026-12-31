@@ -101,7 +101,7 @@ NoPublishWithoutIndependentProof ==
   published => authority \in Independent
 
 HandwrittenEvidenceNeverPublishes ==
-  published => (receipted /\ authority \in Independent)
+  published => receipted
 
 LogVerifiedProvesTheAnswer ==
   (authority = "log_verified") =>
