@@ -3,17 +3,20 @@ pub use load::ProbeTrack;
 pub mod profile;
 mod settings;
 use super::paths::input;
-use super::{AudioPaths, ReferenceKind, Role};
+use super::{
+    document::{validate_finite_ref, AudioSpec, ReferenceSpec, TrackOverrides},
+    AudioPaths, Role,
+};
 use crate::{filesystem::open_source, invalid};
 use otohane_foundation::config::{
     params::{
         resolve_settings, PartialAnalysisParams, PartialEditingParams, PartialQcParams,
-        ProfileDocument, SettingsLayer, OVERLAY_GAIN_DB,
+        ProfileDocument, SettingsLayer,
     },
     CastMember, ConfigProvenance, MachineConfig, Preset, ResolvedSettings, ValueOrigin,
     WORK_SCHEMA_VERSION,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 pub(crate) use settings::hash_analysis_config_for_track;
 use std::{
     collections::BTreeMap,
@@ -27,86 +30,7 @@ fn read(path: &Path) -> io::Result<String> {
     Ok(s)
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-struct AudioSpec {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    recording_session: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reference_lufs: Option<f64>,
-    edit: Option<String>,
-    delivery: Option<String>,
-    processed: Option<String>,
-    marker: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq)]
-enum TextOverride {
-    #[default]
-    Inherit,
-    Clear,
-    Set(String),
-}
-
-impl TextOverride {
-    fn is_inherited(&self) -> bool {
-        matches!(self, Self::Inherit)
-    }
-
-    fn apply(self, fallback: Option<String>) -> Option<String> {
-        match self {
-            Self::Inherit => fallback,
-            Self::Clear => None,
-            Self::Set(value) => Some(value),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for TextOverride {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(Option::<String>::deserialize(d)?.map_or(Self::Clear, Self::Set))
-    }
-}
-
-impl Serialize for TextOverride {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Self::Set(value) => serializer.serialize_str(value),
-            Self::Clear | Self::Inherit => serializer.serialize_none(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-struct AudioOverrides {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    recording_session: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reference_lufs: Option<f64>,
-    #[serde(skip_serializing_if = "TextOverride::is_inherited")]
-    edit: TextOverride,
-    #[serde(skip_serializing_if = "TextOverride::is_inherited")]
-    delivery: TextOverride,
-    #[serde(skip_serializing_if = "TextOverride::is_inherited")]
-    processed: TextOverride,
-    #[serde(skip_serializing_if = "TextOverride::is_inherited")]
-    marker: TextOverride,
-}
-
 impl AudioSpec {
-    fn overlay(mut self, overrides: Option<&AudioOverrides>) -> Self {
-        if let Some(o) = overrides {
-            self.recording_session = o.recording_session.clone().or(self.recording_session);
-            self.reference_lufs = o.reference_lufs.or(self.reference_lufs);
-            self.edit = o.edit.clone().apply(self.edit);
-            self.delivery = o.delivery.clone().apply(self.delivery);
-            self.processed = o.processed.clone().apply(self.processed);
-            self.marker = o.marker.clone().apply(self.marker);
-        }
-        self
-    }
-
     fn resolve(self, root: &Path, track: &str, speaker: Option<&str>) -> io::Result<AudioPaths> {
         let resolve = |role: Option<String>| {
             role.map(|value| {
@@ -129,31 +53,6 @@ impl AudioSpec {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ReferenceSpec {
-    id: String,
-    audio: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    note: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    kind: Option<ReferenceKind>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    track: Option<String>,
-}
-
-fn normalize_overlay_gain(scope: &str, db: Option<f64>) -> io::Result<Option<f64>> {
-    db.map(|value| {
-        if !OVERLAY_GAIN_DB.contains(&value) {
-            return Err(invalid(format!(
-                "{scope}: overlay_gain_db must be finite and between -144.0 and 0.0"
-            )));
-        }
-        Ok(crate::settings_hash::normalize_zero(value))
-    })
-    .transpose()
-}
-
 pub(super) fn identifier(s: &str) -> io::Result<()> {
     let mut bytes = s.bytes();
     if !bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
@@ -172,67 +71,38 @@ fn default_v1_output() -> String {
     "build".to_owned()
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct SeSpec {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     libraries: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     labels: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct RecordingSpec {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     mute: Option<Vec<Role>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     marker_detection: Option<crate::observations::MarkerSettings>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Deserialize)]
 #[serde(untagged)]
 enum TrackSpecV1 {
     Name(String),
-    Detailed(Box<TrackOverridesV1>),
+    Detailed(Box<TrackOverrides>),
 }
 
-impl TrackSpecV1 {
-    fn name(&self) -> &str {
-        match self {
-            Self::Name(id) => id,
-            Self::Detailed(track) => &track.id,
-        }
-    }
-
-    fn into_overrides(self) -> TrackOverridesV1 {
-        match self {
-            Self::Name(id) => TrackOverridesV1 {
-                id,
-                ..TrackOverridesV1::default()
-            },
-            Self::Detailed(track) => *track,
-        }
-    }
+fn track_entries<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<TrackOverrides>, D::Error> {
+    Ok(Vec::<TrackSpecV1>::deserialize(d)?
+        .into_iter()
+        .map(|entry| match entry {
+            TrackSpecV1::Name(id) => id.into(),
+            TrackSpecV1::Detailed(track) => *track,
+        })
+        .collect())
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct TrackOverridesV1 {
-    id: String,
-    #[serde(default, skip_serializing_if = "TextOverride::is_inherited")]
-    script: TextOverride,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    audio: Option<AudioOverrides>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    voices: Option<BTreeMap<String, AudioOverrides>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    voices_template: Option<AudioOverrides>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    overlay_gain_db: Option<f64>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RawWorkV1 {
     schema: String,
@@ -241,17 +111,17 @@ pub(super) struct RawWorkV1 {
     output: String,
     #[serde(default)]
     preset: Preset,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     extends: Option<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default)]
     cast: BTreeMap<String, CastMember>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     script: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     audio: Option<AudioSpec>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     se: Option<SeSpec>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     recording: Option<RecordingSpec>,
     #[serde(default)]
     analysis: PartialAnalysisParams,
@@ -259,8 +129,9 @@ pub(super) struct RawWorkV1 {
     editing: PartialEditingParams,
     #[serde(default)]
     qc: PartialQcParams,
-    tracks: Vec<TrackSpecV1>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "track_entries")]
+    tracks: Vec<TrackOverrides>,
+    #[serde(default)]
     references: Vec<ReferenceSpec>,
 }
 
@@ -278,13 +149,6 @@ pub(super) fn parse_work_document(text: &str) -> io::Result<RawWorkV1> {
         return Err(invalid(format!("unsupported work schema: {schema}")));
     }
     parse_work_v1(syntax)
-}
-
-fn validate_finite_ref(scope: &str, reference_lufs: Option<f64>) -> io::Result<()> {
-    if reference_lufs.is_some_and(|v| !v.is_finite()) {
-        return Err(invalid(format!("{scope}: reference_lufs must be finite")));
-    }
-    Ok(())
 }
 
 fn parse_work_v1(syntax: serde_yaml::Value) -> io::Result<RawWorkV1> {
@@ -309,79 +173,14 @@ fn parse_work_v1(syntax: serde_yaml::Value) -> io::Result<RawWorkV1> {
     if let Some(audio) = &raw.audio {
         validate_finite_ref("audio", audio.reference_lufs)?;
     }
-    for spec in &mut raw.tracks {
-        if let TrackSpecV1::Detailed(track) = spec {
-            identifier(&track.id)?;
-            if let Some(audio) = &track.audio {
-                validate_finite_ref(&format!("track {}.audio", track.id), audio.reference_lufs)?;
-            }
-            if let Some(template) = &track.voices_template {
-                validate_finite_ref(
-                    &format!("track {}.voices_template", track.id),
-                    template.reference_lufs,
-                )?;
-            }
-            if let Some(voices) = &track.voices {
-                if voices.is_empty() {
-                    return Err(invalid("empty voices"));
-                }
-                for (speaker, audio) in voices {
-                    identifier(speaker)?;
-                    if !raw.cast.is_empty() && !raw.cast.contains_key(speaker) {
-                        return Err(invalid(format!(
-                            "track {}: unknown voice speaker {speaker:?} not in cast",
-                            track.id
-                        )));
-                    }
-                    validate_finite_ref(
-                        &format!("track {}.voices.{speaker}", track.id),
-                        audio.reference_lufs,
-                    )?;
-                }
-            } else if track.voices_template.is_some() && raw.cast.is_empty() {
-                return Err(invalid("voices_template requires cast or voices"));
-            }
-            track.overlay_gain_db =
-                normalize_overlay_gain(&format!("track {}", track.id), track.overlay_gain_db)?;
-        } else {
-            identifier(spec.name())?;
-        }
+    for track in &mut raw.tracks {
+        identifier(&track.id)?;
+        track.validate(&raw.cast, identifier)?;
+        track.overlay_gain_db = track
+            .overlay_gain_db
+            .map(crate::settings_hash::normalize_zero);
     }
     Ok(raw)
-}
-
-fn voice_specs_v1(
-    common: &AudioSpec,
-    cast: &BTreeMap<String, CastMember>,
-    spec: &TrackSpecV1,
-) -> BTreeMap<String, AudioSpec> {
-    let default = TrackOverridesV1::default();
-    let track = match spec {
-        TrackSpecV1::Name(_) => &default,
-        TrackSpecV1::Detailed(track) => track,
-    };
-    let base = common
-        .clone()
-        .overlay(track.audio.as_ref())
-        .overlay(track.voices_template.as_ref());
-    match &track.voices {
-        Some(voices) => voices
-            .iter()
-            .map(|(name, overrides)| (name.clone(), base.clone().overlay(Some(overrides))))
-            .collect(),
-        None if track.voices_template.is_some()
-            || (!cast.is_empty()
-                && base
-                    .edit
-                    .as_deref()
-                    .is_some_and(|edit| edit.contains("{speaker}"))) =>
-        {
-            cast.keys()
-                .map(|name| (name.clone(), base.clone()))
-                .collect()
-        }
-        None => BTreeMap::new(),
-    }
 }
 
 pub(super) fn resolve_v1_settings(

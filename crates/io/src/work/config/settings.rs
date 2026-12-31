@@ -1,6 +1,4 @@
-use super::{
-    parse_work_document, read, resolve_v1_settings, voice_specs_v1, RawWorkV1, TrackSpecV1,
-};
+use super::{parse_work_document, read, resolve_v1_settings, RawWorkV1};
 use crate::{
     filesystem::resolve_input,
     invalid,
@@ -47,30 +45,20 @@ pub(super) fn v1_analysis_config_for_track(
     decisions: &BTreeMap<String, TrackDecisions>,
 ) -> io::Result<ContentHash> {
     let common = raw.audio.clone().unwrap_or_default();
-    let effective = |specific: Option<&super::TextOverride>, fallback: &Option<String>| {
-        specific
-            .cloned()
-            .unwrap_or_default()
-            .apply(fallback.clone())
-    };
     let mut found = None;
-    for spec in &raw.tracks {
-        if spec.name() == track_name {
+    for track in &raw.tracks {
+        if track.id == track_name {
             if found.is_some() {
                 return Err(invalid("duplicate track"));
             }
-            found = Some(spec);
+            found = Some(track);
         }
     }
-    let spec = found.ok_or_else(|| invalid("unknown track"))?;
-    let track = match spec {
-        TrackSpecV1::Name(_) => None,
-        TrackSpecV1::Detailed(track) => Some(track.as_ref()),
-    };
-    let script = effective(track.map(|t| &t.script), &raw.script);
-    let voices_map = voice_specs_v1(&common, &raw.cast, spec);
+    let track = found.ok_or_else(|| invalid("unknown track"))?;
+    let script = track.script.clone().apply(raw.script.clone());
+    let voices_map = track.voice_specs(&common, &raw.cast);
     let (audio_analysis, voices_analysis) = if voices_map.is_empty() {
-        let base = common.clone().overlay(track.and_then(|t| t.audio.as_ref()));
+        let base = common.clone().overlay(track.audio.as_ref());
         (Some((base.edit, base.marker)), BTreeMap::new())
     } else {
         let per_speaker = voices_map
@@ -110,8 +98,8 @@ pub(super) fn v1_stage_hashes(
     let analysis_hash = v1_analysis_hash(raw, resolved)?;
 
     let mut edit_tracks = Vec::with_capacity(raw.tracks.len());
-    for spec in &raw.tracks {
-        let id = spec.name();
+    for track in &raw.tracks {
+        let id = track.id.as_str();
         let decision = decisions.get(id);
         let ledger_bytes = decision
             .filter(|d| d.ledger.is_some())
@@ -127,15 +115,11 @@ pub(super) fn v1_stage_hashes(
 
     let common = raw.audio.clone().unwrap_or_default();
     let mut build_tracks = Vec::with_capacity(raw.tracks.len());
-    for spec in &raw.tracks {
-        let track = match spec {
-            TrackSpecV1::Name(_) => None,
-            TrackSpecV1::Detailed(track) => Some(track.as_ref()),
-        };
-        let id = spec.name();
-        let voices_map = voice_specs_v1(&common, &raw.cast, spec);
+    for track in &raw.tracks {
+        let id = track.id.as_str();
+        let voices_map = track.voice_specs(&common, &raw.cast);
         let (audio_build, voices_build) = if voices_map.is_empty() {
-            let base = common.clone().overlay(track.and_then(|t| t.audio.as_ref()));
+            let base = common.clone().overlay(track.audio.as_ref());
             (
                 Some((
                     base.processed,
@@ -163,7 +147,7 @@ pub(super) fn v1_stage_hashes(
             (None, per_speaker)
         };
         let overlay = track
-            .and_then(|t| t.overlay_gain_db)
+            .overlay_gain_db
             .unwrap_or(resolved.editing.voice.overlay_gain_db);
         let se_overrides = decisions
             .get(id)
@@ -236,22 +220,18 @@ fn v1_build_settings_for_track(
 ) -> io::Result<ContentHash> {
     let common = raw.audio.clone().unwrap_or_default();
     let mut found = None;
-    for spec in &raw.tracks {
-        if spec.name() == track_name {
+    for track in &raw.tracks {
+        if track.id == track_name {
             if found.is_some() {
                 return Err(invalid("duplicate track"));
             }
-            found = Some(spec);
+            found = Some(track);
         }
     }
-    let spec = found.ok_or_else(|| invalid("unknown track"))?;
-    let track = match spec {
-        TrackSpecV1::Name(_) => None,
-        TrackSpecV1::Detailed(track) => Some(track.as_ref()),
-    };
-    let voices_map = voice_specs_v1(&common, &raw.cast, spec);
+    let track = found.ok_or_else(|| invalid("unknown track"))?;
+    let voices_map = track.voice_specs(&common, &raw.cast);
     let (audio_build, voices_build) = if voices_map.is_empty() {
-        let base = common.clone().overlay(track.and_then(|t| t.audio.as_ref()));
+        let base = common.clone().overlay(track.audio.as_ref());
         (
             Some((
                 base.processed,
@@ -279,7 +259,7 @@ fn v1_build_settings_for_track(
         (None, per_speaker)
     };
     let overlay = track
-        .and_then(|t| t.overlay_gain_db)
+        .overlay_gain_db
         .unwrap_or(resolved.editing.voice.overlay_gain_db);
     let mute = raw
         .recording

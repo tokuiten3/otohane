@@ -1,15 +1,16 @@
 use super::{
     identifier, merge_se_library_categories, parse_work_document,
     profile::project_config_from_resolved, read, resolve_v1_se_libraries, resolve_v1_settings,
-    settings::v1_stage_hashes, voice_specs_v1, RawWorkV1, TrackOverridesV1, TrackSpecV1,
+    settings::v1_stage_hashes, RawWorkV1,
 };
 use crate::{
     filesystem::{open_source, resolve_input},
     invalid,
     work::{
+        document::{ReferenceSpec, TrackOverrides},
         gain_reference_path, load_gain_reference, load_track_decisions,
         paths::{input, output},
-        AudioPaths, ReferenceAudio, ReferenceKind, Role, Track, Work, WorkMode,
+        AudioPaths, ReferenceAudio, Role, Track, Work, WorkMode,
     },
 };
 use otohane_plan::snapshot::ContentHash;
@@ -44,7 +45,7 @@ fn validate_distinct_roles(
 
 fn references(
     root: &Path,
-    specs: Vec<super::ReferenceSpec>,
+    specs: Vec<ReferenceSpec>,
     tracks: &[Track],
     track_ids: &HashSet<String>,
 ) -> io::Result<Vec<ReferenceAudio>> {
@@ -70,22 +71,7 @@ fn references(
                     spec.id
                 )));
             }
-            match (spec.kind, spec.track.as_deref()) {
-                (Some(ReferenceKind::AlternateTake), Some(track)) if track_ids.contains(track) => {}
-                (Some(ReferenceKind::AlternateTake), _) => {
-                    return Err(invalid(format!(
-                        "reference {}: alternate_take requires a declared track",
-                        spec.id
-                    )))
-                }
-                (_, Some(_)) => {
-                    return Err(invalid(format!(
-                        "reference {}: track is only allowed for alternate_take",
-                        spec.id
-                    )))
-                }
-                _ => {}
-            }
+            spec.validate_track(track_ids)?;
             let audio = input(root, &spec.audio, None)?;
             let canonical = std::fs::canonicalize(&audio)?;
             if seen.contains(&canonical) {
@@ -117,13 +103,13 @@ pub struct ProbeTrack {
     pub project_id: String,
 }
 
-fn probe_document(root: &Path, name: &str) -> io::Result<(RawWorkV1, TrackSpecV1)> {
+fn probe_document(root: &Path, name: &str) -> io::Result<(RawWorkV1, TrackOverrides)> {
     let mut work = parse_work_document(&read(&super::config_path(root))?)?;
     identifier(name)?;
     identifier(&work.work_id)?;
     let mut tracks = std::mem::take(&mut work.tracks)
         .into_iter()
-        .filter(|track| track.name() == name);
+        .filter(|track| track.id == name);
     let spec = tracks
         .next()
         .ok_or_else(|| invalid("指定したトラックが作品にありません"))?;
@@ -151,7 +137,7 @@ impl Work {
     ) -> io::Result<(ProbeTrack, PathBuf)> {
         let (work, spec) = probe_document(root, name)?;
         let common = work.audio.unwrap_or_default();
-        let mut specs = voice_specs_v1(&common, &work.cast, &spec);
+        let mut specs = spec.voice_specs(&common, &work.cast);
         if specs.len() > 1 && (speaker.is_none() || !at_boundary) {
             return Err(invalid(
                 "multi-speaker source probe requires speaker and boundary_edge",
@@ -172,7 +158,7 @@ impl Work {
                 spec.resolve(root, name, Some(&speaker))?
             }
             None => common
-                .overlay(spec.into_overrides().audio.as_ref())
+                .overlay(spec.audio.as_ref())
                 .resolve(root, name, None)?,
         };
         let track = ProbeTrack {
@@ -230,7 +216,7 @@ impl Work {
         }
         let mut unique = HashSet::new();
         for track in &raw.tracks {
-            let normalized: String = track.name().nfc().collect();
+            let normalized: String = track.id.nfc().collect();
             if !unique.insert(normalized) {
                 return Err(invalid("duplicate track"));
             }
@@ -251,14 +237,14 @@ impl Work {
         let common = raw.audio.clone().unwrap_or_default();
         let mut tracks = Vec::new();
         for spec in raw.tracks.clone() {
-            let specs = voice_specs_v1(&common, &raw.cast, &spec);
-            let TrackOverridesV1 {
+            let specs = spec.voice_specs(&common, &raw.cast);
+            let TrackOverrides {
                 id: name,
                 script,
                 audio,
                 overlay_gain_db,
                 ..
-            } = spec.into_overrides();
+            } = spec;
             identifier(&name)?;
             let path = |v: Option<String>| v.map(|s| input(root, &s, Some(&name))).transpose();
             if let InputMode::Final { track, .. } = &mode {
@@ -348,9 +334,9 @@ impl Work {
         };
         let output_dir = output(root, &raw.output)?;
         let mut decisions_by_track = BTreeMap::new();
-        for spec in &raw.tracks {
-            if let Some(decisions) = load_track_decisions(root, spec.name())? {
-                decisions_by_track.insert(spec.name().to_owned(), decisions);
+        for track in &raw.tracks {
+            if let Some(decisions) = load_track_decisions(root, &track.id)? {
+                decisions_by_track.insert(track.id.clone(), decisions);
             }
         }
         let gain_ref = load_gain_reference(&gain_reference_path(&output_dir))?;

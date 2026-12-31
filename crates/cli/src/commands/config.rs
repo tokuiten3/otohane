@@ -3,7 +3,7 @@ use crate::util::{invalid, sha256_hex, InvalidResultExt};
 use otohane_foundation::config::{
     params::{
         resolve_settings, PartialAnalysisParams, PartialEditingParams, PartialQcParams,
-        ResolvedSettings, SettingsLayer, OVERLAY_GAIN_DB,
+        ResolvedSettings, SettingsLayer,
     },
     schema::{machine_schema, profile_schema, se_labels_schema, se_library_schema, work_schema},
     CastMember, ConfigProvenance, Preset, ProfileDocument, ProjectConfig, ValueOrigin,
@@ -11,7 +11,12 @@ use otohane_foundation::config::{
 };
 use otohane_io::{
     filesystem::resolve_input,
-    work::{expand_track_path, profile::load_project, ReferenceKind, Role},
+    work::{
+        document::{AudioSpec, ReferenceSpec, TextOverride, TrackOverrides},
+        expand_track_path,
+        profile::load_project,
+        Role,
+    },
     yaml::parse_yaml_to_json,
 };
 use serde::Deserialize;
@@ -84,87 +89,6 @@ struct SeSection {
     labels: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-enum TextOverride {
-    #[default]
-    Inherit,
-    Clear,
-    Set(String),
-}
-
-impl TextOverride {
-    fn apply(self, fallback: Option<String>) -> Option<String> {
-        match self {
-            Self::Inherit => fallback,
-            Self::Clear => None,
-            Self::Set(value) => Some(value),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for TextOverride {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(Option::<String>::deserialize(d)?.map_or(Self::Clear, Self::Set))
-    }
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct AudioSpec {
-    recording_session: Option<String>,
-    reference_lufs: Option<f64>,
-    edit: Option<String>,
-    delivery: Option<String>,
-    processed: Option<String>,
-    marker: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct AudioOverrides {
-    recording_session: Option<String>,
-    reference_lufs: Option<f64>,
-    edit: TextOverride,
-    delivery: TextOverride,
-    processed: TextOverride,
-    marker: TextOverride,
-}
-
-impl AudioSpec {
-    fn overlay(mut self, overrides: Option<&AudioOverrides>) -> Self {
-        if let Some(o) = overrides {
-            self.recording_session = o.recording_session.clone().or(self.recording_session);
-            self.reference_lufs = o.reference_lufs.or(self.reference_lufs);
-            self.edit = o.edit.clone().apply(self.edit);
-            self.delivery = o.delivery.clone().apply(self.delivery);
-            self.processed = o.processed.clone().apply(self.processed);
-            self.marker = o.marker.clone().apply(self.marker);
-        }
-        self
-    }
-
-    fn validate_paths(&self, scope: &str, track_id: &str, speaker: Option<&str>) -> io::Result<()> {
-        for (role, value) in [
-            ("edit", self.edit.as_deref()),
-            ("delivery", self.delivery.as_deref()),
-            ("processed", self.processed.as_deref()),
-            ("marker", self.marker.as_deref()),
-        ] {
-            if let Some(raw) = value {
-                if raw.trim().is_empty() {
-                    return Err(invalid(format!("{scope}.{role} must not be empty")));
-                }
-                let expanded = match speaker {
-                    Some(name) => raw.replace("{speaker}", name),
-                    None => raw.to_owned(),
-                };
-                expand_track_path(&expanded, track_id)?;
-            }
-        }
-        Ok(())
-    }
-}
-
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MarkerDetectionSpec {
@@ -181,39 +105,6 @@ struct MarkerDetectionSpec {
 struct RecordingSpec {
     mute: Option<Vec<Role>>,
     marker_detection: Option<MarkerDetectionSpec>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReferenceSpec {
-    id: String,
-    audio: String,
-    #[expect(
-        dead_code,
-        reason = "Validated structurally via serde deny_unknown_fields to match Work::load"
-    )]
-    #[serde(default)]
-    note: Option<String>,
-    #[serde(default)]
-    kind: Option<ReferenceKind>,
-    #[serde(default)]
-    track: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TrackOverrides {
-    id: String,
-    #[serde(default)]
-    script: TextOverride,
-    #[serde(default)]
-    audio: Option<AudioOverrides>,
-    #[serde(default)]
-    voices: Option<BTreeMap<String, AudioOverrides>>,
-    #[serde(default)]
-    voices_template: Option<AudioOverrides>,
-    #[serde(default)]
-    overlay_gain_db: Option<f64>,
 }
 
 const WORK_V1_ALLOWED_KEYS: &[&str] = &[
@@ -234,11 +125,37 @@ const WORK_V1_ALLOWED_KEYS: &[&str] = &[
     "references",
 ];
 
-fn validate_finite_ref(scope: &str, reference_lufs: Option<f64>) -> io::Result<()> {
-    if reference_lufs.is_some_and(|v| !v.is_finite()) {
-        return Err(invalid(format!("{scope}: reference_lufs must be finite")));
+fn validate_audio_paths(
+    audio: &AudioSpec,
+    scope: &str,
+    track_id: &str,
+    speaker: Option<&str>,
+) -> io::Result<()> {
+    for (role, value) in [
+        ("edit", &audio.edit),
+        ("delivery", &audio.delivery),
+        ("processed", &audio.processed),
+        ("marker", &audio.marker),
+    ] {
+        if let Some(raw) = value {
+            if raw.trim().is_empty() {
+                return Err(invalid(format!("{scope}.{role} must not be empty")));
+            }
+            let expanded = match speaker {
+                Some(name) => raw.replace("{speaker}", name),
+                None => raw.to_owned(),
+            };
+            expand_track_path(&expanded, track_id)?;
+        }
     }
     Ok(())
+}
+
+fn section<'a, T: Default + Deserialize<'a>>(value: Option<&'a Value>) -> io::Result<T> {
+    value.map_or_else(
+        || Ok(T::default()),
+        |value| T::deserialize(value).or_invalid(),
+    )
 }
 
 fn validate_no_placeholders(field: &str, text: &str) -> io::Result<()> {
@@ -343,16 +260,9 @@ fn parse_work_v1(root: PathBuf, yaml_path: PathBuf, doc: &Value) -> io::Result<W
         _ => return Err(invalid("otohane.yaml script must be a non-empty string")),
     };
 
-    let audio: AudioSpec = match map.get("audio") {
-        None | Some(Value::Null) => AudioSpec::default(),
-        Some(value) => serde_json::from_value(value.clone()).or_invalid()?,
-    };
-    validate_finite_ref("audio", audio.reference_lufs)?;
+    let audio: AudioSpec = section(map.get("audio").filter(|value| !value.is_null()))?;
 
-    let recording: RecordingSpec = match map.get("recording") {
-        None | Some(Value::Null) => RecordingSpec::default(),
-        Some(value) => serde_json::from_value(value.clone()).or_invalid()?,
-    };
+    let recording: RecordingSpec = section(map.get("recording").filter(|value| !value.is_null()))?;
     if let Some(marker) = recording.marker_detection {
         if !marker.threshold.is_finite() || marker.threshold <= 0.0 {
             return Err(invalid("invalid Marker pulse threshold"));
@@ -364,10 +274,7 @@ fn parse_work_v1(root: PathBuf, yaml_path: PathBuf, doc: &Value) -> io::Result<W
         }
     }
 
-    let se: SeSection = match map.get("se") {
-        None | Some(Value::Null) => SeSection::default(),
-        Some(value) => serde_json::from_value(value.clone()).or_invalid()?,
-    };
+    let se: SeSection = section(map.get("se").filter(|value| !value.is_null()))?;
     for lib in &se.libraries {
         if lib.trim().is_empty() {
             return Err(invalid(
@@ -383,18 +290,9 @@ fn parse_work_v1(root: PathBuf, yaml_path: PathBuf, doc: &Value) -> io::Result<W
         validate_no_placeholders("se.labels", labels)?;
     }
 
-    let analysis: PartialAnalysisParams = match map.get("analysis") {
-        None => PartialAnalysisParams::default(),
-        Some(value) => serde_json::from_value(value.clone()).or_invalid()?,
-    };
-    let editing: PartialEditingParams = match map.get("editing") {
-        None => PartialEditingParams::default(),
-        Some(value) => serde_json::from_value(value.clone()).or_invalid()?,
-    };
-    let qc: PartialQcParams = match map.get("qc") {
-        None => PartialQcParams::default(),
-        Some(value) => serde_json::from_value(value.clone()).or_invalid()?,
-    };
+    let analysis: PartialAnalysisParams = section(map.get("analysis"))?;
+    let editing: PartialEditingParams = section(map.get("editing"))?;
+    let qc: PartialQcParams = section(map.get("qc"))?;
 
     let (tracks, track_ids) = parse_tracks_array(
         map.get("tracks"),
@@ -404,10 +302,7 @@ fn parse_work_v1(root: PathBuf, yaml_path: PathBuf, doc: &Value) -> io::Result<W
         &recording,
     )?;
 
-    let references: Vec<ReferenceSpec> = match map.get("references") {
-        None => Vec::new(),
-        Some(value) => serde_json::from_value(value.clone()).or_invalid()?,
-    };
+    let references: Vec<ReferenceSpec> = section(map.get("references"))?;
     validate_references(&references, &track_ids)?;
 
     Ok(WorkV1 {
@@ -445,53 +340,9 @@ fn validate_references(specs: &[ReferenceSpec], track_ids: &HashSet<String>) -> 
             )));
         }
         validate_no_placeholders("references.audio", &spec.audio)?;
-        match (spec.kind, spec.track.as_deref()) {
-            (Some(ReferenceKind::AlternateTake), Some(track)) if track_ids.contains(track) => {}
-            (Some(ReferenceKind::AlternateTake), _) => {
-                return Err(invalid(format!(
-                    "reference {}: alternate_take requires a declared track",
-                    spec.id
-                )))
-            }
-            (_, Some(_)) => {
-                return Err(invalid(format!(
-                    "reference {}: track is only allowed for alternate_take",
-                    spec.id
-                )))
-            }
-            _ => {}
-        }
+        spec.validate_track(track_ids)?;
     }
     Ok(())
-}
-
-fn voice_specs(
-    common: &AudioSpec,
-    cast: &BTreeMap<String, CastMember>,
-    track: &TrackOverrides,
-) -> BTreeMap<String, AudioSpec> {
-    let base = common
-        .clone()
-        .overlay(track.audio.as_ref())
-        .overlay(track.voices_template.as_ref());
-    match &track.voices {
-        Some(voices) => voices
-            .iter()
-            .map(|(name, overrides)| (name.clone(), base.clone().overlay(Some(overrides))))
-            .collect(),
-        None if track.voices_template.is_some()
-            || (!cast.is_empty()
-                && base
-                    .edit
-                    .as_deref()
-                    .is_some_and(|edit| edit.contains("{speaker}"))) =>
-        {
-            cast.keys()
-                .map(|name| (name.clone(), base.clone()))
-                .collect()
-        }
-        None => BTreeMap::new(),
-    }
 }
 
 fn parse_tracks_array(
@@ -515,11 +366,8 @@ fn parse_tracks_array(
     let mut seen_ids = HashSet::with_capacity(items.len());
     for item in items {
         let track: TrackOverrides = match item {
-            Value::String(id) => TrackOverrides {
-                id: id.clone(),
-                ..TrackOverrides::default()
-            },
-            Value::Object(_) => serde_json::from_value(item.clone()).or_invalid()?,
+            Value::String(id) => id.clone().into(),
+            Value::Object(_) => TrackOverrides::deserialize(item).or_invalid()?,
             _ => return Err(invalid("track entry must be a string or mapping")),
         };
         validate_identifier(&track.id)?;
@@ -534,73 +382,30 @@ fn parse_tracks_array(
         if let Some(effective_script) = track.script.clone().apply(work_script.map(str::to_owned)) {
             expand_track_path(&effective_script, &track.id)?;
         }
-        if let Some(audio) = &track.audio {
-            validate_finite_ref(&format!("track {}.audio", track.id), audio.reference_lufs)?;
-        }
-        if let Some(template) = &track.voices_template {
-            validate_finite_ref(
-                &format!("track {}.voices_template", track.id),
-                template.reference_lufs,
-            )?;
-        }
-        if let Some(voices) = &track.voices {
-            if voices.is_empty() {
-                return Err(invalid("empty voices"));
-            }
-            for (speaker, audio) in voices {
-                validate_identifier(speaker)?;
-                if !cast.is_empty() && !cast.contains_key(speaker) {
-                    return Err(invalid(format!(
-                        "track {}: unknown voice speaker {speaker:?} not in cast",
-                        track.id
-                    )));
-                }
-                validate_finite_ref(
-                    &format!("track {}.voices.{speaker}", track.id),
-                    audio.reference_lufs,
-                )?;
-            }
-        } else if track.voices_template.is_some() && cast.is_empty() {
-            return Err(invalid("voices_template requires cast or voices"));
-        }
-        if let Some(db) = track.overlay_gain_db {
-            if !OVERLAY_GAIN_DB.contains(&db) {
-                return Err(invalid(format!(
-                    "track {}: overlay_gain_db must be finite and between -144.0 and 0.0",
-                    track.id
-                )));
-            }
-        }
+        track.validate(cast, validate_identifier)?;
 
-        let voices_map = voice_specs(common_audio, cast, &track);
-        if voices_map.is_empty() {
-            let effective = common_audio.clone().overlay(track.audio.as_ref());
-            effective.validate_paths(&format!("track {}.audio", track.id), &track.id, None)?;
-            if mute_delivery && effective.delivery.is_none() {
+        let mut recordings: Vec<_> = track
+            .voice_specs(common_audio, cast)
+            .into_iter()
+            .map(|(speaker, audio)| (Some(speaker), audio))
+            .collect();
+        if recordings.is_empty() {
+            recordings.push((None, common_audio.clone().overlay(track.audio.as_ref())));
+        }
+        for (speaker, audio) in &recordings {
+            let scope = match speaker {
+                Some(speaker) => format!("track {}.voices.{speaker}", track.id),
+                None => format!("track {}.audio", track.id),
+            };
+            validate_audio_paths(audio, &scope, &track.id, speaker.as_deref())?;
+            if mute_delivery && audio.delivery.is_none() {
                 return Err(invalid("mute delivery requires audio.delivery"));
             }
-            if effective.marker.is_some() && recording.marker_detection.is_none() {
+            if audio.marker.is_some() && recording.marker_detection.is_none() {
                 return Err(invalid(format!(
                     "track {}: audio.marker requires explicit recording.marker_detection settings in otohane.yaml",
                     track.id
                 )));
-            }
-        } else {
-            for (speaker, effective) in &voices_map {
-                effective.validate_paths(
-                    &format!("track {}.voices.{speaker}", track.id),
-                    &track.id,
-                    Some(speaker),
-                )?;
-                if mute_delivery && effective.delivery.is_none() {
-                    return Err(invalid("mute delivery requires audio.delivery"));
-                }
-                if effective.marker.is_some() && recording.marker_detection.is_none() {
-                    return Err(invalid(format!(
-                        "track {}: audio.marker requires explicit recording.marker_detection settings in otohane.yaml",
-                        track.id
-                    )));
-                }
             }
         }
 

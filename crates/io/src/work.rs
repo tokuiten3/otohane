@@ -1,4 +1,5 @@
 mod config;
+pub mod document;
 pub use config::{profile, ProbeTrack};
 mod markers;
 mod paths;
