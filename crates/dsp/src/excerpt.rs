@@ -7,10 +7,6 @@ use crate::dialogue_gap::{
 };
 use crate::silence::{levels_db, quiet_cutoff_db, window_rms, WINDOW_SECONDS};
 
-pub const QUIET_FADE_IN_MS: f64 = 48.0;
-pub const QUIET_FADE_OUT_MS: f64 = 68.0;
-pub const SOUNDING_FADE_MS: f64 = 96.0;
-
 pub fn window_frames(rate: u32) -> usize {
     ((f64::from(rate) * WINDOW_SECONDS).round() as usize).max(1)
 }
@@ -49,25 +45,21 @@ impl BandMeter {
 
     /// A short last window is zero-padded for the spectrum only, keeping the same bin frequencies.
     pub fn measure(&mut self, samples: &[f64], channels: usize) -> WindowPower {
-        self.try_measure(samples, channels).unwrap_or(WindowPower {
+        self.finite_power(samples, channels).unwrap_or(WindowPower {
             mean_square: [f64::NAN; 2],
             low_energy: f64::NAN,
             energy: f64::NAN,
         })
     }
 
-    pub fn try_measure(
-        &mut self,
-        samples: &[f64],
-        channels: usize,
-    ) -> Result<WindowPower, &'static str> {
-        let low_bins = self.low_bins.ok_or("invalid band meter sample rate")?;
+    fn finite_power(&mut self, samples: &[f64], channels: usize) -> Option<WindowPower> {
+        let low_bins = self.low_bins?;
         if !matches!(channels, 1 | 2)
             || samples.is_empty()
             || !samples.len().is_multiple_of(channels)
             || samples.len() / channels > self.spectrum.len()
         {
-            return Err("invalid band meter window");
+            return None;
         }
         let frames = samples.len() / channels;
         let mut energy = 0.0;
@@ -102,10 +94,7 @@ impl BandMeter {
                 .sum::<f64>();
             low_energy += low / fft_frames as f64;
         }
-        if !energy.is_finite() || !low_energy.is_finite() {
-            return Err("nonfinite band meter energy");
-        }
-        Ok(WindowPower {
+        (energy.is_finite() && low_energy.is_finite()).then_some(WindowPower {
             mean_square,
             low_energy,
             energy,
@@ -200,7 +189,7 @@ impl Levels {
             .map(|(i, _)| i * w + w / 2)
     }
 
-    pub fn level_at(&self, frame: i64) -> Option<f32> {
+    fn level_at(&self, frame: i64) -> Option<f32> {
         if self.window <= 0 {
             return None;
         }
@@ -285,6 +274,25 @@ mod tests {
             quiet_below_db: -40.0,
             floor_db: -46.0,
         }
+    }
+
+    #[test]
+    fn unmeasurable_windows_report_nan_energy() {
+        let rate = 1000;
+        let mut meter = BandMeter::new(rate);
+        let oversized = vec![0.5; window_frames(rate) + 1];
+        for (samples, channels) in [
+            (&oversized[..], 1),
+            (&[0.5, f64::NAN][..], 1),
+            (&[0.5][..], 2),
+            (&[][..], 1),
+        ] {
+            let power = meter.measure(samples, channels);
+            assert!(power.energy.is_nan() && power.low_energy.is_nan());
+            assert!(power.mean_square.iter().all(|x| x.is_nan()));
+        }
+        assert_eq!(meter.measure(&[0.5, -0.5], 1).energy, 0.5);
+        assert!(BandMeter::new(0).measure(&[0.5], 1).energy.is_nan());
     }
 
     #[test]

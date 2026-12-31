@@ -515,7 +515,7 @@ fn propose_sustained(audio: &Audio, start: usize, end: usize) -> Result<(usize, 
     ))
 }
 
-pub fn frame_seconds(frame: usize, rate: u32) -> f64 {
+fn frame_seconds(frame: usize, rate: u32) -> f64 {
     let exact = frame as f64 / rate as f64;
     for digits in 6..=9 {
         let value: f64 = format!("{exact:.digits$}").parse().unwrap_or(exact);

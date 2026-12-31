@@ -117,7 +117,7 @@ fn quantile_f32(v: &mut [f32], q: f64) -> f32 {
     }
 }
 
-pub fn window_rms(samples: &[f32], channels: usize, window: usize) -> Vec<f32> {
+pub(crate) fn window_rms(samples: &[f32], channels: usize, window: usize) -> Vec<f32> {
     let Some(window_samples) = window.checked_mul(channels).filter(|&size| size > 0) else {
         return Vec::new();
     };
