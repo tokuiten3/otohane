@@ -63,28 +63,21 @@ fn keys(obj: &Map<String, Value>, required: &[&str], optional: &[&str], name: &s
     }
     Ok(())
 }
-fn select(
+fn project(
     obj: &Map<String, Value>,
-    names: &[&str],
+    required: &[&str],
     optional: &[&str],
+    ignored: &[&str],
     name: &str,
-) -> Result<Value> {
-    let mut out = Map::new();
-    for key in names {
-        out.insert(
-            (*key).into(),
-            obj.get(*key)
-                .ok_or_else(|| Error::value(format!("{name}.{key} missing")))?
-                .clone(),
-        );
-    }
-    for key in optional {
-        if let Some(value) = obj.get(*key) {
-            out.insert((*key).into(), value.clone());
-        }
-    }
-    Ok(Value::Object(out))
+) -> Result<Map<String, Value>> {
+    keys(obj, required, &[optional, ignored].concat(), name)?;
+    Ok(required
+        .iter()
+        .chain(optional)
+        .filter_map(|&key| obj.get(key).map(|value| (key.into(), value.clone())))
+        .collect())
 }
+
 fn canonicalize(value: &mut Value) {
     match value {
         Value::Object(map) => {
@@ -169,9 +162,10 @@ pub fn conditions_from_worker(identity: &Value) -> Result<Value> {
         "identity",
     )?;
     let prep = object(&root["audio_prep"], "audio_prep")?;
-    keys(
+    let prep_conditions = project(
         prep,
         PREP,
+        &[],
         &[
             "ffmpeg_sha256",
             "input16k_sha256",
@@ -181,20 +175,12 @@ pub fn conditions_from_worker(identity: &Value) -> Result<Value> {
         "audio_prep",
     )?;
     let align = object(&root["aligner"], "aligner")?;
-    keys(
-        align,
-        ALIGN,
-        &[
-            "emission",
-            "emission_sha256",
-            "g2p",
-            "ctc_threads",
-            "torch",
-            "numpy",
-            "python",
-        ],
-        "aligner",
-    )?;
+    let ignored = [
+        &["emission", "emission_sha256", "g2p"][..],
+        ALIGNER_ENVIRONMENT,
+    ]
+    .concat();
+    let mut align_conditions = project(align, ALIGN, &[], &ignored, "aligner")?;
     let ctc = object(
         align
             .get("emission")
@@ -208,7 +194,7 @@ pub fn conditions_from_worker(identity: &Value) -> Result<Value> {
             .ok_or_else(|| Error::value("aligner.g2p missing"))?,
         "g2p",
     )?;
-    keys(g2p, G2P, &["g2p_dictionary_digest"], "g2p")?;
+    let g2p = project(g2p, G2P, &[], &["g2p_dictionary_digest"], "g2p")?;
     for (name, value) in [
         ("emission_sha256", align.get("emission_sha256")),
         ("input16k_sha256", prep.get("input16k_sha256")),
@@ -223,32 +209,33 @@ pub fn conditions_from_worker(identity: &Value) -> Result<Value> {
             }
         }
     }
-    let mut align_conditions = object(&select(align, ALIGN, &[], "aligner")?, "aligner")?.clone();
     align_conditions.insert("emission".into(), ctc);
-    align_conditions.insert("g2p".into(), select(g2p, G2P, &[], "g2p")?);
+    align_conditions.insert("g2p".into(), Value::Object(g2p));
     validate_conditions(
-        &json!({"schema":CONDITION_SCHEMA,"cloud_asr":root["cloud_asr"],"audio_prep":select(prep,PREP,&[],"audio_prep")?,"aligner":align_conditions}),
+        &json!({"schema":CONDITION_SCHEMA,"cloud_asr":root["cloud_asr"],"audio_prep":prep_conditions,"aligner":align_conditions}),
     )
 }
 
+pub(crate) const ALIGNER_ENVIRONMENT: &[&str] = &["ctc_threads", "torch", "numpy", "python"];
+pub(crate) const EMISSION_ENVIRONMENT: &[&str] = &[
+    "runtime_os_build",
+    "threads",
+    "torch_build_digest",
+    "cuda_version",
+    "cudnn_version",
+    "gpu_name",
+    "gpu_capability",
+    "gpu_total_memory",
+    "cuda_identity",
+];
+
 fn emission_condition_values(emission: &Map<String, Value>) -> Result<Value> {
-    let mut optional = CTC_OPTIONAL.to_vec();
-    optional.extend([
-        "name",
-        "model_file_digest",
-        "runtime_os_build",
-        "deterministic_algorithms",
-        "threads",
-        "torch_build_digest",
-        "cuda_version",
-        "cudnn_version",
-        "gpu_name",
-        "gpu_capability",
-        "gpu_total_memory",
-        "cuda_identity",
-    ]);
-    keys(emission, CTC, &optional, "emission")?;
-    select(emission, CTC, CTC_OPTIONAL, "emission")
+    let ignored = [
+        &["name", "model_file_digest", "deterministic_algorithms"][..],
+        EMISSION_ENVIRONMENT,
+    ]
+    .concat();
+    project(emission, CTC, CTC_OPTIONAL, &ignored, "emission").map(Value::Object)
 }
 
 fn validate_ctc_conditions(value: &Value) -> Result<Value> {

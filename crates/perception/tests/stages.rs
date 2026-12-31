@@ -16,6 +16,38 @@ use std::{
     time::Duration,
 };
 
+fn run_uncancelled(
+    stage: &'static str,
+    worker: &StageCommand,
+    timeout: Duration,
+) -> otohane_perception::Result<()> {
+    run(stage, worker, timeout, &AtomicBool::new(false))
+}
+
+fn wait_for(path: &Path) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while !path.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {}",
+            path.display()
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn run_child(test: &str, marker: &str, value: &str) {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test])
+        .env(marker, value)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{output:?}"
+    );
+}
+
 fn command(script: &str, dir: &Path) -> StageCommand {
     StageCommand {
         program: "/bin/sh".into(),
@@ -36,14 +68,7 @@ fn stage_stdout_goes_to_a_new_file() {
     let out = dir.path().join("out.txt");
     let mut spec = command("printf 1.5", dir.path());
     spec.stdout = Some(out.clone());
-    let once = || {
-        run(
-            "probe",
-            &spec,
-            Duration::from_secs(5),
-            &AtomicBool::new(false),
-        )
-    };
+    let once = || run_uncancelled("probe", &spec, Duration::from_secs(5));
     once().unwrap();
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "1.5");
     assert!(once().is_err());
@@ -79,42 +104,27 @@ fn cancel_during_run() -> (Arc<AtomicBool>, thread::JoinHandle<()>) {
 fn synthetic_stage_success_failure_timeout_cancel_and_reaping() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    run(
-        "prepare",
-        &command(
+    run_uncancelled("prepare", &command(
             "echo $$ > \"$1/spid.tmp\" && mv \"$1/spid.tmp\" \"$1/spid\"; echo done > \"$1/single-result\"",
             root,
-        ),
-        Duration::from_secs(3),
-        &AtomicBool::new(false),
-    )
+        ), Duration::from_secs(3))
     .unwrap();
     assert_eq!(
         std::fs::read_to_string(root.join("single-result")).unwrap(),
         "done\n"
     );
     assert_reaped(pid(root, "spid").expect("successful worker records its pid"));
-    let error = run(
-        "prepare",
-        &command(
+    let error = run_uncancelled("prepare", &command(
             "echo $$ > \"$1/sfpid.tmp\" && mv \"$1/sfpid.tmp\" \"$1/sfpid\"; echo synthetic-error >&2; exit 7",
             root,
-        ),
-        Duration::from_secs(3),
-        &AtomicBool::new(false),
-    )
+        ), Duration::from_secs(3))
     .unwrap_err();
     assert!(error
         .message
         .contains("prepare failed with exit code 7: [stderr redacted]"));
     assert_reaped(pid(root, "sfpid").expect("failed worker records its pid"));
     assert_eq!(
-        run(
-            "prepare",
-            &command("echo $$ > \"$1/stimeout.tmp\" && mv \"$1/stimeout.tmp\" \"$1/stimeout\"; exec /bin/sleep 30", root),
-            Duration::from_millis(120),
-            &AtomicBool::new(false)
-        )
+        run_uncancelled("prepare", &command("echo $$ > \"$1/stimeout.tmp\" && mv \"$1/stimeout.tmp\" \"$1/stimeout\"; exec /bin/sleep 30", root), Duration::from_millis(120))
         .unwrap_err()
         .kind,
         ErrorKind::StageTimeout
@@ -142,14 +152,9 @@ fn timeout_stops_descendant_group() {
     let root = dir.path();
     let worker = command("( /bin/sleep 0.5; touch \"$1/escaped\" ) & wait", root);
     assert_eq!(
-        run(
-            "stage",
-            &worker,
-            Duration::from_millis(150),
-            &AtomicBool::new(false)
-        )
-        .unwrap_err()
-        .kind,
+        run_uncancelled("stage", &worker, Duration::from_millis(150))
+            .unwrap_err()
+            .kind,
         ErrorKind::StageTimeout
     );
     thread::sleep(Duration::from_millis(600));
@@ -176,14 +181,9 @@ fn timeout_sends_term_then_kills_after_grace() {
     let worker = command("trap 'echo term > \"$1/term\"' TERM; echo $$ > \"$1/pid.tmp\" && mv \"$1/pid.tmp\" \"$1/pid\"; while :; do /bin/sleep 1; done",root);
     let started = std::time::Instant::now();
     assert_eq!(
-        run(
-            "stage",
-            &worker,
-            Duration::from_millis(200),
-            &AtomicBool::new(false)
-        )
-        .unwrap_err()
-        .kind,
+        run_uncancelled("stage", &worker, Duration::from_millis(200))
+            .unwrap_err()
+            .kind,
         ErrorKind::StageTimeout
     );
     assert!(started.elapsed() >= Duration::from_secs(5));
@@ -228,15 +228,8 @@ fn signal_handler_is_restored() {
                 libc::kill(own, selected);
             }
         });
-        let error = run(
-            "stage",
-            &plan,
-            Duration::from_secs(10),
-            &AtomicBool::new(false),
-        )
-        .unwrap_err();
+        let error = run_uncancelled("stage", &plan, Duration::from_secs(10)).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Signal);
-        assert_eq!(error.message, format!("termination signal {selected}"));
         assert_eq!(error.message, format!("termination signal {selected}"));
         sender.join().unwrap();
         assert!(!SEEN.load(Ordering::SeqCst));
@@ -247,12 +240,7 @@ fn signal_handler_is_restored() {
         assert!(SEEN.load(Ordering::SeqCst));
     } else {
         for selected in [libc::SIGINT, libc::SIGTERM] {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "signal_handler_is_restored"])
-                .env(MARKER, selected.to_string())
-                .status()
-                .unwrap();
-            assert!(status.success());
+            run_child("signal_handler_is_restored", MARKER, &selected.to_string());
         }
     }
 }
@@ -274,20 +262,10 @@ fn concurrent_jobs_keep_cancellation_independent() {
         run("stage", &worker, Duration::from_secs(10), &stopped)
     });
     receiver.recv().unwrap();
-    let end = std::time::Instant::now() + Duration::from_secs(2);
-    while !root.join("ready").exists() && std::time::Instant::now() < end {
-        thread::sleep(Duration::from_millis(5));
-    }
-    assert!(root.join("ready").exists());
+    wait_for(&root.join("ready"));
     flag.store(true, Ordering::SeqCst);
     let second = command("echo success > \"$1/second\"", &root);
-    run(
-        "stage",
-        &second,
-        Duration::from_secs(2),
-        &AtomicBool::new(false),
-    )
-    .unwrap();
+    run_uncancelled("stage", &second, Duration::from_secs(2)).unwrap();
     assert_eq!(
         std::fs::read_to_string(root.join("second")).unwrap(),
         "success\n"
@@ -308,26 +286,11 @@ fn concurrent_signal_scope_restores_only_after_last_job() {
         let long_root = root.clone();
         let long = thread::spawn(move || {
             let plan = command("echo ready > \"$1/ready\"; exec /bin/sleep 30", &long_root);
-            run(
-                "stage",
-                &plan,
-                Duration::from_secs(10),
-                &AtomicBool::new(false),
-            )
+            run_uncancelled("stage", &plan, Duration::from_secs(10))
         });
-        let end = std::time::Instant::now() + Duration::from_secs(2);
-        while !root.join("ready").exists() && std::time::Instant::now() < end {
-            thread::sleep(Duration::from_millis(5));
-        }
-        assert!(root.join("ready").exists());
+        wait_for(&root.join("ready"));
         let short = command("exit 0", &root);
-        run(
-            "stage",
-            &short,
-            Duration::from_secs(2),
-            &AtomicBool::new(false),
-        )
-        .unwrap();
+        run_uncancelled("stage", &short, Duration::from_secs(2)).unwrap();
         // SAFETY: raise takes only an integer; this child process has a SIGTERM handler.
         unsafe {
             libc::raise(libc::SIGTERM);
@@ -340,15 +303,11 @@ fn concurrent_signal_scope_restores_only_after_last_job() {
         }
         assert!(SEEN.load(Ordering::SeqCst));
     } else {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "concurrent_signal_scope_restores_only_after_last_job",
-            ])
-            .env(MARKER, "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
+        run_child(
+            "concurrent_signal_scope_restores_only_after_last_job",
+            MARKER,
+            "1",
+        );
     }
 }
 
@@ -358,14 +317,9 @@ fn terminated_worker_returns_without_full_grace_delay() {
     let plan = command("exec /bin/sleep 30", dir.path());
     let start = std::time::Instant::now();
     assert_eq!(
-        run(
-            "stage",
-            &plan,
-            Duration::from_millis(100),
-            &AtomicBool::new(false)
-        )
-        .unwrap_err()
-        .kind,
+        run_uncancelled("stage", &plan, Duration::from_millis(100))
+            .unwrap_err()
+            .kind,
         ErrorKind::StageTimeout
     );
     assert!(start.elapsed() < Duration::from_secs(2));
@@ -384,11 +338,7 @@ fn unreported_signal_during_cleanup_is_reraised() {
         );
         let flag_dir = root.clone();
         let sender = thread::spawn(move || {
-            let end = std::time::Instant::now() + Duration::from_secs(3);
-            while !flag_dir.join("trapped").exists() && std::time::Instant::now() < end {
-                thread::sleep(Duration::from_millis(5));
-            }
-            assert!(flag_dir.join("trapped").exists());
+            wait_for(&flag_dir.join("trapped"));
             // SAFETY: getpid takes no arguments and cannot fail.
             let own = unsafe { libc::getpid() };
             // SAFETY: kill takes only integers; this test process has a SIGTERM handler.
@@ -396,23 +346,12 @@ fn unreported_signal_during_cleanup_is_reraised() {
                 libc::kill(own, libc::SIGTERM);
             }
         });
-        let error = run(
-            "stage",
-            &worker,
-            Duration::from_millis(150),
-            &AtomicBool::new(false),
-        )
-        .unwrap_err();
+        let error = run_uncancelled("stage", &worker, Duration::from_millis(150)).unwrap_err();
         assert_eq!(error.kind, ErrorKind::StageTimeout);
         sender.join().unwrap();
         assert!(SEEN.load(Ordering::SeqCst));
     } else {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "unreported_signal_during_cleanup_is_reraised"])
-            .env(MARKER, "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
+        run_child("unreported_signal_during_cleanup_is_reraised", MARKER, "1");
     }
 }
 
@@ -422,12 +361,6 @@ fn missing_runtime_is_unavailable() {
     let mut missing = command("exit 0", dir.path());
     missing.program = dir.path().join("missing-runtime").into_os_string();
     let plan = missing;
-    let error = run(
-        "stage",
-        &plan,
-        Duration::from_secs(1),
-        &AtomicBool::new(false),
-    )
-    .unwrap_err();
+    let error = run_uncancelled("stage", &plan, Duration::from_secs(1)).unwrap_err();
     assert_eq!(error.kind, ErrorKind::RuntimeUnavailable);
 }

@@ -21,7 +21,27 @@ pub struct StageCommand {
     pub stdout: Option<PathBuf>,
 }
 
+fn spawn_error(error: std::io::Error) -> Error {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        Error::new(ErrorKind::RuntimeUnavailable, error.to_string())
+    } else {
+        error.into()
+    }
+}
+
 impl StageCommand {
+    fn command(&self) -> std::io::Result<Command> {
+        let mut command = Command::new(&self.program);
+        command
+            .args(&self.args)
+            .env_clear()
+            .envs(&self.environment)
+            .stdin(Stdio::null())
+            .stdout(self.stdout()?)
+            .stderr(Stdio::null());
+        Ok(command)
+    }
+
     fn stdout(&self) -> std::io::Result<Stdio> {
         self.stdout.as_deref().map_or_else(
             || Ok(Stdio::null()),
@@ -71,13 +91,6 @@ impl std::fmt::Debug for StageCommand {
 mod unix {
     use super::*;
     use std::process::Child;
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum Leader {
-        Owned,
-        Reaped,
-        ReapedElsewhere,
-    }
-
     enum Exit {
         Running,
         Exited,
@@ -87,42 +100,31 @@ mod unix {
     pub(super) struct Running {
         name: &'static str,
         child: Child,
-        leader: Leader,
+        owned: bool,
     }
 
     impl Running {
         pub(super) fn start(name: &'static str, spec: &StageCommand) -> Result<Self> {
-            let mut command = Command::new(&spec.program);
-            command
-                .args(&spec.args)
-                .env_clear()
-                .envs(&spec.environment)
-                .stdin(Stdio::null())
-                .stdout(spec.stdout()?)
-                .stderr(Stdio::null());
-            command.process_group(0);
-            let child = command.spawn().map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    Error::new(ErrorKind::RuntimeUnavailable, e.to_string())
-                } else {
-                    Error::from(e)
-                }
-            })?;
+            let child = spec
+                .command()?
+                .process_group(0)
+                .spawn()
+                .map_err(spawn_error)?;
             Ok(Self {
                 name,
                 child,
-                leader: Leader::Owned,
+                owned: true,
             })
         }
 
         pub(super) fn poll(&mut self) -> Result<bool> {
-            if self.leader != Leader::Owned {
+            if !self.owned {
                 return Ok(true);
             }
             match self.exited_unreaped()? {
                 Exit::Running => Ok(false),
                 Exit::ReapedElsewhere => {
-                    self.leader = Leader::ReapedElsewhere;
+                    self.owned = false;
                     Err(Error::new(
                         ErrorKind::ChildReaped,
                         "stage process was already reaped",
@@ -176,7 +178,7 @@ mod unix {
 
         fn stop_group(&mut self, signal: i32) {
             // SAFETY: killpg takes only integers. The pgid still names this worker's group: `start`
-            // made the child a group leader and callers hold Leader::Owned before reaping.
+            // made the child a group leader and callers still own it before reaping.
             unsafe {
                 libc::killpg(self.child.id() as libc::pid_t, signal);
             }
@@ -187,13 +189,13 @@ mod unix {
             loop {
                 match self.child.wait() {
                     Ok(status) => {
-                        self.leader = Leader::Reaped;
+                        self.owned = false;
                         return Ok(status);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(error) => {
                         if error.raw_os_error() == Some(libc::ECHILD) {
-                            self.leader = Leader::ReapedElsewhere;
+                            self.owned = false;
                         }
                         return Err(error);
                     }
@@ -205,10 +207,10 @@ mod unix {
         fn drop(&mut self) {
             let mut terminated = false;
             let deadline = Instant::now() + Duration::from_secs(5);
-            while self.leader == Leader::Owned {
+            while self.owned {
                 let expired = Instant::now() >= deadline;
                 match self.exited_unreaped() {
-                    Ok(Exit::ReapedElsewhere) => self.leader = Leader::ReapedElsewhere,
+                    Ok(Exit::ReapedElsewhere) => self.owned = false,
                     Ok(Exit::Exited) => {
                         let _ = self.kill_group_then_reap_leader();
                         break;
@@ -229,16 +231,12 @@ mod unix {
         }
     }
 
-    struct SignalState {
+    struct Installed {
         users: usize,
-        int: Option<libc::sigaction>,
-        term: Option<libc::sigaction>,
+        int: libc::sigaction,
+        term: libc::sigaction,
     }
-    static SIGNAL_STATE: std::sync::Mutex<SignalState> = std::sync::Mutex::new(SignalState {
-        users: 0,
-        int: None,
-        term: None,
-    });
+    static SIGNAL_STATE: std::sync::Mutex<Option<Installed>> = std::sync::Mutex::new(None);
     pub(super) static RECEIVED_SIGNAL: std::sync::atomic::AtomicI32 =
         std::sync::atomic::AtomicI32::new(0);
     pub(super) static UNREPORTED_SIGNAL: std::sync::atomic::AtomicI32 =
@@ -253,7 +251,9 @@ mod unix {
             let mut state = SIGNAL_STATE
                 .lock()
                 .map_err(|_| Error::runtime("signal lock poisoned"))?;
-            if state.users == 0 {
+            if let Some(installed) = state.as_mut() {
+                installed.users += 1;
+            } else {
                 UNREPORTED_SIGNAL.store(0, Ordering::SeqCst);
                 RECEIVED_SIGNAL.store(0, Ordering::SeqCst);
                 // SAFETY: sigaction is a plain C struct; all-zero means default handler, no flags.
@@ -279,10 +279,12 @@ mod unix {
                     }
                     return Err(error.into());
                 }
-                state.int = Some(int);
-                state.term = Some(term);
+                *state = Some(Installed {
+                    users: 1,
+                    int,
+                    term,
+                });
             }
-            state.users += 1;
             Ok(Self)
         }
     }
@@ -292,18 +294,14 @@ mod unix {
                 let mut state = SIGNAL_STATE
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                state.users -= 1;
-                if state.users == 0 {
-                    if let Some(int) = state.int.take() {
-                        // SAFETY: `int` is the SIGINT action the kernel returned in `enter`.
+                let installed = state.as_mut().expect("signal scope installed");
+                installed.users -= 1;
+                if installed.users == 0 {
+                    let Installed { int, term, .. } = state.take().expect("last signal scope");
+                    for (signal, action) in [(libc::SIGINT, int), (libc::SIGTERM, term)] {
+                        // SAFETY: enter saved this signal's action from the kernel.
                         unsafe {
-                            libc::sigaction(libc::SIGINT, &int, std::ptr::null_mut());
-                        }
-                    }
-                    if let Some(term) = state.term.take() {
-                        // SAFETY: `term` is the SIGTERM action the kernel returned in `enter`.
-                        unsafe {
-                            libc::sigaction(libc::SIGTERM, &term, std::ptr::null_mut());
+                            libc::sigaction(signal, &action, std::ptr::null_mut());
                         }
                     }
                     RECEIVED_SIGNAL.store(0, Ordering::SeqCst);
@@ -332,21 +330,9 @@ struct Running {
 #[cfg(windows)]
 impl Running {
     fn start(name: &'static str, spec: &StageCommand) -> Result<Self> {
-        let mut cmd = Command::new(&spec.program);
-        cmd.args(&spec.args)
-            .env_clear()
-            .envs(&spec.environment)
-            .stdin(Stdio::null())
-            .stdout(spec.stdout()?)
-            .stderr(Stdio::null());
-        let process = otohane_foundation::windows::supervisor::ProcessSupervisor::spawn(&mut cmd)
-            .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                Error::new(ErrorKind::RuntimeUnavailable, e.to_string())
-            } else {
-                e.into()
-            }
-        })?;
+        let process =
+            otohane_foundation::windows::supervisor::ProcessSupervisor::spawn(&mut spec.command()?)
+                .map_err(spawn_error)?;
         Ok(Self { name, process })
     }
     fn poll(&mut self) -> Result<bool> {

@@ -236,6 +236,115 @@ struct AlignedUnit<'a> {
     flags: Vec<&'static str>,
 }
 
+fn unit_readings(
+    units: &[AsrUnit],
+    readings: &BTreeMap<String, Vec<Morpheme>>,
+    labels: &[String],
+    blank: usize,
+) -> Result<Vec<UnitReading>> {
+    let mut result = Vec::with_capacity(units.len());
+    for unit in units {
+        let words = readings
+            .get(&unit.text)
+            .ok_or_else(|| Error::value("missing unit morphemes"))?;
+        let mut tokens = Vec::new();
+        let mut mora = 0;
+        let mut missing = 0;
+        for word in words {
+            tokens.extend(word_tokens(word, labels, blank)?);
+            mora += word
+                .pronunciation
+                .chars()
+                .filter(|&ch| !"ャュョァィゥェォ".contains(ch))
+                .count();
+            if word.romanization.is_empty() && word.phones.is_empty() {
+                missing += word.text.chars().count();
+            }
+        }
+        result.push(UnitReading {
+            tokens,
+            mora,
+            unmodelled: missing,
+        });
+    }
+
+    Ok(result)
+}
+
+fn window_bounds(units: &[AsrUnit], coverage: f64) -> Vec<f64> {
+    let mut bounds = vec![0.0];
+    let mut start = 0.0;
+    for pair in units.windows(2) {
+        let [left, right] = [pair[0].approx, pair[1].approx];
+        let gap = right[0] - left[1];
+        let mid = (left[1] + right[0]) / 2.0;
+        if mid > start
+            && ((gap >= WIN_GAP_S && mid - start >= WIN_MIN_S) || right[1] - start >= WIN_MAX_S)
+        {
+            bounds.push(mid);
+            start = mid;
+        }
+    }
+    bounds.push(coverage);
+    bounds
+}
+
+fn window_targets(
+    members: Range<usize>,
+    unit_readings: &[UnitReading],
+    star: usize,
+) -> (Vec<usize>, Vec<Option<usize>>) {
+    let mut targets = vec![star];
+    let mut owners = vec![None];
+    for index in members {
+        let reading = &unit_readings[index];
+        if !reading.tokens.is_empty() {
+            targets.extend_from_slice(&reading.tokens);
+            targets.push(star);
+            owners.extend(std::iter::repeat_n(Some(index), reading.tokens.len()));
+            owners.push(None);
+        }
+    }
+    (targets, owners)
+}
+
+fn unit_spans(
+    spans: Vec<Range<usize>>,
+    owners: Vec<Option<usize>>,
+) -> BTreeMap<usize, Vec<Range<usize>>> {
+    let mut by_unit = BTreeMap::<usize, Vec<Range<usize>>>::new();
+    for (span, owner) in spans.into_iter().zip(owners) {
+        if let Some(index) = owner {
+            by_unit.entry(index).or_default().push(span);
+        }
+    }
+    by_unit
+}
+
+#[derive(Default)]
+struct Unplaced {
+    windows: BTreeSet<usize>,
+    units: Vec<Value>,
+}
+
+impl Unplaced {
+    fn reject(&mut self, unit: &AsrUnit, reason: &str) {
+        self.windows.insert(unit.window);
+        self.units.push(json!({"src":unit.src,"reason":reason}));
+    }
+    fn source_ranges(&self, prep: &ObservationPreparation) -> Vec<[u64; 2]> {
+        let mut union: Vec<[u64; 2]> = Vec::new();
+        for &index in &self.windows {
+            let (start, end) = prep.windows_source[index];
+            match union.last_mut() {
+                Some(last) if start <= last[1] => last[1] = last[1].max(end),
+                _ => union.push([start, end]),
+            }
+        }
+        union
+    }
+}
+
 pub fn align_asr_windows(
     raw: &RawTranscript,
     units: &[AsrUnit],
@@ -266,32 +375,7 @@ pub fn align_asr_windows(
     }
     let mut letters = 0i64;
     let mut unmodelled = 0usize;
-    let mut unit_readings = Vec::with_capacity(units.len());
-    for unit in units {
-        let words = readings
-            .get(&unit.text)
-            .ok_or_else(|| Error::value("missing unit morphemes"))?;
-        let mut tokens = Vec::new();
-        let mut mora = 0;
-        let mut missing = 0;
-        for word in words {
-            tokens.extend(word_tokens(word, &emission.labels, blank)?);
-            mora += word
-                .pronunciation
-                .chars()
-                .filter(|&ch| !"ャュョァィゥェォ".contains(ch))
-                .count();
-            if word.romanization.is_empty() && word.phones.is_empty() {
-                missing += word.text.chars().count();
-            }
-        }
-        unit_readings.push(UnitReading {
-            tokens,
-            mora,
-            unmodelled: missing,
-        });
-    }
-
+    let unit_readings = unit_readings(units, readings, &emission.labels, blank)?;
     let rows = emission.rows.len();
     let classes = emission.labels.len();
     if emission
@@ -304,20 +388,7 @@ pub fn align_asr_windows(
     let matrix = emission.rows.iter().flatten().copied().collect::<Vec<_>>();
     let rate = f64::from(emission.model_sample_rate) / f64::from(emission.stride);
     let coverage = rows as f64 / rate;
-    let mut bounds = vec![0.0];
-    let mut start = 0.0;
-    for pair in units.windows(2) {
-        let [left, right] = [pair[0].approx, pair[1].approx];
-        let gap = right[0] - left[1];
-        let mid = (left[1] + right[0]) / 2.0;
-        if mid > start
-            && ((gap >= WIN_GAP_S && mid - start >= WIN_MIN_S) || right[1] - start >= WIN_MAX_S)
-        {
-            bounds.push(mid);
-            start = mid;
-        }
-    }
-    bounds.push(coverage);
+    let bounds = window_bounds(units, coverage);
     let grid = |seconds: f64| {
         (seconds * f64::from(emission.model_sample_rate) / f64::from(emission.stride))
             .round_ties_even() as usize
@@ -327,12 +398,7 @@ pub fn align_asr_windows(
     let mut failed = 0;
     let mut windows = Vec::new();
     let mut aligned_units = Vec::new();
-    let mut unplaced = BTreeSet::new();
-    let mut unplaced_units = Vec::new();
-    let mut reject = |index: usize, reason: &str| {
-        unplaced.insert(units[index].window);
-        unplaced_units.push(json!({"src": units[index].src, "reason": reason}));
-    };
+    let mut unplaced = Unplaced::default();
     for (number, bounds) in bounds.windows(2).enumerate() {
         let [a, b] = [bounds[0], bounds[1]];
         let first_member = cursor;
@@ -348,20 +414,13 @@ pub fn align_asr_windows(
         }
         let members = first_member..cursor;
         let (lo, hi) = (grid(a), grid(b).min(rows));
-        let mut targets = vec![star];
-        let mut owners = vec![None];
         for index in members.clone() {
             let reading = &unit_readings[index];
             letters +=
                 LETTERS.find_iter(&units[index].text).count() as i64 - reading.unmodelled as i64;
             unmodelled += reading.unmodelled;
-            if !reading.tokens.is_empty() {
-                targets.extend_from_slice(&reading.tokens);
-                targets.push(star);
-                owners.extend(std::iter::repeat_n(Some(index), reading.tokens.len()));
-                owners.push(None);
-            }
         }
+        let (targets, owners) = window_targets(members.clone(), &unit_readings, star);
         let outcome = if hi <= lo {
             WindowOutcome::Infeasible("empty_emission_window".into())
         } else {
@@ -379,21 +438,16 @@ pub fn align_asr_windows(
             WindowOutcome::Infeasible(reason) => {
                 failed += 1;
                 for index in members.clone() {
-                    reject(index, &reason);
+                    unplaced.reject(&units[index], &reason);
                 }
                 windows.push(json!({"window": number, "range_s": [a, b], "units": members.len(), "error": reason}));
                 continue;
             }
             WindowOutcome::Aligned(aligned) => aligned,
         };
-        let mut spans = BTreeMap::<usize, Vec<Range<usize>>>::new();
-        for (span, owner) in aligned.spans.into_iter().zip(owners) {
-            if let Some(index) = owner {
-                spans.entry(index).or_default().push(span);
-            }
-        }
+        let spans = unit_spans(aligned.spans, owners);
         for index in members.clone().filter(|index| !spans.contains_key(index)) {
-            reject(index, "no_tokens");
+            unplaced.reject(&units[index], "no_tokens");
         }
         let mut positions = spans.iter().peekable();
         let mut previous_end = None;
@@ -415,7 +469,7 @@ pub fn align_asr_windows(
                 return Err(Error::value("nonfinite CTC score"));
             }
             if end_frame <= start_frame {
-                reject(index, "empty_source_range");
+                unplaced.reject(&units[index], "empty_source_range");
                 continue;
             }
             let seconds = (last - first) as f64 * f64::from(emission.stride)
@@ -435,7 +489,7 @@ pub fn align_asr_windows(
                 flags.push("unmodelled_chars");
             }
             if asr_position_from_metrics(score, mora_per_s) == AsrPositionEvidence::Unverified {
-                reject(index, "unverified");
+                unplaced.reject(&units[index], "unverified");
             }
             aligned_units.push(AlignedUnit {
                 text: &units[index].text,
@@ -450,18 +504,11 @@ pub fn align_asr_windows(
         windows.push(json!({"window": number, "range_s": [round2(a), round2(b)],
             "units": members.len(), "aligned": spans.len()}));
     }
-    for index in cursor..units.len() {
-        reject(index, "no_emission_coverage");
+    for unit in &units[cursor..] {
+        unplaced.reject(unit, "no_emission_coverage");
     }
 
-    let mut union: Vec<[u64; 2]> = Vec::new();
-    for index in unplaced {
-        let (start, end) = raw.preparation.windows_source[index];
-        match union.last_mut() {
-            Some(last) if start <= last[1] => last[1] = last[1].max(end),
-            _ => union.push([start, end]),
-        }
-    }
+    let union = unplaced.source_ranges(&raw.preparation);
     aligned_units.sort_by_key(|unit| (unit.start_frame, unit.end_frame, unit.src));
     Ok(AlignedAsrDocument {
         source_sha256: emission.source_sha256,
@@ -471,7 +518,7 @@ pub fn align_asr_windows(
             "transcript_windows": raw.windows, "units": aligned_units, "units_total": units.len(),
             "align_stats": {"windows": windows.len(), "failed_windows": failed,
                 "modelled_letters": letters, "unmodelled_chars": unmodelled},
-            "align_windows": windows, "unplaced_ranges": union, "unplaced_units": unplaced_units,
+            "align_windows": windows, "unplaced_ranges": union, "unplaced_units": unplaced.units,
         }),
     })
 }

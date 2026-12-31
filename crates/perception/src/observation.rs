@@ -83,29 +83,14 @@ impl Binding {
 fn worker_provenance(identity: &Value) -> Result<ObservationProvenance> {
     let aligner = &identity["aligner"];
     let mut environment = BTreeMap::new();
+    let emission_fields = [
+        crate::conditions::EMISSION_ENVIRONMENT,
+        &["device", "batch_size"],
+    ]
+    .concat();
     for (section, object, fields) in [
-        (
-            "aligner",
-            aligner,
-            &["ctc_threads", "torch", "numpy", "python"][..],
-        ),
-        (
-            "emission",
-            &aligner["emission"],
-            &[
-                "runtime_os_build",
-                "device",
-                "batch_size",
-                "threads",
-                "torch_build_digest",
-                "cuda_version",
-                "cudnn_version",
-                "gpu_name",
-                "gpu_capability",
-                "gpu_total_memory",
-                "cuda_identity",
-            ][..],
-        ),
+        ("aligner", aligner, crate::conditions::ALIGNER_ENVIRONMENT),
+        ("emission", &aligner["emission"], emission_fields.as_slice()),
     ] {
         for field in fields {
             if let Some(value) = object.get(*field) {
