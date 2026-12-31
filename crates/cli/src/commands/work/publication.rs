@@ -1130,6 +1130,78 @@ mod tests {
     }
 
     #[test]
+    fn commit_build_names_each_gain_reference_conflict() {
+        let reference =
+            |output| otohane_plan::edit::GainReference::new(-26.0, output, -1.0).unwrap();
+        for (target_lufs, frozen, staged, message) in [
+            (
+                Some(-23.0),
+                Some(reference(-20.0)),
+                None,
+                "editing.voice.target_lufs (-23) differs from frozen gain-reference.json (-20)",
+            ),
+            (
+                None,
+                Some(reference(-23.0)),
+                None,
+                "editing.voice.target_lufs was removed while frozen gain-reference.json exists",
+            ),
+            (
+                Some(-23.0),
+                None,
+                None,
+                "frozen gain-reference.json disappeared before commit",
+            ),
+            (
+                Some(-23.0),
+                None,
+                Some(reference(-20.0)),
+                "editing.voice.target_lufs (-23) differs from staged gain-reference.json (-20)",
+            ),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let output = temp.path().join("build");
+            let state_root = output.join(STATE_DIR);
+            let gain_ref_path = state_root.join("gain-reference.json");
+            if let Some(frozen) = &frozen {
+                otohane_io::work::save_gain_reference(&gain_ref_path, frozen).unwrap();
+            }
+            let staged_ref = temp.path().join("gain-reference-Tr1.json");
+            if let Some(staged) = &staged {
+                otohane_io::work::save_gain_reference(&staged_ref, staged).unwrap();
+            }
+            let build_hex = "e".repeat(64);
+            let build_ref_dir = state_root.join("builds/Tr1");
+            let state_path = state_root.join("Tr1.json");
+            let err = commit_build_with_writer(
+                CommitTargets {
+                    output: &output,
+                    state_dir_name: STATE_DIR,
+                    gain_reference_path: &gain_ref_path,
+                    target_lufs,
+                    staged_gain_reference: Some(staged_ref),
+                    project_id: "Tr1",
+                    build_reference_dir: &build_ref_dir,
+                    build_reference_path: &build_ref_dir.join(format!("{build_hex}.json")),
+                },
+                sample_pending(state_path.clone(), None, &build_hex),
+                write_json,
+            )
+            .unwrap_err();
+            assert_eq!(err.outcome_reason(), OutcomeReason::Stop("gain".into()));
+            assert_eq!(
+                err.to_string(),
+                format!("BuildStopped(Stopped {{ stage: Gain, source: Custom {{ kind: InvalidData, error: {message:?} }} }})")
+            );
+            assert!(!state_path.exists());
+            assert_eq!(
+                otohane_io::work::load_gain_reference(&gain_ref_path).unwrap(),
+                frozen
+            );
+        }
+    }
+
+    #[test]
     fn commit_build_rolls_back_moved_artifact_and_new_gain_reference_on_metadata_failure() {
         for fail_on_state in [false, true] {
             let temp = tempfile::tempdir().unwrap();
