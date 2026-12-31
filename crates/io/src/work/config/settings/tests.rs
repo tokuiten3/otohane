@@ -1,4 +1,6 @@
 use super::*;
+use crate::test_wav::write_constant;
+use crate::work::test_support::write_track_decisions;
 
 fn write_test_wav(path: &std::path::Path, frames: usize, amplitude: i32) {
     if let Some(parent) = path.parent() {
@@ -549,4 +551,118 @@ fn the_sign_of_zero_does_not_change_configuration_hashes() {
     assert_eq!(negative_build, build);
     assert_eq!(negative_project, project);
     assert_eq!(negative_stages, stages);
+}
+
+#[test]
+fn adding_tr3_or_tr2_decisions_does_not_invalidate_tr1_analysis_config_or_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for track in ["Tr1", "Tr2", "Tr3"] {
+        write_constant(&root.join(format!("{track}.wav")), 4_800, 10_000);
+        std::fs::write(root.join(format!("{track}.txt")), "こんにちは。\n").unwrap();
+    }
+    let write_work = |tracks: &str| {
+        std::fs::write(
+            root.join("otohane.yaml"),
+            format!(
+                "schema: otohane.work.v1\nwork_id: demo\nscript: '{{track}}.txt'\naudio: {{ edit: '{{track}}.wav' }}\ntracks: [{tracks}]\n"
+            ),
+        )
+        .unwrap();
+        Work::load(root).unwrap()
+    };
+
+    let base = write_work("Tr1, Tr2");
+    let base_tr1_cfg = base.analysis_config_for_track("Tr1").unwrap();
+    let base_tr1_snap = base
+        .prepare_lane(
+            &base.tracks[0],
+            crate::work::PrepareOptions {
+                clock_id: 1,
+                catalog_path: None,
+                catalog: &[],
+                sync_profile: None,
+            },
+            &crate::work::PreparationContext::discover(),
+        )
+        .unwrap()
+        .snapshot
+        .identity();
+
+    let mut tr2_decisions = TrackDecisions::default();
+    tr2_decisions.script_bindings.recording_dialogue_sha256 = Some("a".repeat(64));
+    write_track_decisions(root, "Tr2", &tr2_decisions);
+
+    let with_tr3 = write_work("Tr1, Tr2, Tr3");
+    assert_eq!(with_tr3.stage_hashes.analysis, base.stage_hashes.analysis);
+    assert_eq!(
+        with_tr3.analysis_config_for_track("Tr1").unwrap(),
+        base_tr1_cfg
+    );
+    let new_tr1_snap = with_tr3
+        .prepare_lane(
+            &with_tr3.tracks[0],
+            crate::work::PrepareOptions {
+                clock_id: 1,
+                catalog_path: None,
+                catalog: &[],
+                sync_profile: None,
+            },
+            &crate::work::PreparationContext::discover(),
+        )
+        .unwrap()
+        .snapshot
+        .identity();
+    assert_eq!(new_tr1_snap, base_tr1_snap);
+
+    let mut tr1_decisions = TrackDecisions::default();
+    tr1_decisions.script_bindings.recording_dialogue_sha256 = Some("b".repeat(64));
+    write_track_decisions(root, "Tr1", &tr1_decisions);
+    assert_ne!(
+        with_tr3.analysis_config_for_track("Tr1").unwrap(),
+        base_tr1_cfg
+    );
+}
+
+#[test]
+fn load_build_work_detects_extends_profile_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let work_dir = root.join("work");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    write_constant(&work_dir.join("Tr1.wav"), 4_800, 10_000);
+    std::fs::write(work_dir.join("Tr1.txt"), "こんにちは。\n").unwrap();
+    let profile_path = root.join("studio.profile.toml");
+    std::fs::write(
+        &profile_path,
+        "schema = \"otohane.profile.v1\"\n[editing.voice]\noverlay_gain_db = -6.0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        work_dir.join("otohane.yaml"),
+        "schema: otohane.work.v1\nwork_id: demo\nextends: ../studio.profile.toml\nscript: '{track}.txt'\naudio: { edit: '{track}.wav' }\ntracks: [Tr1]\n",
+    )
+    .unwrap();
+
+    let work = Work::load(&work_dir).unwrap();
+    let prepared = work
+        .prepare_lane(
+            &work.tracks[0],
+            crate::work::PrepareOptions {
+                clock_id: 1,
+                catalog_path: None,
+                catalog: &[],
+                sync_profile: None,
+            },
+            &crate::work::PreparationContext::discover(),
+        )
+        .unwrap();
+    assert!(prepared.load_build_work(&work_dir).is_ok());
+
+    std::fs::write(
+        &profile_path,
+        "schema = \"otohane.profile.v1\"\n[editing.voice]\noverlay_gain_db = -9.0\n",
+    )
+    .unwrap();
+    assert!(prepared.load_build_work(&work_dir).is_err());
 }

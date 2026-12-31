@@ -772,21 +772,13 @@ fn read_yaml_list<T: DeserializeOwned>(path: &Path, kind: &str) -> io::Result<Ve
 mod tests {
     use super::*;
     use crate::se::{tests::write_library, Labels, Material};
-    use otohane_audio::media::wave::write_pcm24;
-
-    fn write_wav(path: &Path, frames: usize) -> io::Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let samples = vec![0i32; frames];
-        write_pcm24(path, &samples, 48_000, 1)
-    }
+    use crate::test_wav::write_constant;
 
     #[test]
     fn load_for_work_and_contains_any_asset_id_avoid_eager_unused_asset_hashing() {
         let dir = tempfile::tempdir().expect("tempdir");
         let wav_path = dir.path().join("ok.wav");
-        write_wav(&wav_path, 4_800).expect("write wav");
+        write_constant(&wav_path, 4_800, 0);
         let ok_sha = crate::snapshot::hash_path(&wav_path)
             .expect("hash")
             .to_hex();
@@ -831,7 +823,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         let wav_path = root.join("packs/door.wav");
-        write_wav(&wav_path, 4_800).expect("write wav");
+        write_constant(&wav_path, 4_800, 0);
         let sha = crate::snapshot::hash_path(&wav_path)
             .expect("hash")
             .to_hex();
@@ -939,7 +931,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         let wav_path = root.join("door.wav");
-        write_wav(&wav_path, 4_800).expect("write wav");
+        write_constant(&wav_path, 4_800, 0);
         let sha = crate::snapshot::hash_path(&wav_path)
             .expect("hash")
             .to_hex();
@@ -1053,7 +1045,7 @@ mod tests {
     fn check_reports_every_fault_in_document_order() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
-        write_wav(&root.join("ok.wav"), 4_800).expect("write wav");
+        write_constant(&root.join("ok.wav"), 4_800, 0);
         fs::write(root.join("click.wav"), b"fLaC\x80\x00\x00\x22").expect("write flac");
         let sha = crate::snapshot::hash_path(&root.join("ok.wav"))
             .expect("hash")
@@ -1115,7 +1107,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         let wav_path = root.join("door.wav");
-        write_wav(&wav_path, 4_800).expect("write wav");
+        write_constant(&wav_path, 4_800, 0);
         let wav_sha = crate::snapshot::hash_path(&wav_path)
             .expect("hash wav")
             .to_hex();
@@ -1252,7 +1244,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         let wav_path = root.join("bell.wav");
-        write_wav(&wav_path, 4_800).expect("write wav");
+        write_constant(&wav_path, 4_800, 0);
         let sha = crate::snapshot::hash_path(&wav_path)
             .expect("hash wav")
             .to_hex();

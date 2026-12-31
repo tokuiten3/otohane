@@ -381,19 +381,14 @@ fn write_yaml_file(path: &Path, content: &str) -> io::Result<()> {
 mod tests {
     use super::super::{check_library, LoadedSeLibrary};
     use super::*;
-    use otohane_audio::media::wave::write_pcm24;
-
-    fn write_wav(path: &Path, frames: usize) -> io::Result<()> {
-        fs::create_dir_all(parent_dir(path))?;
-        write_pcm24(path, &vec![0; frames], 48_000, 1)
-    }
+    use crate::test_wav::write_constant;
 
     #[test]
     fn index_directory_scans_wav_only_and_preserves_categories() {
         let dir = tempfile::tempdir().expect("tempdir");
         let audio_dir = dir.path().join("audio");
-        write_wav(&audio_dir.join("b/knock.wav"), 4_800).expect("write wav b");
-        write_wav(&audio_dir.join("a/rain.wav"), 9_600).expect("write wav a");
+        write_constant(&audio_dir.join("b/knock.wav"), 4_800, 0);
+        write_constant(&audio_dir.join("a/rain.wav"), 9_600, 0);
         fs::write(audio_dir.join("click.flac"), b"fLaC\x80\x00\x00\x22").expect("write flac");
         fs::write(audio_dir.join("readme.txt"), "ignored").expect("write txt");
 
@@ -444,8 +439,8 @@ mod tests {
         let audio_dir = dir.path().join("audio");
         let z_wav = audio_dir.join("z_sound.wav");
         let nfd_wav = audio_dir.join("か\u{3099}.wav");
-        write_wav(&z_wav, 4_800).expect("write z");
-        write_wav(&nfd_wav, 4_800).expect("write nfd");
+        write_constant(&z_wav, 4_800, 0);
+        write_constant(&nfd_wav, 4_800, 0);
         let z_sha = crate::snapshot::hash_path(&z_wav).expect("hash z").to_hex();
         let nfd_sha = crate::snapshot::hash_path(&nfd_wav)
             .expect("hash nfd")
@@ -475,7 +470,7 @@ mod tests {
         )
         .expect("write inline manifest");
 
-        write_wav(&audio_dir.join("a_new.wav"), 4_800).expect("write colliding new file");
+        write_constant(&audio_dir.join("a_new.wav"), 4_800, 0);
         let report = index_directory(&audio_dir, &lib_path).expect("reindex");
         assert_eq!(report.total_assets, 3);
         assert_eq!(report.added, 1);
@@ -510,7 +505,7 @@ mod tests {
     fn index_directory_rejects_manifest_assets_and_sounds_path_collisions() {
         let dir = tempfile::tempdir().expect("tempdir");
         let audio_dir = dir.path().join("audio");
-        write_wav(&audio_dir.join("bell.wav"), 4_800).expect("write wav");
+        write_constant(&audio_dir.join("bell.wav"), 4_800, 0);
 
         let colliding_assets = dir.path().join("fresh/assets.yaml");
         let err = index_directory(&audio_dir, &colliding_assets)

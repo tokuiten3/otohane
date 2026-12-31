@@ -21,6 +21,8 @@ pub mod yaml;
 
 use otohane_audio::media::riff;
 mod settings_hash;
+#[cfg(test)]
+mod test_wav;
 
 fn invalid(reason: impl std::fmt::Display) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, reason.to_string())

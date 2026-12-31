@@ -684,24 +684,17 @@ impl Work {
 #[cfg(test)]
 mod prepare_regression_tests {
     use super::*;
+    use crate::test_wav::write_constant;
     use crate::work::test_support::write_track_decisions;
     use otohane_plan::edit::SeOverride;
-
-    fn write_wav(path: &Path, frames: usize) {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        let samples = vec![10_000_i32; frames];
-        otohane_audio::media::wave::write_pcm24(path, &samples, 48_000, 1).unwrap();
-    }
 
     #[test]
     fn se_overrides_validate_pan_only_reject_duplicates_and_cover_multi_layer_patterns() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        write_wav(&root.join("Tr1.wav"), 48_000);
-        write_wav(&root.join("se/a.wav"), 4_800);
-        write_wav(&root.join("se/b.wav"), 4_800);
+        write_constant(&root.join("Tr1.wav"), 48_000, 10_000);
+        write_constant(&root.join("se/a.wav"), 4_800, 10_000);
+        write_constant(&root.join("se/b.wav"), 4_800, 10_000);
         std::fs::write(
             root.join("Tr1.txt"),
             "こんにちは。\n[SE: 複合]{id=combo-1}\n",
@@ -833,7 +826,7 @@ mod prepare_regression_tests {
 
         let lib1 = root.join("lib1");
         let wav1 = lib1.join("a.wav");
-        write_wav(&wav1, 4_800);
+        write_constant(&wav1, 4_800, 10_000);
         let sha1 = crate::snapshot::hash_path(&wav1).unwrap().to_hex();
         std::fs::write(
             lib1.join("assets.yaml"),
@@ -848,7 +841,7 @@ mod prepare_regression_tests {
 
         let lib2 = root.join("lib2");
         let wav2 = lib2.join("b.wav");
-        write_wav(&wav2, 4_800);
+        write_constant(&wav2, 4_800, 10_000);
         let sha2 = crate::snapshot::hash_path(&wav2).unwrap().to_hex();
         std::fs::write(
             lib2.join("assets.yaml"),
@@ -873,7 +866,7 @@ mod prepare_regression_tests {
 
         let work_dir = root.join("work");
         std::fs::create_dir_all(&work_dir).unwrap();
-        write_wav(&work_dir.join("Tr1.wav"), 48_000);
+        write_constant(&work_dir.join("Tr1.wav"), 48_000, 10_000);
         std::fs::write(work_dir.join("Tr1.txt"), "こんにちは。\n[SE: ドア]\n").unwrap();
         std::fs::write(
             work_dir.join("se_labels.yaml"),
@@ -941,9 +934,9 @@ mod prepare_regression_tests {
     fn anchor_overrides_reach_cues_inside_utterances_and_unison_lines() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        write_wav(&root.join("a.wav"), 48_000);
-        write_wav(&root.join("b.wav"), 48_000);
-        write_wav(&root.join("se/a.wav"), 4_800);
+        write_constant(&root.join("a.wav"), 48_000, 10_000);
+        write_constant(&root.join("b.wav"), 48_000, 10_000);
+        write_constant(&root.join("se/a.wav"), 4_800, 10_000);
         std::fs::write(
             root.join("Tr1.txt"),
             concat!(
@@ -1024,8 +1017,8 @@ mod prepare_regression_tests {
     fn prepare_track_stores_cue_over_label_pan_precedence() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        write_wav(&root.join("Tr1.wav"), 48_000);
-        write_wav(&root.join("se/a.wav"), 4_800);
+        write_constant(&root.join("Tr1.wav"), 48_000, 10_000);
+        write_constant(&root.join("se/a.wav"), 4_800, 10_000);
         std::fs::write(
             root.join("Tr1.txt"),
             "こんにちは。\n[SE: 音]{id=cue-1}\n[SE: 音]{id=cue-2}\n",
@@ -1119,8 +1112,8 @@ mod prepare_regression_tests {
     fn prepare_track_rejects_mutated_dialogue_when_recording_fingerprint_is_bound() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        write_wav(&root.join("Tr1.wav"), 48_000);
-        write_wav(&root.join("se/a.wav"), 4_800);
+        write_constant(&root.join("Tr1.wav"), 48_000, 10_000);
+        write_constant(&root.join("se/a.wav"), 4_800, 10_000);
         std::fs::write(root.join("Tr1.txt"), "こんにちは。\nまたね。\n").unwrap();
         std::fs::write(
             root.join("se_labels.yaml"),

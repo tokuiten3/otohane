@@ -288,15 +288,8 @@ pub(super) fn merge_se_library_categories(
 #[cfg(test)]
 mod config_regression_tests {
     use super::*;
+    use crate::test_wav::write_constant;
     use crate::work::Work;
-
-    fn write_wav(path: &Path, frames: usize) {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        let samples = vec![10_000_i32; frames];
-        otohane_audio::media::wave::write_pcm24(path, &samples, 48_000, 1).unwrap();
-    }
 
     #[test]
     fn load_final_excerpt_matches_load_project_hash_with_se_library_categories() {
@@ -304,7 +297,7 @@ mod config_regression_tests {
         let root = dir.path();
         let lib_dir = root.join("se_lib");
         let wav_path = lib_dir.join("rain.wav");
-        write_wav(&wav_path, 4_800);
+        write_constant(&wav_path, 4_800, 10_000);
         let sha = crate::snapshot::hash_path(&wav_path).unwrap().to_hex();
         std::fs::write(
             lib_dir.join("assets.yaml"),
@@ -319,8 +312,8 @@ mod config_regression_tests {
 
         let work_dir = root.join("work");
         std::fs::create_dir_all(&work_dir).unwrap();
-        write_wav(&work_dir.join("Tr1.wav"), 4_800);
-        write_wav(&work_dir.join("final.wav"), 4_800);
+        write_constant(&work_dir.join("Tr1.wav"), 4_800, 10_000);
+        write_constant(&work_dir.join("final.wav"), 4_800, 10_000);
         std::fs::write(work_dir.join("Tr1.txt"), "こんにちは。\n").unwrap();
         std::fs::write(
             work_dir.join("otohane.yaml"),

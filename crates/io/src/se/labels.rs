@@ -672,7 +672,7 @@ impl Labels {
 mod tests {
     use super::*;
     use crate::se::tests::write_library;
-    use otohane_audio::media::wave::write_pcm24;
+    use crate::test_wav::write_constant;
     use std::{collections::BTreeSet, fs};
 
     #[test]
@@ -682,7 +682,7 @@ mod tests {
         let se_dir = root.join("se");
         fs::create_dir_all(&se_dir).expect("mkdir");
         let wav = se_dir.join("door.wav");
-        write_pcm24(&wav, &vec![0i32; 4_800], 48_000, 1).expect("write wav");
+        write_constant(&wav, 4_800, 0);
         let expected_sha = crate::snapshot::hash_path(&wav).expect("hash");
 
         let labels_path = root.join("se_labels.yaml");
@@ -730,7 +730,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         let wav = root.join("a.wav");
-        write_pcm24(&wav, &vec![0i32; 4_800], 48_000, 1).expect("write wav");
+        write_constant(&wav, 4_800, 0);
         let labels_path = root.join("se_labels.yaml");
 
         fs::write(&labels_path, format!("x: {{path: {:?}}}\n", wav)).expect("write");
@@ -770,7 +770,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         fs::create_dir_all(root.join("dir")).expect("mkdir");
-        write_pcm24(&root.join("dir/a.wav"), &vec![0i32; 4_800], 48_000, 1).expect("write wav");
+        write_constant(&root.join("dir/a.wav"), 4_800, 0);
         let labels_path = root.join("se_labels.yaml");
         fs::write(
             &labels_path,
@@ -789,7 +789,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         let wav = root.join("a.wav");
-        write_pcm24(&wav, &vec![0i32; 4_800], 48_000, 1).expect("write wav");
+        write_constant(&wav, 4_800, 0);
         let entry = CatalogEntry {
             id: "a".into(),
             category_id: None,
@@ -858,7 +858,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         let wav = root.join("a.wav");
-        write_pcm24(&wav, &vec![0i32; 4_800], 48_000, 1).expect("write wav");
+        write_constant(&wav, 4_800, 0);
         let labels_path = root.join("se_labels.yaml");
         fs::write(
             &labels_path,
@@ -909,8 +909,8 @@ mod tests {
         fs::create_dir_all(root.join("lib_b")).expect("mkdir b");
         let wav_a = root.join("lib_a/a.wav");
         let wav_b = root.join("lib_b/b.wav");
-        write_pcm24(&wav_a, &vec![0i32; 4_800], 48_000, 1).expect("write a");
-        write_pcm24(&wav_b, &vec![0i32; 4_800], 48_000, 1).expect("write b");
+        write_constant(&wav_a, 4_800, 0);
+        write_constant(&wav_b, 4_800, 0);
         let sha_a = crate::snapshot::hash_path(&wav_a).expect("hash a").to_hex();
         let sha_b = crate::snapshot::hash_path(&wav_b).expect("hash b").to_hex();
 
@@ -1038,7 +1038,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         let wav = root.join("bell.wav");
-        write_pcm24(&wav, &vec![0i32; 4_800], 48_000, 1).expect("write wav");
+        write_constant(&wav, 4_800, 0);
         let sha = crate::snapshot::hash_path(&wav).expect("hash").to_hex();
         let library_path = root.join("library.yaml");
         fs::write(
