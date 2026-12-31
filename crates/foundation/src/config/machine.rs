@@ -53,6 +53,7 @@ pub fn valid_asr_model_name(provider: AsrProviderKind, model: &str) -> bool {
         })
 }
 
+/// Gemini 1.x and 2.x reject requests that carry `thinkingLevel`.
 pub fn gemini_accepts_thinking_level(model: &str) -> bool {
     !["gemini-1.", "gemini-2."]
         .iter()

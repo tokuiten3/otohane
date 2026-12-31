@@ -1,38 +1,19 @@
 use crate::{digest::is_sha256_hex, Error, Result};
+use otohane_foundation::config::{
+    machine::{gemini_accepts_thinking_level, valid_asr_model_name},
+    AsrProviderKind,
+};
 use serde_json::Value;
 use std::net::IpAddr;
 
 mod client;
-pub use client::{Client, AUTH_ERROR, CONFIG_ERROR, REJECTED, REQUEST_ERROR, UNAVAILABLE};
+pub use client::{Client, UNAVAILABLE};
 
 pub const TRANSCRIPT_SCHEMA: &str = "otohane.cloud-asr-transcript.v1";
 pub const ALIGNED_SCHEMA: &str = "otohane.cloud-asr-ctc.v1";
 pub const EXECUTION_CONTRACT: &str = "otohane.perception-cloud-asr.v1";
 pub const CONDITION_PARAMETER: &str = "cloud_asr_conditions_v1";
 pub const CONDITION_SCHEMA: &str = "otohane.cloud-asr-conditions.v1";
-
-pub(crate) fn valid_model_name(model: &str) -> bool {
-    let mut bytes = model.bytes();
-    let Some(first) = bytes.next() else {
-        return false;
-    };
-    model.len() <= 200
-        && first.is_ascii_alphanumeric()
-        && bytes.all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'@' | b'+' | b'-')
-        })
-}
-
-pub(crate) fn valid_gemini_model_name(model: &str) -> bool {
-    valid_model_name(model) && !model.contains('/')
-}
-
-/// Gemini 1.x and 2.x reject requests that carry `thinkingLevel`.
-fn accepts_thinking_level(model: &str) -> bool {
-    !["gemini-1.", "gemini-2."]
-        .iter()
-        .any(|prefix| model.starts_with(prefix))
-}
 
 fn unprompted(value: &Value) -> bool {
     value["prompt_sha256"].is_null() && value["thinking_level"].is_null()
@@ -80,18 +61,20 @@ pub(crate) fn validate_descriptor(value: &Value) -> Result<()> {
     }) && value["language"] == "ja"
         && match (value["provider"].as_str(), value["model"].as_str()) {
             (Some("openai"), Some(model)) => {
-                valid_model_name(model) && value["base_url"].is_null() && unprompted(value)
+                valid_asr_model_name(AsrProviderKind::Openai, model)
+                    && value["base_url"].is_null()
+                    && unprompted(value)
             }
             (Some("openai-compatible"), Some(model)) => {
-                valid_model_name(model)
+                valid_asr_model_name(AsrProviderKind::OpenaiCompatible, model)
                     && value["base_url"].as_str().is_some_and(valid_base_url)
                     && unprompted(value)
             }
             (Some("gemini"), Some(model)) => {
-                valid_gemini_model_name(model)
+                valid_asr_model_name(AsrProviderKind::Gemini, model)
                     && value["base_url"].is_null()
                     && value["prompt_sha256"].as_str().is_some_and(is_sha256_hex)
-                    && if accepts_thinking_level(model) {
+                    && if gemini_accepts_thinking_level(model) {
                         matches!(
                             value["thinking_level"].as_str(),
                             Some("minimal" | "low" | "medium" | "high")

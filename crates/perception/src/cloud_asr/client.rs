@@ -1,5 +1,6 @@
 use crate::{observation_windows::ObservationInput, replay::ReplayStore, Error, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use otohane_foundation::config::machine::gemini_accepts_thinking_level;
 use reqwest::{
     header::HeaderValue,
     multipart::{Form, Part},
@@ -22,10 +23,10 @@ use tokio::{
 };
 
 pub const UNAVAILABLE: &str = "cloud_asr_unavailable";
-pub const AUTH_ERROR: &str = "cloud_asr_auth_error";
-pub const CONFIG_ERROR: &str = "cloud_asr_config_error";
-pub const REJECTED: &str = "cloud_asr_rejected";
-pub const REQUEST_ERROR: &str = "cloud_asr_request_error";
+const AUTH_ERROR: &str = "cloud_asr_auth_error";
+const CONFIG_ERROR: &str = "cloud_asr_config_error";
+const REJECTED: &str = "cloud_asr_rejected";
+const REQUEST_ERROR: &str = "cloud_asr_request_error";
 const RESPONSE_SCHEMA: &str = "otohane.cloud-asr-response.v1";
 const LIMIT: usize = 1024 * 1024;
 const PROMPT:&str="この日本語音声を聞こえた通りに文字起こししてください。言い直し、合図、囁き、吐息や非語彙発声の間の言葉も含め、文の区切りに句読点（。？！…）を付けて、文字起こしテキストのみを出力してください。話者ラベル・タイムスタンプ・解説は一切不要です。発話が無い場合は空文字のみを返してください。";
@@ -159,13 +160,6 @@ impl Client {
             "gemini" => &["api_key_file", "thinking_level"],
             _ => return Err(invalid()),
         };
-        if if gemini {
-            !super::valid_gemini_model_name(model)
-        } else {
-            !super::valid_model_name(model)
-        } {
-            return Err(invalid());
-        }
         let known = |key: &str| {
             matches!(
                 key,
@@ -208,7 +202,7 @@ impl Client {
         let (endpoint, default) = if gemini {
             let text = client_prompt.as_deref().ok_or_else(invalid)?;
             descriptor["prompt_sha256"] = json!(format!("{:x}", Sha256::digest(text.as_bytes())));
-            let default = super::accepts_thinking_level(model).then_some("low");
+            let default = gemini_accepts_thinking_level(model).then_some("low");
             descriptor["thinking_level"] = launch
                 .get("thinking_level")
                 .cloned()
