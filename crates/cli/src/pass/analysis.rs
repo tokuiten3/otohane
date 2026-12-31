@@ -378,7 +378,7 @@ fn publish_analysis(
     for kind in AnalysisSidecar::ORDER {
         if let Some(bytes) = sidecars[&kind] {
             let hash = ContentHash::of(bytes);
-            id = kind.identity(id, hash)?;
+            id = kind.identity(id, hash);
             *kind.recorded_mut(&mut receipt) = Some(hash.to_hex());
             files.push((kind.filename(), bytes));
         }
@@ -388,30 +388,38 @@ fn publish_analysis(
     files.push((RECEIPT_FILE, &receipt_bytes));
     publish_revision(output, id, &files)?;
     if let Some(discovery) = tail_pickups {
-        #[derive(Serialize)]
-        struct DiscoveryArtifact<'a> {
-            analysis_id: String,
-            #[serde(flatten)]
-            discovery: dialogue::TailPickupDiscovery<'a>,
-        }
-        let bytes = serde_json::to_vec_pretty(&DiscoveryArtifact {
-            analysis_id: id.to_hex(),
-            discovery,
-        })
-        .or_invalid()?;
-        let path = dialogue::tail_pickup_path(output, id);
-        fs::create_dir_all(
-            path.parent()
-                .ok_or_else(|| invalid("tail pickup path has no parent directory"))?,
-        )?;
-        match publish_file(&path, |file| file.write_all(&bytes)) {
-            Ok(()) => (),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && read(&path)? == bytes => {
-            }
-            Err(error) => return Err(error),
-        }
+        publish_tail_pickups(output, id, discovery)?;
     }
     Ok(id)
+}
+
+fn publish_tail_pickups(
+    output: &Path,
+    id: ContentHash,
+    discovery: dialogue::TailPickupDiscovery<'_>,
+) -> io::Result<()> {
+    #[derive(Serialize)]
+    struct DiscoveryArtifact<'a> {
+        analysis_id: String,
+        #[serde(flatten)]
+        discovery: dialogue::TailPickupDiscovery<'a>,
+    }
+    let bytes = serde_json::to_vec_pretty(&DiscoveryArtifact {
+        analysis_id: id.to_hex(),
+        discovery,
+    })
+    .or_invalid()?;
+    let path = dialogue::tail_pickup_path(output, id);
+    fs::create_dir_all(
+        path.parent()
+            .ok_or_else(|| invalid("tail pickup path has no parent directory"))?,
+    )?;
+    match publish_file(&path, |file| file.write_all(&bytes)) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && read(&path)? == bytes => {
+            Ok(())
+        }
+        result => result,
+    }
 }
 
 fn publish_revision(root: &Path, id: ContentHash, files: &[(&str, &[u8])]) -> io::Result<()> {
@@ -466,21 +474,6 @@ impl AnalysisSidecar {
         }
     }
 
-    fn read<E: From<io::Error>>(
-        self,
-        directory: &Path,
-        expected: &str,
-        mismatch: impl FnOnce(&str) -> E,
-    ) -> Result<(Vec<u8>, ContentHash), E> {
-        let file = self.filename();
-        let bytes = read(&directory.join(file))?;
-        let hash = ContentHash::of(&bytes);
-        if expected != hash.to_hex() {
-            return Err(mismatch(file));
-        }
-        Ok((bytes, hash))
-    }
-
     fn recorded(self, receipt: &AnalysisReceipt) -> Option<&str> {
         match self {
             Acoustic => receipt.acoustic_sha256.as_deref(),
@@ -490,17 +483,14 @@ impl AnalysisSidecar {
         }
     }
 
-    fn identity(self, analysis: ContentHash, evidence: ContentHash) -> io::Result<ContentHash> {
+    fn identity(self, analysis: ContentHash, evidence: ContentHash) -> ContentHash {
         let domain: &[u8] = match self {
             Acoustic => b"otohane.analysis.v3.cal10\0",
             Dialogue => b"otohane.dialogue-analysis.v2\0",
             DialogueGap => b"otohane.dialogue-gap-analysis.v1\0",
             LineCoverage => b"otohane.line-coverage-analysis.v1\0",
         };
-        Ok(super::identity::bound_hash(
-            domain,
-            &[analysis.as_bytes(), evidence.as_bytes()],
-        ))
+        super::identity::bound_hash(domain, &[analysis.as_bytes(), evidence.as_bytes()])
     }
 }
 
@@ -535,9 +525,13 @@ impl SealedRevision {
         let mut sidecars = BTreeMap::new();
         for kind in AnalysisSidecar::ORDER {
             if let Some(expected) = kind.recorded(&receipt) {
-                let evidence = kind.read(path, expected, &stale)?;
-                id = kind.identity(id, evidence.1)?;
-                sidecars.insert(kind, evidence);
+                let bytes = read(&path.join(kind.filename()))?;
+                let hash = ContentHash::of(&bytes);
+                if expected != hash.to_hex() {
+                    return Err(stale(kind.filename()));
+                }
+                id = kind.identity(id, hash);
+                sidecars.insert(kind, (bytes, hash));
             }
         }
         if id != recorded {
@@ -607,7 +601,7 @@ fn bind_coverage(document: &line_coverage::Document, current: &InputSnapshot) ->
     let source = current
         .audio(AudioRole::Edit)
         .ok_or_else(|| invalid("line coverage needs the edit audio identity"))?;
-    if document.schema != "otohane.line-coverage.v1"
+    if document.schema != line_coverage::SCHEMA
         || document.snapshot_sha256 != current.identity().to_hex()
         || document.script_sha256 != current.script().to_hex()
         || document.source_sha256 != source.sha256().to_hex()

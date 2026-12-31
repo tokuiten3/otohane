@@ -26,6 +26,7 @@ use reading::{compare, concat, difference, reading, Heard, Token};
 use recovery::{apply_marker_recoveries, cue_candidates};
 
 pub(crate) const FILE: &str = "line-coverage.json";
+pub(super) const SCHEMA: &str = "otohane.line-coverage.v1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -464,7 +465,7 @@ pub(super) fn measure(
     }
     Ok(Document {
         cue_candidates: cue_candidates(track, &rows, local)?,
-        schema: "otohane.line-coverage.v1".into(),
+        schema: SCHEMA.into(),
         g2p_dictionary_sha256: local.map(|local| local.g2p_dictionary_sha256.to_hex()),
         snapshot_sha256: snapshot.identity().to_hex(),
         script_sha256: snapshot.script().to_hex(),

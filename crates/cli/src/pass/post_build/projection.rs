@@ -438,7 +438,7 @@ mod tests {
     fn document(rows: Vec<CoverageRow>) -> line_coverage::Document {
         line_coverage::Document {
             cue_candidates: Default::default(),
-            schema: "otohane.line-coverage.v1".into(),
+            schema: line_coverage::SCHEMA.into(),
             g2p_dictionary_sha256: None,
             snapshot_sha256: "a".repeat(64),
             script_sha256: "b".repeat(64),
