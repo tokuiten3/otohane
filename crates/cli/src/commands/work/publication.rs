@@ -343,11 +343,7 @@ impl Runner<'_> {
             {
                 return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
             }
-            for lane in track.lanes() {
-                let speaker = lane
-                    .speaker
-                    .as_ref()
-                    .ok_or_else(|| invalid("missing voice lane speaker"))?;
+            for (speaker, lane) in track.voice_lanes() {
                 let prepared = self.prepared(&lane)?;
                 let bound = verified
                     .timeline
@@ -357,7 +353,7 @@ impl Runner<'_> {
                 let reference = published
                     .companions
                     .iter()
-                    .find(|r| &r.track == speaker && r.id == bound.analysis_id)
+                    .find(|r| r.track == speaker && r.id == bound.analysis_id)
                     .ok_or_else(|| invalid("missing published speaker reference"))?;
                 let paths = reference
                     .edit
@@ -591,14 +587,10 @@ impl Runner<'_> {
             {
                 return Ok(false);
             }
-            for lane in track.lanes() {
-                let speaker = lane
-                    .speaker
-                    .as_ref()
-                    .ok_or_else(|| invalid("missing voice lane speaker"))?;
+            for (speaker, lane) in track.voice_lanes() {
                 let saved = &input.lanes[speaker];
                 let lane_locator = track_locator.and_then(|locator| locator.lanes.get(speaker));
-                let audio = &track.voices[speaker];
+                let audio = &lane.audio;
                 let prepared = self.prepared(&lane)?;
                 let map = match self.edit_path(&lane, is_selected, &self.args.map, "map.json")? {
                     Some(path) => path,

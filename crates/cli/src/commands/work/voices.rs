@@ -101,7 +101,7 @@ impl Runner<'_> {
         let mut inputs = BTreeMap::new();
         let mut drops = BTreeMap::new();
         let mut evidence = BTreeMap::new();
-        for lane in track.lanes() {
+        for (speaker, lane) in track.voice_lanes() {
             let Some(ledgers) = &ledgers else {
                 let result = self.check(&lane)?;
                 if result.status != Status::Complete {
@@ -112,10 +112,6 @@ impl Runner<'_> {
                 continue;
             };
             let prepared = self.prepared(&lane)?;
-            let speaker = lane
-                .speaker
-                .as_deref()
-                .ok_or_else(|| invalid("missing voice lane speaker"))?;
             let voice = &ledgers[speaker];
             let catalog = self
                 .edit_path(&lane, true, &self.args.map, "map.json")?
@@ -368,17 +364,13 @@ impl Runner<'_> {
                 .ok_or_else(|| invalid("missing voice gain evidence"))?
                 .decisions;
             let mut lanes = BTreeMap::new();
-            for lane in track.lanes() {
+            for (speaker, lane) in track.voice_lanes() {
                 let prepared = self.prepared(&lane)?;
-                let speaker = lane
-                    .speaker
-                    .as_ref()
-                    .ok_or_else(|| invalid("missing voice lane speaker"))?;
                 let evidence = &checked.evidence[speaker];
                 let bound = &timeline.lanes[speaker];
-                let audio = &track.voices[speaker];
+                let audio = &lane.audio;
                 lanes.insert(
-                    speaker.clone(),
+                    speaker.to_owned(),
                     pass::speaker_qa::GainLane {
                         archive_root: store_path(self.work_root, &evidence.archive_root)?,
                         analysis_id: ContentHash::parse_hex(&bound.analysis_id).or_invalid()?,
@@ -588,20 +580,16 @@ impl Runner<'_> {
             let mut measurements = BTreeMap::new();
             let mut settings = BTreeMap::new();
             let mut lanes = Vec::new();
-            for lane in track.lanes() {
-                let speaker = lane
-                    .speaker
-                    .clone()
-                    .ok_or_else(|| invalid("missing voice lane speaker"))?;
+            for (speaker, lane) in track.voice_lanes() {
                 let prepared = self.prepared(&lane)?;
-                if script.sha256 != evidence[&speaker].script_hash
-                    || hash_path(&evidence[&speaker].map)? != evidence[&speaker].map_hash
+                if script.sha256 != evidence[speaker].script_hash
+                    || hash_path(&evidence[speaker].map)? != evidence[speaker].map_hash
                 {
                     return Err(invalid("speaker inputs changed during render").into());
                 }
                 let transcripts = self.transcripts(&lane)?;
                 let gain = GainDb::new(
-                    ((gains[&speaker]["offset_db"]
+                    ((gains[speaker]["offset_db"]
                         .as_f64()
                         .ok_or_else(|| invalid("missing speaker gain offset"))?
                         + common)
@@ -615,7 +603,7 @@ impl Runner<'_> {
             let mut inputs = Vec::new();
             for (speaker, prepared, transcripts, gain) in &lanes {
                 let options = self.options(prepared, transcripts.as_ref(), &[])?;
-                inputs.push((speaker, prepared, options, *gain));
+                inputs.push((*speaker, prepared, options, *gain));
             }
             let measured: Vec<_> = std::thread::scope(|scope| {
                 let handles: Vec<_> = inputs
@@ -652,8 +640,11 @@ impl Runner<'_> {
                     report.status = Status::Incomplete;
                     report.reasons.push(issue);
                 }
-                settings.insert(speaker.clone(), prepared.build_settings_sha256.to_hex());
-                measurements.insert(speaker.clone(), qa);
+                settings.insert(
+                    (*speaker).to_owned(),
+                    prepared.build_settings_sha256.to_hex(),
+                );
+                measurements.insert((*speaker).to_owned(), qa);
             }
             let track_decisions = self.work.load_track_decisions(&track.name)?;
             let mut ears = Vec::new();
@@ -893,8 +884,7 @@ impl Runner<'_> {
             se_regions: vec![],
             global_output_gain_db: 0.,
         };
-        for lane_track in track.lanes() {
-            let speaker = lane_track.speaker.as_ref().expect("bound voice");
+        for (speaker, lane_track) in track.voice_lanes() {
             let lane = &timeline.lanes[speaker];
             let prepared = self.prepared(&lane_track)?;
             for input in
@@ -916,7 +906,7 @@ impl Runner<'_> {
                 });
                 project.tracks.push(VoiceTrackProjection {
                     track_id: track_id.clone(),
-                    speaker: Some(speaker.clone()),
+                    speaker: Some(speaker.to_owned()),
                     source_id: source.into(),
                     roles: vec![input.role().into()],
                     display_name: Some(track_id.clone()),

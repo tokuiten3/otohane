@@ -115,8 +115,8 @@ impl Work {
                     && !self
                         .tracks
                         .iter()
-                        .flat_map(|t| std::iter::once(&t.audio).chain(t.voices.values()))
-                        .flat_map(AudioPaths::roles)
+                        .flat_map(Track::audio_bindings)
+                        .flat_map(|(_, audio)| audio.roles())
                         .any(|(_, path)| path == entry.path())
                 {
                     markers.push(directory.join(name));

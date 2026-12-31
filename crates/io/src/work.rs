@@ -78,27 +78,28 @@ pub struct Track {
     pub overlay_gain_db: f64,
 }
 impl Track {
-    fn audio_bindings(&self) -> impl Iterator<Item = (Option<&String>, &AudioPaths)> {
+    pub fn audio_bindings(&self) -> impl Iterator<Item = (Option<&String>, &AudioPaths)> {
         self.voices
             .iter()
             .map(|(speaker, audio)| (Some(speaker), audio))
             .chain(self.voices.is_empty().then_some((None, &self.audio)))
     }
 
+    pub fn voice_lanes(&self) -> impl Iterator<Item = (&str, Self)> {
+        self.voices.iter().map(|(speaker, audio)| {
+            let mut lane = self.clone();
+            lane.speaker = Some(speaker.clone());
+            lane.audio = audio.clone();
+            lane.project_id = format!("{}:voice:{speaker}", self.project_id);
+            (speaker.as_str(), lane)
+        })
+    }
+
     pub fn lanes(&self) -> Vec<Self> {
         if self.voices.is_empty() {
             return vec![self.clone()];
         }
-        self.voices
-            .iter()
-            .map(|(speaker, audio)| {
-                let mut lane = self.clone();
-                lane.speaker = Some(speaker.clone());
-                lane.audio = audio.clone();
-                lane.project_id = format!("{}:voice:{speaker}", self.project_id);
-                lane
-            })
-            .collect()
+        self.voice_lanes().map(|(_, lane)| lane).collect()
     }
 }
 

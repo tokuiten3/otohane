@@ -4,7 +4,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use otohane_io::{script::Script, work::Work};
+use otohane_io::{
+    script::Script,
+    work::{Track, Work},
+};
 use otohane_plan::edit_v4::VoiceLedger;
 use serde_json::{json, Value};
 
@@ -76,35 +79,27 @@ fn parse(cursor: &mut ArgCursor<'_>) -> io::Result<Args> {
 }
 
 fn resolve_lane_maps(
-    lanes: &[otohane_io::work::Track],
-    has_voices: bool,
+    track: &Track,
     maps: &BTreeMap<Option<String>, PathBuf>,
 ) -> io::Result<Vec<Option<PathBuf>>> {
     for key in maps.keys().flatten() {
-        if !lanes
-            .iter()
-            .any(|lane| lane.speaker.as_deref() == Some(key.as_str()))
-        {
+        if !track.voices.contains_key(key) {
             return Err(invalid(format!("--map の話者を特定できません: {key}")));
         }
     }
     let unprefixed = maps.get(&None);
-    if !has_voices {
+    if track.voices.is_empty() {
         return Ok(vec![unprefixed.cloned()]);
     }
     if let Some(base) = unprefixed {
-        if !base.is_dir() && lanes.len() != 1 {
+        if !base.is_dir() && track.voices.len() != 1 {
             return Err(invalid(
                 "--map の話者を特定できません: SPEAKER=PATH または話者別ディレクトリを指定します",
             ));
         }
     }
-    let mut resolved = Vec::with_capacity(lanes.len());
-    for lane in lanes {
-        let speaker = lane
-            .speaker
-            .as_deref()
-            .ok_or_else(|| invalid("voices: の話者がありません"))?;
+    let mut resolved = Vec::with_capacity(track.voices.len());
+    for speaker in track.voices.keys() {
         if let Some(explicit) = maps.get(&Some(speaker.to_owned())) {
             resolved.push(Some(explicit.clone()));
             continue;
@@ -117,7 +112,7 @@ fn resolve_lane_maps(
             let candidate = speaker_map_manifest(base, speaker)?;
             if candidate.is_file() {
                 resolved.push(Some(candidate));
-            } else if lanes.len() == 1 && base.join("map.json").is_file() {
+            } else if track.voices.len() == 1 && base.join("map.json").is_file() {
                 resolved.push(Some(base.join("map.json")));
             } else {
                 return Err(invalid(format!(
@@ -134,16 +129,11 @@ fn resolve_lane_maps(
 
 fn encode_partial_v4(
     work_id: &str,
-    track_id: &str,
-    lanes: &[otohane_io::work::Track],
+    track: &Track,
     proposals: &[map::LaneProposal],
 ) -> io::Result<Vec<u8>> {
     let mut voices = serde_json::Map::new();
-    for (lane, proposal) in lanes.iter().zip(proposals) {
-        let speaker = lane
-            .speaker
-            .as_deref()
-            .ok_or_else(|| invalid("voices: の話者がありません"))?;
+    for (speaker, proposal) in track.voices.keys().zip(proposals) {
         let edit_text = otohane_io::edit_v3::encode_edit_v3(&proposal.ledger)?;
         otohane_io::edit_v3::decode_edit_v3(&edit_text)?;
         let edit: Value = serde_json::from_str(&edit_text).map_err(invalid)?;
@@ -160,7 +150,7 @@ fn encode_partial_v4(
             })
             .collect();
         voices.insert(
-            speaker.to_owned(),
+            speaker.clone(),
             json!({
                 "edit": edit,
                 "allocations": allocations,
@@ -170,7 +160,7 @@ fn encode_partial_v4(
     serde_json::to_vec_pretty(&json!({
         "schema": otohane_plan::edit_v4::SCHEMA,
         "work_id": work_id,
-        "track": track_id,
+        "track": track.name,
         "voices": voices,
     }))
     .map_err(invalid)
@@ -206,12 +196,8 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
     let analysis = paths.resolve_analysis_dir(&track.name, args.analysis.as_deref());
     let out = paths.resolve_proposed_edit(&track.name, args.out.as_deref());
     let has_voices = !track.voices.is_empty();
-    let lanes = if has_voices {
-        track.lanes()
-    } else {
-        vec![track.clone()]
-    };
-    let lane_maps = resolve_lane_maps(&lanes, has_voices, &args.maps)?;
+    let lanes = track.lanes();
+    let lane_maps = resolve_lane_maps(track, &args.maps)?;
 
     let mut proposals = Vec::with_capacity(lanes.len());
     for (lane, map_path) in lanes.iter().zip(&lane_maps) {
@@ -224,7 +210,6 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
         )?);
     }
 
-    let single = !has_voices;
     let has_unadopted = proposals.iter().any(|proposal| proposal.unadopted > 0);
     let summaries: Vec<Value> = lanes
         .iter()
@@ -235,7 +220,7 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
             summary
         })
         .collect();
-    let encoded = if single {
+    let encoded = if !has_voices {
         let [proposal] = proposals.as_slice() else {
             return Err(invalid("編集案は一つの音声に対応しなければなりません"));
         };
@@ -243,26 +228,22 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
         otohane_io::edit_v3::decode_edit_v3(&encoded)?;
         encoded.into_bytes()
     } else if has_unadopted {
-        encode_partial_v4(&work.work_id, &track.name, &lanes, &proposals)?
+        encode_partial_v4(&work.work_id, track, &proposals)?
     } else {
         let slots = Script::load_with_cast(&track.script, work.cast())?.voice_slots()?;
         let mut voices = BTreeMap::new();
-        for (lane, proposal) in lanes.iter().zip(proposals) {
-            let speaker = lane
-                .speaker
-                .clone()
-                .ok_or_else(|| invalid("voices: の話者がありません"))?;
+        for (speaker, proposal) in track.voices.keys().zip(proposals) {
             let ledger = VoiceLedger::new(
                 proposal.ledger,
                 proposal.allocations,
                 slots
-                    .get(&speaker)
+                    .get(speaker)
                     .ok_or_else(|| invalid(format!("台本に話者がありません: {speaker}")))?,
                 BTreeMap::new(),
                 BTreeMap::new(),
             )
             .map_err(invalid)?;
-            voices.insert(speaker, ledger);
+            voices.insert(speaker.clone(), ledger);
         }
         let encoded = otohane_io::edit_v4::encode(&voices)?;
         otohane_io::edit_v4::decode(&encoded, &slots)?;
@@ -282,8 +263,8 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
         "has_unadopted": has_unadopted,
         "output": if has_voices { "edit_v4" } else { "edit_v3" },
     });
-    match (single, summaries.as_slice()) {
-        (true, [summary]) => {
+    match (has_voices, summaries.as_slice()) {
+        (false, [summary]) => {
             for (key, value) in summary.as_object().into_iter().flatten() {
                 report[key] = value.clone();
             }

@@ -61,11 +61,7 @@ pub(crate) fn replace_draft_mix(
             if !existing.is_file() {
                 return Err(invalid("draft destination must be a regular file"));
             }
-            for audio in work
-                .tracks
-                .iter()
-                .flat_map(|t| std::iter::once(&t.audio).chain(t.voices.values()))
-            {
+            for (_, audio) in work.tracks.iter().flat_map(Track::audio_bindings) {
                 for path in [
                     Some(&audio.edit),
                     audio.delivery.as_ref(),
