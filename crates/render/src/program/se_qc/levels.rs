@@ -1,4 +1,4 @@
-use otohane_dsp::loudness::LoudnessBlock;
+use otohane_dsp::loudness::{energy_to_lufs, lufs_to_energy, LoudnessBlock};
 use serde::{Deserialize, Serialize};
 
 use super::{HOP, OUTPUT_RATE};
@@ -80,20 +80,12 @@ pub(super) struct Window {
     pub speech: Option<f64>,
 }
 
-fn lufs(energy: f64) -> f64 {
-    -0.691 + 10.0 * energy.log10()
-}
-
-pub(super) fn power(lufs: f64) -> f64 {
-    10_f64.powf((lufs + 0.691) / 10.0)
-}
-
 pub(super) fn active_lufs(energies: impl IntoIterator<Item = f64>) -> Option<f64> {
-    let floor = power(ACTIVE_FLOOR_LUFS);
+    let floor = lufs_to_energy(ACTIVE_FLOOR_LUFS);
     let values: Vec<_> = energies
         .into_iter()
         .filter(|&energy| energy > floor)
-        .map(lufs)
+        .map(energy_to_lufs)
         .collect();
     (!values.is_empty()).then(|| median(values))
 }
@@ -109,7 +101,7 @@ pub(super) fn voice_reference(blocks: &[LoudnessBlock]) -> Option<f64> {
             });
         (count > 0).then(|| sum / count as f64)
     };
-    mean_above(mean_above(0.0)? / 10.0).map(lufs)
+    mean_above(mean_above(0.0)? / 10.0).map(energy_to_lufs)
 }
 
 pub(super) fn assess(
@@ -128,7 +120,7 @@ pub(super) fn assess(
                 QUIET_ALONE_MEDIAN_LU
             }
     });
-    let activity_gate = activity_gate_lufs.map_or(0.0, power);
+    let activity_gate = activity_gate_lufs.map_or(0.0, lufs_to_energy);
     let source_gate = windows
         .iter()
         .map(|window| window.source)
@@ -230,7 +222,7 @@ pub(super) fn assess(
         || {
             median(
                 with.iter()
-                    .map(|(se, voice)| lufs(*se) - lufs(*voice))
+                    .map(|(se, voice)| energy_to_lufs(*se) - energy_to_lufs(*voice))
                     .collect(),
             )
         },
@@ -300,7 +292,7 @@ pub(super) fn assess(
 }
 
 fn finite_lufs(energy: f64, reference: f64) -> f64 {
-    lufs(energy).max(reference - 100.0)
+    energy_to_lufs(energy).max(reference - 100.0)
 }
 
 fn ratio(
@@ -342,9 +334,9 @@ mod tests {
         (0..count)
             .map(|i| Window {
                 span: [i * HOP, i * HOP + 4 * HOP],
-                source: power(-40.0),
-                rendered: Some(power(se_lufs)),
-                speech: voice_lufs.map(power),
+                source: lufs_to_energy(-40.0),
+                rendered: Some(lufs_to_energy(se_lufs)),
+                speech: voice_lufs.map(lufs_to_energy),
             })
             .collect()
     }
@@ -434,7 +426,7 @@ mod tests {
             let mut observations = windows(30, gain - 94.0, None);
             for (index, window) in observations.iter_mut().enumerate() {
                 if index < 5 {
-                    window.rendered = Some(power(gain - 86.0));
+                    window.rendered = Some(lufs_to_energy(gain - 86.0));
                 }
                 if index == 15 {
                     window.source = 0.0;
@@ -443,7 +435,7 @@ mod tests {
             let reference = voice_reference(&[LoudnessBlock {
                 start_frame: 0,
                 end_frame: 19200,
-                weighted_energy: power(gain - 50.0),
+                weighted_energy: lufs_to_energy(gain - 50.0),
             }]);
             let res = assess(
                 &observations,
@@ -471,7 +463,7 @@ mod tests {
     fn a_one_shot_heard_primarily_between_lines_is_not_buried_by_a_brief_overlap() {
         let mut observations = windows(26, -60.0, None);
         for window in &mut observations[..6] {
-            window.speech = Some(power(-25.0));
+            window.speech = Some(lufs_to_energy(-25.0));
         }
         let check = |observations: &[Window]| {
             assess(

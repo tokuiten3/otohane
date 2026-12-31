@@ -1,6 +1,6 @@
 use super::super::wav::{scan_soundcraft_wav, WavReadback};
 use super::SoundcraftError;
-use otohane_dsp::loudness::LoudnessMeter;
+use otohane_dsp::loudness::{energy_to_lufs, LoudnessMeter};
 use std::{io, path::Path};
 
 #[derive(Default)]
@@ -26,9 +26,7 @@ impl Stereo {
 }
 
 fn range(energies: impl Iterator<Item = f64>) -> Option<f64> {
-    let mut gated: Vec<_> = energies
-        .filter(|e| -0.691 + 10. * e.log10() >= -70.)
-        .collect();
+    let mut gated: Vec<_> = energies.filter(|&e| energy_to_lufs(e) >= -70.).collect();
     if gated.is_empty() {
         return None;
     }

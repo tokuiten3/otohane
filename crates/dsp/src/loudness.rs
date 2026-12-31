@@ -170,6 +170,15 @@ impl<'a> LoudnessMeter<'a> {
     }
 }
 
+/// BS.1770 loudness of a K-weighted mean-square energy.
+pub fn energy_to_lufs(energy: f64) -> f64 {
+    -0.691 + 10.0 * energy.log10()
+}
+
+pub fn lufs_to_energy(lufs: f64) -> f64 {
+    10_f64.powf((lufs + 0.691) / 10.0)
+}
+
 pub fn integrated_lufs(energies: &[f64]) -> Result<Option<f64>, &'static str> {
     if energies.iter().any(|e| !e.is_finite() || *e < 0.0) {
         return Err("invalid energy");
@@ -178,8 +187,7 @@ pub fn integrated_lufs(energies: &[f64]) -> Result<Option<f64>, &'static str> {
 }
 
 fn gated_lufs(energies: impl Iterator<Item = f64> + Clone) -> Result<Option<f64>, &'static str> {
-    let to_lufs = |e: f64| -0.691 + 10.0 * e.log10();
-    let absolute = energies.filter(|&e| e > 0.0 && to_lufs(e) > -70.0);
+    let absolute = energies.filter(|&e| e > 0.0 && energy_to_lufs(e) > -70.0);
     let mean = |(sum, count): (f64, usize)| {
         if !sum.is_finite() {
             return Err("nonfinite BS.1770 gated energy");
@@ -190,7 +198,7 @@ fn gated_lufs(energies: impl Iterator<Item = f64> + Clone) -> Result<Option<f64>
     let Some(average) = mean(absolute.clone().fold((0.0, 0), accumulate))? else {
         return Ok(None);
     };
-    let relative = to_lufs(average) - 10.0;
-    let gated = absolute.filter(|&e| to_lufs(e) > relative);
-    Ok(mean(gated.fold((0.0, 0), accumulate))?.map(to_lufs))
+    let relative = energy_to_lufs(average) - 10.0;
+    let gated = absolute.filter(|&e| energy_to_lufs(e) > relative);
+    Ok(mean(gated.fold((0.0, 0), accumulate))?.map(energy_to_lufs))
 }

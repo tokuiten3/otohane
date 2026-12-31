@@ -3,7 +3,7 @@ use std::{
     io,
 };
 
-use otohane_dsp::loudness::LoudnessBlock;
+use otohane_dsp::loudness::{lufs_to_energy, LoudnessBlock};
 use otohane_plan::{
     interval::DisjointSpans,
     se::{Playback, SePlacement},
@@ -76,7 +76,7 @@ impl VoiceActivity {
             .collect();
         quiet.sort_by(f64::total_cmp);
         let threshold_power = quiet.get(quiet.len().saturating_sub(1) / 10).map_or_else(
-            || reference_lufs.map_or(0.0, |voice| levels::power(voice - FLOOR_HEADROOM_DB)),
+            || reference_lufs.map_or(0.0, |voice| lufs_to_energy(voice - FLOOR_HEADROOM_DB)),
             |floor| floor * 10_f64.powf(FLOOR_HEADROOM_DB / 10.0),
         );
         let mut short = BTreeMap::new();
@@ -100,7 +100,7 @@ impl VoiceActivity {
         } else {
             retained
         };
-        let floor = levels::power(levels::ACTIVE_FLOOR_LUFS);
+        let floor = lufs_to_energy(levels::ACTIVE_FLOOR_LUFS);
         let active = blocks
             .iter()
             .filter_map(|block| {
@@ -220,10 +220,10 @@ mod tests {
     #[test]
     fn nearby_voice_keeps_quiet_performance_and_applies_the_transition_margin() {
         let span = [80 * HOP, 81 * HOP];
-        let window = |core, lufs| (core, levels::power(lufs));
+        let window = |core, lufs| (core, lufs_to_energy(lufs));
         let voice = VoiceActivity {
             speech: vec![],
-            threshold_power: levels::power(-28.0),
+            threshold_power: lufs_to_energy(-28.0),
             blocks: vec![],
             short: BTreeMap::new(),
             activity_spans: vec![],

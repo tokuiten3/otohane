@@ -1,6 +1,6 @@
 use super::{SoundcraftError, WavReadback};
 use crate::projection::session::{SessionProjection, VoiceRegionProjection};
-use otohane_dsp::loudness::LoudnessMeter;
+use otohane_dsp::loudness::{lufs_to_energy, LoudnessMeter};
 use otohane_io::audio::Pcm24File;
 use otohane_plan::snapshot::ContentHash;
 use serde::Serialize;
@@ -133,7 +133,7 @@ pub(super) fn measure(
                 let v = main.finish()?.blocks;
                 for (check, bus) in [("se_qc", fx), ("voice_masks_voice", other)] {
                     for (main, other) in v.iter().zip(bus.finish()?.blocks) {
-                        if main.weighted_energy > 10f64.powf((-65. + 0.691) / 10.)
+                        if main.weighted_energy > lufs_to_energy(-65.)
                             && other.weighted_energy > main.weighted_energy * 10f64.powf(6. / 10.)
                         {
                             findings.push(EarFinding {
