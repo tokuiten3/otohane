@@ -1,4 +1,4 @@
-use std::{fs, path::Path, sync::Arc};
+use std::{collections::BTreeSet, fs, path::Path, sync::Arc};
 
 use super::*;
 use otohane_plan::{
@@ -11,8 +11,8 @@ use otohane_plan::{
     },
     time::{Clock, SampleRate, Source},
     timeline::{
-        ClipRequest, FadeLaw, GapPurpose, ItemRequest, SeamRequest, SilentGap, TimelineIr,
-        TransitionRequest,
+        Cal10FadeConfig, ClipRequest, FadeLaw, GapPurpose, ItemRequest, SeamRequest, SilentGap,
+        TimelineIr, TransitionRequest,
     },
 };
 
@@ -202,7 +202,14 @@ fn cal10_ramp_keeps_its_exact_length_at_44100_hz() {
     let known =
         DisjointSpans::new(fixture.clock, vec![fixture.material.bundle().extent()]).unwrap();
     let ir = ir
-        .with_cal10_fades_and_overrides(&known, &known, &DisjointSpans::empty(fixture.clock), &[])
+        .with_cal10_fades(
+            &known,
+            &known,
+            &DisjointSpans::empty(fixture.clock),
+            &[],
+            &BTreeSet::new(),
+            &Cal10FadeConfig::default(),
+        )
         .unwrap();
     assert_eq!(
         fixture.project(&ir).unwrap().regions[0].fade_out_frames,

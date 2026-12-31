@@ -1,5 +1,5 @@
 mod cal10;
-pub use cal10::{cal10_edge_frames_with_config, cal10_overlap_frames_with_config, Cal10FadeConfig};
+pub use cal10::{cal10_edge_frames, cal10_overlap_frames, Cal10FadeConfig};
 
 use crate::{
     bundle::{MediaAsset, MediaId, SourceMaterial},
@@ -699,36 +699,14 @@ impl TimelineIr {
             .filter_map(|seam| seam.request_at(seam.boundary_index))
             .collect()
     }
-    pub fn cal10_handle_windows_with_config(
+    pub fn cal10_handle_windows(
         &self,
         clock: Clock<Source>,
         config: &Cal10FadeConfig,
     ) -> Result<DisjointSpans<Source>> {
-        cal10::handle_windows_with_config(self, clock, config)
+        cal10::handle_windows(self, clock, config)
     }
-    pub fn with_cal10_fades_and_overrides(
-        &self,
-        measured: &DisjointSpans<Source>,
-        quiet: &DisjointSpans<Source>,
-        protected: &DisjointSpans<Source>,
-        overrides: &[SeamCrossfadeOverride],
-    ) -> Result<Self> {
-        self.with_cal10_script_joins(measured, quiet, protected, overrides, &Default::default())
-    }
-    pub fn with_cal10_script_joins(
-        &self,
-        measured: &DisjointSpans<Source>,
-        quiet: &DisjointSpans<Source>,
-        protected: &DisjointSpans<Source>,
-        overrides: &[SeamCrossfadeOverride],
-        overlap: &std::collections::BTreeSet<String>,
-    ) -> Result<Self> {
-        let overrides = self.crossfade_boundaries(overrides)?;
-        let seams =
-            cal10::choose_cal10_fades(self, measured, quiet, protected, &overrides, overlap)?;
-        Self::new(self.clock, self.item_requests(), seams, self.se.clone())
-    }
-    pub fn with_cal10_script_joins_and_config(
+    pub fn with_cal10_fades(
         &self,
         measured: &DisjointSpans<Source>,
         quiet: &DisjointSpans<Source>,
@@ -738,7 +716,7 @@ impl TimelineIr {
         config: &Cal10FadeConfig,
     ) -> Result<Self> {
         let overrides = self.crossfade_boundaries(overrides)?;
-        let seams = cal10::choose_cal10_fades_with_config(
+        let seams = cal10::choose_cal10_fades(
             self, measured, quiet, protected, &overrides, overlap, config,
         )?;
         Self::new(self.clock, self.item_requests(), seams, self.se.clone())

@@ -70,7 +70,7 @@ impl Lane {
         if let Some(evidence) = &input.edges {
             use otohane_plan::{
                 interval::SourceRange,
-                timeline::{cal10_edge_frames_with_config, FadeDirection},
+                timeline::{cal10_edge_frames, FadeDirection},
             };
             for index in 0..self.clips.len() {
                 let start = self.clips[index].program[0];
@@ -93,7 +93,7 @@ impl Lane {
                     SourceRange::from_values(evidence[0].clock(), c.source[0], c.source[1])
                         .map_err(invalid)?;
                 if exposed_start {
-                    c.fade_in = cal10_edge_frames_with_config(
+                    c.fade_in = cal10_edge_frames(
                         source,
                         FadeDirection::In,
                         source.len() - c.fade_out - next_reserved,
@@ -103,7 +103,7 @@ impl Lane {
                     .map_err(invalid)?;
                 }
                 if exposed_end {
-                    c.fade_out = cal10_edge_frames_with_config(
+                    c.fade_out = cal10_edge_frames(
                         source,
                         FadeDirection::Out,
                         source.len() - c.fade_in - prev_reserved,

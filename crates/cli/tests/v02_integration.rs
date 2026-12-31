@@ -859,17 +859,10 @@ fn presets_change_cal10_and_gap_discovery_outputs() {
     let empty = DisjointSpans::empty(source);
 
     let default_outside = voice
-        .with_cal10_script_joins_and_config(
-            &known,
-            &gap,
-            &empty,
-            &[],
-            &BTreeSet::new(),
-            &default_fade,
-        )
+        .with_cal10_fades(&known, &gap, &empty, &[], &BTreeSet::new(), &default_fade)
         .unwrap();
     let asmr_outside = voice
-        .with_cal10_script_joins_and_config(&known, &gap, &empty, &[], &BTreeSet::new(), &asmr_fade)
+        .with_cal10_fades(&known, &gap, &empty, &[], &BTreeSet::new(), &asmr_fade)
         .unwrap();
     assert_eq!(
         default_outside.seams()[0]
@@ -896,7 +889,7 @@ fn presets_change_cal10_and_gap_discovery_outputs() {
     )
     .unwrap();
     let default_quiet = voice
-        .with_cal10_script_joins_and_config(
+        .with_cal10_fades(
             &known,
             &gap,
             &blocks_outside,
@@ -906,7 +899,7 @@ fn presets_change_cal10_and_gap_discovery_outputs() {
         )
         .unwrap();
     let narration_quiet = voice
-        .with_cal10_script_joins_and_config(
+        .with_cal10_fades(
             &known,
             &gap,
             &blocks_outside,
@@ -940,7 +933,7 @@ fn presets_change_cal10_and_gap_discovery_outputs() {
     )
     .unwrap();
     let default_ramps = voice
-        .with_cal10_script_joins_and_config(
+        .with_cal10_fades(
             &known,
             &known,
             &blocked_handle,
@@ -950,7 +943,7 @@ fn presets_change_cal10_and_gap_discovery_outputs() {
         )
         .unwrap();
     let dialogue_ramps = voice
-        .with_cal10_script_joins_and_config(
+        .with_cal10_fades(
             &known,
             &known,
             &blocked_handle,

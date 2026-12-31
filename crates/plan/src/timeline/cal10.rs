@@ -62,25 +62,6 @@ pub(super) fn choose_cal10_fades(
     protected: &DisjointSpans<Source>,
     overrides: &BTreeMap<usize, SeamCrossfadeOverride>,
     overlap: &std::collections::BTreeSet<String>,
-) -> Result<Vec<SeamRequest>> {
-    choose_cal10_fades_with_config(
-        ir,
-        measured,
-        quiet,
-        protected,
-        overrides,
-        overlap,
-        &Cal10FadeConfig::default(),
-    )
-}
-
-pub(super) fn choose_cal10_fades_with_config(
-    ir: &TimelineIr,
-    measured: &DisjointSpans<Source>,
-    quiet: &DisjointSpans<Source>,
-    protected: &DisjointSpans<Source>,
-    overrides: &BTreeMap<usize, SeamCrossfadeOverride>,
-    overlap: &std::collections::BTreeSet<String>,
     config: &Cal10FadeConfig,
 ) -> Result<Vec<SeamRequest>> {
     let evidence = Evidence::new(measured.clock(), measured, quiet, protected)?;
@@ -102,7 +83,7 @@ pub(super) fn choose_cal10_fades_with_config(
             .filter(|source| source.clock() == clock)
             .collect(),
     )?;
-    let lengths = Lengths::for_rate_with_config(ir.clock().rate().hz(), config)?;
+    let lengths = Lengths::for_rate(ir.clock().rate().hz(), config)?;
 
     let mut requests = Vec::new();
     let mut occupied_end = 0;
@@ -188,11 +169,11 @@ impl<'a> Evidence<'a> {
     }
 }
 
-pub fn cal10_overlap_frames_with_config(rate: u32, config: &Cal10FadeConfig) -> Result<i64> {
-    Ok(Lengths::for_rate_with_config(rate, config)?.sounding)
+pub fn cal10_overlap_frames(rate: u32, config: &Cal10FadeConfig) -> Result<i64> {
+    Ok(Lengths::for_rate(rate, config)?.sounding)
 }
 
-pub fn cal10_edge_frames_with_config(
+pub fn cal10_edge_frames(
     source: SourceRange,
     direction: FadeDirection,
     available: i64,
@@ -200,7 +181,7 @@ pub fn cal10_edge_frames_with_config(
     config: &Cal10FadeConfig,
 ) -> Result<i64> {
     let [measured, quiet, protected] = evidence;
-    let lengths = Lengths::for_rate_with_config(source.clock().rate().hz(), config)?;
+    let lengths = Lengths::for_rate(source.clock().rate().hz(), config)?;
     let evidence = Evidence::new(source.clock(), measured, quiet, protected)?;
     let (ramp, _) = single_ramp(source, direction, available, &lengths, evidence)?;
     Ok(match ramp {
@@ -342,7 +323,7 @@ struct Lengths {
 }
 
 impl Lengths {
-    fn for_rate_with_config(hz: u32, config: &Cal10FadeConfig) -> Result<Self> {
+    fn for_rate(hz: u32, config: &Cal10FadeConfig) -> Result<Self> {
         config.validate()?;
         let rate = f64::from(hz);
         let frames = |ms: f64| (rate * ms / 1000.0_f64).round_ties_even() as i64;
@@ -426,12 +407,12 @@ impl Lengths {
     }
 }
 
-pub(super) fn handle_windows_with_config(
+pub(super) fn handle_windows(
     ir: &TimelineIr,
     clock: Clock<Source>,
     config: &Cal10FadeConfig,
 ) -> Result<DisjointSpans<Source>> {
-    let lengths = Lengths::for_rate_with_config(ir.clock().rate().hz(), config)?;
+    let lengths = Lengths::for_rate(ir.clock().rate().hz(), config)?;
     let mut windows = vec![];
     for seam in ir.seams() {
         let Some((left, right)) = voice_pair(ir, seam.boundary_index, clock) else {
@@ -807,29 +788,10 @@ mod tests {
         assert_eq!(asmr_cfg.protection_radius_ms(), 100.0);
 
         let default_out = voice
-            .with_cal10_script_joins_and_config(
-                &known,
-                &gap,
-                &empty,
-                &[],
-                &BTreeSet::new(),
-                &default_cfg,
-            )
+            .with_cal10_fades(&known, &gap, &empty, &[], &BTreeSet::new(), &default_cfg)
             .expect("default fades");
-        let legacy_out = voice
-            .with_cal10_script_joins(&known, &gap, &empty, &[], &BTreeSet::new())
-            .expect("legacy default fades");
-        assert_eq!(default_out.seams(), legacy_out.seams());
-
         let asmr_out = voice
-            .with_cal10_script_joins_and_config(
-                &known,
-                &gap,
-                &empty,
-                &[],
-                &BTreeSet::new(),
-                &asmr_cfg,
-            )
+            .with_cal10_fades(&known, &gap, &empty, &[], &BTreeSet::new(), &asmr_cfg)
             .expect("asmr fades");
         assert_eq!(
             default_out.seams()[0]
@@ -849,10 +811,10 @@ mod tests {
         );
         assert_ne!(
             voice
-                .cal10_handle_windows_with_config(source, &default_cfg)
+                .cal10_handle_windows(source, &default_cfg)
                 .expect("default handle windows"),
             voice
-                .cal10_handle_windows_with_config(source, &asmr_cfg)
+                .cal10_handle_windows(source, &asmr_cfg)
                 .expect("asmr handle windows")
         );
 
@@ -862,7 +824,7 @@ mod tests {
         )
         .expect("radius spans");
         let default_radius = voice
-            .with_cal10_script_joins_and_config(
+            .with_cal10_fades(
                 &known,
                 &gap,
                 &between_radii,
@@ -872,7 +834,7 @@ mod tests {
             )
             .expect("default radius fades");
         let asmr_radius = voice
-            .with_cal10_script_joins_and_config(
+            .with_cal10_fades(
                 &known,
                 &gap,
                 &between_radii,
@@ -906,7 +868,7 @@ mod tests {
         )
         .expect("quiet spans");
         let default_quiet = voice
-            .with_cal10_script_joins_and_config(
+            .with_cal10_fades(
                 &known,
                 &gap,
                 &blocks_outside,
@@ -916,7 +878,7 @@ mod tests {
             )
             .expect("default quiet fades");
         let narration_quiet = voice
-            .with_cal10_script_joins_and_config(
+            .with_cal10_fades(
                 &known,
                 &gap,
                 &blocks_outside,
@@ -950,7 +912,7 @@ mod tests {
         )
         .expect("handle spans");
         let default_ramps = voice
-            .with_cal10_script_joins_and_config(
+            .with_cal10_fades(
                 &known,
                 &known,
                 &blocked_handle,
@@ -960,7 +922,7 @@ mod tests {
             )
             .expect("default ramps");
         let dialogue_ramps = voice
-            .with_cal10_script_joins_and_config(
+            .with_cal10_fades(
                 &known,
                 &known,
                 &blocked_handle,
@@ -982,56 +944,32 @@ mod tests {
         let clip = SourceRange::from_values(source, 10_000, 20_000).expect("clip span");
         let evidence = [known, empty.clone(), empty];
         assert_eq!(
-            cal10_edge_frames_with_config(
-                clip,
-                FadeDirection::Out,
-                10_000,
-                &evidence,
-                &default_cfg,
-            )
-            .expect("default out ramp"),
+            cal10_edge_frames(clip, FadeDirection::Out, 10_000, &evidence, &default_cfg)
+                .expect("default out ramp"),
             3_264
         );
         assert_eq!(
-            cal10_edge_frames_with_config(
-                clip,
-                FadeDirection::Out,
-                10_000,
-                &evidence,
-                &dialogue_cfg,
-            )
-            .expect("dialogue out ramp"),
+            cal10_edge_frames(clip, FadeDirection::Out, 10_000, &evidence, &dialogue_cfg,)
+                .expect("dialogue out ramp"),
             2_400
         );
         assert_eq!(
-            cal10_edge_frames_with_config(
-                clip,
-                FadeDirection::In,
-                10_000,
-                &evidence,
-                &default_cfg,
-            )
-            .expect("default in ramp"),
+            cal10_edge_frames(clip, FadeDirection::In, 10_000, &evidence, &default_cfg)
+                .expect("default in ramp"),
             2_304
         );
         assert_eq!(
-            cal10_edge_frames_with_config(
-                clip,
-                FadeDirection::In,
-                10_000,
-                &evidence,
-                &dialogue_cfg,
-            )
-            .expect("dialogue in ramp"),
+            cal10_edge_frames(clip, FadeDirection::In, 10_000, &evidence, &dialogue_cfg,)
+                .expect("dialogue in ramp"),
             1_680
         );
 
         assert_eq!(
-            cal10_overlap_frames_with_config(48_000, &default_cfg).expect("default overlap"),
+            cal10_overlap_frames(48_000, &default_cfg).expect("default overlap"),
             336
         );
         assert_eq!(
-            cal10_overlap_frames_with_config(
+            cal10_overlap_frames(
                 48_000,
                 &Cal10FadeConfig {
                     sounding_crossfade_ms: 10.0,
@@ -1077,7 +1015,7 @@ mod tests {
         ];
         for cfg in bad_configs {
             assert!(cfg.validate().is_err());
-            assert!(Lengths::for_rate_with_config(48_000, &cfg).is_err());
+            assert!(Lengths::for_rate(48_000, &cfg).is_err());
         }
         let min_valid = Cal10FadeConfig {
             cut_in_ms: 1.0,
@@ -1087,6 +1025,6 @@ mod tests {
             sounding_crossfade_ms: 1.0,
         };
         assert!(min_valid.validate().is_ok());
-        assert!(Lengths::for_rate_with_config(48_000, &min_valid).is_ok());
+        assert!(Lengths::for_rate(48_000, &min_valid).is_ok());
     }
 }

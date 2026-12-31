@@ -15,14 +15,15 @@ use otohane_plan::{
     snapshot::{ContentHash, InputSnapshot, InputSnapshotInput, VersionedContent},
     time::{Clock, SampleRate, Source},
     timeline::{
-        FadeLaw, GapPurpose, SeamRequest, SeamTransition, SilenceInsertion, SilentGap, TimelineIr,
-        TransitionRequest,
+        Cal10FadeConfig, FadeLaw, GapPurpose, SeamRequest, SeamTransition, SilenceInsertion,
+        SilentGap, TimelineIr, TransitionRequest,
     },
     Error, Result,
 };
 use support::edit::{binding, binding_input, drop, empty_evidence, id, keep};
 
 use proptest::prelude::*;
+use std::collections::BTreeSet;
 
 fn snapshot(source: &BindingInput, with_marker: bool) -> InputSnapshot {
     let hash = ContentHash::parse_hex(&source.sha256).unwrap();
@@ -394,15 +395,24 @@ fn declared_crossfades_reserve_program_frames_on_both_sides_of_automatic_fades()
     let second = fade("middle", "last", 50.0, 0.0);
     let base = plan_voice_v3(&snapshot, &ledger.clone().try_into().unwrap(), input).unwrap();
     let automatic = base
-        .with_cal10_fades_and_overrides(&measured, &measured, &empty, &[])
+        .with_cal10_fades(
+            &measured,
+            &measured,
+            &empty,
+            &[],
+            &BTreeSet::new(),
+            &Cal10FadeConfig::default(),
+        )
         .unwrap();
     let apply = |fades| {
         let edit = ledger.clone().with_seam_crossfades(fades).unwrap();
-        base.with_cal10_fades_and_overrides(
+        base.with_cal10_fades(
             &measured,
             &measured,
             &empty,
             edit.crossfade_overrides(),
+            &BTreeSet::new(),
+            &Cal10FadeConfig::default(),
         )
     };
     assert_eq!(apply(vec![]).unwrap(), automatic);
@@ -446,11 +456,13 @@ fn declared_crossfades_reserve_program_frames_on_both_sides_of_automatic_fades()
             }])
             .unwrap();
         let error = spaced
-            .with_cal10_fades_and_overrides(
+            .with_cal10_fades(
                 &measured,
                 &measured,
                 &empty,
                 edit.crossfade_overrides(),
+                &BTreeSet::new(),
+                &Cal10FadeConfig::default(),
             )
             .unwrap_err();
         assert!(error.to_string().contains("adjacent voice-to-voice seam"));

@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 mod support;
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use otohane_plan::{
     bundle::{ChannelBundle, Channels, SourceMaterial},
@@ -9,8 +9,8 @@ use otohane_plan::{
     se::GainDb,
     time::{Clock, SampleRate},
     timeline::{
-        ClipRequest, FadeBranch, FadeFallback, FadeLaw, ItemRequest, RequestedFade, SeamTransition,
-        TimelineIr,
+        Cal10FadeConfig, ClipRequest, FadeBranch, FadeFallback, FadeLaw, ItemRequest,
+        RequestedFade, SeamTransition, TimelineIr,
     },
 };
 
@@ -56,7 +56,14 @@ fn confirmed_clean_and_protection_choose_exact_lengths_without_moving_the_bodies
     let fades =
         |known: &DisjointSpans<_>, quiet: &DisjointSpans<_>, protected: &DisjointSpans<_>| {
             voice
-                .with_cal10_fades_and_overrides(known, quiet, protected, &[])
+                .with_cal10_fades(
+                    known,
+                    quiet,
+                    protected,
+                    &[],
+                    &BTreeSet::new(),
+                    &Cal10FadeConfig::default(),
+                )
                 .unwrap()
         };
     for (protected, branch, length) in [
@@ -179,7 +186,14 @@ fn ramp_quantization_never_attributes_rounding_to_protected_audio() {
     )
     .unwrap();
     let planned = ir
-        .with_cal10_fades_and_overrides(&known, &known, &DisjointSpans::empty(source), &[])
+        .with_cal10_fades(
+            &known,
+            &known,
+            &DisjointSpans::empty(source),
+            &[],
+            &BTreeSet::new(),
+            &Cal10FadeConfig::default(),
+        )
         .unwrap();
     let seam = planned.seams()[0];
     assert_eq!(seam.affected().unwrap().len(), 96);

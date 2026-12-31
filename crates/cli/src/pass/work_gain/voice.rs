@@ -12,7 +12,7 @@ use crate::pass::{
 use crate::util::invalid;
 use otohane_io::work::{PreparationContext, PreparedTrack, Work};
 use otohane_plan::{
-    clean_handles::derive_clean_handles_from_ranges_with_fade,
+    clean_handles::derive_clean_handles_from_ranges,
     edit_v3::{plan_voice_v3, ReadyEditLedgerV3, VoicePlanInput},
     gain_plan::GainPlan,
     interval::DisjointSpans,
@@ -240,7 +240,7 @@ impl VoicePlanner<'_> {
             return plan(input);
         };
         let base = plan(input.clone())?;
-        let clean = derive_clean_handles_from_ranges_with_fade(
+        let clean = derive_clean_handles_from_ranges(
             evidence,
             wait_drops(self.ready).collect(),
             &base,
@@ -261,7 +261,7 @@ impl VoicePlanner<'_> {
     ) -> io::Result<TimelineIr> {
         let overrides = self.ready.ledger().crossfade_overrides();
         match &self.archive.acoustics {
-            Some(acoustics) => ir.with_cal10_script_joins_and_config(
+            Some(acoustics) => ir.with_cal10_fades(
                 &acoustics.measured,
                 &acoustics.quiet,
                 &acoustics.protected,

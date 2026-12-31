@@ -30,7 +30,7 @@ impl CleanHandleEvidence {
     }
 }
 
-pub fn derive_clean_handles_from_ranges_with_fade(
+pub fn derive_clean_handles_from_ranges(
     evidence: &CleanHandleEvidence,
     borrowable: Vec<SourceRange>,
     base_ir: &TimelineIr,
@@ -39,7 +39,7 @@ pub fn derive_clean_handles_from_ranges_with_fade(
     let clock = evidence.coverage.clock();
     DisjointSpans::new(clock, borrowable)?
         .intersection(&evidence.coverage)?
-        .intersection(&base_ir.cal10_handle_windows_with_config(clock, fade_config)?)?
+        .intersection(&base_ir.cal10_handle_windows(clock, fade_config)?)?
         .difference(&evidence.excluded)
 }
 
@@ -97,7 +97,7 @@ mod tests {
         let ir = TimelineIr::new(program, vec![left, right], vec![], vec![]).expect("ir");
         let evidence = CleanHandleEvidence::new(extent, known, empty).expect("evidence");
 
-        let default_handles = derive_clean_handles_from_ranges_with_fade(
+        let default_handles = derive_clean_handles_from_ranges(
             &evidence,
             vec![span(20_000, 35_000)],
             &ir,
@@ -108,7 +108,7 @@ mod tests {
             nondialogue_crossfade_ms: 200.0,
             ..Cal10FadeConfig::default()
         };
-        let asmr_handles = derive_clean_handles_from_ranges_with_fade(
+        let asmr_handles = derive_clean_handles_from_ranges(
             &evidence,
             vec![span(20_000, 35_000)],
             &ir,
@@ -119,7 +119,7 @@ mod tests {
         assert_ne!(default_handles, asmr_handles);
         assert_eq!(
             asmr_handles,
-            ir.cal10_handle_windows_with_config(source, &asmr_fade)
+            ir.cal10_handle_windows(source, &asmr_fade)
                 .expect("asmr windows")
         );
     }

@@ -445,7 +445,7 @@ impl Timeline {
                             switch.filter(|_| join.overlap)
                         {
                             let incoming = parts.get(row).map_or(0, |p| p.active[1] - p.active[0]);
-                            -otohane_plan::timeline::cal10_overlap_frames_with_config(rate, fade)
+                            -otohane_plan::timeline::cal10_overlap_frames(rate, fade)
                                 .map_err(invalid)?
                                 .min(*previous_speech)
                                 .min(incoming)
