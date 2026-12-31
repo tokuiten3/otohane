@@ -2,6 +2,7 @@ use super::super::{DialogueOccurrence, RestartTarget, RestartWord};
 use super::*;
 use crate::test_scene::{self, hash, scores, Scene};
 use otohane_plan::observation::ObservationValue;
+use otohane_plan::time::Source;
 use otohane_plan::{
     observation::{
         AsrPositionEvidence, MarkerPulse, MarkerPulses, MethodIdentity, MethodIdentityInput,
@@ -314,10 +315,15 @@ impl Fixture {
         pulses: &[i64],
     ) -> Vec<RecoveryProposal> {
         let input = self.input(emissions, shape);
+        let measured = super::super::envelope_coverage(input.envelope).unwrap();
         recover(
-            &input,
-            transcript,
-            &super::super::envelope_coverage(input.envelope).unwrap(),
+            ReadingEvidence {
+                input: &input,
+                transcript,
+                measured: &measured,
+                quiet: &measured.difference(input.audible).unwrap(),
+                project_config: &Default::default(),
+            },
             &self.markers(pulses),
             &self.baseline(transcript, shape),
             &BTreeSet::new(),
@@ -424,10 +430,10 @@ fn recovers_a_lead_in_from_whole_line_labels_and_the_heard_tail() {
     assert_eq!(proposal.replace_read_index, Some(2));
     assert_eq!(proposal.evidence.kind, MarkerRecoveryKind::Prefix);
     assert_eq!(proposal.evidence.original_asr_indices, [3]);
-    assert_eq!(proposal.missing.start().value(), 336_000);
-    assert!((404_000..=408_000).contains(&proposal.missing.end().value()));
-    assert_eq!(proposal.lexical.start().value(), 336_000);
-    assert!((502_000..=504_000).contains(&proposal.lexical.end().value()));
+    assert_eq!(proposal.evidence.missing_lexical.start().value(), 336_000);
+    assert!((404_000..=408_000).contains(&proposal.evidence.missing_lexical.end().value()));
+    assert_eq!(proposal.evidence.recovered_lexical.start().value(), 336_000);
+    assert!((502_000..=504_000).contains(&proposal.evidence.recovered_lexical.end().value()));
     assert_eq!(proposal.evidence.missing_total_tokens, 6);
     assert!(proposal.evidence.missing_mean_probability_x10000 >= 9_000);
     assert_eq!(
@@ -446,9 +452,11 @@ fn recovers_a_whole_line_that_asr_dropped_without_inventing_segments() {
     assert_eq!(proposal.evidence.kind, MarkerRecoveryKind::EntireReading);
     assert!(proposal.replace_read_index.is_none());
     assert!(proposal.evidence.original_asr_indices.is_empty());
-    assert_eq!(proposal.lexical.start().value(), 336_000);
+    assert_eq!(proposal.evidence.recovered_lexical.start().value(), 336_000);
 
-    assert!(proposal.evidence.search_window.len() > 4 * proposal.lexical.len() / 3);
+    assert!(
+        proposal.evidence.search_window.len() > 4 * proposal.evidence.recovered_lexical.len() / 3
+    );
 }
 
 #[test]
@@ -457,7 +465,7 @@ fn nearby_reads_on_neighbouring_lines_do_not_switch_recovery_off() {
     let found = fixture.proposals(Shape::Long);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].evidence.kind, MarkerRecoveryKind::Prefix);
-    assert_eq!(found[0].lexical.start().value(), 336_000);
+    assert_eq!(found[0].evidence.recovered_lexical.start().value(), 336_000);
 }
 
 #[test]
@@ -471,7 +479,7 @@ fn an_unrelated_sound_across_the_pulse_does_not_hide_a_dropped_line() {
     let found = fixture.recover_with(Shape::Dropped, &transcript, &fixture.emissions, &[300_000]);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].evidence.kind, MarkerRecoveryKind::EntireReading);
-    assert_eq!(found[0].lexical.start().value(), 336_000);
+    assert_eq!(found[0].evidence.recovered_lexical.start().value(), 336_000);
     assert_eq!(found[0].evidence.search_window.start().value(), 304_000);
 }
 
@@ -533,7 +541,7 @@ fn short_speech_between_the_pulse_side_and_the_tail_bounds_the_lead_in() {
     let found = fixture.recover_with(Shape::Tail, &noise, &fixture.emissions, &[MARKER]);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].evidence.search_window.start().value(), 312_000);
-    assert_eq!(found[0].lexical.start().value(), 336_000);
+    assert_eq!(found[0].evidence.recovered_lexical.start().value(), 336_000);
 }
 
 #[test]
@@ -551,9 +559,13 @@ fn no_marker_or_no_saved_emissions_means_no_recovery() {
     ] {
         input.emissions = saved;
         assert!(recover(
-            &input,
-            &transcript,
-            &measured,
+            ReadingEvidence {
+                input: &input,
+                transcript: &transcript,
+                measured: &measured,
+                quiet: &measured.difference(input.audible).unwrap(),
+                project_config: &Default::default()
+            },
             &markers,
             &baseline,
             &BTreeSet::new()

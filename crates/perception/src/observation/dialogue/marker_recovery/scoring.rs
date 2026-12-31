@@ -1,6 +1,6 @@
 use super::super::cover;
 use super::{
-    audible_frames, rate_frames, source_range, DialogueInput, DialogueRead, MarkerMatch,
+    audible_frames, rate_frames, source_range, Anchor, DialogueInput, MarkerMatch,
     MarkerRecoveryEvidence, MarkerRecoveryKind, RecoveryProposal, ANCHOR_TOLERANCE_MS,
     MIN_SOUND_MS,
 };
@@ -30,22 +30,18 @@ fn ratio_holds(supported: usize, total: usize) -> bool {
     supported as f64 >= total as f64 * MIN_SUPPORTED_RATIO
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The score combines independent window, transcript, marker and acoustic evidence"
-)]
 pub(super) fn score_proposal(
-    input: &DialogueInput<'_>,
-    emission: &Observation,
-    emissions: &CtcEmissions,
+    ctx: super::ReadingEvidence<'_>,
+    (emission, emissions): (&Observation, &CtcEmissions),
     marker: &MarkerMatch,
-    dialogue_id: &str,
-    labels: &[&str],
-    prefix: Option<(usize, usize, &DialogueRead)>,
-    window: SourceRange,
-    missing_range: SourceRange,
+    line: &super::super::ScriptLine<'_>,
     kana_count: usize,
+    prefix: Option<&Anchor<'_>>,
+    window: SourceRange,
 ) -> Result<Option<RecoveryProposal>> {
+    let input = ctx.input;
+    let (dialogue_id, labels) = (line.id, line.labels);
+    let missing_range = prefix.map_or(window, |p| p.missing_range);
     let kind = if prefix.is_some() {
         MarkerRecoveryKind::Prefix
     } else {
@@ -88,7 +84,8 @@ pub(super) fn score_proposal(
     {
         return Ok(None);
     }
-    let (missing_score, coarse, retained_end) = if let Some((count, _, anchor)) = prefix {
+    let (missing_score, coarse, retained_end) = if let Some(prefix) = prefix {
+        let (count, anchor) = (prefix.missing_labels, prefix.read);
         let Some(missing) =
             line_reading::lexical_score(&semantic[..count], emissions, ASR_MIN_CTC_SCORE)?
         else {
@@ -143,11 +140,9 @@ pub(super) fn score_proposal(
     }
     Ok(Some(RecoveryProposal {
         dialogue_id: dialogue_id.to_owned(),
-        replace_read_index: prefix.map(|(_, index, _)| index),
+        replace_read_index: prefix.map(|p| p.read_index),
         coarse,
-        lexical: full.range,
         retained,
-        missing,
         evidence: MarkerRecoveryEvidence {
             kind,
             marker_frame: marker.pulse.at.value(),
@@ -155,9 +150,8 @@ pub(super) fn score_proposal(
             search_window: window,
             recovered_lexical: full.range,
             missing_lexical: missing,
-            original_coarse: prefix.map(|(_, _, read)| read.coarse),
-            original_asr_indices: prefix
-                .map_or_else(Vec::new, |(_, _, read)| read.segments.clone()),
+            original_coarse: prefix.map(|p| p.read.coarse),
+            original_asr_indices: prefix.map_or_else(Vec::new, |p| p.read.segments.clone()),
             emission_id: emission.id().as_str().into(),
             alignment_id: id,
             total_tokens: full.total_tokens,

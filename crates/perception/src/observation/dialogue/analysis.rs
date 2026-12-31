@@ -42,14 +42,8 @@ pub fn analyze_dialogue(
         reads.collect(ctx, &mut output)?;
         if input.has_local_script_bindings() {
             let preliminary = compare_marker(&input, &output, &measured, Some(transcript))?;
-            let proposals = marker_recovery::recover(
-                &input,
-                transcript,
-                &measured,
-                &preliminary,
-                &output,
-                &reads.handled_midline,
-            )?;
+            let proposals =
+                marker_recovery::recover(ctx, &preliminary, &output, &reads.handled_midline)?;
             apply_recoveries(ctx, &mut output, &mut reads, proposals)?;
         }
         let veto = input.protected.union(input.audible)?;

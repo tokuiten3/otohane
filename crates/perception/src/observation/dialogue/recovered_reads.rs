@@ -12,13 +12,15 @@ pub(super) fn apply_recoveries(
     proposals: Vec<marker_recovery::RecoveryProposal>,
 ) -> Result<()> {
     for proposal in proposals {
+        let lexical = proposal.evidence.recovered_lexical;
+        let missing = proposal.evidence.missing_lexical;
         let alignment_index = output.alignments.len();
         output.alignments.push(proposal.alignment);
         let mut read = DialogueRead::ctc_recovered(
             proposal.dialogue_id.clone(),
             Vec::new(),
             proposal.coarse,
-            proposal.lexical,
+            lexical,
             proposal.retained,
             Some(alignment_index),
             proposal.evidence,
@@ -47,7 +49,7 @@ pub(super) fn apply_recoveries(
             ctx,
             &read.segments,
             proposal.retained,
-            proposal.lexical,
+            lexical,
             limits,
             missing_pronunciation,
         )?;
@@ -61,15 +63,15 @@ pub(super) fn apply_recoveries(
         output.source_ranges.push(DialogueSourceRange {
             asr_index: None,
             text: None,
-            range: proposal.missing,
+            range: missing,
             dialogue_id: Some(proposal.dialogue_id),
-            lexical: Some(proposal.missing),
+            lexical: Some(missing),
             pickup: false,
         });
         discovery.protections.push(proposal.retained);
         let mut still_unbound = Vec::with_capacity(discovery.unbound_ranges.len());
         for range in discovery.unbound_ranges.drain(..) {
-            if !range.intersects(proposal.missing)? {
+            if !range.intersects(missing)? {
                 still_unbound.push(range);
             }
         }

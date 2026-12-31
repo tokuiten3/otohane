@@ -9,12 +9,11 @@ use otohane_io::analysis::MarkerRecoveryKind;
 use otohane_plan::{
     interval::{DisjointSpans, SourceRange},
     observation::{AsrTranscript, CtcEmissions, Observation},
-    time::Source,
 };
 
 use super::{
     point_span, DialogueAnalysis, DialogueInput, DialogueMarkers, DialogueRead, MarkerMatch,
-    MarkerRelation,
+    MarkerRelation, ReadingEvidence,
 };
 use crate::Result;
 
@@ -42,11 +41,16 @@ pub(super) struct RecoveryProposal {
     pub dialogue_id: String,
     pub replace_read_index: Option<usize>,
     pub coarse: SourceRange,
-    pub lexical: SourceRange,
     pub retained: SourceRange,
-    pub missing: SourceRange,
     pub evidence: MarkerRecoveryEvidence,
     pub alignment: Observation,
+}
+
+struct Anchor<'a> {
+    read_index: usize,
+    read: &'a DialogueRead,
+    missing_labels: usize,
+    missing_range: SourceRange,
 }
 
 const SEARCH_BEFORE_MS: i64 = 5_000;
@@ -101,36 +105,20 @@ fn barriers(
         .collect()
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Clarity compares independent source, marker, transcript and emission constraints"
-)]
-fn window_clear(
-    input: &DialogueInput<'_>,
-    emission: &Observation,
-    transcript: &AsrTranscript,
-    emissions: &CtcEmissions,
-    baseline: &DialogueAnalysis,
-    measured: &DisjointSpans<Source>,
+fn window_usable(
+    ctx: ReadingEvidence<'_>,
+    (emission, emissions): (&Observation, &CtcEmissions),
     window: SourceRange,
-    allowed_segments: &[usize],
-    allowed_read: Option<usize>,
 ) -> Result<bool> {
+    let ReadingEvidence {
+        input, measured, ..
+    } = ctx;
     let extent = input.snapshot.bundle().extent();
-    if !extent.contains(window)?
-        || !emission.subject().range.contains(window)?
-        || crate::observation::gaps::covered_frames(emissions, window).is_none()
-        || !measured.contains(window)?
-        || audible_frames(input, window)? < rate_frames(input, MIN_SOUND_MS)
-    {
-        return Ok(false);
-    }
-    for barrier in barriers(input, transcript, baseline, allowed_segments, allowed_read) {
-        if barrier.intersects(window)? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    Ok(extent.contains(window)?
+        && emission.subject().range.contains(window)?
+        && crate::observation::gaps::covered_frames(emissions, window).is_some()
+        && measured.contains(window)?
+        && audible_frames(input, window)? >= rate_frames(input, MIN_SOUND_MS))
 }
 
 fn heard_labels<'a>(input: &DialogueInput<'a>, segments: &[usize]) -> Option<Vec<&'a str>> {
@@ -144,14 +132,18 @@ fn heard_labels<'a>(input: &DialogueInput<'a>, segments: &[usize]) -> Option<Vec
 }
 
 pub(super) fn recover(
-    input: &DialogueInput<'_>,
-    transcript: &AsrTranscript,
-    measured: &DisjointSpans<Source>,
+    ctx: ReadingEvidence<'_>,
     markers: &DialogueMarkers,
     baseline: &DialogueAnalysis,
     skip_lines: &BTreeSet<String>,
 ) -> Result<Vec<RecoveryProposal>> {
-    let (Some((emission, emissions)), DialogueMarkers::Observed(matches)) =
+    let ReadingEvidence {
+        input,
+        transcript,
+        measured,
+        ..
+    } = ctx;
+    let (Some(pair @ (emission, _)), DialogueMarkers::Observed(matches)) =
         (input.emission_data(), markers)
     else {
         return Ok(Vec::new());
@@ -216,7 +208,7 @@ pub(super) fn recover(
             {
                 continue;
             }
-            for (read_index, read) in baseline.reads.iter().enumerate() {
+            'prefix: for (read_index, read) in baseline.reads.iter().enumerate() {
                 let onset = read.coarse.start().value();
                 if read.dialogue_id != line_id
                     || read.marker_recovery.is_some()
@@ -266,32 +258,24 @@ pub(super) fn recover(
                     continue;
                 };
                 if missing_range.len() < rate_frames(input, MIN_SOUND_MS)
-                    || !window_clear(
-                        input,
-                        emission,
-                        transcript,
-                        emissions,
-                        baseline,
-                        measured,
-                        window,
-                        &read.segments,
-                        Some(read_index),
-                    )?
+                    || !window_usable(ctx, pair, window)?
                 {
                     continue;
                 }
-                if let Some(proposal) = score_proposal(
-                    input,
-                    emission,
-                    emissions,
-                    marker,
-                    line_id,
-                    labels,
-                    Some((missing_count, read_index, read)),
-                    window,
+                for barrier in own {
+                    if barrier.intersects(window)? {
+                        continue 'prefix;
+                    }
+                }
+                let anchor = Anchor {
+                    read,
+                    read_index,
+                    missing_labels: missing_count,
                     missing_range,
-                    kana_count,
-                )? {
+                };
+                if let Some(proposal) =
+                    score_proposal(ctx, pair, marker, line, kana_count, Some(&anchor), window)?
+                {
                     proposals.push(proposal);
                 }
             }
@@ -302,23 +286,13 @@ pub(super) fn recover(
                 if baseline.reads.iter().any(|read| {
                     read.dialogue_id == line_id
                         && (read.coarse.start().value() - window.end().value()).abs() <= tolerance
-                }) || !window_clear(
-                    input,
-                    emission,
-                    transcript,
-                    emissions,
-                    baseline,
-                    measured,
-                    window,
-                    &[],
-                    None,
-                )? {
+                }) || !window_usable(ctx, pair, window)?
+                {
                     continue;
                 }
-                if let Some(proposal) = score_proposal(
-                    input, emission, emissions, marker, line_id, labels, None, window, window,
-                    kana_count,
-                )? {
+                if let Some(proposal) =
+                    score_proposal(ctx, pair, marker, line, kana_count, None, window)?
+                {
                     proposals.push(proposal);
                 }
             }

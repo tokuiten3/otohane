@@ -3,25 +3,30 @@ use super::RecoveryProposal;
 const COMPETITOR_MARGIN_X10000: u32 = 1_500;
 pub(super) fn resolve_competition(mut proposals: Vec<RecoveryProposal>) -> Vec<RecoveryProposal> {
     proposals.sort_by(|a, b| {
-        (a.lexical.start().value(), a.lexical.end().value())
-            .cmp(&(b.lexical.start().value(), b.lexical.end().value()))
+        let key = |p: &RecoveryProposal| {
+            let range = p.evidence.recovered_lexical;
+            (range.start().value(), range.end().value())
+        };
+        key(a)
+            .cmp(&key(b))
             .then(a.evidence.marker_frame.cmp(&b.evidence.marker_frame))
             .then(a.dialogue_id.cmp(&b.dialogue_id))
     });
     let mut groups: Vec<(i64, Vec<RecoveryProposal>)> = Vec::new();
     for proposal in proposals {
+        let lexical = proposal.evidence.recovered_lexical;
         match groups.last_mut() {
             Some((reach, group))
-                if proposal.lexical.start().value() < *reach
+                if lexical.start().value() < *reach
                     || group.iter().any(|kept| {
                         kept.replace_read_index.is_some()
                             && kept.replace_read_index == proposal.replace_read_index
                     }) =>
             {
-                *reach = (*reach).max(proposal.lexical.end().value());
+                *reach = (*reach).max(lexical.end().value());
                 group.push(proposal);
             }
-            _ => groups.push((proposal.lexical.end().value(), vec![proposal])),
+            _ => groups.push((lexical.end().value(), vec![proposal])),
         }
     }
     let mut accepted = Vec::new();
@@ -32,7 +37,7 @@ pub(super) fn resolve_competition(mut proposals: Vec<RecoveryProposal>) -> Vec<R
                 kept.dialogue_id == proposal.dialogue_id
                     && kept.replace_read_index == proposal.replace_read_index
                     && kept.evidence.kind == proposal.evidence.kind
-                    && kept.lexical == proposal.lexical
+                    && kept.evidence.recovered_lexical == proposal.evidence.recovered_lexical
             }) {
                 distinct.push(proposal);
             }

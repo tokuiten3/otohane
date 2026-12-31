@@ -3,9 +3,7 @@ use super::{
 };
 use crate::Result;
 use otohane_plan::interval::DisjointSpans;
-use otohane_plan::observation::{
-    AsrPositionEvidence, AsrTranscript, Observation, ObservationState, ObservationValue,
-};
+use otohane_plan::observation::{AsrPositionEvidence, AsrTranscript, Observation};
 use otohane_plan::time::Source;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,9 +13,7 @@ pub(super) fn compare_marker(
     measured: &DisjointSpans<Source>,
     transcript: Option<&AsrTranscript>,
 ) -> Result<DialogueMarkers> {
-    let Some(ObservationState::Observed(ObservationValue::Marker(marker))) =
-        input.marker.map(Observation::state)
-    else {
+    let Some(marker) = input.marker.and_then(Observation::marker) else {
         return Ok(DialogueMarkers::Unavailable);
     };
     let first_speech = transcript

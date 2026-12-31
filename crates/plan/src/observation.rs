@@ -429,6 +429,12 @@ impl Observation {
             _ => None,
         }
     }
+    pub fn marker(&self) -> Option<&MarkerPulses> {
+        match &self.state {
+            ObservationState::Observed(ObservationValue::Marker(value)) => Some(value),
+            _ => None,
+        }
+    }
     pub fn kind(&self) -> ObservationKind {
         match &self.state {
             ObservationState::Observed(value) => value.kind(),
