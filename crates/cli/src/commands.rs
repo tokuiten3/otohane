@@ -122,28 +122,28 @@ fn is_help_flag(arg: &str) -> bool {
 
 fn command_help(command: &str) -> Option<String> {
     let usage = command_usage(command)?;
-    let (details, include_jobs, include_exit_status, include_work_input) = match command {
-        "align" => (align::HELP, false, false, false),
-        "config" => (config::HELP, false, false, false),
-        "doctor" => (doctor::HELP, false, false, false),
-        "init" => (init::HELP, false, false, false),
-        "install" => (lifecycle::HELP, false, false, false),
-        "mix" => (mix::HELP, false, false, false),
-        "script" => (script::HELP, false, false, false),
-        "audio" => (audio::HELP, false, false, false),
-        "se" => (se::HELP, false, false, false),
-        "pack" => (pass::pack::HELP, false, false, false),
-        "attest" => (pass::attest::HELP, false, false, false),
-        "reconcile" => (pass::reconcile::HELP, false, false, false),
-        "analyze" => (ANALYZE_HELP, true, true, true),
-        "propose" => (propose::HELP, false, false, true),
-        "build" => (BUILD_HELP, true, true, true),
-        "check" => (CHECK_HELP, true, true, true),
-        "status" => (STATUS_HELP, true, true, true),
-        "excerpt" => (EXCERPT_HELP, false, true, true),
-        "probe" => (PROBE_HELP, false, false, true),
-        "transcript" => (TRANSCRIPT_HELP, false, true, true),
-        "map" => (MAP_HELP, false, false, true),
+    let (details, shared): (&str, &[&str]) = match command {
+        "align" => (align::HELP, &[]),
+        "config" => (config::HELP, &[]),
+        "doctor" => (doctor::HELP, &[]),
+        "init" => (init::HELP, &[]),
+        "install" => (lifecycle::HELP, &[]),
+        "mix" => (mix::HELP, &[]),
+        "script" => (script::HELP, &[]),
+        "audio" => (audio::HELP, &[]),
+        "se" => (se::HELP, &[]),
+        "pack" => (pass::pack::HELP, &[]),
+        "attest" => (pass::attest::HELP, &[]),
+        "reconcile" => (pass::reconcile::HELP, &[]),
+        "analyze" => (ANALYZE_HELP, &[JOBS_HELP, EXIT_STATUS_HELP, INPUT_HELP]),
+        "propose" => (propose::HELP, &[INPUT_HELP]),
+        "build" => (BUILD_HELP, &[JOBS_HELP, EXIT_STATUS_HELP, INPUT_HELP]),
+        "check" => (CHECK_HELP, &[JOBS_HELP, EXIT_STATUS_HELP, INPUT_HELP]),
+        "status" => (STATUS_HELP, &[JOBS_HELP, EXIT_STATUS_HELP, INPUT_HELP]),
+        "excerpt" => (EXCERPT_HELP, &[EXIT_STATUS_HELP, INPUT_HELP]),
+        "probe" => (PROBE_HELP, &[INPUT_HELP]),
+        "transcript" => (TRANSCRIPT_HELP, &[EXIT_STATUS_HELP, INPUT_HELP]),
+        "map" => (MAP_HELP, &[INPUT_HELP]),
         _ => return None,
     };
     let mut sections = Vec::new();
@@ -152,15 +152,7 @@ fn command_help(command: &str) -> Option<String> {
         sections.push(usage);
     }
     sections.push(details);
-    if include_jobs {
-        sections.push(JOBS_HELP);
-    }
-    if include_exit_status {
-        sections.push(EXIT_STATUS_HELP);
-    }
-    if include_work_input {
-        sections.push(INPUT_HELP);
-    }
+    sections.extend(shared);
     Some(sections.join("\n\n"))
 }
 
