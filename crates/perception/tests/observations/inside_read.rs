@@ -6,14 +6,14 @@ use super::lexical_scene::{analyze_scene, ctc_regions, lexical_scene, SceneSpec,
 use super::scene::{scores, Scene};
 use observation::dialogue::{DialogueAnalysis, DialogueInput};
 use otohane_perception::observation;
-use otohane_plan::decisions::{CandidateInput, DiscoveryGroupKindInput};
+use otohane_plan::discovery::{CandidateInput, DiscoveryGroupKindInput};
 use otohane_plan::edit_v3::DropReasonV3;
 use otohane_plan::interval::{DisjointSpans, SourceRange};
 
 #[test]
 fn inside_read_cues_and_restarts_become_scoped_or_plain_spans() {
     use observation::dialogue::analyze_dialogue;
-    use otohane_plan::{decisions::DiscoveryGroupKindInput, observation::AsrPositionEvidence};
+    use otohane_plan::{discovery::DiscoveryGroupKindInput, observation::AsrPositionEvidence};
 
     let (snapshot, method) = dialogue_fixture(288_000, false);
     let extent = snapshot.bundle().extent();

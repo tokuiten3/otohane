@@ -6,7 +6,8 @@ use std::{
 use otohane_io::script::{LineKind, Script};
 use otohane_perception::dialogue::kana::fold_text;
 use otohane_plan::{
-    decisions::{DiscoveryGroupKindInput, Id},
+    decisions::Id,
+    discovery::DiscoveryGroupKindInput,
     edit_v3::{
         DropContent, DropReasonV3, EditLedgerV3, SegmentAnnotationV3, SegmentKindV3, SegmentV3,
     },

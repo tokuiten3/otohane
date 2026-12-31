@@ -3,7 +3,8 @@
 mod support;
 
 use otohane_plan::{
-    decisions::{AnalysisSet, CandidateInput, EvidenceState, Id},
+    decisions::Id,
+    discovery::{AnalysisSet, CandidateInput, EvidenceState},
     edit_v3::DropReasonV3,
     gap_discovery::{
         build, gap_candidate_id, AdditionalEvidenceKind, GapCandidateFacts, GapDiscovery,

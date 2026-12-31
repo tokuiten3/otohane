@@ -2,7 +2,7 @@ use otohane_foundation::config::ProjectConfig;
 use std::collections::{BTreeMap, BTreeSet};
 
 use otohane_plan::{
-    decisions::{CandidateInput, DiscoveryGroupInput, DiscoveryGroupKindInput},
+    discovery::{CandidateInput, DiscoveryGroupInput, DiscoveryGroupKindInput},
     interval::SourceRange,
     observation::AsrTranscript,
 };

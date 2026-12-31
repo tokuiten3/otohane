@@ -4,7 +4,7 @@ use std::{
 };
 
 use otohane_plan::{
-    decisions::{CandidateInput, DiscoveryGroupInput, DiscoveryGroupKindInput},
+    discovery::{CandidateInput, DiscoveryGroupInput, DiscoveryGroupKindInput},
     gap_discovery::{
         self, AdditionalEvidenceKind, GapDiscovery, GapReasonKind, IndependentGapEvidence,
     },

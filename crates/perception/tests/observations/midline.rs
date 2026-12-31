@@ -5,7 +5,7 @@ use super::lexical_scene::{
     Script, U, V,
 };
 use otohane_perception::observation::dialogue::{DialogueAnalysis, RestartTarget, RestartWord};
-use otohane_plan::decisions::{CandidateInput, DiscoveryGroupKindInput};
+use otohane_plan::discovery::{CandidateInput, DiscoveryGroupKindInput};
 use otohane_plan::edit_v3::DropReasonV3;
 use otohane_plan::gap_discovery::GapDiscovery;
 use otohane_plan::interval::SourceRange;

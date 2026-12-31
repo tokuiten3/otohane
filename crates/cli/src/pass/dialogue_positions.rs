@@ -7,9 +7,8 @@ use otohane_io::script::Script;
 use otohane_perception::dialogue::kana::{kana_axes, normalized_distance, KanaAxes};
 use otohane_perception::dialogue::looks_nonverbal;
 use otohane_perception::dialogue::performed_sound::is_nonlexical;
-use otohane_plan::decisions::{
-    AnalysisSet, CandidateInput, DiscoveryGroupKindInput, Id, SourceBinding,
-};
+use otohane_plan::decisions::{Id, SourceBinding};
+use otohane_plan::discovery::{AnalysisSet, CandidateInput, DiscoveryGroupKindInput};
 use otohane_plan::interval::SourceRange;
 
 use crate::util::{invalid, InvalidResultExt};

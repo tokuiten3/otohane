@@ -90,7 +90,7 @@ fn hidden_retake_span_decisions_remove_tail_and_call_but_keep_the_reading() {
 
 #[test]
 fn unbound_retake_cues_and_staff_speech_become_gap_unbound_candidates() {
-    use otohane_plan::{decisions::CandidateInput, gap_discovery::GapReasonKind};
+    use otohane_plan::{discovery::CandidateInput, gap_discovery::GapReasonKind};
 
     let v = Position::ProviderVerified;
     let u = Position::Unverified;
@@ -291,7 +291,7 @@ fn analyze_gap_take_edge(
 }
 
 fn take_candidate_ranges(dialogue: &observation::dialogue::DialogueAnalysis) -> Vec<(i64, i64)> {
-    use otohane_plan::decisions::{CandidateInput, DiscoveryGroupKindInput};
+    use otohane_plan::discovery::{CandidateInput, DiscoveryGroupKindInput};
     dialogue
         .candidate_groups
         .iter()
@@ -322,7 +322,7 @@ fn check_gap_take_edge(
     expected_unbound: (i64, i64),
 ) {
     use otohane_plan::{
-        decisions::{CandidateInput, DiscoveryGroupKindInput},
+        discovery::{CandidateInput, DiscoveryGroupKindInput},
         gap_discovery::GapReasonKind,
     };
 

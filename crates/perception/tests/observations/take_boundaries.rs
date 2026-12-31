@@ -227,7 +227,7 @@ fn take_boundary_offers_an_unbounded_read_by_its_transcript() {
     assert!(output.reads[2].retained.is_none());
     assert!(output.protected.contains(output.reads[2].coarse).unwrap());
     let take = output.candidate_groups.iter().find_map(|q| match &q.kind {
-        otohane_plan::decisions::DiscoveryGroupKindInput::Take { candidate_ids, .. } => {
+        otohane_plan::discovery::DiscoveryGroupKindInput::Take { candidate_ids, .. } => {
             Some(candidate_ids.len())
         }
         _ => None,
@@ -271,7 +271,7 @@ fn single_reads_without_silence_do_not_hold_a_take() {
     });
     assert!(output.candidate_groups.iter().all(|q| !matches!(
         q.kind,
-        otohane_plan::decisions::DiscoveryGroupKindInput::Take { .. }
+        otohane_plan::discovery::DiscoveryGroupKindInput::Take { .. }
     )));
     assert!(output.reads.iter().all(|read| read.retained.is_none()));
 }
@@ -299,7 +299,7 @@ fn take_spanning_asr_coverage_gap_can_use_acoustic_boundaries() {
 #[test]
 fn inside_neighbor_prefix_take_rejection_keeps_the_previous_line() {
     use observation::dialogue::analyze_dialogue;
-    use otohane_plan::{decisions::CandidateInput, observation::AsrPositionEvidence};
+    use otohane_plan::{discovery::CandidateInput, observation::AsrPositionEvidence};
 
     let (snapshot, method) = dialogue_fixture(240_000, false);
     let extent = snapshot.bundle().extent();

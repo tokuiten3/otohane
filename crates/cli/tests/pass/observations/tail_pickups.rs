@@ -32,7 +32,7 @@ fn tail_pickup_path(archive: &Path) -> PathBuf {
 }
 
 fn assert_tail_pickups(case: &ReplayCase, report: &serde_json::Value) {
-    use otohane_plan::decisions::DiscoveryGroupKindInput;
+    use otohane_plan::discovery::DiscoveryGroupKindInput;
     let root = case.root();
     let ReplayFixture {
         track, asr, local, ..

@@ -18,7 +18,7 @@ fn ordinary_observations_produce_dialogue_take_and_independent_gap_evidence() {
         DialogueMarkers, MarkerRelation, TakeBoundaryIssue, TakeBoundaryReason,
     };
     use otohane_plan::{
-        decisions::{CandidateInput, DiscoveryGroupKindInput, EvidenceState},
+        discovery::{CandidateInput, DiscoveryGroupKindInput, EvidenceState},
         observation::{MarkerPulse, MarkerPulses, ObservationAbsence, ObservationKind},
     };
 

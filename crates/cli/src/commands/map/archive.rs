@@ -14,7 +14,8 @@ use otohane_io::{
     work::Track,
 };
 use otohane_plan::{
-    decisions::{AnalysisSet, BindingInput, CandidateInput, Id, MarkerBinding, SourceBinding},
+    decisions::{BindingInput, Id, MarkerBinding, SourceBinding},
+    discovery::{AnalysisSet, CandidateInput},
     gap_discovery::GapCandidateFacts,
     interval::SourceRange,
     snapshot::ContentHash,
@@ -459,7 +460,7 @@ mod tests {
             .retained_takes("line", &[&first_only, &second_only], None)
             .is_empty());
 
-        use otohane_plan::decisions::{
+        use otohane_plan::discovery::{
             CandidateInput, DiscoveryGroupInput, DiscoveryGroupKindInput,
         };
         archive.refined.clear();

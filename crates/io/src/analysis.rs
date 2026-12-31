@@ -5,9 +5,10 @@ use std::{
 };
 
 use otohane_plan::{
-    decisions::{
-        AnalysisSet, CandidateInput, DiscoveryGroupInput, DiscoveryGroupKindInput, Id,
-        MarkerBinding, SourceBinding, SpanGroupEvidence, ANALYSIS_SCHEMA as SCHEMA,
+    decisions::{Id, MarkerBinding, SourceBinding},
+    discovery::{
+        AnalysisSet, CandidateInput, DiscoveryGroupInput, DiscoveryGroupKindInput,
+        SpanGroupEvidence, ANALYSIS_SCHEMA as SCHEMA,
     },
     interval::SourceRange,
     observation::{MethodIdentity, ObservationKind, ObservationProvenance},

@@ -8,7 +8,8 @@ use std::{
 use otohane_io::script::{LineKind, Script};
 use otohane_perception::dialogue::kana::fold_text;
 use otohane_plan::{
-    decisions::{DiscoveryGroupKindInput, Id},
+    decisions::Id,
+    discovery::DiscoveryGroupKindInput,
     edit_v3::{
         check_ledger, BoundaryCatalog, BoundaryOrigin, BoundaryPoint, CheckEvidence, CheckFinding,
         DropContent, DropReasonV3, EditLedgerV3, SegmentKindV3, SegmentV3,

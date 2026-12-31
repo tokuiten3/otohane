@@ -42,7 +42,7 @@ fn published_analysis_binds_to_the_snapshot_and_preserves_evidence() {
     );
     assert!(archived.input.candidates.iter().any(|candidate| matches!(
         candidate,
-        otohane_plan::decisions::CandidateInput { id, start: 280_000, end: 300_000 } if id == "gap-next"
+        otohane_plan::discovery::CandidateInput { id, start: 280_000, end: 300_000 } if id == "gap-next"
     )));
     let raw = std::str::from_utf8(ANALYSIS).unwrap();
     let changed_reason = raw.replacen("同じ台詞を2回完読", "同じ台詞を二度確認", 1);
@@ -160,7 +160,7 @@ fn bound_gap_observations_write_and_read_the_analysis_file() {
         work::PreparedTrack,
     };
     use otohane_plan::{
-        decisions::{CandidateInput, DiscoveryGroupKindInput},
+        discovery::{CandidateInput, DiscoveryGroupKindInput},
         interval::{DisjointSpans, SourceRange},
         observation::{
             AcousticEnvelope, AsrPositionEvidence, AsrSegment, AsrTranscript, ChannelEnvelope,

@@ -12,7 +12,8 @@ use otohane_plan::{
     time::{Clock, SampleRate, Source},
 };
 use otohane_plan::{
-    decisions::{AnalysisSet, SourceBinding},
+    decisions::SourceBinding,
+    discovery::AnalysisSet,
     edit_v3::{BoundaryOrigin, CheckEvidence, EditLedgerV3},
     interval::SourceRange,
 };
@@ -227,7 +228,7 @@ fn map_valley_method_defaults_old_catalogs_to_legacy() {
 
 #[test]
 fn take_groups_populate_dialogue_ranges_without_verified_asr_positions() {
-    use otohane_plan::decisions::{CandidateInput, DiscoveryGroupInput, DiscoveryGroupKindInput};
+    use otohane_plan::discovery::{CandidateInput, DiscoveryGroupInput, DiscoveryGroupKindInput};
     let (binding, script, mut discovery, _asr) = evidence_fixture();
     let clock = binding.clock();
     let range = |start, end| SourceRange::from_values(clock, start, end).unwrap();

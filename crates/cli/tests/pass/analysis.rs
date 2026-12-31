@@ -1,7 +1,8 @@
 use super::support::*;
 use otohane_cli::workflow::OutcomeReason;
 use otohane_plan::{
-    decisions::{DiscoveryGroupKindInput, Id},
+    decisions::Id,
+    discovery::DiscoveryGroupKindInput,
     interval::{DisjointSpans, SourceRange},
     observation::{
         AsrPositionEvidence, Observation, ObservationInput, ObservationOrigin, ObservationState,

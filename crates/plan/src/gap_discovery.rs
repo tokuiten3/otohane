@@ -1,9 +1,10 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    decisions::{
+    decisions::Id,
+    discovery::{
         AsrSegmentRef, CandidateInput, DiscoveryGroupInput, DiscoveryGroupKindInput, EvidenceState,
-        Id, SpanGroupEvidence,
+        SpanGroupEvidence,
     },
     interval::{DisjointSpans, SourceRange},
     observation::{

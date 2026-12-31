@@ -4,7 +4,8 @@ use super::{
     files::{read_json, write_json},
 };
 use otohane_cli::pass::edit::CheckedEdit;
-use otohane_plan::decisions::{CandidateInput, DiscoveryGroupKindInput, Id};
+use otohane_plan::decisions::Id;
+use otohane_plan::discovery::{CandidateInput, DiscoveryGroupKindInput};
 use otohane_plan::edit_v3::{
     BoundaryCatalog, BoundaryOrigin, BoundaryPoint, DropReasonV3, EditLedgerV3, ReadyEditLedgerV3,
     SeAnchorRole, SeAnchorV3, SegmentKindV3, SegmentV3, VoicePlanInput,

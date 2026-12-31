@@ -1,6 +1,6 @@
 use super::align_ctc;
 use crate::Result;
-use otohane_plan::decisions::{CandidateInput, DiscoveryGroupInput};
+use otohane_plan::discovery::{CandidateInput, DiscoveryGroupInput};
 use otohane_plan::interval::{DisjointSpans, SourceRange};
 use otohane_plan::observation::{CtcEmissions, MarkerPulse, Observation};
 use otohane_plan::restart::RestartSplit;
@@ -228,7 +228,7 @@ impl DialogueAnalysis {
         });
         self.candidate_groups.push(DiscoveryGroupInput {
             id: format!("group-{id}"),
-            kind: otohane_plan::decisions::DiscoveryGroupKindInput::Span {
+            kind: otohane_plan::discovery::DiscoveryGroupKindInput::Span {
                 candidate_id: id,
                 take_candidate_id: None,
             },

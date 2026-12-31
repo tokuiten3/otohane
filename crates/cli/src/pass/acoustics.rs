@@ -3,7 +3,8 @@ use std::io;
 
 use otohane_plan::{
     clean_handles::CleanHandleEvidence,
-    decisions::{CandidateInput, Id},
+    decisions::Id,
+    discovery::CandidateInput,
     gap_discovery::{GapCandidateFacts, GapReasonKind},
     interval::{DisjointSpans, SourceRange},
     observation::{AcousticEnvelope, AsrTranscript},

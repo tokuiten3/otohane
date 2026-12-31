@@ -134,7 +134,7 @@ pub(super) fn analysis_input(
     snapshot: &InputSnapshot,
     dialogue: &observation::dialogue::DialogueAnalysis,
     gaps: Option<&otohane_plan::gap_discovery::GapDiscovery>,
-) -> otohane_plan::decisions::AnalysisSet {
+) -> otohane_plan::discovery::AnalysisSet {
     let source = snapshot.source_binding();
     let mut candidates = dialogue.candidates.clone();
     let mut candidate_groups = dialogue.candidate_groups.clone();
@@ -142,7 +142,7 @@ pub(super) fn analysis_input(
         candidates.extend_from_slice(&gaps.candidates);
         candidate_groups.extend_from_slice(&gaps.candidate_groups);
     }
-    otohane_plan::decisions::AnalysisSet {
+    otohane_plan::discovery::AnalysisSet {
         binding: source.clone(),
         marker: None,
         candidates,

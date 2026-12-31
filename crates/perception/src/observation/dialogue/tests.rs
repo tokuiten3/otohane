@@ -1,6 +1,6 @@
 use super::discovery::{make_outside_groups, make_take_groups};
 use super::*;
-use otohane_plan::decisions::DiscoveryGroupKindInput;
+use otohane_plan::discovery::DiscoveryGroupKindInput;
 use otohane_plan::observation::CtcFrame;
 use otohane_plan::observation::CtcToken;
 use otohane_plan::time::{Clock, SampleRate};

@@ -192,7 +192,7 @@ fn assert_unbound_speech_decisions(
     snapshot: &otohane_plan::snapshot::InputSnapshot,
     archive: &otohane_io::analysis::AnalysisArtifact,
 ) {
-    use otohane_plan::decisions::CandidateInput;
+    use otohane_plan::discovery::CandidateInput;
     let input = &archive.input;
     let [CandidateInput { start, end, .. }] = input.candidates.as_slice() else {
         panic!("expected one unbound speech candidate");

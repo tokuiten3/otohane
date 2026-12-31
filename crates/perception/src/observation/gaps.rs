@@ -2,7 +2,8 @@ use otohane_foundation::config::ProjectConfig;
 use std::collections::BTreeSet;
 
 use otohane_plan::{
-    decisions::{CandidateInput, DiscoveryGroupKindInput, EvidenceState, Id, SpanGroupEvidence},
+    decisions::Id,
+    discovery::{CandidateInput, DiscoveryGroupKindInput, EvidenceState, SpanGroupEvidence},
     gap_discovery::{
         self, AdditionalEvidenceKind, DialogueGapRange, GapDiscovery, IndependentGapEvidence,
     },
@@ -191,7 +192,7 @@ fn ask_between_takes(
     gaps: &GapDiscovery,
     audible: &DisjointSpans<Source>,
 ) -> Result<()> {
-    use otohane_plan::decisions::DiscoveryGroupInput;
+    use otohane_plan::discovery::DiscoveryGroupInput;
     let range_of = |candidates: &[CandidateInput], id: &str| {
         candidates.iter().find_map(|candidate| match candidate {
             CandidateInput {

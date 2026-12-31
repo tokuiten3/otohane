@@ -3,6 +3,7 @@
 pub mod bundle;
 pub mod clean_handles;
 pub mod decisions;
+pub mod discovery;
 pub mod edit;
 pub mod edit_v3;
 pub mod edit_v4;
