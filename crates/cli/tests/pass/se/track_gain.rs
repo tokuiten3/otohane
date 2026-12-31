@@ -175,7 +175,8 @@ fn use_label_gain_track_scripts(fixture: &MultiTrackWork, tr1: &str, tr2: &str) 
     );
 }
 
-pub(super) fn cli_check_rejects_invalid_label_gain() {
+#[test]
+fn cli_check_rejects_invalid_label_gain() {
     let plain = "はじめのことばです\n";
     let with_cue = "はじめのことばです\n[SE: tap]\nおわりのしらせです\n";
     for (scripts, label, reason) in [
@@ -204,7 +205,9 @@ pub(super) fn cli_check_rejects_invalid_label_gain() {
     }
 }
 
-pub(super) fn multi_track_status_and_check_compare_published_se_levels() {
+#[test]
+#[ignore = "requires the real renderer"]
+fn multi_track_status_and_check_compare_published_se_levels() {
     let fixture = MultiTrackWork::new(&binary());
     let placement = fixture.placement();
     assert!(fixture
@@ -247,11 +250,15 @@ pub(super) fn multi_track_status_and_check_compare_published_se_levels() {
     );
 }
 
-pub(super) fn unrelated_track_gain_and_comments_keep_the_other_track_build() {
+#[test]
+#[ignore = "requires the real renderer"]
+fn unrelated_track_gain_and_comments_keep_the_other_track_build() {
     check_track_gain_reuse(false);
 }
 
-pub(super) fn multi_track_label_gain_rebuilds_only_changed_track() {
+#[test]
+#[ignore = "requires the real renderer"]
+fn multi_track_label_gain_rebuilds_only_changed_track() {
     check_track_gain_reuse(true);
 }
 
@@ -365,7 +372,9 @@ fn check_track_gain_reuse(label_gain: bool) {
     );
 }
 
-pub(super) fn cli_build_stops_on_unknown_label_gain() {
+#[test]
+#[ignore = "requires the real SoundCraft CLI"]
+fn cli_build_stops_on_unknown_label_gain() {
     let fixture = MultiTrackWork::new(&binary());
     fixture.save_label_config(None, None);
     let built = fixture.build(&os_args!["--track", "Tr1"], 0);

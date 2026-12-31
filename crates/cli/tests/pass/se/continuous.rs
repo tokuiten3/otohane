@@ -9,7 +9,9 @@ use otohane_plan::observation::ObservationValue;
 use serde_json::json;
 use std::fs;
 
-pub(super) fn continuous_switch_fades_reach_the_render_and_verify_pack() {
+#[test]
+#[ignore = "requires the real SoundCraft CLI"]
+fn continuous_switch_fades_reach_the_render_and_verify_pack() {
     use otohane_plan::observation::{ChannelEnvelope, ObservationState};
     const START: i64 = 10_343;
     const SWITCH: i64 = 26_399;

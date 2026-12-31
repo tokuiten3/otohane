@@ -14,7 +14,9 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 
-pub(super) fn after_se_gap_requires_a_safe_boundary_and_renders_both_one_sided_fades() {
+#[test]
+#[ignore = "requires the real SoundCraft CLI"]
+fn after_se_gap_requires_a_safe_boundary_and_renders_both_one_sided_fades() {
     use otohane_cli::workflow::{OutcomeReason, Status};
     use otohane_render::cutcheck::script::RecordedScriptMatch;
 
@@ -333,7 +335,9 @@ pub(super) fn after_se_gap_requires_a_safe_boundary_and_renders_both_one_sided_f
     }
 }
 
-pub(super) fn post_gap_requires_verified_following_but_not_for_terminal_cue() {
+#[test]
+#[ignore = "requires the real SoundCraft CLI"]
+fn post_gap_requires_verified_following_but_not_for_terminal_cue() {
     use otohane_io::script::LineKind;
 
     let scenario = |script: &str, second_verified: bool| {

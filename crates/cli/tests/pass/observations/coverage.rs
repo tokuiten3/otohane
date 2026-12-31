@@ -8,7 +8,8 @@ use serde_json::json;
 use std::fs;
 use std::path::Path;
 
-pub(super) fn unbound_verified_speech_can_be_kept_or_deleted_from_the_ir() {
+#[test]
+fn unbound_verified_speech_can_be_kept_or_deleted_from_the_ir() {
     let mut case = ReplayCase::new(ObservationScenario::UnboundSpeech);
     let analyze = |case: &ReplayCase| {
         let result = case.analyze();
@@ -24,7 +25,8 @@ pub(super) fn unbound_verified_speech_can_be_kept_or_deleted_from_the_ir() {
     assert!(analyze(&case).input.candidates.is_empty());
 }
 
-pub(super) fn coverage_checks_unbound_readings_with_replayed_ctc() {
+#[test]
+fn coverage_checks_unbound_readings_with_replayed_ctc() {
     let case = ReplayCase::new(ObservationScenario::Coverage);
     let report = case.analyze();
     assert!(read_report(&report)
@@ -79,7 +81,8 @@ pub(super) fn coverage_checks_unbound_readings_with_replayed_ctc() {
     assert_eq!(row("またあしたおあいしましょう")["status"], "mismatch");
 }
 
-pub(super) fn coverage_checks_between_neighboring_retakes() {
+#[test]
+fn coverage_checks_between_neighboring_retakes() {
     let case = ReplayCase::new(ObservationScenario::CoverageRetake);
     let report = case.analyze();
     let document = load_json(reported_file(&report, "line-coverage.json"));
@@ -109,11 +112,13 @@ pub(super) fn coverage_checks_between_neighboring_retakes() {
     assert_eq!(row("ゆっくりおやすみ")["status"], "covered");
 }
 
-pub(super) fn coarse_unverified_script_words_are_not_gap_candidates() {
+#[test]
+fn coarse_unverified_script_words_are_not_gap_candidates() {
     assert_scripted_gap_target(ObservationScenario::CoarseUnverified, false, 3);
 }
 
-pub(super) fn neighboring_script_suffix_with_matching_reading_is_not_a_gap_candidate() {
+#[test]
+fn neighboring_script_suffix_with_matching_reading_is_not_a_gap_candidate() {
     assert_scripted_gap_target(ObservationScenario::ScriptedSuffix, true, 5);
 }
 

@@ -5,7 +5,9 @@ use otohane_plan::edit_v3::ReadyEditLedgerV3;
 use serde_json::json;
 use std::fs;
 
-pub(super) fn compiled_script_places_simultaneous_se_and_bakes_the_session_media() {
+#[test]
+#[ignore = "requires the real SoundCraft CLI"]
+fn compiled_script_places_simultaneous_se_and_bakes_the_session_media() {
     use crate::support::write_frames;
     use otohane_io::snapshot::ProfileInput;
     use otohane_io::work::{PrepareOptions, Work};

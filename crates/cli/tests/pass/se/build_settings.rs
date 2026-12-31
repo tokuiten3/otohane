@@ -9,7 +9,9 @@ use otohane_io::work::PreparedTrack;
 use serde_json::Value;
 use std::path::Path;
 
-pub(super) fn build_only_settings_reuse_analysis_but_rebuild_and_stale_the_previous_build() {
+#[test]
+#[ignore = "requires the real SoundCraft CLI"]
+fn build_only_settings_reuse_analysis_but_rebuild_and_stale_the_previous_build() {
     let binary = binary();
     let fixture = se_fixture_inner(false, None, true);
     let work = fixture.root.path();

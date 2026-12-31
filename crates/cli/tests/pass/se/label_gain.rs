@@ -13,7 +13,9 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-pub(super) fn label_gain_matches_equivalent_individual_adjustments() {
+#[test]
+#[ignore = "requires the real SoundCraft CLI"]
+fn label_gain_matches_equivalent_individual_adjustments() {
     const LABELS: &str = "loop: {asset: effect, source_start_s: 0, source_end_s: 0.4, gain_db: -25, after_voice_gap_s: 0.05, end_post_roll_s: 0.2}
 accent:
   end_post_roll_s: 0.2
@@ -115,7 +117,9 @@ accent:
     );
 }
 
-pub(super) fn label_gain_applies_to_continuous_se() {
+#[test]
+#[ignore = "requires the real SoundCraft CLI"]
+fn label_gain_applies_to_continuous_se() {
     const ANCHORS: [(usize, i64); 5] = [
         (2, 10_000),
         (3, 12_000),
@@ -184,7 +188,9 @@ pub(super) fn label_gain_applies_to_continuous_se() {
     );
 }
 
-pub(super) fn vocabulary_gain_matches_manual_soundcraft_build_and_published_audition() {
+#[test]
+#[ignore = "requires the real SoundCraft CLI"]
+fn vocabulary_gain_matches_manual_soundcraft_build_and_published_audition() {
     const LABELS: &str = "loop: {asset: effect, source_start_s: 0, source_end_s: 0.4, gain_db: -7.1, gain_reference_lufs: -23.0, after_voice_gap_s: 0.05, end_post_roll_s: 0.2}
 accent:
   gain_db: -6.4

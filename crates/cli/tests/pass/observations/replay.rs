@@ -5,7 +5,8 @@ use serde_json::json;
 use std::fs;
 use std::path::Path;
 
-pub(super) fn public_replay_links_local_ctc_marker_protection_and_take_groups() {
+#[test]
+fn public_replay_links_local_ctc_marker_protection_and_take_groups() {
     let mut case = ReplayCase::new(ObservationScenario::Dialogue);
     let root = case.temporary.path();
     let ReplayFixture {
@@ -188,7 +189,9 @@ pub(super) fn public_replay_links_local_ctc_marker_protection_and_take_groups() 
     println!("public archived CTC emits a complete-take question and independent measured sound 144000..144960; Marker distinguishes slate, wrong tap, and restart; CAL-09 splits at 275520 and 292800 and is vetoed by protection; reads without usable boundaries stay outside the take choices");
 }
 
-pub(super) fn retained_ctc_kana_cue_reaches_probe_and_build() {
+#[test]
+#[ignore = "requires the real SoundCraft CLI"]
+fn retained_ctc_kana_cue_reaches_probe_and_build() {
     use std::ffi::OsStr;
     let case = ReplayCase::new(ObservationScenario::Cue);
     let root = case.root();

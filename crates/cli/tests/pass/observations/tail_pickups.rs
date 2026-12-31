@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 #[path = "../../../../plan/tests/support/edit.rs"]
 mod edit_fixture;
 
-pub(super) fn public_replay_places_selected_tail_pickups_at_body_positions() {
+#[test]
+fn public_replay_places_selected_tail_pickups_at_body_positions() {
     let case = ReplayCase::new(ObservationScenario::TailPickups);
     let report = case.analyze();
     let discovery = tail_pickup_path(artifact_path(&report, 0));

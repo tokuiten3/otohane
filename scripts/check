@@ -589,7 +589,7 @@ def shell_of(root: Path, path: str) -> str | None:
 
 
 def soundcraft_tests(root: Path) -> set[str]:
-    """SoundCraft 実バイナリを要する結合テストのファイルと、その子モジュールの接頭辞。"""
+    """SoundCraft 実バイナリを要する結合テストのファイルと、その子モジュール・同じ階層の fixtures.rs。"""
     found: set[str] = set()
     for _, source in rust_sources(root, "tests"):
         text = source.read_text(encoding="utf-8", errors="replace")
@@ -597,7 +597,8 @@ def soundcraft_tests(root: Path) -> set[str]:
             r'#\[ignore\s*=\s*"[^"]*soundcraft', text, re.IGNORECASE
         ):
             rel = source.relative_to(root).as_posix()
-            found.update({rel, rel.removesuffix(".rs") + "/"})
+            fixtures = source.with_name("fixtures.rs").relative_to(root).as_posix()
+            found.update({rel, rel.removesuffix(".rs") + "/", fixtures})
     return found
 
 

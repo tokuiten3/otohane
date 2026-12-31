@@ -10,7 +10,9 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
 
-pub(super) fn ordinary_mono_voice_passes_input_check_and_renders_a_stereo_mix() {
+#[test]
+#[ignore = "requires the real headless SoundCraft CLI"]
+fn ordinary_mono_voice_passes_input_check_and_renders_a_stereo_mix() {
     let case = Case::render_case(Scenario::MonoVoice);
     case.cli("check", &["--track", "Tr1"], 0);
 
@@ -49,7 +51,9 @@ pub(super) fn ordinary_mono_voice_passes_input_check_and_renders_a_stereo_mix() 
     );
 }
 
-pub(super) fn draft_build_replaces_only_the_working_mix() {
+#[test]
+#[ignore = "requires the real headless SoundCraft CLI"]
+fn draft_build_replaces_only_the_working_mix() {
     let case = Case::render_case(Scenario::Clean);
     let unheard_draft = [
         "--edit",
@@ -119,7 +123,9 @@ pub(super) fn draft_build_replaces_only_the_working_mix() {
     );
 }
 
-pub(super) fn edit_build_publishes_reordered_voice_and_boundary_anchored_se() {
+#[test]
+#[ignore = "requires the real headless SoundCraft CLI"]
+fn edit_build_publishes_reordered_voice_and_boundary_anchored_se() {
     let case = Case::render_case(Scenario::UnboundSpeech);
     let root = case.root.path();
     let baseline = read(case.ledger(1));
@@ -250,7 +256,9 @@ pub(super) fn edit_build_publishes_reordered_voice_and_boundary_anchored_se() {
     case.cli("status", selected, 2);
 }
 
-pub(super) fn edit_v3_build_and_verify_use_the_adopted_retake() {
+#[test]
+#[ignore = "requires the real headless SoundCraft CLI"]
+fn edit_v3_build_and_verify_use_the_adopted_retake() {
     let case = Case::render_case(Scenario::RetakeWithUnboundSpeech);
     let build = |code| build_artifact(&case.build_track(code));
     let first = build(0);
@@ -312,7 +320,9 @@ pub(super) fn edit_v3_build_and_verify_use_the_adopted_retake() {
     );
 }
 
-pub(super) fn reviewed_noise_next_to_performance_builds_and_requires_listening_after_gain() {
+#[test]
+#[ignore = "requires the real headless audio engine"]
+fn reviewed_noise_next_to_performance_builds_and_requires_listening_after_gain() {
     let case = Case::render_case(Scenario::PauseBounds);
     let ledger_path = case.ledger(1);
     let original = read(&ledger_path);
@@ -362,7 +372,9 @@ pub(super) fn reviewed_noise_next_to_performance_builds_and_requires_listening_a
     );
 }
 
-pub(super) fn edit_v3_build_and_verify_accept_pause_trimming_and_wait_borrowing() {
+#[test]
+#[ignore = "requires the real headless audio engine"]
+fn edit_v3_build_and_verify_accept_pause_trimming_and_wait_borrowing() {
     let case = Case::render_case(Scenario::PauseBounds);
     let original = read(case.ledger(1));
     case.check(&original, 0);
@@ -397,7 +409,9 @@ pub(super) fn edit_v3_build_and_verify_accept_pause_trimming_and_wait_borrowing(
     }
 }
 
-pub(super) fn edit_build_cannot_accept_true_peak_stop() {
+#[test]
+#[ignore = "requires the real headless SoundCraft CLI"]
+fn edit_build_cannot_accept_true_peak_stop() {
     let case = Case::render_case(Scenario::TruePeakStop);
     let build = case.build_track(2);
     let path = Path::new(build["tracks"][0]["artifacts"][0].text()).join("build-report.json");
@@ -433,7 +447,9 @@ pub(super) fn edit_build_cannot_accept_true_peak_stop() {
     assert_eq!(read(&path), report);
 }
 
-pub(super) fn edit_ledger_distinguishes_time_deletion_mute_and_attenuation() {
+#[test]
+#[ignore = "requires the real headless SoundCraft CLI"]
+fn edit_ledger_distinguishes_time_deletion_mute_and_attenuation() {
     let case = Case::render_case(Scenario::Clean);
     let program_end = |artifact: &Path| {
         let timeline = read(artifact.join("timeline.json"));

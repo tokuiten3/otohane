@@ -11,7 +11,8 @@ use std::ffi::OsStr;
 use std::fs;
 use std::process::Command;
 
-pub(super) fn rendered_asr_opt_in_without_an_installed_server_stops_the_build() {
+#[test]
+fn rendered_asr_opt_in_without_an_installed_server_stops_the_build() {
     let case = Case::fixture(Scenario::Clean, true);
     let command = case.command();
     let mut args = BUILD_EDIT_ARGS.iter().map(OsStr::new).collect::<Vec<_>>();
@@ -22,7 +23,8 @@ pub(super) fn rendered_asr_opt_in_without_an_installed_server_stops_the_build() 
     assert!(!root.join("output/synthetic_Tr1").exists());
 }
 
-pub(super) fn edit_v3_help_matches_map_requirements() {
+#[test]
+fn edit_v3_help_matches_map_requirements() {
     let output = Command::new(env!("CARGO_BIN_EXE_otohane"))
         .arg("--help")
         .output()
@@ -78,7 +80,8 @@ pub(super) fn edit_v3_help_matches_map_requirements() {
     assert!(!align_text.contains("作品入力:"), "{align_text}");
 }
 
-pub(super) fn check_warns_about_unconfigured_marker_audio() {
+#[test]
+fn check_warns_about_unconfigured_marker_audio() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     fs::create_dir(root.join("recording")).unwrap();
@@ -157,7 +160,8 @@ pub(super) fn check_warns_about_unconfigured_marker_audio() {
     );
 }
 
-pub(super) fn retake_validation_requires_grounded_speech() {
+#[test]
+fn retake_validation_requires_grounded_speech() {
     for (scenario, first, second, expected) in [
         (Scenario::RetakeWithUnboundSpeech, MISREAD, RETAKE, 0),
         (Scenario::SpoofedRetake, PROMPT, UNRELATED, 2),
@@ -182,7 +186,8 @@ pub(super) fn retake_validation_requires_grounded_speech() {
     }
 }
 
-pub(super) fn edit_check_reports_a_short_unattributed_island_without_blocking() {
+#[test]
+fn edit_check_reports_a_short_unattributed_island_without_blocking() {
     let case = Case::fixture(Scenario::PauseBounds, true);
     let mut ledger = read(case.ledger(1));
     let checked = case.check(&ledger, 0);
@@ -212,7 +217,8 @@ pub(super) fn edit_check_reports_a_short_unattributed_island_without_blocking() 
         .any(|reason| { reason["detail"]["finding"]["kind"] == "orphan_short_use" }));
 }
 
-pub(super) fn edit_check_enforces_catalog_and_ledger_evidence() {
+#[test]
+fn edit_check_enforces_catalog_and_ledger_evidence() {
     let case = Case::fixture(Scenario::Clean, false);
     let ledger = read(case.ledger(1));
     let map = TRACK_MAP;
@@ -307,7 +313,8 @@ pub(super) fn edit_check_enforces_catalog_and_ledger_evidence() {
     assert!(error(&result["tracks"][0], "全トラック"));
 }
 
-pub(super) fn edit_check_rejects_ungrounded_lines_mints_and_heard_and_reports_omissions() {
+#[test]
+fn edit_check_rejects_ungrounded_lines_mints_and_heard_and_reports_omissions() {
     let case = Case::fixture(Scenario::Clean, true);
     let ledger = read(case.ledger(1));
     let map = read(case.root.path().join(TRACK_MAP));
@@ -427,7 +434,8 @@ pub(super) fn edit_check_rejects_ungrounded_lines_mints_and_heard_and_reports_om
     }
 }
 
-pub(super) fn heard_lines_verify_listening_and_check_clip_intersection() {
+#[test]
+fn heard_lines_verify_listening_and_check_clip_intersection() {
     let case = Case::fixture(Scenario::SpoofedRetake, true);
     let ledger = read(case.ledger(1));
     let map = read(case.root.path().join(TRACK_MAP));

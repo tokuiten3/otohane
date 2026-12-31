@@ -8,7 +8,8 @@ use crate::support::{
 use serde_json::{json, Value};
 use std::fs;
 
-pub(super) fn check_blocks_non_lexical_wait_and_reports_the_shifted_oneshot_anchor() {
+#[test]
+fn check_blocks_non_lexical_wait_and_reports_the_shifted_oneshot_anchor() {
     let case = Case::fixture(Scenario::NonLexical, true);
     let root = case.root.path();
     let map = read(root.join(TRACK_MAP));
@@ -86,7 +87,8 @@ pub(super) fn check_blocks_non_lexical_wait_and_reports_the_shifted_oneshot_anch
     assert_eq!(case.check(&edit, 0)["status"], "complete");
 }
 
-pub(super) fn soft_unbound_audio_needs_heard_and_near_floor_activity_is_not_auto_wait() {
+#[test]
+fn soft_unbound_audio_needs_heard_and_near_floor_activity_is_not_auto_wait() {
     let case = Case::fixture(Scenario::SoftAudio, true);
     let map = read(case.root.path().join(TRACK_MAP));
     let contains = |range: &Value, frame: i64| {
@@ -142,7 +144,8 @@ pub(super) fn soft_unbound_audio_needs_heard_and_near_floor_activity_is_not_auto
     }
 }
 
-pub(super) fn range_keyed_facts_and_unique_performance_gate() {
+#[test]
+fn range_keyed_facts_and_unique_performance_gate() {
     let case = unheard_case();
     let root = case.root.path();
     let mut ledger = read(case.ledger(1));
@@ -463,7 +466,8 @@ fn recorded_answer(
     path
 }
 
-pub(super) fn log_verified_facts_are_trusted_only_with_their_receipts() {
+#[test]
+fn log_verified_facts_are_trusted_only_with_their_receipts() {
     let case = unheard_case();
     let root = case.root.path();
     drop_pack(&case, &[], "all");
@@ -561,7 +565,8 @@ pub(super) fn log_verified_facts_are_trusted_only_with_their_receipts() {
     );
 }
 
-pub(super) fn a_pack_cannot_declare_away_part_of_its_audio() {
+#[test]
+fn a_pack_cannot_declare_away_part_of_its_audio() {
     let case = unheard_case();
     let root = case.root.path();
     drop_pack(&case, &[], "all");
@@ -675,7 +680,8 @@ pub(super) fn a_pack_cannot_declare_away_part_of_its_audio() {
     }
 }
 
-pub(super) fn a_later_report_never_loses_the_evidence_it_replaces() {
+#[test]
+fn a_later_report_never_loses_the_evidence_it_replaces() {
     let case = unheard_case();
     let root = case.root.path();
     drop_pack(&case, &[], "all");
@@ -759,7 +765,9 @@ pub(super) fn a_later_report_never_loses_the_evidence_it_replaces() {
     check_facts(&case, "again.json", 0);
 }
 
-pub(super) fn a_build_from_receipted_facts_stays_verifiable() {
+#[test]
+#[ignore = "requires the real headless SoundCraft CLI"]
+fn a_build_from_receipted_facts_stays_verifiable() {
     let case = unheard(Case::render_case(Scenario::Clean));
     drop_pack(&case, &[], "all");
     let log = recorded_session(&case, "all", "session-1", "noise");
@@ -784,7 +792,8 @@ pub(super) fn a_build_from_receipted_facts_stays_verifiable() {
         .all(|proof| proof == "log_verified"));
 }
 
-pub(super) fn merged_facts_keep_the_log_that_proved_each_range() {
+#[test]
+fn merged_facts_keep_the_log_that_proved_each_range() {
     let case = unheard_case();
     let root = case.root.path();
     drop_pack(&case, &["--segment", "wait"], "one");

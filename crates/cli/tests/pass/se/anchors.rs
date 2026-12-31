@@ -13,7 +13,8 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 
-pub(super) fn generated_se_boundaries_preserve_voice_and_performance_geometry() {
+#[test]
+fn generated_se_boundaries_preserve_voice_and_performance_geometry() {
     let fixture = se_fixture(false);
     let archive = fixture.archived_analysis();
     let edges = &archive.input.candidate_edges;
@@ -25,7 +26,9 @@ pub(super) fn generated_se_boundaries_preserve_voice_and_performance_geometry() 
     }
 }
 
-pub(super) fn selected_se_anchors_reach_both_outputs_and_review_check() {
+#[test]
+#[ignore = "requires the real SoundCraft CLI"]
+fn selected_se_anchors_reach_both_outputs_and_review_check() {
     use otohane_io::script::LineKind;
 
     let binary = binary();
@@ -164,7 +167,8 @@ pub(super) fn selected_se_anchors_reach_both_outputs_and_review_check() {
     println!("SE build put the loop at 10000..42000 and the accent at 12000..31200; real isolated PCM was checked again, and the accepted overlap cleared with mandatory voice evidence still pending");
 }
 
-pub(super) fn cli_check_rejects_reversed_continuous_se_and_identifies_deleted_se_point() {
+#[test]
+fn cli_check_rejects_reversed_continuous_se_and_identifies_deleted_se_point() {
     use otohane_io::script::LineKind;
 
     let fixture = se_fixture(false);

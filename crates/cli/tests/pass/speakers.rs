@@ -9,7 +9,6 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-#[path = "speakers/synthetic.rs"]
 mod synthetic;
 
 const END: i64 = 144000;

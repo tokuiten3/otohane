@@ -8,7 +8,9 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub(super) fn multi_track_runner_reuses_checks_and_updates_all_approvals_atomically() {
+#[test]
+#[ignore = "requires the real headless SoundCraft CLI"]
+fn multi_track_runner_reuses_checks_and_updates_all_approvals_atomically() {
     let case = Case::with_review_levels();
     let build_args = [
         "--analysis",

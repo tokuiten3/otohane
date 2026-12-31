@@ -13,7 +13,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub(super) fn copied_build_verifies_with_external_publication_references() {
+#[test]
+#[ignore = "requires the real headless SoundCraft CLI"]
+fn copied_build_verifies_with_external_publication_references() {
     fn copy_tree(source: &Path, destination: &Path) {
         fs::create_dir_all(destination).unwrap();
         for entry in fs::read_dir(source).unwrap() {
@@ -127,7 +129,9 @@ pub(super) fn copied_build_verifies_with_external_publication_references() {
     }
 }
 
-pub(super) fn accepted_se_levels_survive_work_relocation() {
+#[test]
+#[ignore = "requires the real headless SoundCraft CLI"]
+fn accepted_se_levels_survive_work_relocation() {
     let (case, built) = build_with_se_review();
     let report = build_report(&built);
     accept_se_reviews(&case, &report);
@@ -184,7 +188,9 @@ fn seal_measured_fixture(build: &Path, receipt: &Value) -> Vec<u8> {
     seal
 }
 
-pub(super) fn published_qc_verifies_across_executables_and_preserves_the_original_seal() {
+#[test]
+#[ignore = "requires the real headless SoundCraft CLI"]
+fn published_qc_verifies_across_executables_and_preserves_the_original_seal() {
     let (case, built) = build_with_se_review();
     let report_path = built.join("build-report.json");
     let check = [
@@ -238,7 +244,9 @@ pub(super) fn published_qc_verifies_across_executables_and_preserves_the_origina
     case.cli("status", &status, 0);
 }
 
-pub(super) fn rebuild_restores_missing_report_from_another_executable() {
+#[test]
+#[ignore = "requires the real headless SoundCraft CLI"]
+fn rebuild_restores_missing_report_from_another_executable() {
     let case = Case::render_case(Scenario::PauseBounds);
     let first = case.build_artifact(0);
     case.record_script_match(&build_report(&first), &[(1, FIRST), (3, SECOND)], 5.5);
@@ -315,7 +323,9 @@ pub(super) fn rebuild_restores_missing_report_from_another_executable() {
     }
 }
 
-pub(super) fn stale_published_checks_allow_rebuild_with_current_findings_accepted() {
+#[test]
+#[ignore = "requires the real headless SoundCraft CLI"]
+fn stale_published_checks_allow_rebuild_with_current_findings_accepted() {
     let (case, built) = build_with_se_review();
     let measured = build_report(&built);
     accept_se_reviews(&case, &measured);
@@ -393,7 +403,9 @@ fn check_output(executable: &Path, root: &Path, report: &Path, edit: &str) -> st
     public_cli(command, root, root, "check", &args)
 }
 
-pub(super) fn installed_release_reuses_qc_but_a_different_binary_remeasures() {
+#[test]
+#[ignore = "requires an attested release binary and the real SoundCraft CLI"]
+fn installed_release_reuses_qc_but_a_different_binary_remeasures() {
     let Some(attested) = std::env::var_os("OTOHANE_ATTESTED_TEST_BINARY") else {
         return;
     };
