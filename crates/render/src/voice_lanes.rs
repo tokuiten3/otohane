@@ -14,42 +14,17 @@ use otohane_plan::{
     timeline::{FadeLaw, SeamTransition, TimelineIr, VoiceClip},
 };
 
-#[derive(Clone, Copy)]
-enum VoiceRole {
-    Edit,
-    Processed,
-    Delivery,
-}
-
-impl VoiceRole {
-    fn audio_role(self) -> AudioRole {
-        match self {
-            Self::Edit => AudioRole::Edit,
-            Self::Processed => AudioRole::Processed,
-            Self::Delivery => AudioRole::Delivery,
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Edit => "edit_source",
-            Self::Processed => "processed",
-            Self::Delivery => "delivery_source",
-        }
-    }
-}
-
 #[derive(Clone)]
 pub struct VoiceLane<'a> {
     pub audio: &'a AudioIdentity,
-    role: VoiceRole,
+    role: &'static str,
     pub path: PathBuf,
     pub muted: bool,
 }
 
 impl VoiceLane<'_> {
     pub fn role(&self) -> &'static str {
-        self.role.name()
+        self.role
     }
 }
 
@@ -79,16 +54,27 @@ pub fn voice_lanes_for_work<'a>(
     };
     let processed = paths.processed.is_some();
     let mut lanes = Vec::new();
-    for (role, path, muted) in [
+    for (kind, role, path, muted) in [
         (
-            VoiceRole::Edit,
+            AudioRole::Edit,
+            "edit_source",
             Some(paths.edit.clone()),
             processed || mute_program,
         ),
-        (VoiceRole::Processed, paths.processed.clone(), mute_program),
-        (VoiceRole::Delivery, paths.delivery.clone(), mute_center),
+        (
+            AudioRole::Processed,
+            "processed",
+            paths.processed.clone(),
+            mute_program,
+        ),
+        (
+            AudioRole::Delivery,
+            "delivery_source",
+            paths.delivery.clone(),
+            mute_center,
+        ),
     ] {
-        match (snapshot.audio(role.audio_role()), path) {
+        match (snapshot.audio(kind), path) {
             (Some(audio), Some(path)) => lanes.push(VoiceLane {
                 audio,
                 role,
@@ -98,8 +84,7 @@ pub fn voice_lanes_for_work<'a>(
             (None, None) => (),
             _ => {
                 return Err(invalid(format!(
-                    "missing or unexpected audio source for {}",
-                    role.name()
+                    "missing or unexpected audio source for {role}"
                 )))
             }
         }
