@@ -358,7 +358,7 @@ pub(super) fn check_plan(
 mod single_speaker_pan_override_tests {
     use super::*;
     use crate::pass::acoustics::LoadedAcoustics;
-    use otohane_io::work::{save_track_decisions, PrepareOptions, PreparedTrack, Work};
+    use otohane_io::work::{PrepareOptions, PreparedTrack, Work};
     use otohane_plan::{
         decisions::Id,
         edit::{SeOverride, TrackDecisions},
@@ -410,18 +410,22 @@ mod single_speaker_pan_override_tests {
             ),
         )
         .expect("write work");
-        save_track_decisions(root, "Tr1", decisions).expect("save decisions");
+        std::fs::create_dir_all(root.join("decisions")).expect("decisions directory");
+        std::fs::write(
+            root.join("decisions/Tr1.json"),
+            serde_json::to_vec(decisions).expect("encode decisions"),
+        )
+        .expect("write decisions");
         let work = Work::load(root).expect("load work");
-        let profile = otohane_io::snapshot::ProfileInput::from_work(&work).expect("profile");
-        work.prepare_track(
-            "Tr1",
+        work.prepare_lane(
+            &work.tracks[0],
             PrepareOptions {
                 clock_id: 1,
-                profile,
                 catalog_path: None,
                 catalog: &[],
                 sync_profile: None,
             },
+            &otohane_io::work::PreparationContext::discover(),
         )
         .expect("prepare track")
     }

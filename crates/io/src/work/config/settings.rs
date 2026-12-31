@@ -356,7 +356,7 @@ mod tests;
 #[cfg(test)]
 mod n1_regression_tests {
     use super::*;
-    use crate::work::save_track_decisions;
+    use crate::work::test_support::write_track_decisions;
 
     fn write_wav(path: &Path, frames: usize) {
         if let Some(parent) = path.parent() {
@@ -387,17 +387,16 @@ mod n1_regression_tests {
 
         let base = write_work("Tr1, Tr2");
         let base_tr1_cfg = base.analysis_config_for_track("Tr1").unwrap();
-        let base_profile = crate::snapshot::ProfileInput::from_work(&base).unwrap();
         let base_tr1_snap = base
-            .prepare_track(
-                "Tr1",
+            .prepare_lane(
+                &base.tracks[0],
                 crate::work::PrepareOptions {
                     clock_id: 1,
-                    profile: base_profile,
                     catalog_path: None,
                     catalog: &[],
                     sync_profile: None,
                 },
+                &crate::work::PreparationContext::discover(),
             )
             .unwrap()
             .snapshot
@@ -405,7 +404,7 @@ mod n1_regression_tests {
 
         let mut tr2_decisions = TrackDecisions::default();
         tr2_decisions.script_bindings.recording_dialogue_sha256 = Some("a".repeat(64));
-        save_track_decisions(root, "Tr2", &tr2_decisions).unwrap();
+        write_track_decisions(root, "Tr2", &tr2_decisions);
 
         let with_tr3 = write_work("Tr1, Tr2, Tr3");
         assert_eq!(with_tr3.stage_hashes.analysis, base.stage_hashes.analysis);
@@ -413,17 +412,16 @@ mod n1_regression_tests {
             with_tr3.analysis_config_for_track("Tr1").unwrap(),
             base_tr1_cfg
         );
-        let new_profile = crate::snapshot::ProfileInput::from_work(&with_tr3).unwrap();
         let new_tr1_snap = with_tr3
-            .prepare_track(
-                "Tr1",
+            .prepare_lane(
+                &with_tr3.tracks[0],
                 crate::work::PrepareOptions {
                     clock_id: 1,
-                    profile: new_profile,
                     catalog_path: None,
                     catalog: &[],
                     sync_profile: None,
                 },
+                &crate::work::PreparationContext::discover(),
             )
             .unwrap()
             .snapshot
@@ -432,7 +430,7 @@ mod n1_regression_tests {
 
         let mut tr1_decisions = TrackDecisions::default();
         tr1_decisions.script_bindings.recording_dialogue_sha256 = Some("b".repeat(64));
-        save_track_decisions(root, "Tr1", &tr1_decisions).unwrap();
+        write_track_decisions(root, "Tr1", &tr1_decisions);
         assert_ne!(
             with_tr3.analysis_config_for_track("Tr1").unwrap(),
             base_tr1_cfg
@@ -460,17 +458,16 @@ mod n1_regression_tests {
         .unwrap();
 
         let work = Work::load(&work_dir).unwrap();
-        let profile = crate::snapshot::ProfileInput::from_work(&work).unwrap();
         let prepared = work
-            .prepare_track(
-                "Tr1",
+            .prepare_lane(
+                &work.tracks[0],
                 crate::work::PrepareOptions {
                     clock_id: 1,
-                    profile,
                     catalog_path: None,
                     catalog: &[],
                     sync_profile: None,
                 },
+                &crate::work::PreparationContext::discover(),
             )
             .unwrap();
         assert!(prepared.load_build_work(&work_dir).is_ok());

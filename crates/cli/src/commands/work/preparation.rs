@@ -40,63 +40,21 @@ impl Runner<'_> {
         let _stage = otohane_render::build_timing::start(
             otohane_render::build_timing::TimingStage::PrepareTrack,
         );
-        let select = || self.settings.preparation_policy(self.work, track);
-        let verify = |prepared: &PreparedTrack, policy: &PreparationPolicy| {
-            prepared.verify_reusable_inputs(
-                self.work,
-                track,
-                &policy.profile,
-                policy.catalog.as_deref(),
-            )
-        };
-        let recheck = |prepared: &PreparedTrack, previous: &PreparationPolicy, changed| {
-            let policy = match select() {
-                Ok(policy) => policy,
-                Err(error) => {
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::InvalidData
-                    ) {
-                        verify(prepared, previous)?;
-                    }
-                    return Err(error);
-                }
-            };
-            if !previous.same_as(&policy) {
-                let role = if previous.catalog != policy.catalog {
-                    "SE catalog"
-                } else {
-                    "editing profile or synchronization"
-                };
-                return Err(invalid(format!("{changed}: {role}")));
-            }
-            verify(prepared, &policy)?;
-            Ok(policy)
-        };
-        let cached = match self.prepared.get_ready(&track.project_id) {
-            Some(cached) => cached,
-            None => self
-                .prepared
-                .get_or_try_init(track.project_id.clone(), || {
-                    let policy = select()?;
-                    let track = Arc::new(self.settings.prepare_with_context(
-                        self.work,
-                        track,
-                        &policy,
-                        &self.preparation,
-                    )?);
-                    Ok::<_, io::Error>(PreparedEntry { track, policy })
-                })?,
-        };
-        recheck(
-            &cached.track,
-            &cached.policy,
-            "cached preparation policy changed",
+        let prepared = self
+            .prepared
+            .get_or_try_init(track.project_id.clone(), || {
+                self.settings
+                    .prepare_with_context(self.work, track, &self.preparation)
+            })?;
+        prepared.verify_reusable_inputs(
+            self.work,
+            track,
+            self.settings.preparation_catalog(self.work),
         )?;
         self.preparation
-            .verify_track_audio(track, &cached.track.snapshot)?;
-        self.preparation.verify_se_assets(&cached.track)?;
-        Ok(Arc::clone(&cached.track))
+            .verify_track_audio(track, &prepared.snapshot)?;
+        self.preparation.verify_se_assets(&prepared)?;
+        Ok(prepared)
     }
 
     pub(super) fn checked_edit(

@@ -117,7 +117,10 @@ tracks:
         ),
     )
     .unwrap();
-    assert_eq!(work.config_sha256, Work::load(root).unwrap().config_sha256);
+    assert_eq!(
+        work.stage_hashes.analysis,
+        Work::load(root).unwrap().stage_hashes.analysis
+    );
 }
 
 #[test]

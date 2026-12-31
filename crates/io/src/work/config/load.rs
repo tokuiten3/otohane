@@ -348,13 +348,11 @@ impl Work {
             &decisions_by_track,
             gain_ref.as_ref(),
         )?;
-        let config_sha256 = stage_hashes.analysis.clone();
         Ok(Self {
             project: project.into(),
             mode: work_mode,
             work_id: raw.work_id,
             config,
-            config_sha256,
             config_file_sha256,
             output: output_dir,
             tracks,

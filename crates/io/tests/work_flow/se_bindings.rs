@@ -4,7 +4,6 @@ use otohane_io::script::Script;
 use otohane_io::se::CatalogEntry;
 use otohane_io::se::Labels;
 use otohane_io::se::Material;
-use otohane_io::snapshot::ProfileInput;
 use otohane_io::work::{PreparationContext, Work};
 use std::fs;
 
@@ -65,7 +64,7 @@ fn work_script_and_se_bindings() {
         prepare_track(
             &work,
             "Tr1",
-            prepare_options(&work, Some(root.join("catalog.yaml")), &catalog),
+            prepare_options(Some(root.join("catalog.yaml")), &catalog),
         )
     };
     let error = prepare().err().expect("short loop cannot be inspected");
@@ -119,13 +118,12 @@ fn work_script_and_se_bindings() {
     let mismatch = prepare();
     assert!(mismatch.is_err());
     let updated_catalog = [catalog_entry("wave", &root.join("asset.wav"))];
-    let profile = ProfileInput::from_work(&work).unwrap();
     let catalog_path = root.join("catalog.yaml");
     let prepare_updated = || {
         prepare_track(
             &work,
             "Tr1",
-            prepare_options(&work, Some(catalog_path.clone()), &updated_catalog),
+            prepare_options(Some(catalog_path.clone()), &updated_catalog),
         )
         .unwrap()
     };
@@ -136,7 +134,7 @@ fn work_script_and_se_bindings() {
     );
     let track = &work.tracks[0];
     let verify = |prepared: &otohane_io::work::PreparedTrack| {
-        prepared.verify_reusable_inputs(&work, track, &profile, Some(&catalog_path))
+        prepared.verify_reusable_inputs(&work, track, Some(&catalog_path))
     };
     let rejects = |result: std::io::Result<()>, role: &str| {
         let error = result.unwrap_err();
@@ -347,7 +345,7 @@ fn gain_reference_fields_are_checked_when_loading_labels_and_catalog() {
         "custom: {asset: a, gain_db: -4.5, gain_reference_lufs: -46}\ndirect: {asset: a, gain_db: -4.5}\nunset: {asset: a}\n",
     )
     .unwrap();
-    let context = PreparationContext::new(None);
+    let context = PreparationContext::discover();
     let assets = context.load_catalog(&catalog_path, &path).unwrap();
     let labels = Labels::load_in_work(&path, root, &assets).unwrap();
     let bindings = &labels.bindings;
@@ -392,7 +390,7 @@ fn empty_labels_bind_the_snapshot_without_a_catalog() {
     );
     let root = dir.path();
     let work = Work::load(root).unwrap();
-    let prepared = prepare_track(&work, "Tr1", prepare_options(&work, None, &[])).unwrap();
+    let prepared = prepare_track(&work, "Tr1", prepare_options(None, &[])).unwrap();
     let labels = prepared.labels.unwrap();
     assert!(labels.bindings.is_empty());
     assert_eq!(prepared.snapshot.se_labels().unwrap(), labels.sha256);

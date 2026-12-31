@@ -1,6 +1,5 @@
 use otohane_dsp::synchronization::SyncProfile;
 use otohane_io::script::LineKind;
-use otohane_io::snapshot::ProfileInput;
 use otohane_io::work::PrepareOptions;
 use otohane_io::work::Work;
 use std::{fs, path::Path};
@@ -77,13 +76,12 @@ fn snapshot_identity_covers_every_bound_input() {
     );
     let mut catalog = [catalog_entry("effect", &root.join("effect.wav"))];
     catalog[0].category_id = Some("foley.door".into());
-    let work = Work::load(root).unwrap();
     let prepared = prepare_track(
-        &work,
+        &Work::load(root).unwrap(),
         "Tr1",
         PrepareOptions {
             sync_profile: Some(SHORT_SYNC_PROFILE),
-            ..prepare_options(&work, Some(root.join("catalog.json")), &catalog)
+            ..prepare_options(Some(root.join("catalog.json")), &catalog)
         },
     )
     .unwrap();
@@ -124,19 +122,17 @@ fn overrides_marker_and_measured_processed_audio() {
     );
     let work = Work::load(root).unwrap();
     assert_eq!(work.tracks[1].audio.edit, root.join("special.wav"));
-    let profile = || ProfileInput::from_work(&work).unwrap();
     let opts = || PrepareOptions {
         clock_id: 7,
-        profile: profile(),
         catalog_path: None,
         catalog: &[],
         sync_profile: None,
     };
     assert!(work
-        .prepare_track_with_context(
-            "Tr2",
+        .prepare_lane(
+            &work.tracks[1],
             opts(),
-            &otohane_io::work::PreparationContext::new(None)
+            &otohane_io::work::PreparationContext::discover()
         )
         .is_err());
     let sync_profile = SHORT_SYNC_PROFILE;

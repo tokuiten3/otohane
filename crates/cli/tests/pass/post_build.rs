@@ -44,10 +44,7 @@ fn build_input_failure_reports_unmeasured_acceptance_inspection() {
 #[ignore = "requires the real headless SoundCraft CLI"]
 fn build_renders_processed_repair_without_rerecord() {
     use otohane_dsp::synchronization::SyncProfile;
-    use otohane_io::{
-        snapshot::ProfileInput,
-        work::{PrepareOptions, Work},
-    };
+    use otohane_io::work::{PrepareOptions, Work};
 
     fn noise_sample(frame: i64) -> i16 {
         let mut seed = (frame as u64)
@@ -90,13 +87,11 @@ fn build_renders_processed_repair_without_rerecord() {
             )
             .unwrap();
             let loaded = Work::load(work).unwrap();
-            let profile = ProfileInput::from_work(&loaded).unwrap();
             loaded
-                .prepare_track_with_context(
-                    "Tr1",
+                .prepare_lane(
+                    &loaded.tracks[0],
                     PrepareOptions {
                         clock_id: 7,
-                        profile,
                         catalog_path: None,
                         catalog: &[],
                         sync_profile: Some(SyncProfile {
@@ -108,7 +103,7 @@ fn build_renders_processed_repair_without_rerecord() {
                             min_correlation_margin: 0.04,
                         }),
                     },
-                    &otohane_io::work::PreparationContext::new(None),
+                    &otohane_io::work::PreparationContext::discover(),
                 )
                 .unwrap()
         },

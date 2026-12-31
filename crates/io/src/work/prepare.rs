@@ -339,9 +339,9 @@ pub struct PreparationContext {
 }
 
 impl PreparationContext {
-    pub fn new(cache: Option<ObservationCache>) -> Self {
+    pub fn discover() -> Self {
         Self {
-            observation_cache: cache.unwrap_or_else(ObservationCache::discover),
+            observation_cache: ObservationCache::discover(),
             audio_files: VerifiedAudioRegistry::default(),
             se: SePreparationCache::default(),
         }
@@ -395,7 +395,6 @@ impl PreparationContext {
 
 pub struct PrepareOptions<'a> {
     pub clock_id: u64,
-    pub profile: crate::snapshot::ProfileInput,
     pub catalog_path: Option<PathBuf>,
     pub catalog: &'a [crate::se::CatalogEntry],
     pub sync_profile: Option<otohane_dsp::synchronization::SyncProfile>,
@@ -420,7 +419,6 @@ impl PreparedTrack {
         &self,
         work: &Work,
         track: &Track,
-        profile: &crate::snapshot::ProfileInput,
         catalog: Option<&Path>,
     ) -> io::Result<()> {
         use crate::snapshot::hash_path;
@@ -433,10 +431,11 @@ impl PreparedTrack {
         if binding.track_id().as_str() != track.name {
             return Err(invalid("prepared track binding changed"));
         }
-        let expected_profile = self.snapshot.profile();
-        if expected_profile.id().as_str() != profile.id
-            || expected_profile.version() != profile.version
-            || expected_profile.hash() != profile.hash
+        let expected = crate::snapshot::ProfileInput::from_work(work)?;
+        let profile = self.snapshot.profile();
+        if profile.id().as_str() != expected.id
+            || profile.version() != expected.version
+            || profile.hash() != expected.hash
         {
             return Err(invalid("prepared profile identity changed"));
         }
@@ -512,29 +511,6 @@ impl PreparedTrack {
 }
 
 impl Work {
-    pub fn prepare_track(
-        &self,
-        track_name: &str,
-        options: PrepareOptions<'_>,
-    ) -> io::Result<PreparedTrack> {
-        let context = PreparationContext::new(None);
-        self.prepare_track_with_context(track_name, options, &context)
-    }
-
-    pub fn prepare_track_with_context(
-        &self,
-        track_name: &str,
-        options: PrepareOptions<'_>,
-        context: &PreparationContext,
-    ) -> io::Result<PreparedTrack> {
-        let track = self
-            .tracks
-            .iter()
-            .find(|t| t.name == track_name)
-            .ok_or_else(|| invalid("unknown track"))?;
-        self.prepare_lane(track, options, context)
-    }
-
     pub fn prepare_lane(
         &self,
         track: &Track,
@@ -547,7 +523,7 @@ impl Work {
             se::{Labels, Material},
             snapshot::{
                 load_snapshot, source_media_id, AudioInput, LoadedSnapshot, ProcessedInput,
-                SnapshotInput,
+                ProfileInput, SnapshotInput,
             },
         };
         let item = |role: &str, path: &PathBuf| AudioInput {
@@ -754,7 +730,7 @@ impl Work {
                 marker: track.audio.marker.as_ref().map(|p| item("marker", p)),
                 config: self.config.clone(),
                 script: track.script.clone(),
-                profile: options.profile,
+                profile: ProfileInput::from_work(self)?,
                 se_labels: self.se_labels.clone(),
                 se_assets,
                 se_asset_categories: bound_assets
@@ -842,7 +818,7 @@ impl Work {
 #[cfg(test)]
 mod prepare_regression_tests {
     use super::*;
-    use crate::work::save_track_decisions;
+    use crate::work::test_support::write_track_decisions;
     use otohane_plan::edit::{SeOverride, TrackDecisions};
 
     fn write_wav(path: &Path, frames: usize) {
@@ -893,16 +869,15 @@ mod prepare_regression_tests {
 
         let prepare = || {
             let work = Work::load(root).unwrap();
-            let profile = crate::snapshot::ProfileInput::from_work(&work).unwrap();
-            work.prepare_track(
-                "Tr1",
+            work.prepare_lane(
+                &work.tracks[0],
                 PrepareOptions {
                     clock_id: 1,
-                    profile,
                     catalog_path: None,
                     catalog: &[],
                     sync_profile: None,
                 },
+                &PreparationContext::discover(),
             )
         };
 
@@ -917,7 +892,7 @@ mod prepare_regression_tests {
                 pan: Some(0.5),
             },
         );
-        save_track_decisions(root, "Tr1", &multi_layer).unwrap();
+        write_track_decisions(root, "Tr1", &multi_layer);
         let prepared = prepare().unwrap();
         let cue_id = prepared
             .script
@@ -957,7 +932,7 @@ mod prepare_regression_tests {
                 pan: Some(-0.25),
             },
         );
-        save_track_decisions(root, "Tr1", &bad_pan_only).unwrap();
+        write_track_decisions(root, "Tr1", &bad_pan_only);
         assert!(prepare().is_err());
 
         let mut duplicate_cue = TrackDecisions::default();
@@ -981,7 +956,7 @@ mod prepare_regression_tests {
                 pan: None,
             },
         );
-        save_track_decisions(root, "Tr1", &duplicate_cue).unwrap();
+        write_track_decisions(root, "Tr1", &duplicate_cue);
         assert!(prepare().is_err());
     }
 
@@ -1055,37 +1030,35 @@ mod prepare_regression_tests {
         .unwrap();
 
         let work1 = Work::load(&work_dir).unwrap();
-        let profile1 = crate::snapshot::ProfileInput::from_work(&work1).unwrap();
         let prepared1 = work1
-            .prepare_track(
-                "Tr1",
+            .prepare_lane(
+                &work1.tracks[0],
                 PrepareOptions {
                     clock_id: 1,
-                    profile: profile1.clone(),
                     catalog_path: None,
                     catalog: &[],
                     sync_profile: None,
                 },
+                &PreparationContext::discover(),
             )
             .unwrap();
 
         write_sounds(-24.0);
         assert!(prepared1
-            .verify_reusable_inputs(&work1, &work1.tracks[0], &profile1, None)
+            .verify_reusable_inputs(&work1, &work1.tracks[0], None)
             .is_err());
         let work2 = Work::load(&work_dir).unwrap();
         assert_ne!(work2.stage_hashes.build, work1.stage_hashes.build);
-        let profile2 = crate::snapshot::ProfileInput::from_work(&work2).unwrap();
         let prepared2 = work2
-            .prepare_track(
-                "Tr1",
+            .prepare_lane(
+                &work2.tracks[0],
                 PrepareOptions {
                     clock_id: 1,
-                    profile: profile2,
                     catalog_path: None,
                     catalog: &[],
                     sync_profile: None,
                 },
+                &PreparationContext::discover(),
             )
             .unwrap();
         assert_ne!(
@@ -1152,7 +1125,7 @@ mod prepare_regression_tests {
                 },
             );
         }
-        save_track_decisions(root, "Tr1", &decisions).unwrap();
+        write_track_decisions(root, "Tr1", &decisions);
 
         let work = Work::load(root).unwrap();
         let prepared = work
@@ -1160,12 +1133,11 @@ mod prepare_regression_tests {
                 &work.tracks[0].lanes()[0],
                 PrepareOptions {
                     clock_id: 1,
-                    profile: crate::snapshot::ProfileInput::from_work(&work).unwrap(),
                     catalog_path: None,
                     catalog: &[],
                     sync_profile: None,
                 },
-                &PreparationContext::new(None),
+                &PreparationContext::discover(),
             )
             .unwrap();
         let applied: Vec<_> =
@@ -1239,20 +1211,19 @@ mod prepare_regression_tests {
                 pan: Some(0.6),
             },
         );
-        save_track_decisions(root, "Tr1", &decisions).unwrap();
+        write_track_decisions(root, "Tr1", &decisions);
 
         let work = Work::load(root).unwrap();
-        let profile = crate::snapshot::ProfileInput::from_work(&work).unwrap();
         let prepared = work
-            .prepare_track(
-                "Tr1",
+            .prepare_lane(
+                &work.tracks[0],
                 PrepareOptions {
                     clock_id: 1,
-                    profile,
                     catalog_path: None,
                     catalog: &[],
                     sync_profile: None,
                 },
+                &PreparationContext::discover(),
             )
             .unwrap();
         let se_ids: Vec<String> = prepared
@@ -1314,20 +1285,19 @@ mod prepare_regression_tests {
         let fingerprint = crate::script::txt::dialogue_fingerprint(&inspected);
         let mut decisions = TrackDecisions::default();
         decisions.script_bindings.recording_dialogue_sha256 = Some(fingerprint);
-        save_track_decisions(root, "Tr1", &decisions).unwrap();
+        write_track_decisions(root, "Tr1", &decisions);
 
         let prepare = || {
             let work = Work::load(root).unwrap();
-            let profile = crate::snapshot::ProfileInput::from_work(&work).unwrap();
-            work.prepare_track(
-                "Tr1",
+            work.prepare_lane(
+                &work.tracks[0],
                 PrepareOptions {
                     clock_id: 1,
-                    profile,
                     catalog_path: None,
                     catalog: &[],
                     sync_profile: None,
                 },
+                &PreparationContext::discover(),
             )
         };
 

@@ -177,7 +177,7 @@ fn final_excerpt_ignores_label_gain_usage() {
     let (dir, _) = label_gain_work("はじめ\n", "はじめ\n", &[("未知", 6.0)], &[]);
     let root = dir.path();
     let work = Work::load_final_excerpt(root, "Tr1", &root.join("voice01.wav")).unwrap();
-    let track = prepare_track(&work, "Tr1", prepare_options(&work, None, &[])).unwrap();
+    let track = prepare_track(&work, "Tr1", prepare_options(None, &[])).unwrap();
     assert!(track.se_label_gain_adjustments.is_empty());
     assert!(track.labels.is_none());
 }

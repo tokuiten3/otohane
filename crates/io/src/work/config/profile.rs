@@ -4,7 +4,6 @@ use super::{
 };
 use crate::invalid;
 use otohane_foundation::config::{ProjectConfig, ResolvedSettings};
-use serde_json::Value;
 use std::{collections::BTreeMap, io, path::Path};
 
 pub(super) fn project_config_from_resolved(
@@ -17,14 +16,6 @@ pub(super) fn project_config_from_resolved(
     )?
     .to_hex();
     ProjectConfig::new(resolved.analysis.clone(), se_categories, hash).map_err(invalid)
-}
-
-pub fn effective(root: &Path) -> io::Result<(Value, Value)> {
-    let raw = parse_work_document(&read(&config_path(root))?)?;
-    let (resolved, provenance, _) = resolve_v1_settings(root, &raw)?;
-    let values = serde_json::to_value(&resolved).map_err(invalid)?;
-    let prov = serde_json::to_value(&provenance).map_err(invalid)?;
-    Ok((values, prov))
 }
 
 pub fn load_project(root: &Path) -> io::Result<ProjectConfig> {
@@ -52,9 +43,11 @@ mod tests {
         std::fs::write(dir.path().join("edit.wav"), b"").unwrap();
         let loaded = load_project(dir.path()).unwrap();
         assert_eq!(loaded.analysis.long_wait_s, 3.0);
-        let (values, _) = effective(dir.path()).unwrap();
-        assert_eq!(values["preset"], "narration");
         let work = crate::work::Work::load(dir.path()).unwrap();
         assert_eq!(work.work_id, "bom");
+        assert_eq!(
+            work.resolved_settings.preset,
+            otohane_foundation::config::Preset::Narration
+        );
     }
 }

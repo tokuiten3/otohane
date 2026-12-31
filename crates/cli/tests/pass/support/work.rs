@@ -6,7 +6,6 @@ use super::observations::{analysis_at, read_archive, test_envelope, verified_spe
 use super::recordings::{recorded_asr_frames, replay_recording};
 use otohane_cli::pass;
 use otohane_cli::pass::VoicePassOptions;
-use otohane_io::snapshot::ProfileInput;
 use otohane_io::work::{PrepareOptions, PreparedTrack, Work};
 use otohane_plan::edit_v3::{plan_voice_v3, DropReasonV3, ReadyEditLedgerV3};
 use otohane_plan::interval::{DisjointSpans, SourceRange};
@@ -31,7 +30,6 @@ pub(crate) fn prepare_catalog(
     catalog: Option<&[otohane_io::se::CatalogEntry]>,
 ) -> PreparedTrack {
     let config = Work::load(work).unwrap();
-    let profile = ProfileInput::from_work(&config).unwrap();
     let lane = config
         .tracks
         .iter()
@@ -46,12 +44,11 @@ pub(crate) fn prepare_catalog(
             &lane,
             PrepareOptions {
                 clock_id: 7,
-                profile,
                 catalog_path: catalog.map(|_| work.join("catalog.json")),
                 catalog: catalog.unwrap_or_default(),
                 sync_profile: None,
             },
-            &otohane_io::work::PreparationContext::new(None),
+            &otohane_io::work::PreparationContext::discover(),
         )
         .unwrap()
 }

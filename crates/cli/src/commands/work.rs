@@ -48,7 +48,7 @@ use publication::{PendingBuild, PublicationStaging};
 use super::{
     arguments::{Arguments, Command, HELP},
     audition_se,
-    recording::{program_clock, PreparationPolicy, Settings},
+    recording::{program_clock, Settings},
     report::{Report, TrackResult},
     se_divergence,
     state::{self, maybe_read, store_path, AnalysisReference, Attempt, EditReference, Published},
@@ -271,7 +271,7 @@ pub(super) fn run(
         settings: &settings,
         audition_cache: audition_cache.as_ref(),
         prepared: SingleFlight::default(),
-        preparation: PreparationContext::new(None),
+        preparation: PreparationContext::discover(),
         pass_cache: PassCache::default(),
         checked_edits: SingleFlight::default(),
         checked_voice_tracks: SingleFlight::default(),
@@ -399,12 +399,6 @@ impl ComputedTrack {
     }
 }
 
-#[derive(Clone)]
-struct PreparedEntry {
-    track: Arc<PreparedTrack>,
-    policy: PreparationPolicy,
-}
-
 struct Companion {
     track: Arc<PreparedTrack>,
     id: ContentHash,
@@ -432,7 +426,7 @@ struct Runner<'a> {
     work: &'a Work,
     settings: &'a Settings,
     audition_cache: Option<&'a audition_se::Cache>,
-    prepared: SingleFlight<String, PreparedEntry>,
+    prepared: SingleFlight<String, PreparedTrack>,
     preparation: PreparationContext,
     pass_cache: PassCache,
     checked_edits: SingleFlight<EditCheckKey, edit::CheckedEdit>,

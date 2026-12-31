@@ -125,7 +125,6 @@ pub struct Work {
     mode: WorkMode,
     pub work_id: String,
     pub config: PathBuf,
-    pub config_sha256: String,
     config_file_sha256: ContentHash,
     pub output: PathBuf,
     pub tracks: Vec<Track>,
@@ -143,10 +142,6 @@ pub struct Work {
 }
 
 impl Work {
-    pub fn work_root(&self) -> &Path {
-        &self.work_root
-    }
-
     pub fn pause_bounds(&self) -> Option<PauseBoundsConfig> {
         let pause = self.resolved_settings.editing.pause;
         Some(PauseBoundsConfig {
@@ -182,20 +177,8 @@ impl Work {
         load_track_decisions(&self.work_root, track_name)
     }
 
-    pub fn save_track_decisions(
-        &self,
-        track_name: &str,
-        decisions: &TrackDecisions,
-    ) -> io::Result<()> {
-        save_track_decisions(&self.work_root, track_name, decisions)
-    }
-
     pub fn load_gain_reference(&self) -> io::Result<Option<GainReference>> {
         load_gain_reference(&self.gain_reference_path())
-    }
-
-    pub fn save_gain_reference(&self, reference: &GainReference) -> io::Result<()> {
-        save_gain_reference(&self.gain_reference_path(), reference)
     }
 }
 
@@ -230,7 +213,6 @@ fn check_non_symlink_dir(path: &Path) -> io::Result<()> {
 }
 
 fn validate_track_decisions(track_name: &str, decisions: &TrackDecisions) -> io::Result<()> {
-    config::identifier(track_name)?;
     if decisions.schema != DECISIONS_SCHEMA_VERSION {
         return Err(crate::invalid(format!(
             "unsupported track decisions schema: {}",
@@ -295,7 +277,7 @@ fn validate_track_decisions(track_name: &str, decisions: &TrackDecisions) -> io:
     Ok(())
 }
 
-pub fn decisions_path(work_root: &Path, track_name: &str) -> PathBuf {
+fn decisions_path(work_root: &Path, track_name: &str) -> PathBuf {
     work_root
         .join("decisions")
         .join(format!("{track_name}.json"))
@@ -330,19 +312,6 @@ pub fn load_track_decisions(
         validate_track_decisions(track_name, decisions)?;
     }
     Ok(decisions)
-}
-
-pub fn save_track_decisions(
-    work_root: &Path,
-    track_name: &str,
-    decisions: &TrackDecisions,
-) -> io::Result<()> {
-    validate_track_decisions(track_name, decisions)?;
-    let dir = work_root.join("decisions");
-    otohane_persistence::durable_mkdirs(&dir, 0o755).map_err(io::Error::from)?;
-    let path = decisions_path(work_root, track_name);
-    let bytes = serde_json::to_vec_pretty(decisions).map_err(crate::invalid)?;
-    otohane_persistence::atomic_write_bytes(&path, &bytes, 0o644).map_err(io::Error::from)
 }
 
 fn validated_gain_reference(reference: &GainReference) -> io::Result<GainReference> {
@@ -408,8 +377,19 @@ impl SeLabelGainError {
 }
 
 #[cfg(test)]
-mod decisions_and_gain_ref_tests {
+mod test_support {
     use super::*;
+
+    pub(crate) fn write_track_decisions(root: &Path, track_name: &str, decisions: &TrackDecisions) {
+        let path = decisions_path(root, track_name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_vec_pretty(decisions).unwrap()).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod decisions_and_gain_ref_tests {
+    use super::{test_support::write_track_decisions, *};
     use otohane_plan::edit::{FindingAcceptance, HeardLineAttribution};
 
     #[test]
@@ -439,7 +419,8 @@ mod decisions_and_gain_ref_tests {
             fingerprint: "bb".repeat(32),
             reason: "dup".into(),
         });
-        assert!(save_track_decisions(root, "Tr1", &dup_accept).is_err());
+        write_track_decisions(root, "Tr1", &dup_accept);
+        assert!(load_track_decisions(root, "Tr1").is_err());
 
         let mut blank_heard = TrackDecisions::default();
         blank_heard.heard_lines.push(HeardLineAttribution {
@@ -448,7 +429,8 @@ mod decisions_and_gain_ref_tests {
             heard: "   ".into(),
             note: "ok".into(),
         });
-        assert!(save_track_decisions(root, "Tr1", &blank_heard).is_err());
+        write_track_decisions(root, "Tr1", &blank_heard);
+        assert!(load_track_decisions(root, "Tr1").is_err());
 
         let mut dup_heard = TrackDecisions::default();
         dup_heard.heard_lines.push(HeardLineAttribution {
@@ -463,7 +445,8 @@ mod decisions_and_gain_ref_tests {
             heard: "い".into(),
             note: "dup".into(),
         });
-        assert!(save_track_decisions(root, "Tr1", &dup_heard).is_err());
+        write_track_decisions(root, "Tr1", &dup_heard);
+        assert!(load_track_decisions(root, "Tr1").is_err());
 
         let mut valid = TrackDecisions::default();
         valid.accepted_findings.push(FindingAcceptance {
@@ -477,7 +460,7 @@ mod decisions_and_gain_ref_tests {
             heard: "あ".into(),
             note: "clear".into(),
         });
-        save_track_decisions(root, "Tr1", &valid).unwrap();
+        write_track_decisions(root, "Tr1", &valid);
         assert_eq!(load_track_decisions(root, "Tr1").unwrap(), Some(valid));
     }
 
@@ -509,7 +492,6 @@ mod decisions_and_gain_ref_tests {
         std::fs::create_dir_all(&work).unwrap();
         std::os::unix::fs::symlink(&real, work.join("decisions")).unwrap();
         assert!(load_track_decisions(&work, "Tr1").is_err());
-        assert!(save_track_decisions(&work, "Tr1", &TrackDecisions::default()).is_err());
 
         let out = dir.path().join("out");
         std::fs::create_dir_all(&out).unwrap();

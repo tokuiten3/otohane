@@ -561,8 +561,7 @@ pub(crate) mod regression_tests {
             .iter()
             .find(|t| t.name == "Tr1")
             .ok_or_else(|| invalid("missing Tr1"))?;
-        let ctx = otohane_io::work::PreparationContext::new(None);
-        let profile = otohane_io::snapshot::ProfileInput::from_work(&work)?;
+        let ctx = otohane_io::work::PreparationContext::discover();
         for (lane, text) in track
             .lanes()
             .into_iter()
@@ -572,7 +571,6 @@ pub(crate) mod regression_tests {
                 &lane,
                 otohane_io::work::PrepareOptions {
                     clock_id: 7,
-                    profile: profile.clone(),
                     catalog_path: None,
                     catalog: &[],
                     sync_profile: None,

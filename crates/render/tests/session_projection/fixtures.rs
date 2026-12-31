@@ -57,20 +57,18 @@ pub(super) fn prepare_with_sync(
     catalog: &[CatalogEntry],
     sync_profile: Option<otohane_dsp::synchronization::SyncProfile>,
 ) -> PreparedTrack {
-    use otohane_io::{snapshot::ProfileInput, work::PrepareOptions};
+    use otohane_io::work::PrepareOptions;
     let loaded = Work::load(work).unwrap();
-    let profile = ProfileInput::from_work(&loaded).unwrap();
     loaded
-        .prepare_track_with_context(
-            "Tr1",
+        .prepare_lane(
+            &loaded.tracks[0],
             PrepareOptions {
                 clock_id: 1,
-                profile,
                 catalog_path: (!catalog.is_empty()).then(|| work.join("catalog.json")),
                 catalog,
                 sync_profile,
             },
-            &otohane_io::work::PreparationContext::new(None),
+            &otohane_io::work::PreparationContext::discover(),
         )
         .unwrap()
 }

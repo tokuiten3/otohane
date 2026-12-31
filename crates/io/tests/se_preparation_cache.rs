@@ -4,7 +4,7 @@ mod support;
 
 use otohane_io::{
     se::CatalogEntry,
-    snapshot::{hash_path, preparation_io_stats, reset_preparation_io_stats, ProfileInput},
+    snapshot::{hash_path, preparation_io_stats, reset_preparation_io_stats},
     work::{PreparationContext, PrepareOptions, Work},
 };
 use std::fs;
@@ -14,7 +14,6 @@ use support::wave::write_pcm24;
 struct Fixture {
     _temp: tempfile::TempDir,
     work: Work,
-    profile: ProfileInput,
     catalog: CatalogEntry,
     catalog_path: std::path::PathBuf,
     labels_path: std::path::PathBuf,
@@ -73,12 +72,10 @@ impl Fixture {
         )
         .unwrap();
         let work = Work::load(root).unwrap();
-        let profile = ProfileInput::from_work(&work).unwrap();
         let labels_path = root.join("labels.yaml");
         Self {
             _temp: temp,
             work,
-            profile,
             catalog,
             catalog_path,
             labels_path,
@@ -88,7 +85,6 @@ impl Fixture {
     fn options<'a>(&'a self, catalog: &'a [CatalogEntry]) -> PrepareOptions<'a> {
         PrepareOptions {
             clock_id: 7,
-            profile: self.profile.clone(),
             catalog_path: Some(self.catalog_path.clone()),
             catalog,
             sync_profile: None,
@@ -100,18 +96,18 @@ impl Fixture {
 fn shared_se_asset_labels_and_loop_are_measured_once_across_tracks() {
     let _guard = test_lock();
     let fixture = Fixture::new();
-    let context = PreparationContext::new(None);
+    let context = PreparationContext::discover();
     let catalog = context
         .load_catalog(&fixture.catalog_path, &fixture.labels_path)
         .unwrap();
     reset_preparation_io_stats();
     let first = fixture
         .work
-        .prepare_track_with_context("Tr1", fixture.options(&catalog), &context)
+        .prepare_lane(&fixture.work.tracks[0], fixture.options(&catalog), &context)
         .unwrap();
     let second = fixture
         .work
-        .prepare_track_with_context("Tr2", fixture.options(&catalog), &context)
+        .prepare_lane(&fixture.work.tracks[1], fixture.options(&catalog), &context)
         .unwrap();
     assert_eq!(preparation_io_stats().hash_calls, 1);
     assert_eq!(
@@ -126,13 +122,13 @@ fn shared_se_asset_labels_and_loop_are_measured_once_across_tracks() {
 fn se_asset_replacement_between_tracks_is_rejected() {
     let _guard = test_lock();
     let fixture = Fixture::new();
-    let context = PreparationContext::new(None);
+    let context = PreparationContext::discover();
     let catalog = context
         .load_catalog(&fixture.catalog_path, &fixture.labels_path)
         .unwrap();
     fixture
         .work
-        .prepare_track_with_context("Tr1", fixture.options(&catalog), &context)
+        .prepare_lane(&fixture.work.tracks[0], fixture.options(&catalog), &context)
         .unwrap();
     let path = fixture._temp.path().join("effect.wav");
     let mut changed = fs::read(&path).unwrap();
@@ -140,7 +136,7 @@ fn se_asset_replacement_between_tracks_is_rejected() {
     fs::write(path, changed).unwrap();
     assert!(fixture
         .work
-        .prepare_track_with_context("Tr2", fixture.options(&catalog), &context)
+        .prepare_lane(&fixture.work.tracks[1], fixture.options(&catalog), &context)
         .is_err());
 }
 
@@ -148,19 +144,19 @@ fn se_asset_replacement_between_tracks_is_rejected() {
 fn wrong_catalog_sha_is_not_hidden_by_another_successful_path() {
     let _guard = test_lock();
     let fixture = Fixture::new();
-    let context = PreparationContext::new(None);
+    let context = PreparationContext::discover();
     let catalog = context
         .load_catalog(&fixture.catalog_path, &fixture.labels_path)
         .unwrap();
     fixture
         .work
-        .prepare_track_with_context("Tr1", fixture.options(&catalog), &context)
+        .prepare_lane(&fixture.work.tracks[0], fixture.options(&catalog), &context)
         .unwrap();
     let mut wrong = fixture.catalog.clone();
     wrong.sha256 = "00".repeat(32);
     assert!(fixture
         .work
-        .prepare_track_with_context("Tr2", fixture.options(&[wrong]), &context)
+        .prepare_lane(&fixture.work.tracks[1], fixture.options(&[wrong]), &context)
         .is_err());
 }
 
@@ -168,7 +164,7 @@ fn wrong_catalog_sha_is_not_hidden_by_another_successful_path() {
 fn prepared_catalog_binds_the_version_that_selected_the_categories() {
     let _guard = test_lock();
     let fixture = Fixture::new();
-    let context = PreparationContext::new(None);
+    let context = PreparationContext::discover();
     let bytes = fs::read(&fixture.catalog_path).unwrap();
     let mut document: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     document["materials"][0]["category"] = serde_json::json!("ambience.room");
@@ -183,7 +179,7 @@ fn prepared_catalog_binds_the_version_that_selected_the_categories() {
         .unwrap();
     let prepared = fixture
         .work
-        .prepare_track_with_context("Tr1", fixture.options(&catalog), &context)
+        .prepare_lane(&fixture.work.tracks[0], fixture.options(&catalog), &context)
         .unwrap();
     assert_eq!(
         prepared.snapshot.se_catalog(),

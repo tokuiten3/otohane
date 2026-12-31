@@ -4,8 +4,7 @@ mod support;
 
 use otohane_io::{
     snapshot::{
-        hash_path, preparation_io_stats, reset_preparation_io_stats, ProfileInput,
-        VerifiedAudioRegistry,
+        hash_path, preparation_io_stats, reset_preparation_io_stats, VerifiedAudioRegistry,
     },
     work::{PreparationContext, PrepareOptions, Work},
 };
@@ -24,12 +23,7 @@ fn fixture_audio(path: &std::path::Path, container: Container, bits: u16) {
     .unwrap();
 }
 
-fn fixture() -> (
-    tempfile::TempDir,
-    Work,
-    ProfileInput,
-    PrepareOptions<'static>,
-) {
+fn fixture() -> (tempfile::TempDir, Work, PrepareOptions<'static>) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     fixture_audio(&root.join("voice1.wav"), Container::Riff, 24);
@@ -40,15 +34,13 @@ fn fixture() -> (
     )
     .unwrap();
     let work = Work::load(root).unwrap();
-    let profile = ProfileInput::from_work(&work).unwrap();
     let options = PrepareOptions {
         clock_id: 7,
-        profile: profile.clone(),
         catalog_path: None,
         catalog: &[],
         sync_profile: None,
     };
-    (temp, work, profile, options)
+    (temp, work, options)
 }
 
 #[test]
@@ -95,12 +87,12 @@ fn streamed_pcm_matches_decoder_and_rejects_replacement() {
 #[test]
 fn pcm24_preparation_hashes_once_without_full_decode_and_reuse_rechecks_source() {
     let _guard = test_lock();
-    let (temp, work, profile, options) = fixture();
+    let (temp, work, options) = fixture();
     let root = temp.path();
-    let context = PreparationContext::new(None);
+    let context = PreparationContext::discover();
     reset_preparation_io_stats();
     let prepared = work
-        .prepare_track_with_context("Tr1", options, &context)
+        .prepare_lane(&work.tracks[0], options, &context)
         .unwrap();
     let stats = preparation_io_stats();
     let bytes = fs::metadata(root.join("voice1.wav")).unwrap().len();
@@ -112,7 +104,7 @@ fn pcm24_preparation_hashes_once_without_full_decode_and_reuse_rechecks_source()
         hash_path(&root.join("voice1.wav")).unwrap()
     );
     prepared
-        .verify_reusable_inputs(&work, &work.tracks[0], &profile, None)
+        .verify_reusable_inputs(&work, &work.tracks[0], None)
         .unwrap();
     context
         .verify_track_audio(&work.tracks[0], &prepared.snapshot)
@@ -129,7 +121,7 @@ fn pcm24_preparation_hashes_once_without_full_decode_and_reuse_rechecks_source()
     context
         .verify_track_audio(&work.tracks[0], &prepared.snapshot)
         .unwrap();
-    let fresh = PreparationContext::new(None);
+    let fresh = PreparationContext::discover();
     fresh
         .verify_track_audio(&work.tracks[0], &prepared.snapshot)
         .unwrap();
@@ -141,12 +133,12 @@ fn rf64_pcm24_and_riff_pcm16_report_format_specific_io() {
     for (container, bits, hashes, decoded) in
         [(Container::Rf64, 24, 1, 0), (Container::Riff, 16, 2, 4_800)]
     {
-        let (temp, work, _, options) = fixture();
+        let (temp, work, options) = fixture();
         let path = temp.path().join("voice1.wav");
         fixture_audio(&path, container, bits);
         reset_preparation_io_stats();
         let track = work
-            .prepare_track_with_context("Tr1", options, &PreparationContext::new(None))
+            .prepare_lane(&work.tracks[0], options, &PreparationContext::discover())
             .unwrap();
         let stats = preparation_io_stats();
         assert_eq!(stats.hash_calls, hashes);

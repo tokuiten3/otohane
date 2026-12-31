@@ -380,14 +380,12 @@ pub(in crate::commands) fn multi_speaker_fixture(
         .iter()
         .find(|t| t.name == "Tr1")
         .ok_or_else(|| invalid("missing Tr1"))?;
-    let ctx = otohane_io::work::PreparationContext::new(None);
-    let profile = otohane_io::snapshot::ProfileInput::from_work(&work)?;
+    let ctx = otohane_io::work::PreparationContext::discover();
     for (lane, asr_rows) in track.lanes().into_iter().zip([asr_a, asr_b]) {
         let prepared = work.prepare_lane(
             &lane,
             otohane_io::work::PrepareOptions {
                 clock_id: 7,
-                profile: profile.clone(),
                 catalog_path: None,
                 catalog: &[],
                 sync_profile: None,

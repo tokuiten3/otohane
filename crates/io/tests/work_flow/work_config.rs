@@ -12,12 +12,12 @@ fn input_errors_are_not_guessed() {
         "schema: otohane.work.v1\nwork_id: W\noutput: out\ntracks: [Tr1]\nscript: script.txt\naudio: {edit: v.wav}\n";
     write(root, "otohane.yaml", config);
     let work = Work::load(root).unwrap();
-    let opts = || prepare_options(&work, None, &[]);
+    let opts = || prepare_options(None, &[]);
     assert!(work
-        .prepare_track_with_context(
-            "Tr1",
+        .prepare_lane(
+            &work.tracks[0],
             opts(),
-            &otohane_io::work::PreparationContext::new(None)
+            &otohane_io::work::PreparationContext::discover()
         )
         .is_err());
     for bad in [

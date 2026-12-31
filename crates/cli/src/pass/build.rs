@@ -60,7 +60,7 @@ pub fn finish_edit(
             root,
             id,
             options,
-            context: &PreparationContext::new(None),
+            context: &PreparationContext::discover(),
             cache: &PassCache::default(),
         },
         ready,

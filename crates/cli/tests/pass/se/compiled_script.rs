@@ -8,7 +8,6 @@ use std::fs;
 #[ignore = "requires the real SoundCraft CLI"]
 fn compiled_script_places_simultaneous_se_and_bakes_the_session_media() {
     use crate::support::write_frames;
-    use otohane_io::snapshot::ProfileInput;
     use otohane_io::work::{PrepareOptions, Work};
     let fixture = Fixture::with(FixtureSpec {
         text: ["はじめのことばです", "おわりのしらせです"],
@@ -71,17 +70,16 @@ timeline:
             let mut catalog = se_catalog(work);
             catalog[0].channels = 1;
             let loaded = Work::load(work).unwrap();
-            let profile = ProfileInput::from_work(&loaded).unwrap();
             loaded
-                .prepare_track(
-                    "Tr1",
+                .prepare_lane(
+                    &loaded.tracks[0],
                     PrepareOptions {
                         clock_id: 7,
-                        profile,
                         catalog_path: Some(work.join("catalog.json")),
                         catalog: &catalog,
                         sync_profile: None,
                     },
+                    &otohane_io::work::PreparationContext::discover(),
                 )
                 .unwrap()
         },

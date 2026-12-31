@@ -558,10 +558,7 @@ fn continuous_se_overlap_still_uses_legacy_activity() {
 #[test]
 fn standalone_gap_override_sets_post_gap_and_requests_spacing_activity() {
     use otohane_audio::output::wav::float_wave_header;
-    use otohane_io::{
-        snapshot::ProfileInput,
-        work::{PrepareOptions, Work},
-    };
+    use otohane_io::work::{PrepareOptions, Work};
 
     let fixture = timing_fixture(false);
     for (authored, override_s, expected) in [
@@ -622,17 +619,16 @@ fn standalone_gap_override_sets_post_gap_and_requests_spacing_activity() {
         )
         .unwrap();
         let work = Work::load(root).unwrap();
-        let profile = ProfileInput::from_work(&work).unwrap();
         let track = work
-            .prepare_track(
-                "Tr1",
+            .prepare_lane(
+                &work.tracks[0],
                 PrepareOptions {
                     clock_id: 7,
-                    profile,
                     catalog_path: Some(root.join("catalog.json")),
                     catalog: &catalog,
                     sync_profile: None,
                 },
+                &otohane_io::work::PreparationContext::discover(),
             )
             .unwrap();
         needs_spacing_activity(&track, SampleRate::new(RATE).unwrap()).unwrap()

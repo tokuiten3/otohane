@@ -139,17 +139,16 @@ local_voice_diff_lu = 5.0
         Some(otohane_foundation::config::ValueOrigin::Work(_))
     ));
 
-    let profile = crate::snapshot::ProfileInput::from_work(&work).unwrap();
     let prepared = work
-        .prepare_track(
-            "Tr1",
+        .prepare_lane(
+            &work.tracks[0],
             crate::work::PrepareOptions {
                 clock_id: 1,
-                profile,
                 catalog_path: None,
                 catalog: &[],
                 sync_profile: None,
             },
+            &crate::work::PreparationContext::discover(),
         )
         .unwrap();
     let labels = prepared.labels.as_ref().unwrap();
@@ -264,17 +263,16 @@ fn work_v1_four_stage_hashes_do_not_cross_invalidate() {
     assert_ne!(with_se_override.stage_hashes.build, base_hashes.build);
     assert_ne!(with_se_override.stage_hashes.qc, base_hashes.qc);
 
-    let profile = crate::snapshot::ProfileInput::from_work(&with_se_override).unwrap();
     let prepared_with_override = with_se_override
-        .prepare_track(
-            "Tr1",
+        .prepare_lane(
+            &with_se_override.tracks[0],
             crate::work::PrepareOptions {
                 clock_id: 1,
-                profile: profile.clone(),
                 catalog_path: None,
                 catalog: &[],
                 sync_profile: None,
             },
+            &crate::work::PreparationContext::discover(),
         )
         .unwrap();
     let se_line = prepared_with_override
@@ -308,15 +306,15 @@ fn work_v1_four_stage_hashes_do_not_cross_invalidate() {
     let reloaded = Work::load(root).unwrap();
     assert_eq!(reloaded.stage_hashes, with_se_override.stage_hashes);
     let prepared_after_accept = reloaded
-        .prepare_track(
-            "Tr1",
+        .prepare_lane(
+            &reloaded.tracks[0],
             crate::work::PrepareOptions {
                 clock_id: 1,
-                profile,
                 catalog_path: None,
                 catalog: &[],
                 sync_profile: None,
             },
+            &crate::work::PreparationContext::discover(),
         )
         .unwrap();
     assert_eq!(
@@ -401,7 +399,6 @@ fn work_v1_allows_per_track_and_per_speaker_audio_processed_and_txt_voices() {
     assert!(work.tracks[1].voices["a"].processed.is_some());
     assert!(work.tracks[1].voices["b"].processed.is_none());
 
-    let profile = crate::snapshot::ProfileInput::from_work(&work).unwrap();
     let sync_profile = otohane_dsp::synchronization::SyncProfile {
         window_frames: 2_048,
         search_lag_frames: 256,
@@ -412,13 +409,12 @@ fn work_v1_allows_per_track_and_per_speaker_audio_processed_and_txt_voices() {
     };
     let lanes = work.tracks[1].lanes();
     assert_eq!(lanes.len(), 2);
-    let context = crate::work::PreparationContext::new(None);
+    let context = crate::work::PreparationContext::discover();
     let lane_a = work
         .prepare_lane(
             &lanes[0],
             crate::work::PrepareOptions {
                 clock_id: 1,
-                profile: profile.clone(),
                 catalog_path: None,
                 catalog: &[],
                 sync_profile: Some(sync_profile),
@@ -432,7 +428,6 @@ fn work_v1_allows_per_track_and_per_speaker_audio_processed_and_txt_voices() {
             &lanes[1],
             crate::work::PrepareOptions {
                 clock_id: 2,
-                profile,
                 catalog_path: None,
                 catalog: &[],
                 sync_profile: None,
@@ -477,14 +472,12 @@ fn per_track_build_settings_bind_local_voice_diff_lu_but_not_cross_track_diff_lu
         )
         .unwrap();
         let work = Work::load(root).unwrap();
-        let profile = crate::snapshot::ProfileInput::from_work(&work).unwrap();
-        let context = crate::work::PreparationContext::new(None);
+        let context = crate::work::PreparationContext::discover();
         let lane_a = work
             .prepare_lane(
                 &work.tracks[0].lanes()[0],
                 crate::work::PrepareOptions {
                     clock_id: 1,
-                    profile,
                     catalog_path: None,
                     catalog: &[],
                     sync_profile: None,

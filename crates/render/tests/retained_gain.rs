@@ -4,10 +4,7 @@ pub mod qc_support;
 use qc_support::{material, measured_value, voice, write_pcm16};
 use std::{collections::BTreeMap, fs, path::Path};
 
-use otohane_io::{
-    snapshot::ProfileInput,
-    work::{PrepareOptions, PreparedTrack, Work},
-};
+use otohane_io::work::{PrepareOptions, PreparedTrack, Work};
 use otohane_plan::{
     gain_plan::{GainInputIssue, GainOutcome},
     interval::{DisjointSpans, SourceRange},
@@ -64,22 +61,21 @@ fn retained_bodies_feed_one_loudness_meter_and_the_full_work_gain() {
     write_wave(&root.join("two.wav"), 10000, 2);
     write_wave(&root.join("center.wav"), 20000, 1);
     let work = Work::load(root).unwrap();
-    let prepare = |name| {
-        work.prepare_track_with_context(
-            name,
+    let prepare = |track: usize| {
+        work.prepare_lane(
+            &work.tracks[track],
             PrepareOptions {
                 clock_id: 1,
-                profile: ProfileInput::from_work(&work).unwrap(),
                 catalog_path: None,
                 catalog: &[],
                 sync_profile: None,
             },
-            &otohane_io::work::PreparationContext::new(None),
+            &otohane_io::work::PreparationContext::discover(),
         )
         .unwrap()
     };
-    let one = prepare("Tr1");
-    let two = prepare("Tr2");
+    let one = prepare(0);
+    let two = prepare(1);
     let one_ir = retained(&one);
     let two_ir = retained(&two);
     let tracks = [

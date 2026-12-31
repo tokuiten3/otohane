@@ -177,8 +177,7 @@ fn discontinuous_pause_bounds_are_build_only() {
             ),
         );
     };
-    let prepare =
-        |work: &Work| prepare_track(work, "Tr1", prepare_options(work, None, &[])).unwrap();
+    let prepare = |work: &Work| prepare_track(work, "Tr1", prepare_options(None, &[])).unwrap();
     set("");
     let unset = Work::load(root).unwrap();
     assert_eq!(unset.pause_bounds(), None);
@@ -194,7 +193,7 @@ fn discontinuous_pause_bounds_are_build_only() {
             Some(PauseBoundsConfig { min_s, max_s })
         );
         let track = prepare(&work);
-        assert_eq!(work.config_sha256, unset.config_sha256);
+        assert_eq!(work.stage_hashes.analysis, unset.stage_hashes.analysis);
         assert_eq!(track.snapshot.identity(), baseline.snapshot.identity());
         assert_ne!(track.build_settings_sha256, previous);
         previous = track.build_settings_sha256;

@@ -5,7 +5,6 @@ use std::{
 
 use otohane_io::{
     se::CatalogEntry,
-    snapshot::ProfileInput,
     work::{PrepareOptions, Work},
 };
 
@@ -38,21 +37,20 @@ pub(super) fn prepare_track(
     name: &str,
     options: PrepareOptions<'_>,
 ) -> std::io::Result<otohane_io::work::PreparedTrack> {
-    work.prepare_track_with_context(
-        name,
+    let track = work.tracks.iter().find(|track| track.name == name).unwrap();
+    work.prepare_lane(
+        track,
         options,
-        &otohane_io::work::PreparationContext::new(None),
+        &otohane_io::work::PreparationContext::discover(),
     )
 }
 
 pub(super) fn prepare_options<'a>(
-    work: &Work,
     catalog_path: Option<PathBuf>,
     catalog: &'a [CatalogEntry],
 ) -> PrepareOptions<'a> {
     PrepareOptions {
         clock_id: 1,
-        profile: ProfileInput::from_work(work).unwrap(),
         catalog_path,
         catalog,
         sync_profile: None,
@@ -95,7 +93,7 @@ pub(super) fn prepare_with_catalog(
     catalog: &[CatalogEntry],
 ) -> std::io::Result<otohane_io::work::PreparedTrack> {
     let work = Work::load(root)?;
-    let opts = prepare_options(&work, Some(root.join("catalog.yaml")), catalog);
+    let opts = prepare_options(Some(root.join("catalog.yaml")), catalog);
     prepare_track(&work, name, opts)
 }
 

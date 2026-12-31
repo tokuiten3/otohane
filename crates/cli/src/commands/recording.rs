@@ -10,7 +10,6 @@ use std::{
 use otohane_dsp::synchronization::SyncProfile;
 use otohane_io::{
     se::CatalogEntry,
-    snapshot::ProfileInput,
     work::{PreparationContext, PrepareOptions, PreparedTrack, Track, Work},
 };
 use otohane_perception::{
@@ -52,23 +51,6 @@ pub(super) struct Settings {
     pub tracks: BTreeMap<String, RecordedInput>,
     #[serde(skip)]
     default_machine_track: RecordedInput,
-}
-
-#[derive(Clone)]
-pub(super) struct PreparationPolicy {
-    pub(super) profile: ProfileInput,
-    pub(super) catalog: Option<PathBuf>,
-    sync_profile: Option<SyncProfile>,
-    installed: bool,
-}
-
-impl PreparationPolicy {
-    pub(super) fn same_as(&self, other: &Self) -> bool {
-        self.profile == other.profile
-            && self.catalog == other.catalog
-            && self.sync_profile == other.sync_profile
-            && self.installed == other.installed
-    }
 }
 
 #[derive(Default, Deserialize)]
@@ -321,51 +303,34 @@ impl Settings {
         }
     }
 
-    pub(super) fn preparation_policy(
-        &self,
-        work: &Work,
-        track: &Track,
-    ) -> io::Result<PreparationPolicy> {
-        let installed = matches!(self.acquisition, Some(Acquisition::Installed));
-        let profile = ProfileInput::from_work(work)?;
-        let catalog = work
-            .se_libraries
+    pub(super) fn preparation_catalog<'a>(&'a self, work: &'a Work) -> Option<&'a Path> {
+        work.se_libraries
             .first()
-            .cloned()
-            .or_else(|| self.catalog.clone());
-        Ok(PreparationPolicy {
-            profile,
-            catalog,
-            sync_profile: track.audio.processed.as_ref().and(self.synchronization),
-            installed,
-        })
+            .or(self.catalog.as_ref())
+            .map(PathBuf::as_path)
     }
 
     pub(super) fn prepare_with_context(
         &self,
         work: &Work,
         track: &Track,
-        policy: &PreparationPolicy,
         context: &PreparationContext,
     ) -> io::Result<PreparedTrack> {
+        let catalog = self.preparation_catalog(work);
         let prepared = work.prepare_lane(
             track,
             PrepareOptions {
                 clock_id: 7,
-                profile: policy.profile.clone(),
-                catalog_path: policy.catalog.clone(),
+                catalog_path: catalog.map(Path::to_path_buf),
                 catalog: self.assets.as_slice(),
-                sync_profile: policy.sync_profile,
+                sync_profile: track.audio.processed.as_ref().and(self.synchronization),
             },
             context,
         )?;
-        if !policy.same_as(&self.preparation_policy(work, track)?) {
-            return Err(invalid("preparation policy changed during read"));
-        }
-        prepared.verify_reusable_inputs(work, track, &policy.profile, policy.catalog.as_deref())?;
+        prepared.verify_reusable_inputs(work, track, catalog)?;
         context.verify_track_audio(track, &prepared.snapshot)?;
         context.verify_se_assets(&prepared)?;
-        if policy.installed
+        if matches!(self.acquisition, Some(Acquisition::Installed))
             && prepared
                 .processed_sync
                 .as_ref()

@@ -6,7 +6,6 @@ use otohane_io::{
     envelope_levels::read_verified_levels_with_window,
     observation_cache::ObservationCache,
     observations::{observe_edit_envelope, pause_quiet_from_levels, pause_window_frames},
-    snapshot::ProfileInput,
     work::{PrepareOptions, Work},
 };
 use otohane_plan::{
@@ -169,17 +168,15 @@ fn render_pauses(fixture: PauseFixture) -> RenderedPauses {
         5 * UNIT,
     )];
     let prepare = |work: &Work| {
-        let profile = ProfileInput::from_work(work).unwrap();
-        work.prepare_track_with_context(
-            "Tr1",
+        work.prepare_lane(
+            &work.tracks[0],
             PrepareOptions {
                 clock_id: 7,
-                profile,
                 catalog_path: Some(root.join("catalog.json")),
                 catalog: &catalog,
                 sync_profile: None,
             },
-            &otohane_io::work::PreparationContext::new(None),
+            &otohane_io::work::PreparationContext::discover(),
         )
         .unwrap()
     };

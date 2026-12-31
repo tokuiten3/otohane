@@ -49,7 +49,7 @@ pub fn check_published_edit(
     build_id: BuildId,
     update: bool,
 ) -> Result<VoicePassOutcome, VoicePassError> {
-    let context = PreparationContext::new(None);
+    let context = PreparationContext::discover();
     let cache = PassCache::default();
     let inputs = PublicationInputs {
         track,
@@ -610,7 +610,7 @@ mod tests {
     use super::*;
     use crate::pass::test_support::{asr, envelope, recorded, spans, voice_plan, write_wave};
     use crate::workflow::Status;
-    use otohane_io::{snapshot::ProfileInput, work::PrepareOptions};
+    use otohane_io::work::PrepareOptions;
     use otohane_plan::{observation::AsrPositionEvidence, snapshot::AudioRole};
     use std::{collections::BTreeMap, fs};
 
@@ -644,17 +644,16 @@ mod tests {
         .unwrap();
 
         let work = Work::load(root).unwrap();
-        let profile = ProfileInput::from_work(&work).unwrap();
         let prepared = work
-            .prepare_track(
-                "Tr1",
+            .prepare_lane(
+                &work.tracks[0],
                 PrepareOptions {
                     clock_id: 1,
-                    profile,
                     catalog_path: None,
                     catalog: &[],
                     sync_profile: None,
                 },
+                &PreparationContext::discover(),
             )
             .unwrap();
         let clock = prepared.snapshot.bundle().clock();
@@ -718,7 +717,7 @@ mod tests {
             script_match: None,
         };
         let cache = PassCache::default();
-        let context = PreparationContext::new(None);
+        let context = PreparationContext::discover();
         let planner = VoicePlanner {
             track: &prepared,
             work: &work,
