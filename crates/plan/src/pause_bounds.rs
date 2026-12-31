@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ops::Bound::Excluded,
+    ops::{Bound::Excluded, RangeInclusive},
     sync::Arc,
 };
 
@@ -22,8 +22,8 @@ pub struct PauseBoundsFrames {
 
 #[derive(Debug, Default)]
 pub struct JoinConstraints<'a> {
-    pub targets: Option<&'a BTreeMap<usize, i64>>,
-    pub mid_line_joins: Option<&'a BTreeSet<usize>>,
+    pub targets: BTreeMap<usize, i64>,
+    pub mid_line_joins: BTreeSet<usize>,
     pub continuous_se_program_spans: &'a [(i64, i64)],
     pub dialogue: Option<&'a DisjointSpans<Source>>,
     /// Retained samples that SE point and end anchors address. They count as
@@ -73,6 +73,28 @@ struct ItemEdit {
     has_fade: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    Tail,
+    Head,
+}
+
+struct Join {
+    left_item: usize,
+    right_item: usize,
+    left: SourceRange,
+    right: SourceRange,
+    left_voices: RangeInclusive<usize>,
+    right_voices: RangeInclusive<usize>,
+    left_chain: SourceRange,
+    right_chain: SourceRange,
+    at: i64,
+    existing: i64,
+    tail: i64,
+    head: i64,
+    gap: i64,
+}
+
 fn item_edits(ir: &TimelineIr) -> Vec<ItemEdit> {
     let mut edits: Vec<_> = ir
         .items()
@@ -102,9 +124,7 @@ pub fn apply(
 ) -> Result<PausePlan> {
     if bounds.min_frames < 0
         || bounds.max_frames < bounds.min_frames
-        || constraints
-            .targets
-            .is_some_and(|targets| targets.values().any(|&frames| frames < 0))
+        || constraints.targets.values().any(|&frames| frames < 0)
     {
         return Err(Error::Invalid("invalid discontinuous pause bounds"));
     }
@@ -113,19 +133,13 @@ pub fn apply(
     }
     let clock = quiet.clock();
     let pure = quiet.difference(protected)?;
-    let trimmable = constraints
+    let unpinned = constraints
         .pinned_source
         .map(|pins| pure.difference(pins))
         .transpose()?;
+    let trimmable = unpinned.as_ref().unwrap_or(&pure);
     let mut edits = item_edits(ir);
-    let retained = DisjointSpans::new(
-        clock,
-        edits
-            .iter()
-            .filter_map(|edit| edit.source)
-            .filter(|range| range.clock() == clock)
-            .collect(),
-    )?;
+    let retained = retained_spans(&edits, clock)?;
     let eligible = pure.intersection(borrowable)?.difference(&retained)?;
     let mut available: BTreeMap<_, _> = eligible
         .spans()
@@ -140,79 +154,23 @@ pub fn apply(
     let mut kept = Vec::new();
     let mut changed = false;
     for (left_pos, pair) in voices.windows(2).enumerate() {
-        let right_pos = left_pos + 1;
-        let [left_idx, right_idx] = [pair[0], pair[1]];
-        let (Some(left), Some(right)) = (edits[left_idx].source, edits[right_idx].source) else {
+        let mid_line = constraints.mid_line_joins.contains(&pair[0]);
+        let target = (!mid_line)
+            .then(|| constraints.targets.get(&pair[1]).copied())
+            .flatten();
+        let Some(join) = join_at(ir, &edits, &voices, left_pos, target.is_some(), &pure)? else {
             continue;
         };
-        let mid_line = constraints
-            .mid_line_joins
-            .is_some_and(|joins| joins.contains(&left_idx));
-        let target = (!mid_line)
-            .then(|| constraints.targets.and_then(|m| m.get(&right_idx)).copied())
-            .flatten();
         let bounds = target.map_or(bounds, |frames| PauseBoundsFrames {
             min_frames: frames,
             max_frames: frames,
         });
-        let connected = |pos: usize| {
-            let left = voices[pos];
-            let right = voices[pos + 1];
-            matches!((edits[left].source, edits[right].source), (Some(a), Some(b)) if a.end() == b.start())
-                && ir.items()[left].program().end() == ir.items()[right].program().start()
-                && edits[left].trailing_gap.is_none()
-                && !edits[left].has_fade
-                && !edits[right].has_fade
-        };
-        let in_place = ir.items()[left_idx + 1..right_idx].iter().any(|item| {
-            matches!(item, TimelineItem::Silence { gap, .. } if gap.purpose() == GapPurpose::InPlaceDrop)
-        });
-        if in_place
-            || left.clock() != clock
-            || right.clock() != clock
-            || (target.is_none() && connected(left_pos))
-            || edits[left_idx].has_fade
-            || edits[right_idx].has_fade
-        {
-            continue;
-        }
-        let left_start = (0..left_pos)
-            .rev()
-            .take_while(|&pos| connected(pos))
-            .last()
-            .unwrap_or(left_pos);
-        let right_end = (right_pos..voices.len() - 1)
-            .take_while(|&pos| connected(pos))
-            .last()
-            .map_or(right_pos, |pos| pos + 1);
-        let left_chain = SourceRange::new(
-            edits[voices[left_start]]
-                .source
-                .expect("connected voice")
-                .start(),
-            left.end(),
-        )?;
-        let right_chain = SourceRange::new(
-            right.start(),
-            edits[voices[right_end]]
-                .source
-                .expect("connected voice")
-                .end(),
-        )?;
-        let seam = ir.items()[left_idx].program().end().value();
-        let existing = ir.items()[right_idx].program().start().value() - seam;
-        let tail = quiet_edge(&pure, left_chain, true);
-        let head = quiet_edge(&pure, right_chain, false);
-        let gap = existing
-            .checked_add(tail)
-            .and_then(|gap| gap.checked_add(head))
-            .ok_or(Error::Overflow)?;
         let continuous = constraints
             .continuous_se_program_spans
             .iter()
-            .any(|&(start, stop)| start <= seam && seam <= stop);
-        let breath = protected_edge(protected, left_chain, tail, true)?
-            || protected_edge(protected, right_chain, head, false)?;
+            .any(|&(start, stop)| start <= join.at && join.at <= stop);
+        let breath = protected_edge(protected, join.left_chain, join.tail, Edge::Tail)?
+            || protected_edge(protected, join.right_chain, join.head, Edge::Head)?;
         for reason in [
             breath.then_some(KeptPauseReason::NonQuietBreath),
             continuous.then_some(KeptPauseReason::ContinuousSe),
@@ -222,92 +180,26 @@ pub fn apply(
         .flatten()
         {
             kept.push(KeptPause {
-                left_item_idx: left_idx,
+                left_item_idx: join.left_item,
                 reason,
             });
         }
-        if gap > bounds.max_frames && !continuous && !mid_line && existing <= bounds.max_frames {
-            let excess = gap - bounds.max_frames;
-            let max_left = if tail < left_chain.len() {
-                trimmable
-                    .as_ref()
-                    .map_or(tail, |quiet| quiet_edge(quiet, left_chain, true))
-            } else {
-                0
-            };
-            let max_right = if head < right_chain.len() {
-                trimmable
-                    .as_ref()
-                    .map_or(head, |quiet| quiet_edge(quiet, right_chain, false))
-            } else {
-                0
-            };
-            let trim_left = excess.min(max_left);
-            let trim_right = excess - trim_left;
-            if trim_right > max_right {
-                continue;
-            }
-            trim_chain(
+        if continuous || mid_line {
+            continue;
+        }
+        if join.gap > bounds.max_frames && join.existing <= bounds.max_frames {
+            let excess = join.gap - bounds.max_frames;
+            changed |= trim_join(&mut edits, &voices, &join, excess, trimmable)?;
+        } else if join.gap < bounds.min_frames {
+            changed |= fill_join(
+                ir,
                 &mut edits,
-                voices[left_start..=left_pos].iter().rev(),
-                trim_left,
-                true,
+                &mut available,
+                &join,
+                bounds.min_frames,
+                target.is_some(),
+                constraints.dialogue,
             )?;
-            trim_chain(
-                &mut edits,
-                voices[right_pos..=right_end].iter(),
-                trim_right,
-                false,
-            )?;
-            changed = true;
-        } else if gap < bounds.min_frames && !mid_line && !continuous {
-            let needs_fill = target.is_some()
-                || constraints.dialogue.is_none_or(|dialogue| {
-                    let left_distance = dialogue_distance(
-                        ir,
-                        &edits,
-                        dialogue,
-                        (0..=left_idx).rev(),
-                        true,
-                        bounds.min_frames,
-                    );
-                    let right_distance = dialogue_distance(
-                        ir,
-                        &edits,
-                        dialogue,
-                        right_idx..ir.items().len(),
-                        false,
-                        bounds.min_frames,
-                    );
-                    left_distance
-                        .saturating_add(existing)
-                        .saturating_add(right_distance)
-                        < bounds.min_frames
-                });
-            if target.is_none() && gap == 0 && !needs_fill {
-                continue;
-            }
-            let need = bounds.min_frames - gap;
-            let end = left.end().value();
-            let clip = ir.items()[left_idx].voice().expect("voice index");
-            let extent = clip.material().bundle().frames();
-            let ext_left = take_after(&mut available, end, need.min(extent - end));
-            let start = right.start().value();
-            let ext_right = take_before(&mut available, start, need - ext_left);
-            let new_left_end = left.end().checked_add(ext_left)?;
-            let new_right_start = right.start().checked_add(-ext_right)?;
-            if ext_left > 0 || ext_right > 0 {
-                edits[left_idx].source = Some(SourceRange::new(left.start(), new_left_end)?);
-                edits[right_idx].source = Some(SourceRange::new(new_right_start, right.end())?);
-                changed = true;
-            }
-            let reconnected = target.is_none() && existing == 0 && new_left_end == new_right_start;
-            let fill = need - ext_left - ext_right;
-            if needs_fill && fill > 0 && !reconnected {
-                edits[left_idx].trailing_gap =
-                    Some(SilentGap::new(fill, GapPurpose::DeclaredPause, clip.id())?);
-                changed = true;
-            }
         }
     }
 
@@ -317,39 +209,208 @@ pub fn apply(
             kept,
         });
     }
-    let adjusted = DisjointSpans::new(
+    let material = adjusted_material(ir, &edits, &retained, borrowable)?;
+    let ir = rebuild(ir, &edits, Some(&material), &BTreeSet::new())?;
+    Ok(PausePlan { ir, kept })
+}
+
+fn retained_spans(edits: &[ItemEdit], clock: Clock<Source>) -> Result<DisjointSpans<Source>> {
+    DisjointSpans::new(
         clock,
         edits
             .iter()
             .filter_map(|edit| edit.source)
             .filter(|range| range.clock() == clock)
             .collect(),
+    )
+}
+
+fn join_at(
+    ir: &TimelineIr,
+    edits: &[ItemEdit],
+    voices: &[usize],
+    left_pos: usize,
+    targeted: bool,
+    pure: &DisjointSpans<Source>,
+) -> Result<Option<Join>> {
+    let right_pos = left_pos + 1;
+    let [left_item, right_item] = [voices[left_pos], voices[right_pos]];
+    let (Some(left), Some(right)) = (edits[left_item].source, edits[right_item].source) else {
+        return Ok(None);
+    };
+    let connected = |pos: usize| {
+        let [left, right] = [voices[pos], voices[pos + 1]];
+        matches!((edits[left].source, edits[right].source), (Some(a), Some(b)) if a.end() == b.start())
+            && ir.items()[left].program().end() == ir.items()[right].program().start()
+            && edits[left].trailing_gap.is_none()
+            && !edits[left].has_fade
+            && !edits[right].has_fade
+    };
+    let in_place = ir.items()[left_item + 1..right_item].iter().any(|item| {
+        matches!(item, TimelineItem::Silence { gap, .. } if gap.purpose() == GapPurpose::InPlaceDrop)
+    });
+    if in_place
+        || left.clock() != pure.clock()
+        || right.clock() != pure.clock()
+        || (!targeted && connected(left_pos))
+        || edits[left_item].has_fade
+        || edits[right_item].has_fade
+    {
+        return Ok(None);
+    }
+    let first = (0..left_pos)
+        .rev()
+        .take_while(|&pos| connected(pos))
+        .last()
+        .unwrap_or(left_pos);
+    let last = (right_pos..voices.len() - 1)
+        .take_while(|&pos| connected(pos))
+        .last()
+        .map_or(right_pos, |pos| pos + 1);
+    let source_at = |pos: usize| edits[voices[pos]].source.expect("connected voice");
+    let left_chain = SourceRange::new(source_at(first).start(), left.end())?;
+    let right_chain = SourceRange::new(right.start(), source_at(last).end())?;
+    let at = ir.items()[left_item].program().end().value();
+    let existing = ir.items()[right_item].program().start().value() - at;
+    let tail = quiet_edge(pure, left_chain, Edge::Tail);
+    let head = quiet_edge(pure, right_chain, Edge::Head);
+    let gap = existing
+        .checked_add(tail)
+        .and_then(|gap| gap.checked_add(head))
+        .ok_or(Error::Overflow)?;
+    Ok(Some(Join {
+        left_item,
+        right_item,
+        left,
+        right,
+        left_voices: first..=left_pos,
+        right_voices: right_pos..=last,
+        left_chain,
+        right_chain,
+        at,
+        existing,
+        tail,
+        head,
+        gap,
+    }))
+}
+
+fn trim_join(
+    edits: &mut [ItemEdit],
+    voices: &[usize],
+    join: &Join,
+    excess: i64,
+    trimmable: &DisjointSpans<Source>,
+) -> Result<bool> {
+    let limit = |chain: SourceRange, quiet_frames: i64, edge: Edge| {
+        if quiet_frames < chain.len() {
+            quiet_edge(trimmable, chain, edge)
+        } else {
+            0
+        }
+    };
+    let trim_left = excess.min(limit(join.left_chain, join.tail, Edge::Tail));
+    let trim_right = excess - trim_left;
+    if trim_right > limit(join.right_chain, join.head, Edge::Head) {
+        return Ok(false);
+    }
+    trim_chain(
+        edits,
+        voices[join.left_voices.clone()].iter().rev(),
+        trim_left,
+        Edge::Tail,
     )?;
-    let restored = adjusted.difference(&retained)?;
-    let updated = ir
+    trim_chain(
+        edits,
+        voices[join.right_voices.clone()].iter(),
+        trim_right,
+        Edge::Head,
+    )?;
+    Ok(true)
+}
+
+fn fill_join(
+    ir: &TimelineIr,
+    edits: &mut [ItemEdit],
+    available: &mut BTreeMap<i64, i64>,
+    join: &Join,
+    min_frames: i64,
+    targeted: bool,
+    dialogue: Option<&DisjointSpans<Source>>,
+) -> Result<bool> {
+    let needs_fill = targeted
+        || dialogue.is_none_or(|dialogue| {
+            let before = (0..=join.left_item).rev();
+            let after = join.right_item..ir.items().len();
+            dialogue_distance(ir, edits, dialogue, before, Edge::Tail, min_frames)
+                .saturating_add(join.existing)
+                .saturating_add(dialogue_distance(
+                    ir,
+                    edits,
+                    dialogue,
+                    after,
+                    Edge::Head,
+                    min_frames,
+                ))
+                < min_frames
+        });
+    if join.gap == 0 && !needs_fill {
+        return Ok(false);
+    }
+    let need = min_frames - join.gap;
+    let end = join.left.end().value();
+    let clip = ir.items()[join.left_item].voice().expect("voice index");
+    let extent = clip.material().bundle().frames();
+    let ext_left = take_after(available, end, need.min(extent - end));
+    let ext_right = take_before(available, join.right.start().value(), need - ext_left);
+    let new_left_end = join.left.end().checked_add(ext_left)?;
+    let new_right_start = join.right.start().checked_add(-ext_right)?;
+    let borrowed = ext_left > 0 || ext_right > 0;
+    if borrowed {
+        edits[join.left_item].source = Some(SourceRange::new(join.left.start(), new_left_end)?);
+        edits[join.right_item].source = Some(SourceRange::new(new_right_start, join.right.end())?);
+    }
+    let reconnected = !targeted && join.existing == 0 && new_left_end == new_right_start;
+    let fill = need - ext_left - ext_right;
+    let filled = needs_fill && fill > 0 && !reconnected;
+    if filled {
+        edits[join.left_item].trailing_gap =
+            Some(SilentGap::new(fill, GapPurpose::DeclaredPause, clip.id())?);
+    }
+    Ok(borrowed || filled)
+}
+
+fn adjusted_material(
+    ir: &TimelineIr,
+    edits: &[ItemEdit],
+    retained: &DisjointSpans<Source>,
+    borrowable: &DisjointSpans<Source>,
+) -> Result<Arc<SourceMaterial>> {
+    let clock = retained.clock();
+    let adjusted = retained_spans(edits, clock)?;
+    let restored = adjusted.difference(retained)?;
+    let original = ir
         .items()
         .iter()
         .filter_map(TimelineItem::voice)
         .find(|clip| clip.source().clock() == clock)
         .expect("adjusted source has retained voice")
         .material();
-    let deleted = updated.deleted().difference(&restored)?;
+    let deleted = original.deleted().difference(&restored)?;
     let trimmed = retained.difference(&adjusted)?.difference(&deleted)?;
-    let material = Arc::new(SourceMaterial::new_with_borrowable_deletions(
-        updated.bundle().clone(),
+    Ok(Arc::new(SourceMaterial::new_with_borrowable_deletions(
+        original.bundle().clone(),
         deleted.clone(),
         borrowable.intersection(&deleted)?,
-        updated.clean().union(&trimmed)?,
-    )?);
-    let ir = rebuild(ir, &edits, Some(&material), &BTreeSet::new())?;
-    Ok(PausePlan { ir, kept })
+        original.clean().union(&trimmed)?,
+    )?))
 }
 
 fn trim_chain<'a>(
     edits: &mut [ItemEdit],
     items: impl Iterator<Item = &'a usize>,
     mut frames: i64,
-    tail: bool,
+    edge: Edge,
 ) -> Result<()> {
     for &index in items {
         if frames == 0 {
@@ -360,7 +421,7 @@ fn trim_chain<'a>(
             edits[index].source = None;
             frames -= range.len();
         } else {
-            edits[index].source = Some(if tail {
+            edits[index].source = Some(if edge == Edge::Tail {
                 SourceRange::new(range.start(), range.end().checked_add(-frames)?)?
             } else {
                 SourceRange::new(range.start().checked_add(frames)?, range.end())?
@@ -376,12 +437,12 @@ fn dialogue_distance(
     edits: &[ItemEdit],
     dialogue: &DisjointSpans<Source>,
     items: impl Iterator<Item = usize>,
-    tail: bool,
+    edge: Edge,
     limit: i64,
 ) -> i64 {
     let mut distance = 0_i64;
     for index in items {
-        if tail {
+        if edge == Edge::Tail {
             distance = distance.saturating_add(
                 edits[index]
                     .trailing_gap
@@ -393,8 +454,8 @@ fn dialogue_distance(
             break;
         }
         if let Some(range) = edits[index].source {
-            if let Some(edge) = dialogue_edge_distance(dialogue, range, tail) {
-                return distance.saturating_add(edge).min(limit);
+            if let Some(frames) = dialogue_edge_distance(dialogue, range, edge) {
+                return distance.saturating_add(frames).min(limit);
             }
             distance = distance.saturating_add(range.len());
         } else if let TimelineItem::Silence { gap, .. } = &ir.items()[index] {
@@ -407,7 +468,7 @@ fn dialogue_distance(
 fn dialogue_edge_distance(
     dialogue: &DisjointSpans<Source>,
     range: SourceRange,
-    tail: bool,
+    edge: Edge,
 ) -> Option<i64> {
     if dialogue.clock() != range.clock() {
         return None;
@@ -415,7 +476,7 @@ fn dialogue_edge_distance(
     let spans = dialogue.spans();
     let start = range.start().value();
     let end = range.end().value();
-    if tail {
+    if edge == Edge::Tail {
         let index = spans.partition_point(|span| span.start().value() < end);
         let span = spans.get(index.checked_sub(1)?)?;
         (span.end().value() > start).then_some(end - span.end().value().min(end))
@@ -426,10 +487,10 @@ fn dialogue_edge_distance(
     }
 }
 
-fn quiet_edge(quiet: &DisjointSpans<Source>, range: SourceRange, tail: bool) -> i64 {
+fn quiet_edge(quiet: &DisjointSpans<Source>, range: SourceRange, edge: Edge) -> i64 {
     let start = range.start().value();
     let end = range.end().value();
-    let sample = if tail { end - 1 } else { start };
+    let sample = if edge == Edge::Tail { end - 1 } else { start };
     let spans = quiet.spans();
     let index = spans.partition_point(|span| span.end().value() <= sample);
     let Some(span) = spans
@@ -438,7 +499,7 @@ fn quiet_edge(quiet: &DisjointSpans<Source>, range: SourceRange, tail: bool) -> 
     else {
         return 0;
     };
-    if tail {
+    if edge == Edge::Tail {
         end - start.max(span.start().value())
     } else {
         end.min(span.end().value()) - start
@@ -449,12 +510,12 @@ fn protected_edge(
     protected: &DisjointSpans<Source>,
     range: SourceRange,
     pure_frames: i64,
-    tail: bool,
+    edge: Edge,
 ) -> Result<bool> {
     if pure_frames == range.len() {
         return Ok(false);
     }
-    let start = if tail {
+    let start = if edge == Edge::Tail {
         range.end().value() - pure_frames - 1
     } else {
         range.start().value() + pure_frames
@@ -496,7 +557,6 @@ fn rebuild(
 ) -> Result<TimelineIr> {
     let mut requests = Vec::new();
     let mut indices = Vec::with_capacity(edits.len());
-    let mut materials = BTreeMap::new();
     for (item, edit) in ir.items().iter().zip(edits) {
         let first = requests.len();
         match (item, edit.source) {
@@ -504,13 +564,7 @@ fn rebuild(
                 let clock = range.clock();
                 let material = updated
                     .filter(|material| clock == material.bundle().clock())
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        materials
-                            .entry(clock)
-                            .or_insert_with(|| Arc::new(clip.material().clone()))
-                            .clone()
-                    });
+                    .unwrap_or(clip.material());
                 let first = range.start().value();
                 let last = range.end().value();
                 let mut start = first;
@@ -526,7 +580,7 @@ fn rebuild(
                     };
                     requests.push(ItemRequest::Voice(ClipRequest::new(
                         id,
-                        material.clone(),
+                        Arc::clone(material),
                         SourceRange::from_values(clock, start, end)?,
                         clip.gain(),
                     )?));

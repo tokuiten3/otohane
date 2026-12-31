@@ -174,7 +174,6 @@ impl VoicePlanner<'_> {
                 Ok(ranges)
             })
             .collect::<io::Result<Vec<_>>>()?;
-        let mid_line = mid_line_joins(ir, &dialogue);
         let dialogue_spans = pause_dialogue_spans(archive, ready, &dialogue_lines, clock)?;
         let multi = ready.ledger().binding().voice().speaker.is_some();
         let se_points = if multi {
@@ -219,8 +218,8 @@ impl VoicePlanner<'_> {
             protected,
             &borrowable,
             JoinConstraints {
-                targets: Some(&targets),
-                mid_line_joins: Some(&mid_line),
+                targets,
+                mid_line_joins: mid_line_joins(ir, &dialogue),
                 continuous_se_program_spans: &continuous,
                 dialogue: (!dialogue_spans.spans().is_empty()).then_some(&dialogue_spans),
                 pinned_source: Some(&pinned),

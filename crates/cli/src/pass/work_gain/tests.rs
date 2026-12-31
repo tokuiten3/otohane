@@ -224,7 +224,6 @@ fn stitched_utterance_targets_only_first_use_in_playback_order() {
                 .map(|_| (i, 0))
         })
         .collect();
-    let mid_line = BTreeSet::from([1]);
     let bounded = pause_bounds::apply(
         &ir,
         PauseBoundsFrames {
@@ -242,8 +241,8 @@ fn stitched_utterance_targets_only_first_use_in_playback_order() {
         &DisjointSpans::empty(clock),
         &DisjointSpans::empty(clock),
         JoinConstraints {
-            targets: Some(&item_targets),
-            mid_line_joins: Some(&mid_line),
+            targets: item_targets,
+            mid_line_joins: BTreeSet::from([1]),
             ..JoinConstraints::default()
         },
     )

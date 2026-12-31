@@ -135,7 +135,7 @@ fn placed_ir(
         items.push(ItemRequest::Voice(
             ClipRequest::new(
                 format!("{}-{index}", clip.utterance_id),
-                Arc::new(body.material().clone()),
+                Arc::clone(body.material()),
                 range,
                 gain,
             )

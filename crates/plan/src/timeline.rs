@@ -96,7 +96,7 @@ impl VoiceClip {
     pub fn id(&self) -> &str {
         &self.request.id
     }
-    pub fn material(&self) -> &SourceMaterial {
+    pub fn material(&self) -> &Arc<SourceMaterial> {
         &self.request.material
     }
     pub fn source(&self) -> SourceRange {

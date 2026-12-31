@@ -1,7 +1,10 @@
 #![cfg(test)]
 
 mod support;
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use otohane_plan::{
     bundle::{ChannelBundle, Channels, SourceMaterial},
@@ -196,7 +199,7 @@ fn continuous_se_includes_its_stop_frame_and_mid_line_skips_the_minimum() {
         &spans(&[]),
         &spans(&[]),
         JoinConstraints {
-            mid_line_joins: Some(&BTreeSet::from([1])),
+            mid_line_joins: BTreeSet::from([1]),
             continuous_se_program_spans: &[(0, 30)],
             ..JoinConstraints::default()
         },
@@ -356,7 +359,6 @@ fn se_anchor_in_quiet_counts_toward_minimum_and_remains_addressable() {
 #[test]
 fn mid_line_skips_maximum_trim_and_explicit_target() {
     let ir = timeline(&[(0, 40), (50, 90)], &[], 5);
-    let target = std::collections::BTreeMap::from([(2, 0)]);
     let bounded = apply(
         &ir,
         PauseBoundsFrames {
@@ -367,8 +369,8 @@ fn mid_line_skips_maximum_trim_and_explicit_target() {
         &spans(&[]),
         &spans(&[]),
         JoinConstraints {
-            targets: Some(&target),
-            mid_line_joins: Some(&BTreeSet::from([0])),
+            targets: BTreeMap::from([(2, 0)]),
+            mid_line_joins: BTreeSet::from([0]),
             ..JoinConstraints::default()
         },
     )
