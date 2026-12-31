@@ -41,7 +41,7 @@ use super::{
     script_match::{script_match_inputs, script_match_takes},
     se_program::{self, PlannedSe},
     verification::{PreparedPublication, PublicationContext, PublicationInputs},
-    work_gain::{GainReceipt, PassCache},
+    work_gain::{GainReceipt, GainReferencePolicy, PassCache},
     ExecutableIdentity, VoicePassError, VoicePassOptions, VoicePassOutcome,
 };
 use crate::workflow::{self, BuildOutput, OutcomeReason, Status};
@@ -98,7 +98,7 @@ pub(crate) fn finish_edit_with_drop_energy_cached(
         program,
         gain,
         frozen_gain_reference,
-    } = PreparedPublication::load(&inputs, ready, true)?;
+    } = PreparedPublication::load(&inputs, ready, GainReferencePolicy::FreezeIfMissing)?;
     let archived = &archived;
     let mut warnings = warnings;
     if let Some(outcome) = edit::stop_on_non_quiet_drop(drop_energy, &work, snapshot, &gain)? {

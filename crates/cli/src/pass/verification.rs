@@ -35,7 +35,7 @@ use super::{
     post_build, publication, read,
     script_match::{script_match_inputs, script_match_takes},
     se_program::PlannedSe,
-    work_gain::{self, GainReceipt, PassCache, VoicePlanner},
+    work_gain::{self, GainReceipt, GainReferencePolicy, PassCache, VoicePlanner},
     ExecutableIdentity, VoicePassError, VoicePassOptions, VoicePassOutcome,
 };
 use crate::workflow::OutcomeReason;
@@ -82,7 +82,7 @@ pub(crate) fn check_published_edit_cached(
         program,
         gain,
         frozen_gain_reference: _,
-    } = PreparedPublication::load(&inputs, ready, false)?;
+    } = PreparedPublication::load(&inputs, ready, GainReferencePolicy::RequireFrozen)?;
     let PublicationInputs {
         track,
         options,
@@ -131,7 +131,7 @@ impl PreparedPublication {
     pub(super) fn load(
         input: &PublicationInputs<'_>,
         ready: &ReadyEditLedgerV3,
-        building: bool,
+        reference_policy: GainReferencePolicy,
     ) -> Result<Self, VoicePassError> {
         let PublicationInputs {
             track,
@@ -144,11 +144,6 @@ impl PreparedPublication {
         let archived = load_analysis(root, &track.snapshot, *id)?;
         let executable = ExecutableIdentity::current()?;
         let work = track.load_build_work(options.work_root)?;
-        let reference_policy = if building {
-            work_gain::GainReferencePolicy::FreezeIfMissing
-        } else {
-            work_gain::GainReferencePolicy::RequireFrozen
-        };
         let (program, gain, frozen_gain_reference) = otohane_render::build_timing::measure(
             otohane_render::build_timing::TimingStage::WorkGainResolve,
             || {
@@ -739,12 +734,8 @@ mod tests {
             context: Some(&context),
         };
 
-        let (_, receipt, frozen) = work_gain::resolve(
-            planner,
-            &options,
-            work_gain::GainReferencePolicy::FreezeIfMissing,
-        )
-        .unwrap();
+        let (_, receipt, frozen) =
+            work_gain::resolve(planner, &options, GainReferencePolicy::FreezeIfMissing).unwrap();
         let frozen = frozen.expect("first build with target_lufs freezes gain reference");
         assert_eq!(receipt.gain_reference, Some(frozen));
 
@@ -753,23 +744,15 @@ mod tests {
             .join("gain-reference.json");
         otohane_io::work::save_gain_reference(&ref_path, &frozen).unwrap();
 
-        let (_, verified_receipt, pending) = work_gain::resolve(
-            planner,
-            &options,
-            work_gain::GainReferencePolicy::RequireFrozen,
-        )
-        .unwrap();
+        let (_, verified_receipt, pending) =
+            work_gain::resolve(planner, &options, GainReferencePolicy::RequireFrozen).unwrap();
         assert_eq!(verified_receipt.gain_reference, Some(frozen));
         assert!(pending.is_none());
 
         fs::remove_file(&ref_path).unwrap();
 
-        let missing_err = work_gain::resolve(
-            planner,
-            &options,
-            work_gain::GainReferencePolicy::RequireFrozen,
-        )
-        .unwrap_err();
+        let missing_err =
+            work_gain::resolve(planner, &options, GainReferencePolicy::RequireFrozen).unwrap_err();
         assert!(matches!(missing_err, VoiceBuildError::Stopped { .. }));
 
         let checked = CheckedEdit {
