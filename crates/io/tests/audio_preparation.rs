@@ -1,9 +1,7 @@
 #![cfg(test)]
 
-#[path = "support/lock.rs"]
-pub mod lock;
-#[path = "support/wave.rs"]
-pub mod wave;
+mod support;
+
 use otohane_io::{
     snapshot::{
         hash_path, preparation_io_stats, reset_preparation_io_stats, ProfileInput,
@@ -14,9 +12,8 @@ use otohane_io::{
 use otohane_plan::snapshot::ContentHash;
 use std::{fs, sync::Barrier, thread};
 
-use lock::test_lock;
-
-use wave::{pcm, Container};
+use support::lock::test_lock;
+use support::wave::{pcm, Container};
 fn fixture_audio(path: &std::path::Path, container: Container, bits: u16) {
     fs::write(
         path,

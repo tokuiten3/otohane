@@ -1,11 +1,12 @@
 #![cfg(test)]
 
-#[path = "support/wave.rs"]
-pub mod wave;
+mod support;
+
 use otohane_io::{audio::read_verified_pcm24, se_rate};
 use otohane_plan::snapshot::ContentHash;
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
+use support::wave;
 
 #[test]
 fn cal27_filter_preserves_phase_and_rejects_stopband_tone() {

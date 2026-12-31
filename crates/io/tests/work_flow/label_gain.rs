@@ -65,7 +65,8 @@ fn label_gain_work(
     (dir, catalog)
 }
 
-pub(super) fn prepare_track_loads_label_gain_adjustments_and_scopes_them_to_the_selected_track() {
+#[test]
+fn prepare_track_loads_label_gain_adjustments_and_scopes_them_to_the_selected_track() {
     let (dir, catalog) = label_gain_work(
         "はじめ\n[SE: 足音]\n[SE: 足音]\nおわり\n",
         "はじめ\n[SE: 足音]\nおわり\n",
@@ -79,7 +80,8 @@ pub(super) fn prepare_track_loads_label_gain_adjustments_and_scopes_them_to_the_
     assert!(tr2.se_label_gain_adjustments.is_empty());
 }
 
-pub(super) fn prepare_track_matches_normalized_script_label() {
+#[test]
+fn prepare_track_matches_normalized_script_label() {
     let (dir, catalog) = label_gain_work(
         "はじめ\n[SE: 足音]\nおわり\n",
         "はじめ\nおわり\n",
@@ -90,7 +92,8 @@ pub(super) fn prepare_track_matches_normalized_script_label() {
     assert_eq!(track.se_label_gain_adjustments["足音"].db(), 6.0);
 }
 
-pub(super) fn prepare_track_accepts_continuous_label_gain() {
+#[test]
+fn prepare_track_accepts_continuous_label_gain() {
     let (dir, mut catalog) = label_gain_work(
         "はじめ\n[SE: 足音、以降]\n[SE: 足音 停止]\nおわり\n",
         "はじめ\nおわり\n",
@@ -113,7 +116,8 @@ pub(super) fn prepare_track_accepts_continuous_label_gain() {
     assert_eq!(track.se_label_gain_adjustments["足音"].db(), 6.0);
 }
 
-pub(super) fn prepare_track_rejects_unknown_unused_and_other_track_only_label_gain() {
+#[test]
+fn prepare_track_rejects_unknown_unused_and_other_track_only_label_gain() {
     use otohane_io::work::{SeLabelGainError, SeLabelGainErrorKind};
 
     for (tr1, tr2, label, kind) in [
@@ -158,7 +162,8 @@ pub(super) fn prepare_track_rejects_unknown_unused_and_other_track_only_label_ga
     }
 }
 
-pub(super) fn prepare_track_rejects_label_gain_without_se_cues() {
+#[test]
+fn prepare_track_rejects_label_gain_without_se_cues() {
     let (dir, catalog) = label_gain_work("はじめ\n", "はじめ\n", &[("足音", 6.0)], &[]);
     let Err(error) = prepare_with_catalog(dir.path(), "Tr1", &catalog) else {
         panic!("label gain without SE cues must be rejected");
@@ -167,7 +172,8 @@ pub(super) fn prepare_track_rejects_label_gain_without_se_cues() {
     assert!(error.to_string().contains("unused SE label"));
 }
 
-pub(super) fn final_excerpt_ignores_label_gain_usage() {
+#[test]
+fn final_excerpt_ignores_label_gain_usage() {
     let (dir, _) = label_gain_work("はじめ\n", "はじめ\n", &[("未知", 6.0)], &[]);
     let root = dir.path();
     let work = Work::load_final_excerpt(root, "Tr1", &root.join("voice01.wav")).unwrap();
@@ -176,7 +182,8 @@ pub(super) fn final_excerpt_ignores_label_gain_usage() {
     assert!(track.labels.is_none());
 }
 
-pub(super) fn build_settings_are_scoped_to_track_label_gain() {
+#[test]
+fn build_settings_are_scoped_to_track_label_gain() {
     let (dir, catalog) = label_gain_work(
         "はじめ\n[SE: 足音]\nおわり\n",
         "はじめ\n[SE: 足音]\nおわり\n",
@@ -233,8 +240,8 @@ pub(super) fn build_settings_are_scoped_to_track_label_gain() {
     );
 }
 
-pub(super) fn label_gain_equivalent_spellings_signed_zero_comments_and_key_order_preserve_build_hash(
-) {
+#[test]
+fn label_gain_equivalent_spellings_signed_zero_comments_and_key_order_preserve_build_hash() {
     let (dir, catalog) = label_gain_work(
         "はじめ\n[SE: 足音]\n[SE: 衣擦れ]\n",
         "はじめ\n",
@@ -263,7 +270,8 @@ pub(super) fn label_gain_equivalent_spellings_signed_zero_comments_and_key_order
     );
 }
 
-pub(super) fn label_gain_changes_preserve_analysis_snapshot_and_raw_config_change_guard() {
+#[test]
+fn label_gain_changes_preserve_analysis_snapshot_and_raw_config_change_guard() {
     let (dir, catalog) = label_gain_work("はじめ\n[SE: 足音]\n", "はじめ\n", &[("足音", 0.0)], &[]);
     let root = dir.path();
     let baseline = prepare_build_track(root, &catalog, "Tr1");

@@ -1,9 +1,7 @@
-mod links;
-#[expect(
+#![allow(
     dead_code,
-    reason = "Tests use different subsets of shared WAV fixtures"
+    reason = "Integration tests use different subsets of these helpers"
 )]
-mod wave;
-
-pub use links::link_fixture;
-pub use wave::{pcm, write_pcm24, Container};
+pub mod links;
+pub mod lock;
+pub mod wave;

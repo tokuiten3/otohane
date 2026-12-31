@@ -550,7 +550,7 @@ fn audition_pack_pcm_and_cache_follow_the_current_ranges_and_roles() {
     cli(&out, &work.join("fit.json"), true, 4);
     assert!(!work.join("fit.json").exists());
     let alias = root.join("source-alias");
-    io_fixture::link_fixture(&work, &alias, true);
+    io_fixture::links::link_fixture(&work, &alias, true);
     cli(&alias.join("preview"), &cache, false, 4);
     assert!(!work.join("preview").exists());
     let recorded = cli(&out, &cache, true, 0);

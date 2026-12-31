@@ -5,9 +5,10 @@ use otohane_io::work::Work;
 use std::fs;
 
 use super::fixtures::{prepare_track, project, wav, write, SINGLE_TRACK};
-use super::support;
+use super::support::{links::link_fixture, wave};
 
-pub(super) fn overrides_marker_and_measured_processed_audio() {
+#[test]
+fn overrides_marker_and_measured_processed_audio() {
     use otohane_dsp::synchronization::{ChannelLag, SyncProfile, SyncStatus};
     use otohane_io::snapshot::ProcessedSyncFailure;
     use otohane_plan::snapshot::AudioRole;
@@ -41,8 +42,8 @@ pub(super) fn overrides_marker_and_measured_processed_audio() {
         write(
             root,
             name,
-            support::pcm(
-                support::Container::Riff,
+            wave::pcm(
+                wave::Container::Riff,
                 48_000,
                 2,
                 16,
@@ -190,7 +191,8 @@ pub(super) fn overrides_marker_and_measured_processed_audio() {
     }
 }
 
-pub(super) fn explicit_null_override_clears_inherited_marker() {
+#[test]
+fn explicit_null_override_clears_inherited_marker() {
     let dir = project(
         &[("voice.wav", 4800), ("marker.wav", 4800)],
         &[
@@ -206,7 +208,8 @@ pub(super) fn explicit_null_override_clears_inherited_marker() {
     assert!(work.tracks[1].audio.marker.is_some());
 }
 
-pub(super) fn processed_is_allowed_per_track_after_overrides() {
+#[test]
+fn processed_is_allowed_per_track_after_overrides() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     for name in ["voice1.wav", "voice2.wav", "processed.wav"] {
@@ -235,7 +238,8 @@ pub(super) fn processed_is_allowed_per_track_after_overrides() {
     }
 }
 
-pub(super) fn explicit_delivery_mute_requires_delivery() {
+#[test]
+fn explicit_delivery_mute_requires_delivery() {
     let dir = project(
         &[("voice.wav", 4800), ("center.wav", 4800)],
         &[("script", "hello")],
@@ -256,13 +260,14 @@ pub(super) fn explicit_delivery_mute_requires_delivery() {
     }
 }
 
-pub(super) fn audio_roles_cannot_share_same_file_or_inode() {
+#[test]
+fn audio_roles_cannot_share_same_file_or_inode() {
     let dir = project(
         &[("voice.wav", 4800), ("center.wav", 4800)],
         &[("script", "hello")],
     );
     let root = dir.path();
-    support::link_fixture(root.join("voice.wav"), root.join("alias.wav"), false);
+    link_fixture(root.join("voice.wav"), root.join("alias.wav"), false);
     let base = "schema: otohane.work.v1\nwork_id: W\noutput: out\ntracks: [Tr1]\nscript: script\n";
     for audio in [
         "{edit: voice.wav, marker: ./voice.wav}",

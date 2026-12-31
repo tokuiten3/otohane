@@ -385,8 +385,8 @@ fn verified_wav_analysis_derives_envelope_and_stereo_marker_pulses() {
     }
     fs::write(edit_path, edit).unwrap();
     let write_marker = |head| {
-        let bytes = io_fixture::pcm(
-            io_fixture::Container::Riff,
+        let bytes = io_fixture::wave::pcm(
+            io_fixture::wave::Container::Riff,
             super::support::RATE,
             2,
             16,

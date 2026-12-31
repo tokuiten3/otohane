@@ -2,7 +2,8 @@ use otohane_io::script::LineKind;
 use otohane_io::script::Script;
 use std::fs;
 
-pub(super) fn script_ids_survive_distant_changes() {
+#[test]
+fn script_ids_survive_distant_changes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("script.txt");
     fs::write(&path, "one\ntwo\nthree\nfour\nfive\n").unwrap();
@@ -13,7 +14,8 @@ pub(super) fn script_ids_survive_distant_changes() {
     assert_eq!(first.lines[2].id, later.lines[2].id);
 }
 
-pub(super) fn script_ignores_decorative_rules_but_keeps_performable_lines() {
+#[test]
+fn script_ignores_decorative_rules_but_keeps_performable_lines() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Tr1.txt");
     fs::write(
@@ -35,7 +37,8 @@ pub(super) fn script_ignores_decorative_rules_but_keeps_performable_lines() {
     }
 }
 
-pub(super) fn compiled_script_rejects_legacy_schema_and_editing_variant() {
+#[test]
+fn compiled_script_rejects_legacy_schema_and_editing_variant() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     fs::create_dir(root.join("export")).unwrap();

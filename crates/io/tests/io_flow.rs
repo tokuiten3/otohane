@@ -1,9 +1,7 @@
 #![cfg(test)]
 
-#[path = "support/links.rs"]
-pub mod links;
-#[path = "support/wave.rs"]
-pub mod wave;
+mod support;
+
 use otohane_io::{
     audio::AudioReader,
     filesystem::{
@@ -15,6 +13,7 @@ use std::{
     io::{self, Write},
     path::Path,
 };
+use support::{links, wave};
 
 fn samples(container: wave::Container) -> Vec<u8> {
     wave::pcm(container, 48_000, 2, 16, 2, |frame, channel| {

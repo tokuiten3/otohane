@@ -1,11 +1,7 @@
 #![cfg(test)]
 
-#[path = "support/links.rs"]
-pub mod links;
-#[path = "support/lock.rs"]
-pub mod lock;
-#[path = "support/wave.rs"]
-pub mod wave;
+mod support;
+
 use otohane_io::{
     envelope_levels::{
         read_verified_levels, read_verified_levels_with_registry, read_verified_levels_with_window,
@@ -17,10 +13,10 @@ use otohane_io::{
 use otohane_plan::snapshot::ContentHash;
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
+use support::links;
 
-use lock::test_lock;
-use wave::write_pcm24;
-
+use support::lock::test_lock;
+use support::wave::write_pcm24;
 fn envelope_entry(root: &Path) -> std::path::PathBuf {
     let mut entries = fs::read_dir(root.join("envelope"))
         .unwrap()

@@ -2,9 +2,10 @@ use otohane_io::{script::Script, work::Work};
 use std::fs;
 
 use super::fixtures::wav;
-use super::support;
+use super::support::links::link_fixture;
 
-pub(super) fn unison_event_without_reference_uses_first_listed_voice() {
+#[test]
+fn unison_event_without_reference_uses_first_listed_voice() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("script.yaml");
     std::fs::write(
@@ -46,7 +47,8 @@ timeline:
     assert_eq!(script.events["se0001"].offset, Some(1));
 }
 
-pub(super) fn allow_solo_is_rejected_outside_parallel_group_and_unison() {
+#[test]
+fn allow_solo_is_rejected_outside_parallel_group_and_unison() {
     let dir = tempfile::tempdir().unwrap();
     for (name, block) in [
         (
@@ -72,7 +74,8 @@ pub(super) fn allow_solo_is_rejected_outside_parallel_group_and_unison() {
     }
 }
 
-pub(super) fn resolves_speaker_roles_without_suggesting_another_actors_recording() {
+#[test]
+fn resolves_speaker_roles_without_suggesting_another_actors_recording() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let config = root.join("otohane.yaml");
@@ -117,13 +120,14 @@ tracks:
     assert_eq!(work.config_sha256, Work::load(root).unwrap().config_sha256);
 }
 
-pub(super) fn rejects_shared_recordings_across_resolved_speaker_roles() {
+#[test]
+fn rejects_shared_recordings_across_resolved_speaker_roles() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     for name in ["a.wav", "shared.wav"] {
         wav(&root.join(name), 64);
     }
-    support::link_fixture(root.join("shared.wav"), root.join("alias.wav"), false);
+    link_fixture(root.join("shared.wav"), root.join("alias.wav"), false);
     fs::write(root.join("script.txt"), "test").unwrap();
     for spec in [
         "tracks: [{id: Tr1, voices: {a: {edit: shared.wav}, b: {edit: shared.wav}}}]",
@@ -140,7 +144,8 @@ pub(super) fn rejects_shared_recordings_across_resolved_speaker_roles() {
     }
 }
 
-pub(super) fn parallel_controls_are_typed() {
+#[test]
+fn parallel_controls_are_typed() {
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("track.yaml");

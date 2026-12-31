@@ -1,9 +1,7 @@
 #![cfg(test)]
 
-#[path = "support/lock.rs"]
-pub mod lock;
-#[path = "support/wave.rs"]
-pub mod wave;
+mod support;
+
 use otohane_io::{
     se::CatalogEntry,
     snapshot::{hash_path, preparation_io_stats, reset_preparation_io_stats, ProfileInput},
@@ -11,10 +9,8 @@ use otohane_io::{
 };
 use std::fs;
 
-use lock::test_lock;
-
-use wave::write_pcm24;
-
+use support::lock::test_lock;
+use support::wave::write_pcm24;
 struct Fixture {
     _temp: tempfile::TempDir,
     work: Work,

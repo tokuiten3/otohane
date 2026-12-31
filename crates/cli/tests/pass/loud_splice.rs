@@ -109,7 +109,7 @@ fn samples(sound: Sound, frame: i64) -> [i32; 2] {
 }
 
 fn write_pcm24(path: &Path, sound: Sound) {
-    io_fixture::write_pcm24(
+    io_fixture::wave::write_pcm24(
         path,
         RATE,
         sound.channels() as u16,

@@ -4,7 +4,8 @@ use std::fs;
 
 use super::fixtures::{catalog_entry, prepare_options, project, write, SINGLE_TRACK};
 
-pub(super) fn input_errors_are_not_guessed() {
+#[test]
+fn input_errors_are_not_guessed() {
     let dir = project(&[("v.wav", 4800)], &[("script.txt", "[SE: 波]\n")]);
     let root = dir.path();
     let config =
@@ -48,7 +49,8 @@ pub(super) fn input_errors_are_not_guessed() {
     }
 }
 
-pub(super) fn track_number_and_existing_output_parent() {
+#[test]
+fn track_number_and_existing_output_parent() {
     let dir = project(&[("voice03.wav", 4800)], &[("script3.txt", "hello\n")]);
     let root = dir.path();
     fs::create_dir(root.join("ガ")).unwrap();
@@ -64,7 +66,8 @@ pub(super) fn track_number_and_existing_output_parent() {
         .is_dir());
 }
 
-pub(super) fn rejects_legacy_audio_sequences_and_tuple_tracks() {
+#[test]
+fn rejects_legacy_audio_sequences_and_tuple_tracks() {
     let dir = project(
         &[("voice01.wav", 4800), ("center01.wav", 4800)],
         &[("Tr1.txt", "hello")],
@@ -81,7 +84,8 @@ pub(super) fn rejects_legacy_audio_sequences_and_tuple_tracks() {
     }
 }
 
-pub(super) fn work_text_fields_require_yaml_strings() {
+#[test]
+fn work_text_fields_require_yaml_strings() {
     let dir = project(&[("voice.wav", 4800)], &[("script", "hello")]);
     let root = dir.path();
     let good = SINGLE_TRACK;
@@ -101,7 +105,8 @@ pub(super) fn work_text_fields_require_yaml_strings() {
     assert!(Work::load(root).is_ok());
 }
 
-pub(super) fn identifiers_and_canonically_duplicate_tracks_are_rejected() {
+#[test]
+fn identifiers_and_canonically_duplicate_tracks_are_rejected() {
     let dir = project(&[("voice.wav", 4800)], &[("script", "hello")]);
     let root = dir.path();
     let base = SINGLE_TRACK;

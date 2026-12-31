@@ -33,7 +33,8 @@ fn two_track_files(root: &Path) -> Vec<CatalogEntry> {
     catalog
 }
 
-pub(super) fn build_only_settings_change_the_build_digest_not_the_snapshot() {
+#[test]
+fn build_only_settings_change_the_build_digest_not_the_snapshot() {
     let dir = project(
         &[("voice01.wav", 4800), ("asset.wav", 4800)],
         &[
@@ -161,7 +162,8 @@ pub(super) fn build_only_settings_change_the_build_digest_not_the_snapshot() {
     }
 }
 
-pub(super) fn discontinuous_pause_bounds_are_build_only() {
+#[test]
+fn discontinuous_pause_bounds_are_build_only() {
     use otohane_io::work::PauseBoundsConfig;
 
     let dir = project(&[("voice.wav", 4800)], &[("script.txt", "台詞です\n")]);
@@ -217,7 +219,8 @@ pub(super) fn discontinuous_pause_bounds_are_build_only() {
     }
 }
 
-pub(super) fn build_settings_are_scoped_to_track_gain_adjustments() {
+#[test]
+fn build_settings_are_scoped_to_track_gain_adjustments() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let catalog = two_track_files(root);
@@ -373,7 +376,8 @@ pub(super) fn build_settings_are_scoped_to_track_gain_adjustments() {
     );
 }
 
-pub(super) fn every_se_build_setting_is_bound_to_referencing_track() {
+#[test]
+fn every_se_build_setting_is_bound_to_referencing_track() {
     let dir = project(
         &[("voice.wav", 4800), ("a.wav", 4800), ("b.wav", 4800)],
         &[],
@@ -453,7 +457,8 @@ pub(super) fn every_se_build_setting_is_bound_to_referencing_track() {
     }
 }
 
-pub(super) fn build_settings_guard_rejects_changes_during_preparation() {
+#[test]
+fn build_settings_guard_rejects_changes_during_preparation() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let catalog = two_track_files(root);

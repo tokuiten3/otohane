@@ -10,7 +10,8 @@ use std::fs;
 
 use super::fixtures::{catalog_entry, prepare_options, prepare_track, project, wav, write};
 
-pub(super) fn work_script_and_se_bindings() {
+#[test]
+fn work_script_and_se_bindings() {
     let dir = project(
         &[("voice01.wav", 4800), ("asset.wav", 4800)],
         &[(
@@ -186,7 +187,8 @@ pub(super) fn work_script_and_se_bindings() {
     }
 }
 
-pub(super) fn se_ranges_are_checked_in_source_frames() {
+#[test]
+fn se_ranges_are_checked_in_source_frames() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let path = root.join("labels.yaml");
@@ -236,7 +238,8 @@ pub(super) fn se_ranges_are_checked_in_source_frames() {
     }
 }
 
-pub(super) fn continuous_cue_errors_identify_the_script_lines() {
+#[test]
+fn continuous_cue_errors_identify_the_script_lines() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("script.txt");
     for (text, expected) in [
@@ -261,7 +264,8 @@ pub(super) fn continuous_cue_errors_identify_the_script_lines() {
     }
 }
 
-pub(super) fn patterns_preserve_relative_seconds_and_validate_first_layer() {
+#[test]
+fn patterns_preserve_relative_seconds_and_validate_first_layer() {
     let dir = project(&[("asset.wav", 4800)], &[]);
     let root = dir.path();
     let cat = [catalog_entry("a", &root.join("asset.wav"))];
@@ -281,7 +285,8 @@ pub(super) fn patterns_preserve_relative_seconds_and_validate_first_layer() {
     assert!(Labels::load_in_work(&path, root, &cat).is_err());
 }
 
-pub(super) fn yaml_decimal_seconds_keep_precision_before_ties_even_rounding() {
+#[test]
+fn yaml_decimal_seconds_keep_precision_before_ties_even_rounding() {
     let dir = project(&[("asset.wav", 4800)], &[]);
     let root = dir.path();
     let entry = catalog_entry("a", &root.join("asset.wav"));
@@ -298,7 +303,8 @@ pub(super) fn yaml_decimal_seconds_keep_precision_before_ties_even_rounding() {
     }
 }
 
-pub(super) fn asset_labels_reject_pattern_only_duration_fields() {
+#[test]
+fn asset_labels_reject_pattern_only_duration_fields() {
     let dir = project(&[("asset.wav", 4800)], &[]);
     let root = dir.path();
     let entry = catalog_entry("a", &root.join("asset.wav"));
@@ -319,7 +325,8 @@ pub(super) fn asset_labels_reject_pattern_only_duration_fields() {
     }
 }
 
-pub(super) fn gain_reference_fields_are_checked_when_loading_labels_and_catalog() {
+#[test]
+fn gain_reference_fields_are_checked_when_loading_labels_and_catalog() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let asset = root.join("asset.wav");
@@ -370,7 +377,8 @@ pub(super) fn gain_reference_fields_are_checked_when_loading_labels_and_catalog(
     }
 }
 
-pub(super) fn empty_labels_bind_the_snapshot_without_a_catalog() {
+#[test]
+fn empty_labels_bind_the_snapshot_without_a_catalog() {
     let dir = project(
         &[("voice.wav", 4800)],
         &[
@@ -390,7 +398,8 @@ pub(super) fn empty_labels_bind_the_snapshot_without_a_catalog() {
     assert_eq!(prepared.snapshot.se_labels().unwrap(), labels.sha256);
 }
 
-pub(super) fn numeric_field_names_are_valid_se_labels() {
+#[test]
+fn numeric_field_names_are_valid_se_labels() {
     let dir = project(&[("asset.wav", 4800)], &[]);
     let root = dir.path();
     let entry = catalog_entry("a", &root.join("asset.wav"));
@@ -406,7 +415,8 @@ pub(super) fn numeric_field_names_are_valid_se_labels() {
     assert!(Labels::load_in_work(&path, root, &[entry]).is_err());
 }
 
-pub(super) fn standalone_se_event_gap_override_validates_by_mode() {
+#[test]
+fn standalone_se_event_gap_override_validates_by_mode() {
     use otohane_io::script::Script;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("script.yaml");

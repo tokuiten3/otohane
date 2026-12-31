@@ -9,7 +9,7 @@ use otohane_io::{
     work::{PrepareOptions, Work},
 };
 
-use super::{support, work_yaml};
+use super::support::wave;
 
 pub(super) const SINGLE_TRACK: &str =
     "schema: otohane.work.v1\nwork_id: W\noutput: out\ntracks: [Tr1]\nscript: script\naudio: {edit: voice.wav}\n";
@@ -65,8 +65,8 @@ pub(super) fn wav(path: &Path, frames: u32) {
 pub(super) fn write_wav_samples(path: &Path, frames: u32, sample: impl Fn(usize) -> i16) {
     fs::write(
         path,
-        support::pcm(
-            support::Container::Riff,
+        wave::pcm(
+            wave::Container::Riff,
             48_000,
             2,
             16,
@@ -129,7 +129,9 @@ pub(super) fn two_track_catalog(root: &Path) -> Vec<CatalogEntry> {
 }
 
 pub(super) fn two_track_work_config(tr1: &str, tr2: &str) -> String {
-    work_yaml::work_yaml(&format!("{tr1}{tr2}"), "{track}.txt", "voice{nn}.wav")
+    format!(
+        "schema: otohane.work.v1\nwork_id: W\noutput: out\ntracks:\n{tr1}{tr2}script: '{{track}}.txt'\naudio: {{edit: 'voice{{nn}}.wav'}}\n"
+    )
         + "se: {labels: labels.yaml}\n"
 }
 
