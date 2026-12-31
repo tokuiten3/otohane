@@ -76,7 +76,7 @@ pub(super) fn validate_session_inputs(projection: &SessionProjection) -> Result<
     }
     Ok(extent)
 }
-pub fn validate_gains(projection: &SessionProjection) -> Result<(), String> {
+fn validate_gains(projection: &SessionProjection) -> Result<(), String> {
     for t in &projection.tracks {
         gain(t.gain_db, "track volume", true)?;
     }

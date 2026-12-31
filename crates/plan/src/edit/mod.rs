@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const DECISIONS_SCHEMA_VERSION: &str = "otohane.decisions.v1";
-pub const GAIN_REFERENCE_SCHEMA_VERSION: &str = "otohane.gain-reference.v1";
 pub const DEFAULT_PEAK_CEILING_DBFS: f64 = -1.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]

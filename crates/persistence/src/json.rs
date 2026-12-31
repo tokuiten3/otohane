@@ -159,13 +159,6 @@ pub fn read_json(path: impl AsRef<Path>) -> Result<Value> {
     strict_json_loads(std::fs::read(path)?)
 }
 
-pub fn atomic_write_json(
-    path: impl AsRef<Path>,
-    document: &Value,
-    options: crate::FilePublicationOptions<'_>,
-) -> Result<std::path::PathBuf> {
-    crate::atomic_write_bytes(path, &strict_json_dumps(document)?, options)
-}
 pub fn create_immutable_json(
     path: impl AsRef<Path>,
     document: &Value,

@@ -113,14 +113,6 @@ enum InputMode<'a> {
 }
 
 impl Work {
-    pub fn probe_track(
-        root: &Path,
-        name: &str,
-        source: bool,
-    ) -> io::Result<(String, String, Option<PathBuf>)> {
-        Self::probe_voice(root, name, source, None, None)
-    }
-
     pub fn probe_voice(
         root: &Path,
         name: &str,

@@ -39,10 +39,6 @@ static SHIPPED_VOCABULARY: LazyLock<Arc<Vocabulary>> = LazyLock::new(|| {
 });
 
 impl Vocabulary {
-    pub fn is_shipped(&self) -> bool {
-        *self == **SHIPPED_VOCABULARY
-    }
-
     pub fn reading_alias(&self, surface: &str, kana: &str) -> Option<&str> {
         let aliases = self.reading_aliases.get(surface)?;
         aliases
@@ -198,7 +194,7 @@ mod tests {
     use super::*;
     #[test]
     fn shipped_vocabulary_loads_from_memory() {
-        assert!(load_vocabulary().expect("shipped vocab").is_shipped());
+        load_vocabulary().expect("shipped vocab");
     }
     #[test]
     fn validation_order() {

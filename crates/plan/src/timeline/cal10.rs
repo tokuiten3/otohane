@@ -188,27 +188,8 @@ impl<'a> Evidence<'a> {
     }
 }
 
-pub fn cal10_overlap_frames(rate: u32) -> Result<i64> {
-    cal10_overlap_frames_with_config(rate, &Cal10FadeConfig::default())
-}
-
 pub fn cal10_overlap_frames_with_config(rate: u32, config: &Cal10FadeConfig) -> Result<i64> {
     Ok(Lengths::for_rate_with_config(rate, config)?.sounding)
-}
-
-pub fn cal10_edge_frames(
-    source: SourceRange,
-    direction: FadeDirection,
-    available: i64,
-    evidence: &[DisjointSpans<Source>; 3],
-) -> Result<i64> {
-    cal10_edge_frames_with_config(
-        source,
-        direction,
-        available,
-        evidence,
-        &Cal10FadeConfig::default(),
-    )
 }
 
 pub fn cal10_edge_frames_with_config(
@@ -443,13 +424,6 @@ impl Lengths {
             after: 0,
         }
     }
-}
-
-pub(super) fn handle_windows(
-    ir: &TimelineIr,
-    clock: Clock<Source>,
-) -> Result<DisjointSpans<Source>> {
-    handle_windows_with_config(ir, clock, &Cal10FadeConfig::default())
 }
 
 pub(super) fn handle_windows_with_config(
@@ -1008,8 +982,14 @@ mod tests {
         let clip = SourceRange::from_values(source, 10_000, 20_000).expect("clip span");
         let evidence = [known, empty.clone(), empty];
         assert_eq!(
-            cal10_edge_frames(clip, FadeDirection::Out, 10_000, &evidence)
-                .expect("default out ramp"),
+            cal10_edge_frames_with_config(
+                clip,
+                FadeDirection::Out,
+                10_000,
+                &evidence,
+                &default_cfg,
+            )
+            .expect("default out ramp"),
             3_264
         );
         assert_eq!(
@@ -1024,7 +1004,14 @@ mod tests {
             2_400
         );
         assert_eq!(
-            cal10_edge_frames(clip, FadeDirection::In, 10_000, &evidence).expect("default in ramp"),
+            cal10_edge_frames_with_config(
+                clip,
+                FadeDirection::In,
+                10_000,
+                &evidence,
+                &default_cfg,
+            )
+            .expect("default in ramp"),
             2_304
         );
         assert_eq!(
@@ -1039,7 +1026,10 @@ mod tests {
             1_680
         );
 
-        assert_eq!(cal10_overlap_frames(48_000).expect("default overlap"), 336);
+        assert_eq!(
+            cal10_overlap_frames_with_config(48_000, &default_cfg).expect("default overlap"),
+            336
+        );
         assert_eq!(
             cal10_overlap_frames_with_config(
                 48_000,

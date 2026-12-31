@@ -12,8 +12,6 @@ use std::{
     path::{Path, PathBuf},
 };
 pub const RECEIPT: &str = "install-receipt.json";
-pub const PINNED_RUNTIME_RELEASE: &str = "runtime-beatrice-v4";
-pub const PINNED_RUNTIME_REPOSITORY: &str = "tokuiten3/otohane";
 pub const PLATFORM: Option<&str> = if cfg!(all(windows, target_arch = "x86_64")) {
     Some("windows-x86_64")
 } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
@@ -54,7 +52,6 @@ pub struct PinnedAsset {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PinnedRuntimeRelease {
-    pub tag: &'static str,
     pub model: Option<PinnedAsset>,
     pub manifest: Option<PinnedAsset>,
     pub ort: Option<PinnedAsset>,
@@ -111,7 +108,6 @@ pub fn pinned_runtime_release(platform: Option<&str>) -> PinnedRuntimeRelease {
         _ => None,
     };
     PinnedRuntimeRelease {
-        tag: PINNED_RUNTIME_RELEASE,
         model: Some(PINNED_MODEL),
         manifest: Some(PINNED_MANIFEST),
         ort,

@@ -10,8 +10,6 @@ pub enum TimingStage {
     ReadVerifiedPcm24Mix,
     ReadVerifiedPcm24Voice,
     PublishReport,
-    Verify,
-    PublishVerify,
     WorkGainResolve,
     VoiceTimelineHash,
     SoundcraftBinaryHash,

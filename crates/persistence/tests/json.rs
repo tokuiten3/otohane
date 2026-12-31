@@ -1,4 +1,4 @@
-use otohane_persistence::{atomic_write_json, read_json, strict_json_dumps, strict_json_loads};
+use otohane_persistence::{read_json, strict_json_dumps, strict_json_loads};
 use proptest::prelude::*;
 use serde_json::{json, Value};
 
@@ -49,11 +49,11 @@ fn strict_json_roundtrips_and_rejects_nonfinite_numbers() {
 }
 
 #[test]
-fn json_publication_roundtrips_and_rejects_invalid_input() {
+fn json_file_roundtrips_and_rejects_duplicate_keys() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("document.json");
     let value = json!({"source_id":"声", "start_frame":0, "end_frame":42});
-    atomic_write_json(&path, &value, Default::default()).unwrap();
+    std::fs::write(&path, strict_json_dumps(&value).unwrap()).unwrap();
     assert_eq!(read_json(&path).unwrap(), value);
     std::fs::write(&path, br#"{"source_id":"a","source_id":"b"}"#).unwrap();
     assert!(read_json(&path).is_err());

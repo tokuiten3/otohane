@@ -383,8 +383,7 @@ pub(super) fn run(
     drop(runner);
     let mut report = Report::from_tracks(args.command.stage(), tracks);
     let cross_track_diff_lu = Some(work.resolved_settings.qc.cross_track_diff_lu);
-    report.se_cross_track_findings =
-        se_divergence::find_with_limit(&se_levels, cross_track_diff_lu);
+    report.se_cross_track_findings = se_divergence::find(&se_levels, cross_track_diff_lu);
     if args.command == Command::Check && args.check_build_reports.is_empty() {
         report.inputs = Some(super::report::Inputs {
             edit: selected

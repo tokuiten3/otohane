@@ -1,8 +1,5 @@
 mod cal10;
-pub use cal10::{
-    cal10_edge_frames, cal10_edge_frames_with_config, cal10_overlap_frames,
-    cal10_overlap_frames_with_config, Cal10FadeConfig,
-};
+pub use cal10::{cal10_edge_frames_with_config, cal10_overlap_frames_with_config, Cal10FadeConfig};
 
 use crate::{
     bundle::{MediaAsset, MediaId, SourceMaterial},
@@ -710,9 +707,6 @@ impl TimelineIr {
             .iter()
             .filter_map(|seam| seam.request_at(seam.boundary_index))
             .collect()
-    }
-    pub fn cal10_handle_windows(&self, clock: Clock<Source>) -> Result<DisjointSpans<Source>> {
-        cal10::handle_windows(self, clock)
     }
     pub fn cal10_handle_windows_with_config(
         &self,
