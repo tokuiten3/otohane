@@ -9,7 +9,7 @@ pub struct EventPlacement {
     pub standalone: bool,
     pub gap_override_s: Option<f64>,
     pub utterance: Option<String>,
-    pub at: String,
+    pub at: EventAnchor,
     pub owner: Option<String>,
     pub angle: Option<f64>,
     pub pan: Option<f64>,
@@ -901,19 +901,15 @@ pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Res
                     return Err(invalid(format!("duplicate SE anchor_id {anchor}")));
                 }
             }
-            let at = optional(event, "at", "start")?;
-            let valid_at = match entry {
-                TimelineBlock::SeEvent { .. } => matches!(at, "start" | "end"),
-                TimelineBlock::Utterance { .. } => {
-                    matches!(at, "start" | "end")
-                        || at
-                            .strip_prefix("cue:")
-                            .is_some_and(|k| block["cues"].get(k).is_some())
-                }
-            };
-            if !valid_at {
-                return Err(invalid("unknown SE cue"));
-            }
+            let at = EventAnchor::parse(optional(event, "at", "start")?)
+                .filter(|at| match (entry, at) {
+                    (_, EventAnchor::Start | EventAnchor::End) => true,
+                    (TimelineBlock::Utterance { .. }, EventAnchor::Cue(cue)) => {
+                        block["cues"].get(cue).is_some()
+                    }
+                    (TimelineBlock::SeEvent { .. }, EventAnchor::Cue(_)) => false,
+                })
+                .ok_or_else(|| invalid("unknown SE cue"))?;
             let (mode, label, linked_start) = match optional(event, "action", "once")? {
                 "once" => (CueMode::OneShot, field(event, "label")?.to_owned(), None),
                 "stream_start" => {
@@ -953,12 +949,13 @@ pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Res
                 let resolved_angle = owner
                     .as_deref()
                     .and_then(|s| lookahead_angles.get(s).or_else(|| angles.get(s)).copied());
-                let offset = at
-                    .strip_prefix("cue:")
-                    .and_then(|id| block["cues"][id]["codepoint_offset"].as_u64())
-                    .map(usize::try_from)
-                    .transpose()
-                    .map_err(|_| invalid("cue offset exceeds platform limit"))?;
+                let offset = match &at {
+                    EventAnchor::Cue(cue) => block["cues"][cue]["codepoint_offset"].as_u64(),
+                    EventAnchor::Start | EventAnchor::End => None,
+                }
+                .map(usize::try_from)
+                .transpose()
+                .map_err(|_| invalid("cue offset exceeds platform limit"))?;
                 script.events.insert(
                     key.clone(),
                     EventPlacement {
@@ -966,7 +963,7 @@ pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Res
                         angle: resolved_angle,
                         owner,
                         pan,
-                        at: at.into(),
+                        at,
                         utterance: utterance.clone(),
                         standalone,
                         gap_override_s,

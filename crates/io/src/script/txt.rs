@@ -1,3 +1,4 @@
+use super::EventAnchor;
 use crate::invalid;
 use otohane_foundation::config::CastMember;
 use serde::Serialize;
@@ -77,7 +78,7 @@ pub struct InspectSeEvent {
     pub label: String,
     #[serde(flatten)]
     pub action: SeAction,
-    pub at: String,
+    pub at: EventAnchor,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -399,7 +400,7 @@ pub(crate) struct ParsedSe {
 }
 
 impl ParsedSe {
-    fn into_event(self, at: String, mode: &'static str) -> InspectSeEvent {
+    fn into_event(self, at: EventAnchor, mode: &'static str) -> InspectSeEvent {
         InspectSeEvent {
             id: String::new(),
             anchor_id: self.anchor_id,
@@ -1027,9 +1028,9 @@ pub(crate) fn parse_speech(
     for (idx, (offset, parsed)) in raw_events.into_iter().enumerate() {
         let clamped = clamp(offset);
         let at = if clamped == 0 {
-            "start".to_owned()
+            EventAnchor::Start
         } else if clamped == length {
-            "end".to_owned()
+            EventAnchor::End
         } else {
             let key = format!("se_cue_{}", idx + 1);
             cues.insert(
@@ -1038,7 +1039,7 @@ pub(crate) fn parse_speech(
                     codepoint_offset: clamped,
                 },
             );
-            format!("cue:{key}")
+            EventAnchor::Cue(key)
         };
         se_events.push(parsed.into_event(at, "inline"));
     }
@@ -1501,7 +1502,7 @@ impl TxtParser {
             "concurrent_next"
         };
         self.timeline
-            .push(TxtBlock::Se(se.into_event("start".to_owned(), mode)));
+            .push(TxtBlock::Se(se.into_event(EventAnchor::Start, mode)));
         Ok(())
     }
 

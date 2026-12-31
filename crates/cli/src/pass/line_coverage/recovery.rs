@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::io;
 
+use otohane_io::script::cue_key;
 use otohane_io::work::PreparedTrack;
 use otohane_perception::dialogue::kana::reading_kana;
 use otohane_perception::observation::check_line_reading;
@@ -57,7 +58,7 @@ pub(super) fn cue_candidates(
 ) -> io::Result<BTreeMap<String, Vec<i64>>> {
     let mut result = BTreeMap::new();
     for (utterance, cue, offset) in track.script.inline_cues() {
-        let id = format!("{utterance}:cue:{cue}");
+        let id = cue_key(utterance, cue);
         let frames = result.entry(id.clone()).or_insert_with(Vec::new);
         let Some(local) = local else {
             continue;

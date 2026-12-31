@@ -2,7 +2,7 @@ use super::resolve_program_point;
 use super::spacing::SeTimingEvidence;
 use crate::util::invalid;
 use otohane_io::{
-    script::{CueMode, Line, LineKind},
+    script::{cue_key, CueMode, EventAnchor, Line, LineKind},
     work::PreparedTrack,
 };
 use otohane_plan::{
@@ -75,10 +75,9 @@ pub(in crate::pass) fn bind_ledger_anchors<'a>(
             }
             continue;
         }
-        if event.offset.is_some() {
-            let cue = format!("{utterance}:{}", event.at);
+        if let (EventAnchor::Cue(cue), Some(_)) = (&event.at, event.offset) {
             let frames = candidates
-                .and_then(|all| all.get(&cue))
+                .and_then(|all| all.get(&cue_key(utterance, cue)))
                 .map(Vec::as_slice)
                 .unwrap_or_default();
             let Some(point) = ledger.cue_anchor(utterance, frames).map_err(invalid)? else {
@@ -122,12 +121,12 @@ pub(in crate::pass) fn bind_ledger_anchors<'a>(
         } else {
             range
         };
-        let sample = match event.at.as_str() {
-            "start" => reading.start(),
-            "end" => reading.end(),
-            cue => {
+        let sample = match &event.at {
+            EventAnchor::Start => reading.start(),
+            EventAnchor::End => reading.end(),
+            at @ EventAnchor::Cue(_) => {
                 return Err(invalid(format!(
-                    "unresolved cue {key} at {cue}: manual source anchor required"
+                    "unresolved cue {key} at {at}: manual source anchor required"
                 )))
             }
         };

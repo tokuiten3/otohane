@@ -14,6 +14,7 @@ use otohane_io::{
     analysis,
     audio::AudioReader,
     observation_cache::ObservationCache,
+    script::split_cue_key,
     timeline::TimelineDocument,
     timeline_v3,
     work::{ProbeTrack, Work},
@@ -464,9 +465,8 @@ fn cue_anchors(
 ) -> io::Result<Value> {
     let mut results = serde_json::Map::new();
     for (cue, frames) in cues {
-        let (utterance, _) = cue
-            .split_once(":cue:")
-            .ok_or_else(|| invalid("invalid inline cue key"))?;
+        let (utterance, _) =
+            split_cue_key(&cue).ok_or_else(|| invalid("invalid inline cue key"))?;
         let result = if let Some(ledger) = ledger {
             match ledger.cue_anchor(utterance, &frames).map_err(invalid)? {
                 Some(point) => json!({

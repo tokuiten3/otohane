@@ -1,6 +1,12 @@
 use super::{add, LaneInput, Timeline};
-use crate::{invalid, script::Script};
-use std::{collections::BTreeMap, io};
+use crate::{
+    invalid,
+    script::{cue_key, EventAnchor, Script},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
 
 impl Timeline {
     pub(super) fn resolve_events(
@@ -82,34 +88,27 @@ impl Timeline {
                         .utterance
                         .as_deref()
                         .ok_or_else(|| invalid("missing event utterance"))?;
-                    if let Some(cue) = event.at.strip_prefix("cue:") {
-                        let mut points = std::collections::BTreeSet::new();
-                        for (speaker, input) in inputs {
-                            for &p in input
-                                .cue_candidates
-                                .get(&format!("{utterance}:cue:{cue}"))
-                                .into_iter()
-                                .flatten()
-                            {
-                                for c in &self.lanes[speaker].clips {
-                                    if c.utterance_id == utterance
-                                        && c.source[0] <= p
-                                        && p < c.source[1]
-                                    {
-                                        points.insert(c.program[0] + (p - c.source[0]));
+                    let block = || self.blocks.get(utterance);
+                    match &event.at {
+                        EventAnchor::Start => block().map(|span| span[0]),
+                        EventAnchor::End => block().map(|span| span[1]),
+                        EventAnchor::Cue(cue) => {
+                            let key = cue_key(utterance, cue);
+                            let mut points = BTreeSet::new();
+                            for (speaker, input) in inputs {
+                                for &p in input.cue_candidates.get(&key).into_iter().flatten() {
+                                    for c in &self.lanes[speaker].clips {
+                                        if c.utterance_id == utterance
+                                            && c.source[0] <= p
+                                            && p < c.source[1]
+                                        {
+                                            points.insert(c.program[0] + (p - c.source[0]));
+                                        }
                                     }
                                 }
                             }
+                            points.first().copied().filter(|_| points.len() == 1)
                         }
-                        if points.len() == 1 {
-                            points.first().copied()
-                        } else {
-                            None
-                        }
-                    } else {
-                        self.blocks
-                            .get(utterance)
-                            .map(|span| span[usize::from(event.at == "end")])
                     }
                 }
             }

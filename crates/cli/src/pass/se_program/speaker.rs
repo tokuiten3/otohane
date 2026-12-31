@@ -287,7 +287,7 @@ mod tests {
     use super::*;
     use crate::pass::test_support::{dialogue_track, hash, snapshot};
     use otohane_io::{
-        script::{EventPlacement, Script},
+        script::{EventAnchor, EventPlacement, Script},
         se::Labels,
         timeline_v3::{Clip, Lane, Timeline, SCHEMA},
         work::Work,
@@ -364,7 +364,7 @@ mod tests {
                         standalone: false,
                         gap_override_s: None,
                         utterance: None,
-                        at: "start".into(),
+                        at: EventAnchor::Start,
                         owner: None,
                         angle: None,
                         pan: None,
@@ -377,7 +377,7 @@ mod tests {
                         standalone: false,
                         gap_override_s: None,
                         utterance: None,
-                        at: "end".into(),
+                        at: EventAnchor::End,
                         owner: None,
                         angle: None,
                         pan: None,
@@ -513,7 +513,7 @@ mod tests {
                     standalone: false,
                     gap_override_s: None,
                     utterance: None,
-                    at: "start".into(),
+                    at: EventAnchor::Start,
                     owner: None,
                     angle: None,
                     pan: None,

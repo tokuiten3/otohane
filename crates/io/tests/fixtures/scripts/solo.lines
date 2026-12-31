@@ -28,7 +28,7 @@ line:cbfc1f843b4503c33a5ecfa7 24 Se { label: "風", mode: Stop, linked_start: So
 line:7df31677347a0291aa9c445b 25 Se { label: "雨音", mode: Stop, linked_start: Some("line:9b4806ba493a6243a3691cb0") }
 line:3fe0929c3942d415b516b35f 26 Se { label: "ベル", mode: OneShot, linked_start: None }
 reading line:fa0d77dff52a761fcaae676b ("よるそらとほしぞらだね。", [(0, 1), (0, 1), (1, 2), (1, 2), (2, 3), (3, 5), (3, 5), (3, 5), (3, 5), (5, 6), (6, 7), (7, 8)])
-event line:6848da2213785861da739c3d EventPlacement { offset: Some(6), standalone: false, gap_override_s: None, utterance: Some("line:cf42b92e2ca43227f2581139"), at: "cue:se_cue_1", owner: None, angle: None, pan: None }
-event line:7fd47ea780b8647c864ab732 EventPlacement { offset: None, standalone: false, gap_override_s: None, utterance: Some("line:c876b8e4ce510f0ba302a6fc"), at: "end", owner: None, angle: None, pan: None }
-event line:8ea34d76901efe9c9e735f8a EventPlacement { offset: Some(7), standalone: false, gap_override_s: None, utterance: Some("line:fa0d77dff52a761fcaae676b"), at: "cue:se_cue_1", owner: Some("solo"), angle: Some(90.0), pan: None }
-event line:d46109e70aa917e040346306 EventPlacement { offset: None, standalone: false, gap_override_s: None, utterance: Some("line:c876b8e4ce510f0ba302a6fc"), at: "start", owner: None, angle: None, pan: None }
+event line:6848da2213785861da739c3d EventPlacement { offset: Some(6), standalone: false, gap_override_s: None, utterance: Some("line:cf42b92e2ca43227f2581139"), at: Cue("se_cue_1"), owner: None, angle: None, pan: None }
+event line:7fd47ea780b8647c864ab732 EventPlacement { offset: None, standalone: false, gap_override_s: None, utterance: Some("line:c876b8e4ce510f0ba302a6fc"), at: End, owner: None, angle: None, pan: None }
+event line:8ea34d76901efe9c9e735f8a EventPlacement { offset: Some(7), standalone: false, gap_override_s: None, utterance: Some("line:fa0d77dff52a761fcaae676b"), at: Cue("se_cue_1"), owner: Some("solo"), angle: Some(90.0), pan: None }
+event line:d46109e70aa917e040346306 EventPlacement { offset: None, standalone: false, gap_override_s: None, utterance: Some("line:c876b8e4ce510f0ba302a6fc"), at: Start, owner: None, angle: None, pan: None }

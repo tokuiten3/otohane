@@ -1,7 +1,7 @@
 use super::{add, frames, Clip, Lane, LaneInput, Span, Timeline, SCHEMA};
 use crate::{
     invalid,
-    script::{BlockKind, Script},
+    script::{cue_key, BlockKind, Script},
 };
 use otohane_foundation::config::FadeParams;
 use otohane_plan::interval::SourceRange;
@@ -273,7 +273,7 @@ fn cue_offset(
         .ok_or_else(|| invalid("invalid parallel cue"))?;
     let candidates = inputs[field(lead, "speaker")?]
         .cue_candidates
-        .get(&format!("{lead_id}:cue:{cue}"))
+        .get(&cue_key(lead_id, cue))
         .ok_or_else(|| invalid("unresolved parallel cue anchor"))?;
     let lead = parts
         .get(lead_id)

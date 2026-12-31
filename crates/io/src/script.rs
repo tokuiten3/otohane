@@ -13,6 +13,49 @@ use std::{
     path::Path,
 };
 use unicode_normalization::UnicodeNormalization;
+/// Where an SE event sits on its utterance, written `start`, `end` or `cue:<key>` in scripts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EventAnchor {
+    Start,
+    End,
+    Cue(String),
+}
+
+impl EventAnchor {
+    pub fn parse(at: &str) -> Option<Self> {
+        match at {
+            "start" => Some(Self::Start),
+            "end" => Some(Self::End),
+            _ => at.strip_prefix("cue:").map(|cue| Self::Cue(cue.to_owned())),
+        }
+    }
+}
+
+impl std::fmt::Display for EventAnchor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Start => f.write_str("start"),
+            Self::End => f.write_str("end"),
+            Self::Cue(cue) => write!(f, "cue:{cue}"),
+        }
+    }
+}
+
+impl serde::Serialize for EventAnchor {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+/// Key of an inline cue's source candidates across the whole script.
+pub fn cue_key(utterance: &str, cue: &str) -> String {
+    format!("{utterance}:cue:{cue}")
+}
+
+pub fn split_cue_key(key: &str) -> Option<(&str, &str)> {
+    key.split_once(":cue:")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CueMode {
     OneShot,
@@ -185,9 +228,10 @@ impl Script {
             .then(|| {
                 self.events.values().filter_map(|event| {
                     let utterance = event.utterance.as_deref()?;
-                    let cue = event.at.strip_prefix("cue:")?;
-                    let offset = event.offset?;
-                    Some((utterance, cue, offset))
+                    let EventAnchor::Cue(cue) = &event.at else {
+                        return None;
+                    };
+                    Some((utterance, cue.as_str(), event.offset?))
                 })
             })
             .into_iter()
@@ -544,11 +588,12 @@ impl Script {
                 )?;
                 for (se_idx, se_ev) in parsed.se_events.into_iter().enumerate() {
                     let se_pending_id = format!("pending:{line_number}:se:{se_idx}");
-                    let offset = se_ev
-                        .at
-                        .strip_prefix("cue:")
-                        .and_then(|cue_key| parsed.cues.get(cue_key))
-                        .map(|cue| cue.codepoint_offset);
+                    let offset = match &se_ev.at {
+                        EventAnchor::Cue(cue) => {
+                            parsed.cues.get(cue).map(|cue| cue.codepoint_offset)
+                        }
+                        EventAnchor::Start | EventAnchor::End => None,
+                    };
                     let resolved_angle =
                         se_ev.owner.as_deref().and_then(|s| angles.get(s).copied());
                     push_se_line(
@@ -969,7 +1014,7 @@ timeline:
             .get(&mid_se.id)
             .expect("inline SE must have EventPlacement");
         assert_eq!(placement.utterance.as_deref(), Some(mid_utt.id.as_str()));
-        assert_eq!(placement.at, "cue:se_cue_1");
+        assert_eq!(placement.at, EventAnchor::Cue("se_cue_1".to_owned()));
         assert_eq!(placement.offset, Some(1));
         assert_eq!(placement.owner.as_deref(), Some("solo"));
         assert_eq!(placement.angle, Some(90.0));
@@ -997,13 +1042,13 @@ timeline:
             script.events[&start_se.id].utterance.as_deref(),
             Some(edge_utt.id.as_str())
         );
-        assert_eq!(script.events[&start_se.id].at, "start");
+        assert_eq!(script.events[&start_se.id].at, EventAnchor::Start);
         assert_eq!(script.events[&start_se.id].offset, None);
         assert_eq!(
             script.events[&end_se.id].utterance.as_deref(),
             Some(edge_utt.id.as_str())
         );
-        assert_eq!(script.events[&end_se.id].at, "end");
+        assert_eq!(script.events[&end_se.id].at, EventAnchor::End);
         assert_eq!(script.events[&end_se.id].offset, None);
     }
 
