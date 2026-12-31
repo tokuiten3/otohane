@@ -10,8 +10,8 @@ use otohane_plan::{
     se::GainDb,
     time::{Clock, SampleRate},
     timeline::{
-        ClipRequest, FadeBranch, FadeFallback, FadeLaw, ItemRequest, RequestedFade, SeamTransition,
-        TimelineIr,
+        Cal10Evidence, ClipRequest, FadeBranch, FadeFallback, FadeLaw, ItemRequest, RequestedFade,
+        SeamTransition, TimelineIr,
     },
 };
 
@@ -55,12 +55,14 @@ fn confirmed_clean_and_protection_choose_exact_lengths_without_moving_the_bodies
     .unwrap();
 
     let fades =
-        |known: &DisjointSpans<_>, quiet: &DisjointSpans<_>, protected: &DisjointSpans<_>| {
+        |measured: &DisjointSpans<_>, quiet: &DisjointSpans<_>, protected: &DisjointSpans<_>| {
             voice
                 .with_cal10_fades(
-                    known,
-                    quiet,
-                    protected,
+                    Cal10Evidence {
+                        measured,
+                        quiet,
+                        protected,
+                    },
                     &[],
                     &BTreeSet::new(),
                     &FadeParams::default(),
@@ -188,9 +190,11 @@ fn ramp_quantization_never_attributes_rounding_to_protected_audio() {
     .unwrap();
     let planned = ir
         .with_cal10_fades(
-            &known,
-            &known,
-            &DisjointSpans::empty(source),
+            Cal10Evidence {
+                measured: &known,
+                quiet: &known,
+                protected: &DisjointSpans::empty(source),
+            },
             &[],
             &BTreeSet::new(),
             &FadeParams::default(),

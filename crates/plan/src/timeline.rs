@@ -1,5 +1,5 @@
 mod cal10;
-pub use cal10::{cal10_edge_frames, cal10_overlap_frames};
+pub use cal10::{cal10_edge_frames, cal10_overlap_frames, Cal10Evidence};
 
 use crate::{
     bundle::{MediaAsset, MediaId, SourceMaterial},
@@ -709,17 +709,13 @@ impl TimelineIr {
     }
     pub fn with_cal10_fades(
         &self,
-        measured: &DisjointSpans<Source>,
-        quiet: &DisjointSpans<Source>,
-        protected: &DisjointSpans<Source>,
+        evidence: Cal10Evidence<'_>,
         overrides: &[SeamCrossfadeOverride],
         overlap: &BTreeSet<String>,
         config: &FadeParams,
     ) -> Result<Self> {
         let overrides = self.crossfade_boundaries(overrides)?;
-        let seams = cal10::choose_cal10_fades(
-            self, measured, quiet, protected, &overrides, overlap, config,
-        )?;
+        let seams = cal10::choose_cal10_fades(self, evidence, &overrides, overlap, config)?;
         Self::new(self.clock, self.item_requests(), seams, self.se.clone())
     }
     pub fn with_seam_crossfades(&self, overrides: &[SeamCrossfadeOverride]) -> Result<Self> {

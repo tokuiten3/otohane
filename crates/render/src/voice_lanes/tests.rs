@@ -12,8 +12,8 @@ use otohane_plan::{
     },
     time::{Clock, SampleRate, Source},
     timeline::{
-        ClipRequest, FadeLaw, GapPurpose, ItemRequest, SeamRequest, SilentGap, TimelineIr,
-        TransitionRequest,
+        Cal10Evidence, ClipRequest, FadeLaw, GapPurpose, ItemRequest, SeamRequest, SilentGap,
+        TimelineIr, TransitionRequest,
     },
 };
 
@@ -204,9 +204,11 @@ fn cal10_ramp_keeps_its_exact_length_at_44100_hz() {
         DisjointSpans::new(fixture.clock, vec![fixture.material.bundle().extent()]).unwrap();
     let ir = ir
         .with_cal10_fades(
-            &known,
-            &known,
-            &DisjointSpans::empty(fixture.clock),
+            Cal10Evidence {
+                measured: &known,
+                quiet: &known,
+                protected: &DisjointSpans::empty(fixture.clock),
+            },
             &[],
             &BTreeSet::new(),
             &FadeParams::default(),

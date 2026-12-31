@@ -20,7 +20,7 @@ use otohane_plan::{
     se::GainDb,
     snapshot::ContentHash,
     time::{Clock, Program, SourceFrame},
-    timeline::TimelineIr,
+    timeline::{Cal10Evidence, TimelineIr},
 };
 use otohane_render::voice_build::VoiceBuildError;
 use std::{collections::BTreeSet, io, path::Path};
@@ -262,9 +262,11 @@ impl VoicePlanner<'_> {
         let overrides = self.ready.ledger().crossfade_overrides();
         match &self.archive.acoustics {
             Some(acoustics) => ir.with_cal10_fades(
-                &acoustics.measured,
-                &acoustics.quiet,
-                &acoustics.protected,
+                Cal10Evidence {
+                    measured: &acoustics.measured,
+                    quiet: &acoustics.quiet,
+                    protected: &acoustics.protected,
+                },
                 overrides,
                 overlap,
                 &self.work.resolved_settings.editing.fade,

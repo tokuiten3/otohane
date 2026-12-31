@@ -16,8 +16,8 @@ use otohane_plan::{
     snapshot::{ContentHash, InputSnapshot, InputSnapshotInput, VersionedContent},
     time::{Clock, SampleRate, Source},
     timeline::{
-        FadeLaw, GapPurpose, SeamRequest, SeamTransition, SilenceInsertion, SilentGap, TimelineIr,
-        TransitionRequest,
+        Cal10Evidence, FadeLaw, GapPurpose, SeamRequest, SeamTransition, SilenceInsertion,
+        SilentGap, TimelineIr, TransitionRequest,
     },
     Error, Result,
 };
@@ -395,22 +395,18 @@ fn declared_crossfades_reserve_program_frames_on_both_sides_of_automatic_fades()
     let first = fade("first", "middle", 0.0, 62.5);
     let second = fade("middle", "last", 50.0, 0.0);
     let base = plan_voice_v3(&snapshot, &ledger.clone().try_into().unwrap(), input).unwrap();
+    let evidence = Cal10Evidence {
+        measured: &measured,
+        quiet: &measured,
+        protected: &empty,
+    };
     let automatic = base
-        .with_cal10_fades(
-            &measured,
-            &measured,
-            &empty,
-            &[],
-            &BTreeSet::new(),
-            &FadeParams::default(),
-        )
+        .with_cal10_fades(evidence, &[], &BTreeSet::new(), &FadeParams::default())
         .unwrap();
     let apply = |fades| {
         let edit = ledger.clone().with_seam_crossfades(fades).unwrap();
         base.with_cal10_fades(
-            &measured,
-            &measured,
-            &empty,
+            evidence,
             edit.crossfade_overrides(),
             &BTreeSet::new(),
             &FadeParams::default(),
@@ -458,9 +454,7 @@ fn declared_crossfades_reserve_program_frames_on_both_sides_of_automatic_fades()
             .unwrap();
         let error = spaced
             .with_cal10_fades(
-                &measured,
-                &measured,
-                &empty,
+                evidence,
                 edit.crossfade_overrides(),
                 &BTreeSet::new(),
                 &FadeParams::default(),

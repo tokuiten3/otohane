@@ -32,7 +32,10 @@ use otohane_plan::{
         AudioIdentity, AudioRole, ContentHash, InputSnapshot, InputSnapshotInput, VersionedContent,
     },
     time::{Clock, Program, SampleRate, Source},
-    timeline::{ClipRequest, FadeBranch, ItemRequest, RequestedFade, SeamTransition, TimelineIr},
+    timeline::{
+        Cal10Evidence, ClipRequest, FadeBranch, ItemRequest, RequestedFade, SeamTransition,
+        TimelineIr,
+    },
 };
 use serde_json::{json, Value};
 use std::{
@@ -846,100 +849,47 @@ fn presets_change_cal10_and_gap_discovery_outputs() {
     } = build_synthetic_two_clip_timeline();
     let empty = DisjointSpans::empty(source);
 
-    let default_outside = voice
-        .with_cal10_fades(&known, &gap, &empty, &[], &BTreeSet::new(), &default_fade)
-        .unwrap();
-    let asmr_outside = voice
-        .with_cal10_fades(&known, &gap, &empty, &[], &BTreeSet::new(), &asmr_fade)
-        .unwrap();
-    assert_eq!(
-        default_outside.seams()[0]
-            .choice
-            .map(|c| (c.branch, c.requested)),
-        Some((
-            FadeBranch::OutsideDialogue,
-            RequestedFade::Crossfade { frames: 8_688 },
-        ))
-    );
-    assert_eq!(
-        asmr_outside.seams()[0]
-            .choice
-            .map(|c| (c.branch, c.requested)),
-        Some((
-            FadeBranch::OutsideDialogue,
-            RequestedFade::Crossfade { frames: 9_600 },
-        ))
-    );
+    let spans = |start, end| {
+        let range = SourceRange::from_values(source, start, end).unwrap();
+        DisjointSpans::new(source, vec![range]).unwrap()
+    };
+    let fades = |quiet, protected, config: &FadeParams| {
+        let evidence = Cal10Evidence {
+            measured: &known,
+            quiet,
+            protected,
+        };
+        voice
+            .with_cal10_fades(evidence, &[], &BTreeSet::new(), config)
+            .unwrap()
+    };
 
-    let blocks_outside = DisjointSpans::new(
-        source,
-        vec![SourceRange::from_values(source, 23_000, 23_100).unwrap()],
-    )
-    .unwrap();
-    let default_quiet = voice
-        .with_cal10_fades(
-            &known,
-            &gap,
+    let blocks_outside = spans(23_000, 23_100);
+    for (protected, fade, branch, frames) in [
+        (&empty, &default_fade, FadeBranch::OutsideDialogue, 8_688),
+        (&empty, &asmr_fade, FadeBranch::OutsideDialogue, 9_600),
+        (
             &blocks_outside,
-            &[],
-            &BTreeSet::new(),
             &default_fade,
-        )
-        .unwrap();
-    let narration_quiet = voice
-        .with_cal10_fades(
-            &known,
-            &gap,
+            FadeBranch::QuietHandles,
+            4_608,
+        ),
+        (
             &blocks_outside,
-            &[],
-            &BTreeSet::new(),
             &narration_fade,
-        )
-        .unwrap();
-    assert_eq!(
-        default_quiet.seams()[0]
-            .choice
-            .map(|c| (c.branch, c.requested)),
-        Some((
             FadeBranch::QuietHandles,
-            RequestedFade::Crossfade { frames: 4_608 },
-        ))
-    );
-    assert_eq!(
-        narration_quiet.seams()[0]
-            .choice
-            .map(|c| (c.branch, c.requested)),
-        Some((
-            FadeBranch::QuietHandles,
-            RequestedFade::Crossfade { frames: 3_840 },
-        ))
-    );
+            3_840,
+        ),
+    ] {
+        assert_eq!(
+            fades(&gap, protected, fade).seams()[0]
+                .choice
+                .map(|c| (c.branch, c.requested)),
+            Some((branch, RequestedFade::Crossfade { frames }))
+        );
+    }
 
-    let blocked_handle = DisjointSpans::new(
-        source,
-        vec![SourceRange::from_values(source, 29_999, 30_000).unwrap()],
-    )
-    .unwrap();
-    let default_ramps = voice
-        .with_cal10_fades(
-            &known,
-            &known,
-            &blocked_handle,
-            &[],
-            &BTreeSet::new(),
-            &default_fade,
-        )
-        .unwrap();
-    let dialogue_ramps = voice
-        .with_cal10_fades(
-            &known,
-            &known,
-            &blocked_handle,
-            &[],
-            &BTreeSet::new(),
-            &dialogue_fade,
-        )
-        .unwrap();
+    let blocked_handle = spans(29_999, 30_000);
     let ramp_lengths = |ir: &TimelineIr| match ir.seams()[0].transition {
         SeamTransition::Ramps {
             left: Some(left),
@@ -947,8 +897,15 @@ fn presets_change_cal10_and_gap_discovery_outputs() {
         } => Some((left.range.len(), right.range.len())),
         _ => None,
     };
-    assert_eq!(ramp_lengths(&default_ramps), Some((3_264, 2_304)));
-    assert_eq!(ramp_lengths(&dialogue_ramps), Some((2_400, 1_680)));
+    for (fade, lengths) in [
+        (&default_fade, (3_264, 2_304)),
+        (&dialogue_fade, (2_400, 1_680)),
+    ] {
+        assert_eq!(
+            ramp_lengths(&fades(&known, &blocked_handle, fade)),
+            Some(lengths)
+        );
+    }
 
     let GapFixture {
         snapshot: gap_snapshot,
