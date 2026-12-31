@@ -787,8 +787,6 @@ mod tests {
         let tr1_id = parse_id("Tr1").expect("Tr1 id");
         let reference =
             GainReference::new(-25.0, -23.04, DEFAULT_PEAK_CEILING_DBFS).expect("valid reference");
-        // Unquantized gain is 2.02 dB (-3.02 + 2.02 = -1.00 <= -1.0),
-        // but common=2.0 + offset=0.1 => quantized voice_gain=2.1 dB (-3.02 + 2.1 = -0.92 > -1.0).
         let (snap, meas) =
             measured_track("work", "Tr1", Some(-25.06), -3.02).expect("track overshoot");
         let err = plan_with_reference(
@@ -828,7 +826,6 @@ mod tests {
         assert_eq!(ready.tracks[0].voice_gain.db(), 2.0);
         assert!(-3.06 + ready.tracks[0].voice_gain.db() <= DEFAULT_PEAK_CEILING_DBFS);
 
-        // Negative ceiling-derived gain floors toward -infinity (-0.46 -> -0.5).
         let (snap_hot, meas_hot) =
             measured_track("work", "Tr1", Some(-24.0), -0.54).expect("hot track");
         let out_hot = plan(
@@ -848,7 +845,6 @@ mod tests {
         assert_eq!(ready_hot.common_gain.db(), -0.5);
         assert!(-0.54 + ready_hot.tracks[0].voice_gain.db() <= DEFAULT_PEAK_CEILING_DBFS);
 
-        // Exact decimal boundary (-2.3 + 1.3 = -1.0) is preserved without unnecessary attenuation.
         let (snap_exact, meas_exact) =
             measured_track("work", "Tr1", Some(-24.0), -2.3).expect("exact track");
         let out_exact = plan(

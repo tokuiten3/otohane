@@ -691,7 +691,6 @@ mod tests {
     fn continuous_conflict_checks_post_roll_and_head_offset_but_excludes_switch_crossfade() {
         let f = Fixture::new().expect("fixture");
 
-        // Post-roll extends past second start (not at switch boundary): must conflict.
         let first_post = f
             .cue(
                 "first",
@@ -734,7 +733,6 @@ mod tests {
             }
         );
 
-        // Head offset pulls second placement start before first stop: must conflict.
         let first_head = f
             .cue(
                 "first",
@@ -778,7 +776,6 @@ mod tests {
             }
         );
 
-        // Intentional switch_to crossfade (explicit matching fades == overlap): excluded.
         let mut sw_out = f
             .cue(
                 "out",
