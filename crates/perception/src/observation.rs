@@ -46,13 +46,15 @@ impl Binding {
     ) -> Result<Observation> {
         Observation::new(
             ObservationInput {
+                acquisition: Some(otohane_plan::observation::ObservationAcquisition {
+                    method: method.clone(),
+                    origin,
+                    provenance: Some(provenance),
+                }),
                 id: self.id.clone(),
                 snapshot_id: snapshot.identity(),
                 subject: self.subject.clone(),
-                method: Some(method.clone()),
-                origin: Some(origin),
                 state: ObservationState::Observed(value),
-                provenance: Some(provenance),
             },
             snapshot,
         )

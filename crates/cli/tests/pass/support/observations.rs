@@ -53,6 +53,13 @@ pub(crate) fn recorded(
     .unwrap();
     Observation::new(
         ObservationInput {
+            acquisition: Some(otohane_plan::observation::ObservationAcquisition {
+                method,
+                origin: ObservationOrigin::Replay {
+                    cache_key: identifier,
+                },
+                provenance: None,
+            }),
             id: id.into(),
             snapshot_id: snapshot.identity(),
             subject: ObservationSubject {
@@ -60,12 +67,7 @@ pub(crate) fn recorded(
                 media_id: Some(snapshot.bundle().edit().id().clone()),
                 range: snapshot.bundle().extent(),
             },
-            method: Some(method),
-            origin: Some(ObservationOrigin::Replay {
-                cache_key: identifier,
-            }),
             state: ObservationState::Observed(payload),
-            provenance: None,
         },
         snapshot,
     )

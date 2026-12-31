@@ -15,8 +15,15 @@ fn range(start: i64, end: i64) -> SourceRange {
 }
 fn raw(value: ObservationValue) -> ObservationInput {
     ObservationInput {
-        provenance: None,
-        origin: Some(ObservationOrigin::Live),
+        acquisition: Some(otohane_plan::observation::ObservationAcquisition {
+            method: method(&[
+                ("preprocessing", "none"),
+                ("window_samples", "960"),
+                ("hop_samples", "480"),
+            ]),
+            origin: ObservationOrigin::Live,
+            provenance: None,
+        }),
         id: "observation".into(),
         snapshot_id: hash(3),
         subject: ObservationSubject {
@@ -24,11 +31,6 @@ fn raw(value: ObservationValue) -> ObservationInput {
             media_id: Some(MediaId::new("edit").unwrap()),
             range: range(0, 1000),
         },
-        method: Some(method(&[
-            ("preprocessing", "none"),
-            ("window_samples", "960"),
-            ("hop_samples", "480"),
-        ])),
         state: ObservationState::Observed(value),
     }
 }
@@ -99,8 +101,8 @@ fn acquisition_provenance_is_separate_from_state_origin_and_conditions() {
     let without_details = Observation::new(input.clone(), &snapshot).unwrap();
     assert!(without_details.provenance().is_none());
     let provenance = ObservationProvenance::new(provenance_input()).unwrap();
-    input.provenance = Some(provenance.clone());
-    input.origin = Some(ObservationOrigin::Replay { cache_key: hash(5) });
+    input.acquisition.as_mut().unwrap().provenance = Some(provenance.clone());
+    input.acquisition.as_mut().unwrap().origin = ObservationOrigin::Replay { cache_key: hash(5) };
     let replay = Observation::new(input.clone(), &snapshot).unwrap();
     assert_eq!(replay.provenance(), Some(&provenance));
     assert_eq!(replay.method(), without_details.method());
@@ -109,7 +111,6 @@ fn acquisition_provenance_is_separate_from_state_origin_and_conditions() {
     input.state = ObservationState::Failed {
         requested: ObservationKind::Asr,
         failure: ObservationFailure {
-            kind: ObservationFailureKind::ExecutionFailed,
             code: "execution".into(),
             reason: "failed after runtime started".into(),
         },
@@ -120,7 +121,7 @@ fn acquisition_provenance_is_separate_from_state_origin_and_conditions() {
             .provenance(),
         Some(&provenance)
     );
-    input.provenance = None;
+    input.acquisition.as_mut().unwrap().provenance = None;
     assert!(Observation::new(input.clone(), &snapshot)
         .unwrap()
         .provenance()
@@ -129,10 +130,10 @@ fn acquisition_provenance_is_separate_from_state_origin_and_conditions() {
         requested: ObservationKind::Asr,
         reason: ObservationAbsence::NotRequested,
     };
-    input.method = None;
-    input.origin = None;
+    let mut acquisition = input.acquisition.take().unwrap();
     assert!(Observation::new(input.clone(), &snapshot).is_ok());
-    input.provenance = Some(provenance);
+    acquisition.provenance = Some(provenance);
+    input.acquisition = Some(acquisition);
     assert_eq!(
         Observation::new(input, &snapshot).unwrap_err(),
         otohane_plan::Error::Invalid("unattempted observation cannot have acquisition provenance")
@@ -160,8 +161,7 @@ fn snapshot_to_observation_to_text_consumer_preserves_original_text_and_provenan
     input.subject.media_id = Some(MediaId::new("other").unwrap());
     assert!(Observation::new(input, &snapshot).is_err());
     let mut input = raw(asr());
-    input.method = None;
-    input.origin = None;
+    input.acquisition = None;
     assert!(Observation::new(input, &snapshot).is_err());
 }
 
@@ -178,7 +178,6 @@ fn not_requested_failed_and_observed_empty_remain_distinct() {
     input.state = ObservationState::Failed {
         requested: ObservationKind::Asr,
         failure: ObservationFailure {
-            kind: ObservationFailureKind::ExecutionFailed,
             code: "timeout".into(),
             reason: "worker timed out".into(),
         },
@@ -188,8 +187,7 @@ fn not_requested_failed_and_observed_empty_remain_distinct() {
         requested: ObservationKind::Asr,
         reason: ObservationAbsence::NotRequested,
     };
-    input.method = None;
-    input.origin = None;
+    input.acquisition = None;
     let skipped = Observation::new(input.clone(), &snapshot).unwrap();
     assert!(
         matches!(empty.state(), ObservationState::Observed(ObservationValue::Asr(t)) if t.segments.is_empty())
@@ -218,8 +216,7 @@ fn marker_absence_is_unrequested_and_present_pulses_are_evidence_not_cuts() {
     let mut input = raw(asr());
     input.subject.role = AudioRole::Marker;
     input.subject.media_id = None;
-    input.method = None;
-    input.origin = None;
+    input.acquisition = None;
     input.state = ObservationState::NotObserved {
         requested: ObservationKind::Marker,
         reason: ObservationAbsence::NotRequested,
@@ -231,8 +228,11 @@ fn marker_absence_is_unrequested_and_present_pulses_are_evidence_not_cuts() {
     let snapshot = support::snapshot(true);
     assert!(Observation::new(input.clone(), &snapshot).is_err());
     input.subject.media_id = Some(MediaId::new("marker").unwrap());
-    input.method = Some(method(&[]));
-    input.origin = Some(ObservationOrigin::Live);
+    input.acquisition = Some(ObservationAcquisition {
+        method: method(&[]),
+        origin: ObservationOrigin::Live,
+        provenance: None,
+    });
     input.state = ObservationState::Observed(ObservationValue::Marker(MarkerPulses {
         pulses: vec![MarkerPulse {
             at: source().at(21).unwrap(),
@@ -274,8 +274,11 @@ fn ctc_shape_clock_and_log_zero_are_preserved_with_explicit_preprocessing() {
         assert!(Observation::new(raw(ObservationValue::CtcEmissions(bad)), &snapshot).is_err());
     }
     let mut input = raw(ObservationValue::CtcEmissions(emissions));
-    input.method = Some(method(&[]));
-    input.origin = Some(ObservationOrigin::Live);
+    input.acquisition = Some(ObservationAcquisition {
+        method: method(&[]),
+        origin: ObservationOrigin::Live,
+        provenance: None,
+    });
     assert!(Observation::new(input, &snapshot).is_err());
     let alignment = CtcAlignment {
         tokens: vec![CtcToken {
@@ -298,7 +301,7 @@ fn overlapping_envelope_windows_keep_channel_shape_and_explicit_measurement_cond
         "960"
     );
     let mut missing = good;
-    missing.method = Some(method(&[]));
+    missing.acquisition.as_mut().unwrap().method = method(&[]);
     assert!(Observation::new(missing, &snapshot).is_err());
     let mut bad = envelope.clone();
     bad.windows[0].channels.pop();
@@ -433,8 +436,6 @@ fn unverified_segments_and_unaligned_windows_keep_their_distinct_position_eviden
         panic!("ASR was replaced")
     };
     assert_eq!(actual, &transcript);
-    assert_eq!(actual.segments[0].position, AsrPositionEvidence::Unverified);
-    assert_eq!(actual.unaligned[0].window, range(0, 1000));
     let mut invalid = transcript;
     invalid.unaligned[0].window = range(990, 1010);
     assert!(Observation::new(raw(ObservationValue::Asr(invalid)), &snapshot).is_err());
@@ -481,28 +482,6 @@ fn asr_actual_coverage_distinguishes_unobserved_tail_from_observed_empty() {
 }
 
 #[test]
-fn route_unavailability_and_execution_failure_remain_distinct() {
-    let snapshot = support::snapshot(false);
-    let failed = |kind| {
-        let mut input = raw(asr());
-        input.state = ObservationState::Failed {
-            requested: ObservationKind::Asr,
-            failure: ObservationFailure {
-                kind,
-                code: "RuntimeError".into(),
-                reason: "synthetic failure".into(),
-            },
-        };
-        Observation::new(input, &snapshot).unwrap()
-    };
-    let unavailable = failed(ObservationFailureKind::Unavailable);
-    let execution = failed(ObservationFailureKind::ExecutionFailed);
-    assert_ne!(unavailable, execution);
-    assert!(!unavailable.can_reuse_cache());
-    assert!(!execution.can_reuse_cache());
-}
-
-#[test]
 fn unknown_models_are_explicit_noncacheable_and_zero_sentinels_are_rejected() {
     let base = method(&[]);
     let model_method = |model| {
@@ -519,16 +498,15 @@ fn unknown_models_are_explicit_noncacheable_and_zero_sentinels_are_rejected() {
     assert!(model_method(ModelIdentity::Unknown { reason: " ".into() }).is_err());
     let snapshot = support::snapshot(false);
     let mut input = raw(asr());
-    input.method = Some(
-        model_method(ModelIdentity::Unknown {
-            reason: "provider does not expose model SHA".into(),
-        })
-        .unwrap(),
-    );
+    input.acquisition.as_mut().unwrap().method = model_method(ModelIdentity::Unknown {
+        reason: "provider does not expose model SHA".into(),
+    })
+    .unwrap();
     assert!(!Observation::new(input.clone(), &snapshot)
         .unwrap()
         .can_reuse_cache());
-    input.method = Some(model_method(ModelIdentity::Known { sha256: hash(9) }).unwrap());
+    input.acquisition.as_mut().unwrap().method =
+        model_method(ModelIdentity::Known { sha256: hash(9) }).unwrap();
     assert!(Observation::new(input, &snapshot)
         .unwrap()
         .can_reuse_cache());
@@ -539,7 +517,7 @@ fn replay_origin_keeps_original_method_identity_and_unrequested_has_no_origin() 
     let snapshot = support::snapshot(false);
     let mut input = raw(asr());
     let live = Observation::new(input.clone(), &snapshot).unwrap();
-    input.origin = Some(ObservationOrigin::Replay { cache_key: hash(8) });
+    input.acquisition.as_mut().unwrap().origin = ObservationOrigin::Replay { cache_key: hash(8) };
     let replay = Observation::new(input.clone(), &snapshot).unwrap();
     assert_eq!(live.method(), replay.method());
     assert_eq!(
@@ -547,14 +525,13 @@ fn replay_origin_keeps_original_method_identity_and_unrequested_has_no_origin() 
         Some(ObservationOrigin::Replay { cache_key: hash(8) })
     );
     assert_ne!(live, replay);
-    input.origin = None;
+    let attempted = input.acquisition.take();
     assert!(Observation::new(input.clone(), &snapshot).is_err());
     input.state = ObservationState::NotObserved {
         requested: ObservationKind::Asr,
         reason: ObservationAbsence::NotRequested,
     };
-    input.method = None;
     assert!(Observation::new(input.clone(), &snapshot).is_ok());
-    input.origin = Some(ObservationOrigin::Live);
+    input.acquisition = attempted;
     assert!(Observation::new(input, &snapshot).is_err());
 }

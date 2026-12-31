@@ -521,6 +521,11 @@ pub(crate) mod regression_tests {
             .clone();
         Observation::new(
             ObservationInput {
+                acquisition: Some(otohane_plan::observation::ObservationAcquisition {
+                    method,
+                    origin: ObservationOrigin::Replay { cache_key: hash },
+                    provenance: None,
+                }),
                 id: "asr-synthetic".into(),
                 snapshot_id: hash,
                 subject: ObservationSubject {
@@ -528,10 +533,7 @@ pub(crate) mod regression_tests {
                     media_id: Some(media_id),
                     range: extent,
                 },
-                method: Some(method),
-                origin: Some(ObservationOrigin::Replay { cache_key: hash }),
                 state: ObservationState::Observed(ObservationValue::Asr(transcript)),
-                provenance: None,
             },
             snapshot,
         )

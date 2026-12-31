@@ -86,7 +86,7 @@ fn work_script_and_se_bindings() {
     };
     let observation = Observation::new(
         ObservationInput {
-            provenance: None,
+            acquisition: None,
             id: "marker-absent".into(),
             snapshot_id: prepared.snapshot.identity(),
             subject: ObservationSubject {
@@ -94,8 +94,6 @@ fn work_script_and_se_bindings() {
                 media_id: None,
                 range: prepared.snapshot.bundle().extent(),
             },
-            method: None,
-            origin: None,
             state: ObservationState::<ObservationValue>::NotObserved {
                 requested: ObservationKind::Marker,
                 reason: ObservationAbsence::NotRequested,

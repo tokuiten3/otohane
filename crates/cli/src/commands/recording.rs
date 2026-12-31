@@ -460,6 +460,11 @@ impl RecordedInput {
             .collect::<io::Result<_>>()?;
         Observation::new(
             ObservationInput {
+                acquisition: Some(otohane_plan::observation::ObservationAcquisition {
+                    method,
+                    origin: ObservationOrigin::Replay { cache_key: digest },
+                    provenance: None,
+                }),
                 id: "recorded-asr".into(),
                 snapshot_id: snapshot.identity(),
                 subject: ObservationSubject {
@@ -467,8 +472,6 @@ impl RecordedInput {
                     media_id: Some(source.media().id().clone()),
                     range: snapshot.bundle().extent(),
                 },
-                method: Some(method),
-                origin: Some(ObservationOrigin::Replay { cache_key: digest }),
                 state: ObservationState::Observed(ObservationValue::Asr(AsrTranscript {
                     coverage: spans(clock, &document.coverage)?,
                     segments,
@@ -479,7 +482,6 @@ impl RecordedInput {
                         .map(|bounds| spans(clock, bounds))
                         .transpose()?,
                 })),
-                provenance: None,
             },
             snapshot,
         )

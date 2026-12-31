@@ -156,13 +156,15 @@ fn native_alignment_preserves_emission_coordinates_across_acquisitions() {
         });
         let emission = Observation::new(
             ObservationInput {
+                acquisition: Some(otohane_plan::observation::ObservationAcquisition {
+                    method: method.clone(),
+                    origin,
+                    provenance: None,
+                }),
                 id: "ctc-emission".into(),
                 snapshot_id: snapshot.identity(),
                 subject: binding.subject.clone(),
-                method: Some(method.clone()),
-                origin: Some(origin),
                 state: ObservationState::Observed(payload),
-                provenance: None,
             },
             &snapshot,
         )
@@ -251,13 +253,15 @@ fn native_alignment_preserves_emission_coordinates_across_acquisitions() {
     });
     let emission = Observation::new(
         ObservationInput {
+            acquisition: Some(otohane_plan::observation::ObservationAcquisition {
+                method: method.clone(),
+                origin: ObservationOrigin::Live,
+                provenance: None,
+            }),
             id: "ctc-emission-mixed".into(),
             snapshot_id: snapshot.identity(),
             subject: binding.subject.clone(),
-            method: Some(method.clone()),
-            origin: Some(ObservationOrigin::Live),
             state: ObservationState::Observed(mixed),
-            provenance: None,
         },
         &snapshot,
     )

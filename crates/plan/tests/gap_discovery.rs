@@ -15,9 +15,8 @@ use otohane_plan::{
     interval::{DisjointSpans, SourceRange},
     observation::{
         AcousticEnvelope, AsrPositionEvidence, AsrSegment, AsrTranscript, ChannelEnvelope,
-        EnvelopeWindow, Observation, ObservationAbsence, ObservationFailure,
-        ObservationFailureKind, ObservationKind, ObservationOrigin, ObservationState,
-        ObservationValue, UnalignedText,
+        EnvelopeWindow, Observation, ObservationAbsence, ObservationFailure, ObservationKind,
+        ObservationOrigin, ObservationState, ObservationValue, UnalignedText,
     },
     snapshot::InputSnapshot,
     time::{Clock, SampleRate, Source},
@@ -554,7 +553,6 @@ fn unmeasured_and_failed_envelope_are_not_silence() {
         ObservationState::Failed {
             requested: ObservationKind::Envelope,
             failure: ObservationFailure {
-                kind: ObservationFailureKind::ExecutionFailed,
                 code: "failed".into(),
                 reason: "analysis did not finish".into(),
             },

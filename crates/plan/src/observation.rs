@@ -83,14 +83,8 @@ pub enum ObservationAbsence {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservationFailure {
-    pub kind: ObservationFailureKind,
     pub code: String,
     pub reason: String,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ObservationFailureKind {
-    Unavailable,
-    ExecutionFailed,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObservationOrigin {
@@ -260,25 +254,27 @@ impl ObservationValue {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservationAcquisition {
+    pub method: MethodIdentity,
+    pub origin: ObservationOrigin,
+    pub provenance: Option<ObservationProvenance>,
+}
 #[derive(Debug, Clone)]
 pub struct ObservationInput {
     pub id: String,
     pub snapshot_id: ContentHash,
     pub subject: ObservationSubject,
-    pub method: Option<MethodIdentity>,
-    pub origin: Option<ObservationOrigin>,
+    pub acquisition: Option<ObservationAcquisition>,
     pub state: ObservationState<ObservationValue>,
-    pub provenance: Option<ObservationProvenance>,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Observation {
     id: Id,
     snapshot_id: ContentHash,
     subject: ObservationSubject,
-    method: Option<MethodIdentity>,
-    origin: Option<ObservationOrigin>,
+    acquisition: Option<ObservationAcquisition>,
     state: ObservationState<ObservationValue>,
-    provenance: Option<ObservationProvenance>,
 }
 impl Observation {
     pub fn new(raw: ObservationInput, snapshot: &InputSnapshot) -> Result<Self> {
@@ -340,44 +336,33 @@ impl Observation {
                 0
             }
         };
-        if !matches!(raw.state, ObservationState::NotObserved { .. }) && raw.method.is_none() {
-            return Err(Error::Invalid(
-                "attempted observation requires method provenance",
-            ));
-        }
-        if matches!(raw.state, ObservationState::NotObserved { .. }) && raw.method.is_some() {
-            return Err(Error::Invalid(
-                "unattempted observation cannot have method provenance",
-            ));
-        }
-        if matches!(raw.state, ObservationState::NotObserved { .. }) != raw.origin.is_none() {
-            return Err(Error::Invalid(
-                "observation origin must describe an attempted acquisition",
-            ));
-        }
-        if matches!(raw.state, ObservationState::NotObserved { .. }) && raw.provenance.is_some() {
-            return Err(Error::Invalid(
-                "unattempted observation cannot have acquisition provenance",
-            ));
-        }
-        if let ObservationState::Observed(value) = &raw.state {
-            let method = raw.method.as_ref().expect("checked method provenance");
-            validate_payload(
+        match (&raw.state, &raw.acquisition) {
+            (ObservationState::NotObserved { .. }, None) => {}
+            (ObservationState::NotObserved { .. }, Some(_)) => {
+                return Err(Error::Invalid(
+                    "unattempted observation cannot have acquisition provenance",
+                ))
+            }
+            (_, None) => {
+                return Err(Error::Invalid(
+                    "attempted observation requires method provenance",
+                ))
+            }
+            (ObservationState::Observed(value), Some(acquisition)) => validate_payload(
                 value,
                 raw.subject.range,
                 snapshot.bundle().extent().end(),
                 channels,
-                method,
-            )?;
+                &acquisition.method,
+            )?,
+            (ObservationState::Failed { .. }, Some(_)) => {}
         }
         Ok(Self {
             id: id(raw.id)?,
             snapshot_id: raw.snapshot_id,
             subject: raw.subject,
-            method: raw.method,
-            origin: raw.origin,
+            acquisition: raw.acquisition,
             state: raw.state,
-            provenance: raw.provenance,
         })
     }
     pub fn id(&self) -> &Id {
@@ -390,17 +375,19 @@ impl Observation {
         &self.subject
     }
     pub fn method(&self) -> Option<&MethodIdentity> {
-        self.method.as_ref()
+        self.acquisition.as_ref().map(|a| &a.method)
     }
     pub fn origin(&self) -> Option<ObservationOrigin> {
-        self.origin
+        self.acquisition.as_ref().map(|a| a.origin)
     }
     pub fn provenance(&self) -> Option<&ObservationProvenance> {
-        self.provenance.as_ref()
+        self.acquisition
+            .as_ref()
+            .and_then(|a| a.provenance.as_ref())
     }
     pub fn can_reuse_cache(&self) -> bool {
         matches!(self.state, ObservationState::Observed(_))
-            && self.method.as_ref().is_some_and(|m| m.models_are_known())
+            && self.method().is_some_and(|m| m.models_are_known())
     }
     pub fn state(&self) -> &ObservationState<ObservationValue> {
         &self.state

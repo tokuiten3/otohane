@@ -220,6 +220,7 @@ pub fn observe_marker(
         (None, None) => {
             return Observation::new(
                 ObservationInput {
+                    acquisition: None,
                     id: "marker-pcm".into(),
                     snapshot_id: snapshot.identity(),
                     subject: ObservationSubject {
@@ -227,13 +228,10 @@ pub fn observe_marker(
                         media_id: None,
                         range: snapshot.bundle().extent(),
                     },
-                    method: None,
-                    origin: None,
                     state: ObservationState::NotObserved {
                         requested: ObservationKind::Marker,
                         reason: ObservationAbsence::NotRequested,
                     },
-                    provenance: None,
                 },
                 snapshot,
             )
@@ -333,6 +331,11 @@ fn acquired(
 ) -> io::Result<Observation> {
     Observation::new(
         ObservationInput {
+            acquisition: Some(otohane_plan::observation::ObservationAcquisition {
+                method,
+                origin: ObservationOrigin::Live,
+                provenance: None,
+            }),
             id: id.into(),
             snapshot_id: snapshot.identity(),
             subject: ObservationSubject {
@@ -340,10 +343,7 @@ fn acquired(
                 media_id: Some(audio.media().id().clone()),
                 range: snapshot.bundle().extent(),
             },
-            method: Some(method),
-            origin: Some(ObservationOrigin::Live),
             state: ObservationState::Observed(payload),
-            provenance: None,
         },
         snapshot,
     )

@@ -722,6 +722,11 @@ mod direct_gap_tests {
             .expect("method");
             Observation::new(
                 ObservationInput {
+                    acquisition: Some(otohane_plan::observation::ObservationAcquisition {
+                        method,
+                        origin: ObservationOrigin::Live,
+                        provenance: None,
+                    }),
                     id: id.into(),
                     snapshot_id: snapshot.identity(),
                     subject: ObservationSubject {
@@ -729,10 +734,7 @@ mod direct_gap_tests {
                         media_id: Some(MediaId::new("raw-Tr1").expect("id")),
                         range: extent,
                     },
-                    method: Some(method),
-                    origin: Some(ObservationOrigin::Live),
                     state: ObservationState::Observed(value),
-                    provenance: None,
                 },
                 &snapshot,
             )

@@ -25,6 +25,11 @@ impl Scene<'_> {
     pub fn observe(&self, id: &str, value: ObservationValue) -> Observation {
         Observation::new(
             ObservationInput {
+                acquisition: Some(otohane_plan::observation::ObservationAcquisition {
+                    method: self.method.clone(),
+                    origin: self.origin,
+                    provenance: None,
+                }),
                 id: id.into(),
                 snapshot_id: self.snapshot.identity(),
                 subject: ObservationSubject {
@@ -32,10 +37,7 @@ impl Scene<'_> {
                     range: self.snapshot.bundle().extent(),
                     media_id: Some(self.snapshot.audio(self.role).unwrap().media().id().clone()),
                 },
-                method: Some(self.method.clone()),
-                origin: Some(self.origin),
                 state: ObservationState::Observed(value),
-                provenance: None,
             },
             self.snapshot,
         )

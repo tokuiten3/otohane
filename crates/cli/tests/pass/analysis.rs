@@ -276,13 +276,15 @@ fn ordinary_dialogue_bindings_are_archived_from_the_same_observations() {
         };
         let asr = Observation::new(
             ObservationInput {
+                acquisition: Some(otohane_plan::observation::ObservationAcquisition {
+                    method: fixture.asr.method().cloned().unwrap(),
+                    origin,
+                    provenance: Some(ObservationProvenance::new(provenance).unwrap()),
+                }),
                 id: fixture.asr.id().as_str().into(),
                 snapshot_id: snapshot.identity(),
                 subject: fixture.asr.subject().clone(),
-                method: fixture.asr.method().cloned(),
-                origin: Some(origin),
                 state: ObservationState::Observed(ObservationValue::Asr(transcript.clone())),
-                provenance: Some(ObservationProvenance::new(provenance).unwrap()),
             },
             snapshot,
         )

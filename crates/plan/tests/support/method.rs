@@ -33,6 +33,11 @@ pub fn observation(
     let attempted = !matches!(state, ObservationState::NotObserved { .. });
     Observation::new(
         ObservationInput {
+            acquisition: attempted.then(|| otohane_plan::observation::ObservationAcquisition {
+                method: method(parameters),
+                origin,
+                provenance: None,
+            }),
             id: id.into(),
             snapshot_id: snapshot.identity(),
             subject: ObservationSubject {
@@ -40,9 +45,6 @@ pub fn observation(
                 media_id: Some(snapshot.bundle().edit().id().clone()),
                 range,
             },
-            method: attempted.then(|| method(parameters)),
-            origin: attempted.then_some(origin),
-            provenance: None,
             state,
         },
         snapshot,

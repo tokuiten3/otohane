@@ -77,6 +77,13 @@ fn ordinary_observations_produce_dialogue_take_and_independent_gap_evidence() {
         let envelope = scene.audible_envelope("envelope-1", 0..extent.len(), &audible);
         let marker = Observation::new(
             ObservationInput {
+                acquisition: with_marker.then(|| {
+                    otohane_plan::observation::ObservationAcquisition {
+                        method: method.clone(),
+                        origin: ObservationOrigin::Live,
+                        provenance: None,
+                    }
+                }),
                 id: "marker-1".into(),
                 snapshot_id: snapshot.identity(),
                 subject: ObservationSubject {
@@ -86,9 +93,6 @@ fn ordinary_observations_produce_dialogue_take_and_independent_gap_evidence() {
                         .map(|audio| audio.media().id().clone()),
                     range: extent,
                 },
-                method: with_marker.then(|| method.clone()),
-                origin: with_marker.then_some(ObservationOrigin::Live),
-                provenance: None,
                 state: if with_marker {
                     ObservationState::Observed(ObservationValue::Marker(MarkerPulses {
                         pulses: [9_600, 81_600, 106_000, 109_440]

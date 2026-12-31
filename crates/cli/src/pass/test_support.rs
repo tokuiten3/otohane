@@ -100,6 +100,11 @@ pub(super) fn recorded(
     .unwrap();
     Observation::new(
         ObservationInput {
+            acquisition: Some(otohane_plan::observation::ObservationAcquisition {
+                method,
+                origin: ObservationOrigin::Replay { cache_key: hash },
+                provenance: None,
+            }),
             id: id.into(),
             snapshot_id: hash,
             subject: ObservationSubject {
@@ -107,10 +112,7 @@ pub(super) fn recorded(
                 media_id: Some(snapshot.audio(role).unwrap().media().id().clone()),
                 range: snapshot.bundle().extent(),
             },
-            method: Some(method),
-            origin: Some(ObservationOrigin::Replay { cache_key: hash }),
             state: ObservationState::Observed(value),
-            provenance: None,
         },
         snapshot,
     )

@@ -7,9 +7,9 @@ use otohane_plan::{
     interval::SourceRange,
     observation::{
         CtcAlignment, CtcEmissions, CtcToken, MethodIdentity, MethodIdentityInput, Observation,
-        ObservationAbsence, ObservationFailure, ObservationFailureKind, ObservationInput,
-        ObservationKind, ObservationOrigin, ObservationProvenance, ObservationProvenanceInput,
-        ObservationState, ObservationValue,
+        ObservationAbsence, ObservationFailure, ObservationInput, ObservationKind,
+        ObservationOrigin, ObservationProvenance, ObservationProvenanceInput, ObservationState,
+        ObservationValue,
     },
     snapshot::{ContentHash, InputSnapshot, VersionedContent},
 };
@@ -31,16 +31,16 @@ pub fn align_ctc(
     }
     let mut subject = emission.subject().clone();
     subject.range = window;
-    let (method, origin, provenance, state) = match emission.ctc_emissions() {
+    let (acquisition, state) = match emission.ctc_emissions() {
         Some(value) => (
-            Some(alignment_method(emission, window, labels)?),
-            Some(ObservationOrigin::Live),
-            Some(alignment_provenance(emission)?),
+            Some(otohane_plan::observation::ObservationAcquisition {
+                method: alignment_method(emission, window, labels)?,
+                origin: ObservationOrigin::Live,
+                provenance: Some(alignment_provenance(emission)?),
+            }),
             align_window(value, window, labels)?,
         ),
         None => (
-            None,
-            None,
             None,
             ObservationState::NotObserved {
                 requested: ObservationKind::CtcAlignment,
@@ -55,10 +55,8 @@ pub fn align_ctc(
             id,
             snapshot_id: snapshot.identity(),
             subject,
-            method,
-            origin,
+            acquisition,
             state,
-            provenance,
         },
         snapshot,
     )
@@ -147,7 +145,6 @@ fn infeasible(reason: impl Into<String>) -> ObservationState<ObservationValue> {
     ObservationState::Failed {
         requested: ObservationKind::CtcAlignment,
         failure: ObservationFailure {
-            kind: ObservationFailureKind::ExecutionFailed,
             code: "AlignmentInfeasible".into(),
             reason: reason.into(),
         },
