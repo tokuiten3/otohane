@@ -124,9 +124,7 @@ pub(super) fn run_configured(
         let code = status.code().unwrap_or(-1);
         return Err(SoundcraftError::Command {
             code,
-            stderr: err
-                .trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
-                .to_string(),
+            stderr: otohane_plan::text::trim_python_whitespace(&err).to_string(),
         });
     }
     Ok(out)

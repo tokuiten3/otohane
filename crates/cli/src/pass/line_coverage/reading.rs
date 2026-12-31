@@ -9,12 +9,8 @@ use crate::pass::dialogue::RecordedWord;
 
 const CLAUSE_END: &str = "、。,.!?！？…・♡♥♪～〜「」『』（）()";
 
-fn whitespace(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}')
-}
-
 fn separator(c: char) -> bool {
-    whitespace(c) || CLAUSE_END.contains(c)
+    otohane_plan::text::is_python_whitespace(c) || CLAUSE_END.contains(c)
 }
 
 pub(super) fn clause_spans(text: &str) -> Vec<(usize, usize)> {

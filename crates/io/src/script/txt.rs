@@ -1,6 +1,7 @@
 use super::EventAnchor;
 use crate::invalid;
 use otohane_foundation::config::CastMember;
+use otohane_plan::text::is_python_whitespace;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -210,12 +211,8 @@ fn line_err(line_no: usize, detail: impl std::fmt::Display) -> io::Error {
     invalid(format!("{line_no}行: {detail}"))
 }
 
-fn is_script_whitespace(c: char) -> bool {
-    c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
-}
-
 pub(crate) fn trim_line(text: &str) -> &str {
-    text.trim_matches(is_script_whitespace)
+    otohane_plan::text::trim_python_whitespace(text)
 }
 
 pub(crate) fn normalize_inline(text: &str) -> String {
@@ -422,7 +419,7 @@ fn split_continuous_suffix<'a>(label: &'a str, suffix: &str) -> Option<&'a str> 
 }
 
 fn is_invalid_se_meta_char(c: char) -> bool {
-    is_script_whitespace(c)
+    is_python_whitespace(c)
         || c.is_control()
         || matches!(
             c,
@@ -846,7 +843,7 @@ fn has_embedded_speaker_header(plain: &str, cast: &Cast) -> bool {
         let Some(before) = plain.get(..idx) else {
             continue;
         };
-        let trimmed = before.trim_end_matches(is_script_whitespace);
+        let trimmed = before.trim_end_matches(is_python_whitespace);
         for name in cast.id_by_name.keys() {
             if let Some(prefix) = trimmed.strip_suffix(name.as_str()) {
                 if prefix.is_empty()
@@ -1010,7 +1007,7 @@ pub(crate) fn parse_speech(
     }
     let leading = normalized
         .chars()
-        .take_while(|&c| is_script_whitespace(c))
+        .take_while(|&c| is_python_whitespace(c))
         .count();
     let length = trimmed_text.chars().count();
     let clamp = |offset: usize| offset.saturating_sub(leading).min(length);

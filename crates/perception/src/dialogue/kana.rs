@@ -1,4 +1,4 @@
-use crate::whitespace::is_python_whitespace;
+use otohane_plan::text::is_python_whitespace;
 use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Debug, PartialEq)]

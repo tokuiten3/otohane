@@ -15,7 +15,6 @@ pub mod stage;
 pub mod observation_windows;
 pub mod setup;
 pub mod setup_machine;
-pub mod whitespace;
 
 #[cfg(test)]
 #[path = "../tests/support/scene.rs"]

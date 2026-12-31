@@ -17,6 +17,7 @@ pub mod pause_bounds;
 pub mod se;
 pub mod se_plan;
 pub mod snapshot;
+pub mod text;
 pub mod time;
 pub mod timeline;
 

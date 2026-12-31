@@ -1,6 +1,6 @@
 use super::kana::sound_form;
-use crate::whitespace::is_python_whitespace;
 use otohane_foundation::config::ProjectConfig;
+use otohane_plan::text::is_python_whitespace;
 
 use fancy_regex::Regex;
 use std::sync::LazyLock;

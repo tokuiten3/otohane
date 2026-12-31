@@ -107,7 +107,7 @@ pub fn split_transcript_windows(raw: &RawTranscript) -> Result<Vec<AsrUnit>> {
         let pieces: Vec<_> = window
             .text
             .split_inclusive(['。', '？', '！', '?', '!', '…'])
-            .map(crate::whitespace::trim_python_whitespace)
+            .map(otohane_plan::text::trim_python_whitespace)
             .filter(|piece| !piece.is_empty())
             .map(|piece| (piece, piece.chars().count()))
             .collect();
