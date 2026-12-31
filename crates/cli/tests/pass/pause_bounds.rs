@@ -315,7 +315,7 @@ fn render_pauses(fixture: PauseFixture) -> RenderedPauses {
         if authored { &[] } else { &anchors },
     );
     let output = root.join("output");
-    let (program, receipt) = resolve_cached(
+    let (program, receipt, _) = resolve(
         &track,
         &work,
         &archive,
@@ -331,6 +331,7 @@ fn render_pauses(fixture: PauseFixture) -> RenderedPauses {
             live_script_match: None,
         },
         false,
+        GainReferencePolicy::FreezeIfMissing,
         &PassCache::default(),
         None,
     )

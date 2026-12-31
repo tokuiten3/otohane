@@ -121,42 +121,7 @@ struct RetainedPlan<'a> {
     clippy::too_many_arguments,
     reason = "Gain resolution binds separate authored policy, timeline and measured level evidence"
 )]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Preserved for existing pause_bounds test caller alongside resolve_cached_with_reference"
-    )
-)]
-pub(super) fn resolve_cached(
-    track: &PreparedTrack,
-    work: &Work,
-    archived: &LoadedAnalysis,
-    ready: &ReadyEditLedgerV3,
-    options: &VoicePassOptions<'_>,
-    publish_summary: bool,
-    cache: &PassCache,
-    context: Option<&PreparationContext>,
-) -> Result<(PlannedSe, GainReceipt), VoiceBuildError> {
-    let (program, receipt, _) = resolve_cached_with_reference(
-        track,
-        work,
-        archived,
-        ready,
-        options,
-        publish_summary,
-        GainReferencePolicy::FreezeIfMissing,
-        cache,
-        context,
-    )?;
-    Ok((program, receipt))
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Gain resolution binds separate authored policy, timeline and measured level evidence"
-)]
-pub(super) fn resolve_cached_with_reference(
+pub(super) fn resolve(
     track: &PreparedTrack,
     work: &Work,
     archived: &LoadedAnalysis,

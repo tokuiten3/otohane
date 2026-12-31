@@ -29,29 +29,6 @@ mod tail;
 pub fn analyze_with_gaps(
     input: DialogueInput<'_>,
     recorded_evidence: &[IndependentGapEvidence],
-    project_config: &ProjectConfig,
-) -> Result<(DialogueAnalysis, GapDiscovery)> {
-    analyze_with_gaps_excluding(input, recorded_evidence, &BTreeSet::new(), project_config)
-}
-
-pub fn analyze_with_gaps_excluding(
-    input: DialogueInput<'_>,
-    recorded_evidence: &[IndependentGapEvidence],
-    scripted_segments: &BTreeSet<usize>,
-    project_config: &ProjectConfig,
-) -> Result<(DialogueAnalysis, GapDiscovery)> {
-    analyze_with_gaps_excluding_with_long_wait(
-        input,
-        recorded_evidence,
-        scripted_segments,
-        project_config,
-        None,
-    )
-}
-
-pub fn analyze_with_gaps_excluding_with_long_wait(
-    input: DialogueInput<'_>,
-    recorded_evidence: &[IndependentGapEvidence],
     scripted_segments: &BTreeSet<usize>,
     project_config: &ProjectConfig,
     long_wait_s: Option<f64>,
@@ -673,7 +650,7 @@ mod tests {
     }
 
     #[test]
-    fn analyze_with_gaps_excluding_with_long_wait_respects_preset_threshold() {
+    fn analyze_with_gaps_respects_preset_threshold() {
         use otohane_plan::{
             bundle::{ChannelBundle, Channels, MediaAsset, MediaId},
             decisions::{BindingInput, SourceBinding},
@@ -826,11 +803,9 @@ mod tests {
         let config = ProjectConfig::default();
 
         let (_, default_gaps) =
-            analyze_with_gaps_excluding_with_long_wait(input, &[], &empty, &config, Some(5.0))
-                .expect("default gaps");
+            analyze_with_gaps(input, &[], &empty, &config, Some(5.0)).expect("default gaps");
         let (_, narration_gaps) =
-            analyze_with_gaps_excluding_with_long_wait(input, &[], &empty, &config, Some(3.0))
-                .expect("narration gaps");
+            analyze_with_gaps(input, &[], &empty, &config, Some(3.0)).expect("narration gaps");
 
         let has_long_wait = |gaps: &GapDiscovery| {
             gaps.reasons.iter().any(|reason| {

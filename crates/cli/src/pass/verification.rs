@@ -150,7 +150,7 @@ impl PreparedPublication {
         let (program, gain, frozen_gain_reference) = otohane_render::build_timing::measure(
             otohane_render::build_timing::TimingStage::WorkGainResolve,
             || {
-                work_gain::resolve_cached_with_reference(
+                work_gain::resolve(
                     track,
                     &work,
                     &archived,
@@ -742,7 +742,7 @@ mod tests {
         let cache = PassCache::default();
         let context = PreparationContext::new(None);
 
-        let (_, receipt, frozen) = work_gain::resolve_cached_with_reference(
+        let (_, receipt, frozen) = work_gain::resolve(
             &prepared,
             &work,
             &archived,
@@ -762,7 +762,7 @@ mod tests {
             .join("gain-reference.json");
         otohane_io::work::save_gain_reference(&ref_path, &frozen).unwrap();
 
-        let (_, verified_receipt, pending) = work_gain::resolve_cached_with_reference(
+        let (_, verified_receipt, pending) = work_gain::resolve(
             &prepared,
             &work,
             &archived,
@@ -779,7 +779,7 @@ mod tests {
 
         fs::remove_file(&ref_path).unwrap();
 
-        let missing_err = work_gain::resolve_cached_with_reference(
+        let missing_err = work_gain::resolve(
             &prepared,
             &work,
             &archived,

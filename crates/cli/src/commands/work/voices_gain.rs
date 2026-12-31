@@ -10,12 +10,7 @@ pub(super) struct SessionLevels {
     pub levels: BTreeMap<Session, f64>,
 }
 
-#[cfg(test)]
-pub(super) fn session_levels(tracks: &[(&Track, Timeline)]) -> io::Result<SessionLevels> {
-    session_levels_with_cast(tracks, None)
-}
-
-pub(super) fn session_levels_with_cast(
+pub(super) fn session_levels(
     tracks: &[(&Track, Timeline)],
     cast: Option<&BTreeMap<String, otohane_foundation::config::CastMember>>,
 ) -> io::Result<SessionLevels> {
@@ -149,8 +144,8 @@ mod tests {
             let t=json!({"schema":"otohane.timeline.v3","program_clock":48000,"program_frames":48000,"lanes":lanes,"blocks":{"b0001":[0,48000],"b0002":[0,48000]}});
             (track,Timeline::decode(&serde_json::to_vec(&t).unwrap()).unwrap())
         }).collect::<Vec<_>>();
-        let all = session_levels(&tracks).unwrap();
-        let single = session_levels(&tracks[..1]).unwrap();
+        let all = session_levels(&tracks, None).unwrap();
+        let single = session_levels(&tracks[..1], None).unwrap();
         assert_eq!(all.levels, single.levels);
         assert_eq!(all.levels[&("b".into(), "booth".into())], -42.);
         assert!((all.levels[&("a".into(), "booth".into())] + 23.).abs() < 0.2);

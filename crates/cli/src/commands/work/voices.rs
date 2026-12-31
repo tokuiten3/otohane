@@ -438,7 +438,7 @@ impl Runner<'_> {
             tracks.push((track, timeline.clone()));
         }
         let cast = (!self.work.cast.is_empty()).then_some(&self.work.cast);
-        let measured_levels = voices_gain::session_levels_with_cast(&tracks, cast)?;
+        let measured_levels = voices_gain::session_levels(&tracks, cast)?;
         let target_lufs = self.work.resolved_settings.editing.voice.target_lufs;
         let existing_reference = self.work.load_gain_reference()?;
         if target_lufs.is_none() && existing_reference.is_some() {
