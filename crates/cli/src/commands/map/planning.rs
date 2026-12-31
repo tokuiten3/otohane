@@ -655,6 +655,55 @@ fn in_script_order(starts: &[i64]) -> Vec<bool> {
         .collect()
 }
 
+fn boundary_ids(boundaries: &[Boundary]) -> io::Result<BTreeMap<i64, Id>> {
+    boundaries
+        .iter()
+        .map(|boundary| Ok((boundary.frame, id(boundary.id.clone())?)))
+        .collect()
+}
+
+fn crosses_marker(marker_points: &[i64], range: SourceRange) -> bool {
+    let next = marker_points.partition_point(|&frame| frame <= range.start().value());
+    marker_points
+        .get(next)
+        .is_some_and(|&frame| frame < range.end().value())
+}
+
+fn dropped(reason: DropReasonV3, content: Option<DropContent>, note: &str) -> SegmentKindV3 {
+    SegmentKindV3::Drop {
+        reason,
+        content,
+        heard: None,
+        replaced_by: None,
+        in_place: false,
+        lines: vec![],
+        performance_lines: vec![],
+        note: Some(note.into()),
+    }
+}
+
+fn quiet_waits(
+    vacant: &DisjointSpans<Source>,
+    envelope: &Envelope,
+    audible: &DisjointSpans<Source>,
+    issued: &BTreeSet<i64>,
+) -> io::Result<Vec<(SourceRange, SegmentKindV3)>> {
+    let mut waits = Vec::new();
+    for &range in vacant.spans() {
+        if !envelope.wait_quiet(frames(range)) || audible.intersects(range).or_invalid()? {
+            continue;
+        }
+        let mut available = issued.range(range.start().value()..=range.end().value());
+        if let (Some(&start), Some(&end)) = (available.next(), available.next_back()) {
+            waits.push((
+                SourceRange::from_values(range.clock(), start, end).or_invalid()?,
+                dropped(DropReasonV3::Wait, None, "20 ms 包絡で静かな待機"),
+            ));
+        }
+    }
+    Ok(waits)
+}
+
 impl Plan {
     pub fn propose(
         &self,
@@ -668,23 +717,9 @@ impl Plan {
         let end = source.frame_count();
         let clock = source.clock();
         let rate = i64::from(clock.rate().hz());
-        let extent = SourceRange::from_values(clock, 0, end).or_invalid()?;
-        let audible = &self.evidence.audible_spans;
-        let edges: BTreeMap<i64, Id> = self
-            .boundaries
-            .iter()
-            .map(|b| Ok((b.frame, id(b.id.clone())?)))
-            .collect::<io::Result<_>>()?;
+        let edges = boundary_ids(&self.boundaries)?;
         let issued = |r: SourceRange| {
             edges.contains_key(&r.start().value()) && edges.contains_key(&r.end().value())
-        };
-        let crosses_marker = |r: SourceRange| {
-            self.marker_points
-                .get(
-                    self.marker_points
-                        .partition_point(|&f| f <= r.start().value()),
-                )
-                .is_some_and(|&f| f < r.end().value())
         };
 
         let takes = line_takes(archive, script)?;
@@ -714,7 +749,7 @@ impl Plan {
                 UnadoptedReason::CoverageNotMatched
             } else if !complete {
                 UnadoptedReason::LastTakeIncomplete
-            } else if crosses_marker(range) {
+            } else if crosses_marker(&self.marker_points, range) {
                 UnadoptedReason::LastTakeCrossesMarker
             } else if !issued(range) {
                 UnadoptedReason::LastTakeEdgeNotIssued
@@ -797,7 +832,7 @@ impl Plan {
         for &(line, _) in &ordered {
             for earlier in takes.get(line).into_iter().flatten().rev().skip(1) {
                 if !issued(earlier.range)
-                    || crosses_marker(earlier.range)
+                    || crosses_marker(&self.marker_points, earlier.range)
                     || !claim(&mut occupied, earlier.range)?
                 {
                     continue;
@@ -822,16 +857,8 @@ impl Plan {
         let mut evidenced: BTreeSet<Id> = BTreeSet::new();
         for (&span, &class) in cached {
             let range = source_range(source, span)?;
-            let drop = |reason, content| SegmentKindV3::Drop {
-                reason,
-                content: Some(content),
-                heard: None,
-                replaced_by: None,
-                in_place: false,
-                lines: vec![],
-                performance_lines: vec![],
-                note: Some("区間の聴取記録に基づく不採用案".into()),
-            };
+            let drop =
+                |reason, content| dropped(reason, Some(content), "区間の聴取記録に基づく不採用案");
             let kind = match class {
                 FactClass::Silence => drop(DropReasonV3::Wait, DropContent::Silence),
                 FactClass::Noise => drop(DropReasonV3::Noise, DropContent::Noise),
@@ -848,31 +875,14 @@ impl Plan {
             }
         }
 
+        let extent = SourceRange::from_values(clock, 0, end).or_invalid()?;
         let full = DisjointSpans::new(clock, vec![extent]).or_invalid()?;
-        let vacant = full.difference(&occupied).or_invalid()?;
-        for &range in vacant.spans() {
-            if !envelope.wait_quiet(frames(range)) || audible.intersects(range).or_invalid()? {
-                continue;
-            }
-            let mut available = edges
-                .range(range.start().value()..=range.end().value())
-                .map(|(&frame, _)| frame);
-            if let (Some(start), Some(stop)) = (available.next(), available.next_back()) {
-                pieces.push((
-                    SourceRange::from_values(clock, start, stop).or_invalid()?,
-                    SegmentKindV3::Drop {
-                        reason: DropReasonV3::Wait,
-                        content: None,
-                        heard: None,
-                        replaced_by: None,
-                        in_place: false,
-                        lines: vec![],
-                        performance_lines: vec![],
-                        note: Some("20 ms 包絡で静かな待機".into()),
-                    },
-                ));
-            }
-        }
+        pieces.extend(quiet_waits(
+            &full.difference(&occupied).or_invalid()?,
+            envelope,
+            &self.evidence.audible_spans,
+            &edges.keys().copied().collect(),
+        )?);
 
         let raw_segments = draft_segments(end, &edges, pieces, &BTreeSet::new())?;
         let segments_before_merge = raw_segments.len();
@@ -943,22 +953,10 @@ impl Plan {
             })
             .collect::<io::Result<_>>()?;
 
-        let points = self
-            .boundaries
-            .iter()
-            .map(|point| {
-                Ok(BoundaryPoint {
-                    id: id(point.id.clone())?,
-                    frame: clock.at(point.frame).or_invalid()?,
-                    origin: point.origin.planning(),
-                })
-            })
-            .collect::<io::Result<_>>()?;
-        let catalog = BoundaryCatalog::new(source, points).or_invalid()?;
         let ledger = EditLedgerV3::new(
             source.clone(),
             archive.marker.clone(),
-            catalog,
+            self.draft.boundaries().clone(),
             coalesced,
             vec![],
         )
@@ -1151,15 +1149,11 @@ impl Plan {
         let mut pieces = Vec::new();
         for (line, reads_for_line) in &reads {
             if let [read] = reads_for_line.as_slice() {
-                let start = read.range.start().value();
-                let end = read.range.end().value();
                 if read.verified()
                     && archive.matching_lines.contains(*line)
                     && !unresolved.intersects(read.range).or_invalid()?
                     && !non_asr.intersects(read.range).or_invalid()?
-                    && !marker_points
-                        .get(marker_points.partition_point(|&frame| frame <= start))
-                        .is_some_and(|&frame| frame < end)
+                    && !crosses_marker(&marker_points, read.range)
                     && !read_by_other(line, read.range)
                 {
                     pieces.push((
@@ -1186,28 +1180,12 @@ impl Plan {
                 .chain(short.iter().map(|clip| clip.range))
                 .collect(),
         )?;
-        let vacant = full.difference(&blocked).or_invalid()?;
-        for &range in vacant.spans() {
-            if envelope.wait_quiet(frames(range)) && !audible.intersects(range).or_invalid()? {
-                let mut available =
-                    issued_frames.range(range.start().value()..=range.end().value());
-                if let (Some(&start), Some(&end)) = (available.next(), available.next_back()) {
-                    pieces.push((
-                        SourceRange::from_values(clock, start, end).or_invalid()?,
-                        SegmentKindV3::Drop {
-                            reason: DropReasonV3::Wait,
-                            content: None,
-                            heard: None,
-                            replaced_by: None,
-                            in_place: false,
-                            lines: vec![],
-                            performance_lines: vec![],
-                            note: Some("20 ms 包絡で静かな待機".into()),
-                        },
-                    ));
-                }
-            }
-        }
+        pieces.extend(quiet_waits(
+            &full.difference(&blocked).or_invalid()?,
+            envelope,
+            &audible,
+            &issued_frames,
+        )?);
         let mut splits: BTreeSet<_> = asr_ranges
             .iter()
             .copied()
@@ -1242,11 +1220,6 @@ impl Plan {
                 origin,
             })
             .collect();
-        let mut edges = BTreeMap::new();
-        for point in &boundaries {
-            edges.insert(point.frame, id(point.id.clone())?);
-        }
-
         let points = boundaries
             .iter()
             .map(|point| {
@@ -1258,7 +1231,7 @@ impl Plan {
             })
             .collect::<io::Result<_>>()?;
         let catalog = BoundaryCatalog::new(source, points).or_invalid()?;
-        let segments = draft_segments(end, &edges, pieces, &splits)?;
+        let segments = draft_segments(end, &boundary_ids(&boundaries)?, pieces, &splits)?;
         let draft = EditLedgerV3::new(
             source.clone(),
             archive.marker.clone(),
