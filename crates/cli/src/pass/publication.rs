@@ -90,7 +90,7 @@ pub(crate) fn replace_draft_mix(
 #[derive(Serialize)]
 pub(super) struct ResolvedEdit {
     source: [i64; 2],
-    action: &'static str,
+    action: SpanAction,
     borrowable_deletion: bool,
 }
 
@@ -99,14 +99,9 @@ pub(super) fn resolved_edits(spans: &[ResolvedSpan]) -> Vec<ResolvedEdit> {
         .iter()
         .map(|span| {
             let range = span.range;
-            let action = match span.action {
-                SpanAction::Keep => "keep",
-                SpanAction::Delete => "delete",
-                SpanAction::Review => "review",
-            };
             ResolvedEdit {
                 source: [range.start().value(), range.end().value()],
-                action,
+                action: span.action,
                 borrowable_deletion: span.borrowable_deletion,
             }
         })

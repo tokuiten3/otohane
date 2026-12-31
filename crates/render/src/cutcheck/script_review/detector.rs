@@ -3,9 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use otohane_plan::timeline::TimelineIr;
 
 use super::short_duplicate;
-use super::{
-    ScriptDialogue, ScriptObservation, ScriptReview, KIND_SCRIPT_DUPLICATE, KIND_SCRIPT_UNBOUND,
-};
+use super::{ReviewKind, ScriptDialogue, ScriptObservation, ScriptReview};
 
 const MIN_KANA: usize = 4;
 const UNBOUND_MIN_KANA: usize = 8;
@@ -371,8 +369,8 @@ pub(super) fn check(input: &Input<'_>, ir: &TimelineIr) -> Vec<ScriptReview> {
                 && (cue || utt.speechlike && c.input.utterances[u].kana.len() >= UNBOUND_MIN_KANA)
             {
                 findings.push(ScriptReview {
-                    id: format!("script_unbound.{}.{}", utt.start, utt.id),
-                    kind: KIND_SCRIPT_UNBOUND,
+                    id: format!("{}.{}.{}", ReviewKind::Unbound.as_str(), utt.start, utt.id),
+                    kind: ReviewKind::Unbound,
                     source: [utt.start, utt.end],
                     dialogue: None,
                     utterances: vec![observation(&c, u)],
@@ -460,8 +458,8 @@ pub(super) fn check(input: &Input<'_>, ir: &TimelineIr) -> Vec<ScriptReview> {
             utterances: us.iter().copied().collect(),
         });
         findings.push(ScriptReview {
-            id: format!("{KIND_SCRIPT_DUPLICATE}.{}", input.lines[l].id),
-            kind: KIND_SCRIPT_DUPLICATE,
+            id: format!("{}.{}", ReviewKind::Duplicate.as_str(), input.lines[l].id),
+            kind: ReviewKind::Duplicate,
             source: [utts[first].start, utts[first].end],
             dialogue: Some(ScriptDialogue {
                 id: input.lines[l].id.to_owned(),

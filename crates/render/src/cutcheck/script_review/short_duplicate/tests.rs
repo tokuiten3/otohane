@@ -181,15 +181,18 @@ fn seam_readings_against_local_script() {
                 );
                 assert_eq!(f.line.as_deref(), Some(["line-1", "line-2"][line]));
                 assert_eq!(f.kana, Some([start, start + n]), "{script}");
-                assert_eq!(f.kind().ends_with("candidate"), confidence == Candidate);
+                assert_eq!(
+                    f.kind() == ReviewKind::ShortDuplicateCandidate,
+                    confidence == Candidate
+                );
             }
         }
     }
 }
 #[test]
-fn seam_evidence_binds_both_paths_and_survives_absorption() {
+fn seam_evidence_binds_both_paths() {
     let detect = || source(SCRIPT, LEFT, RIGHT, &CLIPS, true, false);
-    let mut s = detect().remove(0);
+    let s = detect().remove(0);
     let p = program(
         SCRIPT,
         &[(LEFT, [50_000, 95_000]), (RIGHT, [96_500, 150_000])],
@@ -204,22 +207,11 @@ fn seam_evidence_binds_both_paths_and_survives_absorption() {
     assert_eq!(s.seam_source, p.seam_source);
     assert_eq!(s.seam_program, [96_000, 96_000]);
     assert_eq!(s.evidence[0].observations, ["utt-0", "utt-1"]);
-    assert_eq!(
-        s.source_sides(),
-        Some(([48_000, 91_200], [144_000, 211_200]))
-    );
-    assert_eq!(
-        p.source_sides(),
-        Some(([50_000, 95_000], [144_500, 198_000]))
-    );
     assert_eq!(p.right_program, Some([96_500, 150_000]));
-    s.confidence = Candidate;
-    s.absorb(p);
-    assert_eq!(s.confidence, Confirmed);
-    assert_eq!(s.left_program, Some([50_000, 95_000]));
+    assert_eq!(p.left_program, Some([50_000, 95_000]));
     assert_eq!(s.left_source, Some([48_000, 91_200]));
     assert_eq!(
-        s.evidence.iter().map(|e| e.kind).collect::<Vec<_>>(),
+        [&s, &p].map(|found| found.evidence[0].kind),
         [EvidenceKind::SourceReadings, EvidenceKind::ProgramAsr]
     );
     let unbound = source(SCRIPT, LEFT, RIGHT, &CLIPS, false, false);

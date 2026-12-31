@@ -16,15 +16,45 @@ pub use detector::{Input, Line, Utterance};
 
 pub const CHECK_ID: &str = "voice.script_check";
 
-pub const KIND_SCRIPT_DUPLICATE: &str = "script_duplicate";
-pub const KIND_SCRIPT_UNBOUND: &str = "script_unbound";
-pub const KIND_SHORT_DUPLICATE: &str = "script_short_duplicate";
-pub const KIND_SHORT_DUPLICATE_CANDIDATE: &str = "script_short_duplicate_candidate";
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewKind {
+    Duplicate,
+    Unbound,
+    ShortDuplicate,
+    ShortDuplicateCandidate,
+}
+
+impl ReviewKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Duplicate => "script_duplicate",
+            Self::Unbound => "script_unbound",
+            Self::ShortDuplicate => "script_short_duplicate",
+            Self::ShortDuplicateCandidate => "script_short_duplicate_candidate",
+        }
+    }
+
+    fn severity(self) -> Severity {
+        match self {
+            Self::ShortDuplicateCandidate => Severity::Report,
+            Self::Duplicate | Self::Unbound | Self::ShortDuplicate => Severity::Review,
+        }
+    }
+}
+
+impl Serialize for ReviewKind {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
 
 #[derive(Debug, Serialize)]
 pub struct ScriptReview {
     pub id: String,
-    pub kind: &'static str,
+    pub kind: ReviewKind,
     pub source: [i64; 2],
     pub dialogue: Option<ScriptDialogue>,
     pub utterances: Vec<ScriptObservation>,
@@ -51,7 +81,7 @@ pub struct ScriptObservation {
 #[derive(Debug, Serialize)]
 pub struct ScriptSpan {
     source: [i64; 2],
-    action: &'static str,
+    action: SpanAction,
 }
 
 pub fn measurement(
@@ -88,11 +118,7 @@ pub fn measurement(
                         })
                         .then_some(ScriptSpan {
                             source,
-                            action: match span.action {
-                                SpanAction::Keep => "keep",
-                                SpanAction::Delete => "delete",
-                                SpanAction::Review => "review",
-                            },
+                            action: span.action,
                         })
                 })
                 .collect();
@@ -106,12 +132,12 @@ pub fn measurement(
         reviews
             .iter()
             .map(|review| {
-                let severity = if review.kind == KIND_SHORT_DUPLICATE_CANDIDATE {
-                    Severity::Report
-                } else {
-                    Severity::Review
-                };
-                finding(context, &review.id, severity, review.note.clone())
+                finding(
+                    context,
+                    &review.id,
+                    review.kind.severity(),
+                    review.note.clone(),
+                )
             })
             .collect()
     })
@@ -193,7 +219,7 @@ mod tests {
         let result = measure_short("さあこれがいいね", "さあこれ", "これがいいね", false);
         let reviews = measured_value(&result);
         assert_eq!(reviews.len(), 1, "{reviews:?}");
-        assert_eq!(reviews[0].kind, KIND_SHORT_DUPLICATE);
+        assert_eq!(reviews[0].kind, ReviewKind::ShortDuplicate);
         let detail = reviews[0].short_duplicate.as_ref().unwrap();
         assert_eq!(detail.reading, "これ");
         assert_eq!(detail.mora, 2);
@@ -204,8 +230,27 @@ mod tests {
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].severity(), Severity::Review);
         let value = serde_json::to_value(reviews).unwrap();
-        assert_eq!(value[0]["kind"], KIND_SHORT_DUPLICATE);
+        assert_eq!(value[0]["kind"], "script_short_duplicate");
         assert_eq!(value[0]["short_duplicate"]["confidence"], "confirmed");
+    }
+
+    #[test]
+    fn review_kinds_keep_their_serialized_names() {
+        assert_eq!(
+            serde_json::to_value([
+                ReviewKind::Duplicate,
+                ReviewKind::Unbound,
+                ReviewKind::ShortDuplicate,
+                ReviewKind::ShortDuplicateCandidate,
+            ])
+            .unwrap(),
+            serde_json::json!([
+                "script_duplicate",
+                "script_unbound",
+                "script_short_duplicate",
+                "script_short_duplicate_candidate"
+            ])
+        );
     }
 
     #[test]
@@ -219,7 +264,7 @@ mod tests {
         let reviews = measured_value(&result);
         assert_eq!(
             reviews.iter().map(|review| review.kind).collect::<Vec<_>>(),
-            [KIND_SCRIPT_DUPLICATE],
+            [ReviewKind::Duplicate],
             "{reviews:?}"
         );
     }

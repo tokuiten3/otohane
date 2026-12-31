@@ -9,12 +9,11 @@ pub use source::{detect_from_source, Observation};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Line, KIND_SHORT_DUPLICATE, KIND_SHORT_DUPLICATE_CANDIDATE};
+use super::{Line, ReviewKind};
 
-pub const MIN_MORA: usize = 2;
-
-pub const MAX_MORA: usize = 3;
-pub const SEAM_WINDOW_MS: u32 = 2_000;
+const MIN_MORA: usize = 2;
+const MAX_MORA: usize = 3;
+const SEAM_WINDOW_MS: u32 = 2_000;
 
 fn window_frames(rate: u32) -> i64 {
     i64::from(rate) * i64::from(SEAM_WINDOW_MS) / 1000
@@ -67,10 +66,10 @@ pub struct ShortDuplicate {
 }
 
 impl ShortDuplicate {
-    pub fn kind(&self) -> &'static str {
+    pub fn kind(&self) -> ReviewKind {
         match self.confidence {
-            Confidence::Confirmed => KIND_SHORT_DUPLICATE,
-            Confidence::Candidate => KIND_SHORT_DUPLICATE_CANDIDATE,
+            Confidence::Confirmed => ReviewKind::ShortDuplicate,
+            Confidence::Candidate => ReviewKind::ShortDuplicateCandidate,
         }
     }
 
@@ -91,60 +90,6 @@ impl ShortDuplicate {
         self.right_source
             .or(self.left_source)
             .unwrap_or(self.seam_source)
-    }
-
-    pub fn source_sides(&self) -> Option<([i64; 2], [i64; 2])> {
-        let [left_end, right_start] = self.seam_source;
-        let [program_left_end, program_right_start] = self.seam_program;
-        let left = self.left_source.or_else(|| {
-            self.left_program
-                .map(|[start, end]| [start, end].map(|frame| left_end - (program_left_end - frame)))
-        })?;
-        let right = self.right_source.or_else(|| {
-            self.right_program.map(|[start, end]| {
-                [start, end].map(|frame| right_start + (frame - program_right_start))
-            })
-        })?;
-        Some((left, right))
-    }
-
-    pub fn absorb(&mut self, other: Self) {
-        if other.confidence == Confidence::Confirmed && self.confidence != Confidence::Confirmed {
-            self.confidence = other.confidence;
-            self.reading = other.reading;
-            self.mora = other.mora;
-            self.line = other.line;
-            self.kana = other.kana;
-        } else if self.line.is_none()
-            && self.kana.is_none()
-            && self.confidence == other.confidence
-            && self.reading == other.reading
-        {
-            self.line = other.line;
-            self.kana = other.kana;
-        }
-        self.left_source = self.left_source.or(other.left_source);
-        self.right_source = self.right_source.or(other.right_source);
-        self.left_program = self.left_program.or(other.left_program);
-        self.right_program = self.right_program.or(other.right_program);
-        for evidence in other.evidence {
-            match self
-                .evidence
-                .iter_mut()
-                .find(|own| own.kind == evidence.kind)
-            {
-                Some(own) => {
-                    own.observations.extend(evidence.observations);
-                    own.observations.sort_unstable();
-                    own.observations.dedup();
-                }
-                None => self.evidence.push(evidence),
-            }
-        }
-        self.evidence.sort();
-        self.observations.extend(other.observations);
-        self.observations.sort_unstable();
-        self.observations.dedup();
     }
 }
 
@@ -172,8 +117,11 @@ fn finding(
     let program = [pair[0].program[1], pair[1].program[0]];
     ShortDuplicate {
         id: format!(
-            "{KIND_SHORT_DUPLICATE}.{}.{}.{}",
-            source[0], source[1], program[0]
+            "{}.{}.{}.{}",
+            ReviewKind::ShortDuplicate.as_str(),
+            source[0],
+            source[1],
+            program[0]
         ),
         confidence,
         reading,

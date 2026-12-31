@@ -228,7 +228,7 @@ mod tests {
             };
             let unbound: Vec<_> = reviews
                 .iter()
-                .filter(|r| r.kind == "script_unbound")
+                .filter(|r| r.kind == otohane_render::cutcheck::script_review::ReviewKind::Unbound)
                 .flat_map(|r| r.utterances.iter().map(|u| u.text.as_str()))
                 .collect();
             assert_eq!(unbound, expected);
