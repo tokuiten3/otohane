@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""formal/ の TLA+ モデルを TLC で検査する。
+"""Check the TLA+ models under formal/ with TLC.
 
-各モデルのディレクトリには次を置く。
-  *.tla           PlusCal で書いたモデル（変換結果はコミットしない）
-  *.cfg           通るべき設定。先頭に `\\* EXPECT-VIOLATION: <不変条件>` がある設定は、
-                  過去の不具合を再現した破壊変種で、その不変条件が破れなければ失敗にする
+Each model directory holds:
+  *.tla  One PlusCal model. Its translation is never committed.
+  *.cfg  Configurations that must pass. One that starts with
+         `\\* EXPECT-VIOLATION: <invariant>` reproduces a past bug
+         and fails unless that invariant is violated.
 """
 
 from __future__ import annotations
@@ -71,20 +72,13 @@ def tla_jar() -> Path:
     return jar
 
 
-def model_files(model: Path) -> dict[str, bytes]:
-    return {
-        file.name: file.read_bytes()
-        for file in sorted([*model.glob("*.tla"), *model.glob("*.cfg")])
-    }
-
-
-def translate(model: Path, files: dict[str, bytes], work: Path, java: str, jar: Path) -> Path:
-    specs = [name for name in files if name.endswith(".tla")]
+def translate(model: Path, work: Path, java: str, jar: Path) -> Path:
+    specs = list(model.glob("*.tla"))
     if len(specs) != 1:
         sys.exit(f"{model.relative_to(ROOT)} には .tla を 1 つだけ置いてください。")
-    for name, data in files.items():
-        (work / name).write_bytes(data)
-    spec = work / specs[0]
+    for file in (*specs, *model.glob("*.cfg")):
+        shutil.copy(file, work)
+    spec = work / specs[0].name
     done = subprocess.run(
         [java, "-cp", str(jar), "pcal.trans", "-nocfg", spec.name],
         cwd=work,
@@ -147,19 +141,19 @@ def run_config(spec: Path, config: Path, java: str, jar: Path) -> str | None:
         return None
     if violated:
         return (
-            f"不変条件 {violated.group(1)} が破れました。反例（スレッド: ラベル。ラベルとコードの対応は .tla の冒頭）:\n"
+            f"不変条件 {violated.group(1)} が破れました。反例（スレッド: ラベル）:\n"
             f"{trace(output)}\n"
             "  この手順を実コードで追い、起こり得るならコードの不具合です。性質やモデルを弱めて通さないでください。"
         )
     return f"TLC が完走しませんでした (exit {done.returncode}):\n" + "\n".join(output.splitlines()[-15:])
 
 
-def check(model: Path, files: dict[str, bytes], java: str, jar: Path, emit: Path | None) -> bool:
+def check(model: Path, java: str, jar: Path) -> bool:
     name = model.relative_to(ROOT)
     ok = True
     with tempfile.TemporaryDirectory(prefix="otohane-formal-") as scratch:
         work = Path(scratch)
-        spec = translate(model, files, work, java, jar)
+        spec = translate(model, work, java, jar)
         configs = sorted(work.glob("*.cfg"))
         if not configs:
             sys.exit(f"{name} に .cfg がありません。")
@@ -169,22 +163,16 @@ def check(model: Path, files: dict[str, bytes], java: str, jar: Path, emit: Path
             if failure:
                 ok = False
                 print(f"  {failure}")
-        if emit is not None:
-            target = emit / model.name
-            target.mkdir(parents=True, exist_ok=True)
-            for produced in [spec, *configs]:
-                (target / produced.name).write_bytes(produced.read_bytes())
     return ok
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="formal/ の TLA+ モデルを TLC で検査する")
     parser.add_argument("models", nargs="*", help="formal/ 直下のモデル名（省略時は全部）")
-    parser.add_argument("--emit", type=Path, help="変換済みの仕様と設定をこのディレクトリへ書き出す")
     args = parser.parse_args()
     chosen = models(args.models)
     java, jar = find_java(), tla_jar()
-    results = [check(model, model_files(model), java, jar, args.emit) for model in chosen]
+    results = [check(model, java, jar) for model in chosen]
     return 0 if all(results) else 1
 
 
