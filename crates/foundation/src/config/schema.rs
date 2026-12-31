@@ -1,11 +1,41 @@
 use super::{
     machine::MACHINE_SCHEMA_VERSION,
     params::{
-        FadeParams, Preset, QcParams, VoiceParams, MAX_FADE_MS, MAX_PAUSE_SECONDS, MIN_FADE_MS,
-        MIN_LONG_WAIT_SECONDS, PROFILE_SCHEMA_VERSION, WORK_SCHEMA_VERSION,
+        AnalysisParams, FadeParams, Preset, QcParams, VoiceParams, CROSS_TRACK_DIFF_LU,
+        LOCAL_VOICE_DIFF_LU, LONG_WAIT_SECONDS, MAX_FADE_MS, MAX_PAUSE_SECONDS, MIN_FADE_MS,
+        OVERLAY_GAIN_DB, PROFILE_SCHEMA_VERSION, TARGET_LUFS, WORK_SCHEMA_VERSION,
     },
 };
 use serde_json::{json, Value};
+
+fn text() -> Value {
+    json!({ "type": "string", "minLength": 1 })
+}
+
+fn nullable_text() -> Value {
+    json!({ "type": ["string", "null"], "minLength": 1 })
+}
+
+fn nullable_number(unit: &str) -> Value {
+    json!({ "type": ["number", "null"], "x-unit": unit })
+}
+
+fn nullable_seconds() -> Value {
+    json!({ "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" })
+}
+
+fn seconds_range() -> Value {
+    json!({
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 2,
+        "items": { "type": "number", "minimum": 0.0 }
+    })
+}
+
+fn nullable(schema: Value) -> Value {
+    json!({ "oneOf": [{ "type": "null" }, schema] })
+}
 
 pub fn machine_schema() -> Value {
     json!({
@@ -19,16 +49,16 @@ pub fn machine_schema() -> Value {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                    "ffmpeg": { "type": "string", "minLength": 1 },
-                    "soundcraft": { "type": "string", "minLength": 1 },
-                    "default_se_library": { "type": "string", "minLength": 1 }
+                    "ffmpeg": text(),
+                    "soundcraft": text(),
+                    "default_se_library": text()
                 }
             },
             "asr": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                    "order": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+                    "order": { "type": "array", "items": text() },
                     "when_unavailable": { "enum": ["fail", "next"], "default": "fail" },
                     "providers": {
                         "type": "object",
@@ -38,9 +68,9 @@ pub fn machine_schema() -> Value {
                             "required": ["provider", "model"],
                             "properties": {
                                 "provider": { "enum": ["openai", "gemini", "openai-compatible"] },
-                                "model": { "type": "string", "minLength": 1 },
-                                "api_key_file": { "type": "string", "minLength": 1 },
-                                "base_url": { "type": "string", "minLength": 1 },
+                                "model": text(),
+                                "api_key_file": text(),
+                                "base_url": text(),
                                 "thinking_level": { "enum": ["minimal", "low", "medium", "high"] }
                             }
                         }
@@ -51,7 +81,19 @@ pub fn machine_schema() -> Value {
     })
 }
 
-pub fn editing_sections_schema() -> Value {
+fn fade_ms(default: f64) -> Value {
+    json!({
+        "type": "number",
+        "minimum": MIN_FADE_MS,
+        "maximum": MAX_FADE_MS,
+        "default": default,
+        "x-unit": "ms",
+        "x-stage": "build"
+    })
+}
+
+fn editing_sections_schema() -> Value {
+    let analysis = AnalysisParams::default();
     let fade = FadeParams::default();
     let voice = VoiceParams::default();
     let qc = QcParams::default();
@@ -60,22 +102,22 @@ pub fn editing_sections_schema() -> Value {
             "type": "object",
             "additionalProperties": false,
             "properties": {
-                "long_wait_s": { "type": "number", "minimum": MIN_LONG_WAIT_SECONDS, "maximum": 600.0, "default": 5.0, "x-unit": "s", "x-stage": "analysis" },
+                "long_wait_s": { "type": "number", "minimum": LONG_WAIT_SECONDS.start(), "maximum": LONG_WAIT_SECONDS.end(), "default": analysis.long_wait_s, "x-unit": "s", "x-stage": "analysis" },
                 "asr_prompt": { "type": ["string", "null"], "minLength": 1, "default": null, "x-stage": "analysis" },
-                "retake_markers": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 }, "x-stage": "analysis" },
+                "retake_markers": { "type": "array", "minItems": 1, "uniqueItems": true, "items": text(), "x-stage": "analysis" },
                 "reading_aliases": {
                     "type": "object",
-                    "additionalProperties": { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 } },
+                    "additionalProperties": { "type": "object", "additionalProperties": text() },
                     "x-stage": "analysis"
                 },
                 "nonverbal": {
                     "type": "object",
                     "additionalProperties": false,
                     "properties": {
-                        "labels": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-                        "cues": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-                        "tokens": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-                        "patterns": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+                        "labels": { "type": "array", "items": text() },
+                        "cues": { "type": "array", "items": text() },
+                        "tokens": { "type": "array", "items": text() },
+                        "patterns": { "type": "array", "items": text() }
                     },
                     "x-stage": "analysis"
                 }
@@ -97,19 +139,19 @@ pub fn editing_sections_schema() -> Value {
                     "type": "object",
                     "additionalProperties": false,
                     "properties": {
-                        "cut_in_ms": { "type": "number", "minimum": MIN_FADE_MS, "maximum": MAX_FADE_MS, "default": fade.cut_in_ms, "x-unit": "ms", "x-stage": "build" },
-                        "cut_out_ms": { "type": "number", "minimum": MIN_FADE_MS, "maximum": MAX_FADE_MS, "default": fade.cut_out_ms, "x-unit": "ms", "x-stage": "build" },
-                        "quiet_crossfade_ms": { "type": "number", "minimum": MIN_FADE_MS, "maximum": MAX_FADE_MS, "default": fade.quiet_crossfade_ms, "x-unit": "ms", "x-stage": "build" },
-                        "nondialogue_crossfade_ms": { "type": "number", "minimum": MIN_FADE_MS, "maximum": MAX_FADE_MS, "default": fade.nondialogue_crossfade_ms, "x-unit": "ms", "x-stage": "build" },
-                        "sounding_crossfade_ms": { "type": "number", "minimum": MIN_FADE_MS, "maximum": MAX_FADE_MS, "default": fade.sounding_crossfade_ms, "x-unit": "ms", "x-stage": "build" }
+                        "cut_in_ms": fade_ms(fade.cut_in_ms),
+                        "cut_out_ms": fade_ms(fade.cut_out_ms),
+                        "quiet_crossfade_ms": fade_ms(fade.quiet_crossfade_ms),
+                        "nondialogue_crossfade_ms": fade_ms(fade.nondialogue_crossfade_ms),
+                        "sounding_crossfade_ms": fade_ms(fade.sounding_crossfade_ms)
                     }
                 },
                 "voice": {
                     "type": "object",
                     "additionalProperties": false,
                     "properties": {
-                        "target_lufs": { "type": ["number", "null"], "minimum": -60.0, "maximum": -6.0, "default": voice.target_lufs, "x-unit": "LUFS", "x-stage": "build" },
-                        "overlay_gain_db": { "type": "number", "minimum": -144.0, "maximum": 0.0, "default": voice.overlay_gain_db, "x-unit": "dB", "x-stage": "build" }
+                        "target_lufs": { "type": ["number", "null"], "minimum": TARGET_LUFS.start(), "maximum": TARGET_LUFS.end(), "default": voice.target_lufs, "x-unit": "LUFS", "x-stage": "build" },
+                        "overlay_gain_db": { "type": "number", "minimum": OVERLAY_GAIN_DB.start(), "maximum": OVERLAY_GAIN_DB.end(), "default": voice.overlay_gain_db, "x-unit": "dB", "x-stage": "build" }
                     }
                 },
                 "se": {
@@ -125,8 +167,8 @@ pub fn editing_sections_schema() -> Value {
             "type": "object",
             "additionalProperties": false,
             "properties": {
-                "local_voice_diff_lu": { "type": "number", "minimum": -60.0, "maximum": 60.0, "default": qc.local_voice_diff_lu, "x-unit": "LU", "x-stage": "qc" },
-                "cross_track_diff_lu": { "type": "number", "minimum": 0.0, "maximum": 60.0, "default": qc.cross_track_diff_lu, "x-unit": "LU", "x-stage": "qc" }
+                "local_voice_diff_lu": { "type": "number", "minimum": LOCAL_VOICE_DIFF_LU.start(), "maximum": LOCAL_VOICE_DIFF_LU.end(), "default": qc.local_voice_diff_lu, "x-unit": "LU", "x-stage": "qc" },
+                "cross_track_diff_lu": { "type": "number", "minimum": CROSS_TRACK_DIFF_LU.start(), "maximum": CROSS_TRACK_DIFF_LU.end(), "default": qc.cross_track_diff_lu, "x-unit": "LU", "x-stage": "qc" }
             }
         }
     })
@@ -175,22 +217,22 @@ pub fn se_library_schema() -> Value {
         "required": ["schema", "id", "assets"],
         "properties": {
             "schema": { "const": SE_LIBRARY_SCHEMA_VERSION },
-            "id": { "type": "string", "minLength": 1 },
-            "loudness_reference_lufs": { "type": ["number", "null"], "x-unit": "LUFS" },
+            "id": text(),
+            "loudness_reference_lufs": nullable_number("LUFS"),
             "categories": {
                 "type": "object",
-                "additionalProperties": { "type": "string", "minLength": 1 }
+                "additionalProperties": text()
             },
             "assets": {
                 "oneOf": [
-                    { "type": "string", "minLength": 1 },
+                    text(),
                     { "type": "array", "items": { "$ref": "#/$defs/asset" } }
                 ]
             },
             "sounds": {
                 "oneOf": [
                     { "type": "null" },
-                    { "type": "string", "minLength": 1 },
+                    text(),
                     { "type": "array", "items": { "$ref": "#/$defs/sound" } }
                 ]
             }
@@ -202,10 +244,10 @@ pub fn se_library_schema() -> Value {
                 "additionalProperties": false,
                 "required": ["id", "path", "sha256"],
                 "properties": {
-                    "id": { "type": "string", "minLength": 1 },
-                    "path": { "type": "string", "minLength": 1 },
+                    "id": text(),
+                    "path": text(),
                     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-                    "category": { "type": ["string", "null"], "minLength": 1 }
+                    "category": nullable_text()
                 }
             },
             "layer": {
@@ -213,15 +255,10 @@ pub fn se_library_schema() -> Value {
                 "additionalProperties": false,
                 "required": ["asset", "range_s", "at_s"],
                 "properties": {
-                    "asset": { "type": "string", "minLength": 1 },
-                    "range_s": {
-                        "type": "array",
-                        "minItems": 2,
-                        "maxItems": 2,
-                        "items": { "type": "number", "minimum": 0.0 }
-                    },
+                    "asset": text(),
+                    "range_s": seconds_range(),
                     "at_s": { "type": "number", "minimum": 0.0, "x-unit": "s" },
-                    "gain_db": { "type": ["number", "null"], "x-unit": "dB" }
+                    "gain_db": nullable_number("dB")
                 }
             },
             "pattern": {
@@ -241,48 +278,33 @@ pub fn se_library_schema() -> Value {
                 "additionalProperties": false,
                 "required": ["id", "names", "mode"],
                 "properties": {
-                    "id": { "type": "string", "minLength": 1 },
+                    "id": text(),
                     "names": {
                         "type": "array",
                         "minItems": 1,
                         "uniqueItems": true,
-                        "items": { "type": "string", "minLength": 1 }
+                        "items": text()
                     },
                     "mode": { "enum": ["one_shot", "continuous"] },
-                    "asset": { "type": ["string", "null"], "minLength": 1 },
-                    "range_s": {
-                        "oneOf": [
-                            { "type": "null" },
-                            {
-                                "type": "array",
-                                "minItems": 2,
-                                "maxItems": 2,
-                                "items": { "type": "number", "minimum": 0.0 }
-                            }
-                        ]
-                    },
-                    "patterns": {
-                        "oneOf": [
-                            { "type": "null" },
-                            {
-                                "type": "array",
-                                "minItems": 1,
-                                "items": { "$ref": "#/$defs/pattern" }
-                            }
-                        ]
-                    },
-                    "gain_db": { "type": ["number", "null"], "x-unit": "dB" },
-                    "gain_reference_lufs": { "type": ["number", "null"], "x-unit": "LUFS" },
+                    "asset": nullable_text(),
+                    "range_s": nullable(seconds_range()),
+                    "patterns": nullable(json!({
+                        "type": "array",
+                        "minItems": 1,
+                        "items": { "$ref": "#/$defs/pattern" }
+                    })),
+                    "gain_db": nullable_number("dB"),
+                    "gain_reference_lufs": nullable_number("LUFS"),
                     "spatial_role": { "$ref": "#/$defs/spatial_role" },
-                    "after_voice_gap_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
-                    "after_se_gap_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
-                    "end_post_roll_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
+                    "after_voice_gap_s": nullable_seconds(),
+                    "after_se_gap_s": nullable_seconds(),
+                    "end_post_roll_s": nullable_seconds(),
                     "default_length_s": { "type": ["number", "null"], "exclusiveMinimum": 0.0, "x-unit": "s" },
-                    "repeat_gap_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
+                    "repeat_gap_s": nullable_seconds(),
                     "allow_nonverbal_overlap": { "type": "boolean", "default": false },
-                    "target": { "type": ["string", "null"], "minLength": 1 },
-                    "site": { "type": ["string", "null"], "minLength": 1 },
-                    "object": { "type": ["string", "null"], "minLength": 1 },
+                    "target": nullable_text(),
+                    "site": nullable_text(),
+                    "object": nullable_text(),
                     "review_state": { "enum": ["unheard", "heard", "rejected"], "default": "unheard" }
                 }
             }
@@ -291,6 +313,24 @@ pub fn se_library_schema() -> Value {
 }
 
 pub fn se_labels_schema() -> Value {
+    let range_alternatives = [
+        json!({
+            "required": ["range_s"],
+            "properties": {
+                "range_s": { "$ref": "#/$defs/range_s" },
+                "source_start_s": { "type": "null" },
+                "source_end_s": { "type": "null" }
+            }
+        }),
+        json!({
+            "required": ["source_start_s", "source_end_s"],
+            "properties": {
+                "range_s": { "type": "null" },
+                "source_start_s": { "type": "number", "minimum": 0.0 },
+                "source_end_s": { "type": "number", "minimum": 0.0 }
+            }
+        }),
+    ];
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -303,15 +343,10 @@ pub fn se_labels_schema() -> Value {
                 "required": ["schema"],
                 "properties": {
                     "schema": { "const": SE_LABELS_SCHEMA_VERSION },
-                    "labels": {
-                        "oneOf": [
-                            { "type": "null" },
-                            {
-                                "type": "object",
-                                "additionalProperties": { "$ref": "#/$defs/binding" }
-                            }
-                        ]
-                    }
+                    "labels": nullable(json!({
+                        "type": "object",
+                        "additionalProperties": { "$ref": "#/$defs/binding" }
+                    }))
                 }
             },
             {
@@ -321,12 +356,7 @@ pub fn se_labels_schema() -> Value {
         ],
         "$defs": {
             "spatial_role": spatial_role_schema(),
-            "range_s": {
-                "type": "array",
-                "minItems": 2,
-                "maxItems": 2,
-                "items": { "type": "number", "minimum": 0.0 }
-            },
+            "range_s": seconds_range(),
             "optional_range": {
                 "oneOf": [
                     {
@@ -336,22 +366,8 @@ pub fn se_labels_schema() -> Value {
                             "source_end_s": { "type": "null" }
                         }
                     },
-                    {
-                        "required": ["range_s"],
-                        "properties": {
-                            "range_s": { "$ref": "#/$defs/range_s" },
-                            "source_start_s": { "type": "null" },
-                            "source_end_s": { "type": "null" }
-                        }
-                    },
-                    {
-                        "required": ["source_start_s", "source_end_s"],
-                        "properties": {
-                            "range_s": { "type": "null" },
-                            "source_start_s": { "type": "number", "minimum": 0.0 },
-                            "source_end_s": { "type": "number", "minimum": 0.0 }
-                        }
-                    }
+                    range_alternatives[0],
+                    range_alternatives[1]
                 ]
             },
             "layer": {
@@ -359,18 +375,13 @@ pub fn se_labels_schema() -> Value {
                 "additionalProperties": false,
                 "required": ["at_s"],
                 "properties": {
-                    "asset": { "type": ["string", "null"], "minLength": 1 },
-                    "path": { "type": ["string", "null"], "minLength": 1 },
-                    "range_s": {
-                        "oneOf": [
-                            { "type": "null" },
-                            { "$ref": "#/$defs/range_s" }
-                        ]
-                    },
-                    "source_start_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
-                    "source_end_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
+                    "asset": nullable_text(),
+                    "path": nullable_text(),
+                    "range_s": nullable(json!({ "$ref": "#/$defs/range_s" })),
+                    "source_start_s": nullable_seconds(),
+                    "source_end_s": nullable_seconds(),
                     "at_s": { "type": "number", "minimum": 0.0, "x-unit": "s" },
-                    "gain_db": { "type": ["number", "null"], "x-unit": "dB" }
+                    "gain_db": nullable_number("dB")
                 },
                 "allOf": [
                     {
@@ -378,39 +389,20 @@ pub fn se_labels_schema() -> Value {
                             {
                                 "required": ["asset"],
                                 "properties": {
-                                    "asset": { "type": "string", "minLength": 1 },
+                                    "asset": text(),
                                     "path": { "type": "null" }
                                 }
                             },
                             {
                                 "required": ["path"],
                                 "properties": {
-                                    "path": { "type": "string", "minLength": 1 },
+                                    "path": text(),
                                     "asset": { "type": "null" }
                                 }
                             }
                         ]
                     },
-                    {
-                        "oneOf": [
-                            {
-                                "required": ["range_s"],
-                                "properties": {
-                                    "range_s": { "$ref": "#/$defs/range_s" },
-                                    "source_start_s": { "type": "null" },
-                                    "source_end_s": { "type": "null" }
-                                }
-                            },
-                            {
-                                "required": ["source_start_s", "source_end_s"],
-                                "properties": {
-                                    "range_s": { "type": "null" },
-                                    "source_start_s": { "type": "number", "minimum": 0.0 },
-                                    "source_end_s": { "type": "number", "minimum": 0.0 }
-                                }
-                            }
-                        ]
-                    }
+                    { "oneOf": range_alternatives }
                 ]
             },
             "pattern": {
@@ -441,38 +433,28 @@ pub fn se_labels_schema() -> Value {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                    "path": { "type": ["string", "null"], "minLength": 1 },
-                    "asset": { "type": ["string", "null"], "minLength": 1 },
-                    "range_s": {
-                        "oneOf": [
-                            { "type": "null" },
-                            { "$ref": "#/$defs/range_s" }
-                        ]
-                    },
-                    "source_start_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
-                    "source_end_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
-                    "patterns": {
-                        "oneOf": [
-                            { "type": "null" },
-                            {
-                                "type": "array",
-                                "minItems": 1,
-                                "items": { "$ref": "#/$defs/pattern" }
-                            }
-                        ]
-                    },
-                    "gain_db": { "type": ["number", "null"], "x-unit": "dB" },
-                    "gain_reference_lufs": { "type": ["number", "null"], "x-unit": "LUFS" },
+                    "path": nullable_text(),
+                    "asset": nullable_text(),
+                    "range_s": nullable(json!({ "$ref": "#/$defs/range_s" })),
+                    "source_start_s": nullable_seconds(),
+                    "source_end_s": nullable_seconds(),
+                    "patterns": nullable(json!({
+                        "type": "array",
+                        "minItems": 1,
+                        "items": { "$ref": "#/$defs/pattern" }
+                    })),
+                    "gain_db": nullable_number("dB"),
+                    "gain_reference_lufs": nullable_number("LUFS"),
                     "spatial_role": { "$ref": "#/$defs/spatial_role" },
-                    "after_voice_gap_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
-                    "after_se_gap_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
-                    "end_post_roll_s": { "type": ["number", "null"], "minimum": 0.0, "x-unit": "s" },
+                    "after_voice_gap_s": nullable_seconds(),
+                    "after_se_gap_s": nullable_seconds(),
+                    "end_post_roll_s": nullable_seconds(),
                     "default_length_s": { "type": ["number", "null"], "exclusiveMinimum": 0.0, "x-unit": "s" },
                     "repeat_gap_s": { "type": ["number", "null"], "exclusiveMinimum": 0.0, "x-unit": "s" },
                     "allow_nonverbal_overlap": { "type": "boolean", "default": false },
-                    "target": { "type": ["string", "null"], "minLength": 1 },
-                    "site": { "type": ["string", "null"], "minLength": 1 },
-                    "object": { "type": ["string", "null"], "minLength": 1 }
+                    "target": nullable_text(),
+                    "site": nullable_text(),
+                    "object": nullable_text()
                 },
                 "allOf": [
                     {
@@ -491,7 +473,7 @@ pub fn se_labels_schema() -> Value {
                                 "required": ["asset"],
                                 "not": { "required": ["repeat_gap_s"] },
                                 "properties": {
-                                    "asset": { "type": "string", "minLength": 1 },
+                                    "asset": text(),
                                     "path": { "type": "null" },
                                     "patterns": { "type": "null" },
                                     "default_length_s": { "type": "null" }
@@ -502,7 +484,7 @@ pub fn se_labels_schema() -> Value {
                                 "required": ["path"],
                                 "not": { "required": ["repeat_gap_s"] },
                                 "properties": {
-                                    "path": { "type": "string", "minLength": 1 },
+                                    "path": text(),
                                     "asset": { "type": "null" },
                                     "patterns": { "type": "null" },
                                     "default_length_s": { "type": "null" }
@@ -537,12 +519,12 @@ fn work_audio_def_schema() -> Value {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-            "recording_session": { "type": ["string", "null"], "minLength": 1 },
-            "reference_lufs": { "type": ["number", "null"], "x-unit": "LUFS" },
-            "edit": { "type": ["string", "null"], "minLength": 1 },
-            "delivery": { "type": ["string", "null"], "minLength": 1 },
-            "processed": { "type": ["string", "null"], "minLength": 1 },
-            "marker": { "type": ["string", "null"], "minLength": 1 }
+            "recording_session": nullable_text(),
+            "reference_lufs": nullable_number("LUFS"),
+            "edit": nullable_text(),
+            "delivery": nullable_text(),
+            "processed": nullable_text(),
+            "marker": nullable_text()
         }
     })
 }
@@ -552,30 +534,20 @@ fn work_recording_schema() -> Value {
         "type": ["object", "null"],
         "additionalProperties": false,
         "properties": {
-            "mute": {
-                "oneOf": [
-                    { "type": "null" },
-                    {
-                        "type": "array",
-                        "uniqueItems": true,
-                        "items": { "enum": ["edit", "delivery"] }
-                    }
-                ]
-            },
-            "marker_detection": {
-                "oneOf": [
-                    { "type": "null" },
-                    {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["threshold", "min_gap_frames"],
-                        "properties": {
-                            "threshold": { "type": "number", "exclusiveMinimum": 0.0 },
-                            "min_gap_frames": { "type": "integer", "minimum": 0 }
-                        }
-                    }
-                ]
-            }
+            "mute": nullable(json!({
+                "type": "array",
+                "uniqueItems": true,
+                "items": { "enum": ["edit", "delivery"] }
+            })),
+            "marker_detection": nullable(json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["threshold", "min_gap_frames"],
+                "properties": {
+                    "threshold": { "type": "number", "exclusiveMinimum": 0.0 },
+                    "min_gap_frames": { "type": "integer", "minimum": 0 }
+                }
+            }))
         }
     })
 }
@@ -586,37 +558,22 @@ fn work_tracks_schema() -> Value {
         "minItems": 1,
         "items": {
             "oneOf": [
-                { "type": "string", "minLength": 1 },
+                text(),
                 {
                     "type": "object",
                     "additionalProperties": false,
                     "required": ["id"],
                     "properties": {
-                        "id": { "type": "string", "minLength": 1 },
-                        "script": { "type": ["string", "null"], "minLength": 1 },
-                        "audio": {
-                            "oneOf": [
-                                { "type": "null" },
-                                { "$ref": "#/$defs/audio" }
-                            ]
-                        },
-                        "voices": {
-                            "oneOf": [
-                                { "type": "null" },
-                                {
-                                    "type": "object",
-                                    "minProperties": 1,
-                                    "additionalProperties": { "$ref": "#/$defs/audio" }
-                                }
-                            ]
-                        },
-                        "voices_template": {
-                            "oneOf": [
-                                { "type": "null" },
-                                { "$ref": "#/$defs/audio" }
-                            ]
-                        },
-                        "overlay_gain_db": { "type": ["number", "null"], "minimum": -144.0, "maximum": 0.0, "x-unit": "dB" }
+                        "id": text(),
+                        "script": nullable_text(),
+                        "audio": nullable(json!({ "$ref": "#/$defs/audio" })),
+                        "voices": nullable(json!({
+                            "type": "object",
+                            "minProperties": 1,
+                            "additionalProperties": { "$ref": "#/$defs/audio" }
+                        })),
+                        "voices_template": nullable(json!({ "$ref": "#/$defs/audio" })),
+                        "overlay_gain_db": { "type": ["number", "null"], "minimum": OVERLAY_GAIN_DB.start(), "maximum": OVERLAY_GAIN_DB.end(), "x-unit": "dB" }
                     }
                 }
             ]
@@ -632,11 +589,11 @@ fn work_references_schema() -> Value {
             "additionalProperties": false,
             "required": ["id", "audio"],
             "properties": {
-                "id": { "type": "string", "minLength": 1 },
-                "audio": { "type": "string", "minLength": 1 },
+                "id": text(),
+                "audio": text(),
                 "note": { "type": ["string", "null"] },
                 "kind": { "enum": ["alternate_take", "other_scene", null] },
-                "track": { "type": ["string", "null"], "minLength": 1 }
+                "track": nullable_text()
             }
         }
     })
@@ -652,10 +609,10 @@ pub fn work_schema() -> Value {
         "required": ["schema", "work_id", "tracks"],
         "properties": {
             "schema": { "const": WORK_SCHEMA_VERSION },
-            "work_id": { "type": "string", "minLength": 1 },
+            "work_id": text(),
             "output": { "type": "string", "minLength": 1, "default": "build" },
             "preset": { "enum": presets, "default": "default" },
-            "extends": { "type": ["string", "null"], "minLength": 1 },
+            "extends": nullable_text(),
             "cast": {
                 "type": "object",
                 "additionalProperties": {
@@ -663,24 +620,19 @@ pub fn work_schema() -> Value {
                     "additionalProperties": false,
                     "required": ["name"],
                     "properties": {
-                        "name": { "type": "string", "minLength": 1 },
-                        "acting": { "type": ["string", "null"], "minLength": 1 }
+                        "name": text(),
+                        "acting": nullable_text()
                     }
                 }
             },
-            "script": { "type": ["string", "null"], "minLength": 1 },
-            "audio": {
-                "oneOf": [
-                    { "type": "null" },
-                    { "$ref": "#/$defs/audio" }
-                ]
-            },
+            "script": nullable_text(),
+            "audio": nullable(json!({ "$ref": "#/$defs/audio" })),
             "se": {
                 "type": ["object", "null"],
                 "additionalProperties": false,
                 "properties": {
-                    "libraries": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-                    "labels": { "type": ["string", "null"], "minLength": 1 }
+                    "libraries": { "type": "array", "items": text() },
+                    "labels": nullable_text()
                 }
             },
             "recording": work_recording_schema(),

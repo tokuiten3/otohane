@@ -7,7 +7,7 @@ use crate::{filesystem::open_source, invalid};
 use otohane_foundation::config::{
     params::{
         resolve_settings, PartialAnalysisParams, PartialEditingParams, PartialQcParams,
-        ProfileDocument, SettingsLayer,
+        ProfileDocument, SettingsLayer, OVERLAY_GAIN_DB,
     },
     CastMember, ConfigProvenance, MachineConfig, Preset, ResolvedSettings, ValueOrigin,
     WORK_SCHEMA_VERSION,
@@ -143,7 +143,7 @@ struct ReferenceSpec {
 
 fn normalize_overlay_gain(scope: &str, db: Option<f64>) -> io::Result<Option<f64>> {
     db.map(|value| {
-        if !value.is_finite() || !(-144.0..=0.0).contains(&value) {
+        if !OVERLAY_GAIN_DB.contains(&value) {
             return Err(invalid(format!(
                 "{scope}: overlay_gain_db must be finite and between -144.0 and 0.0"
             )));

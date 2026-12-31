@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     collections::{BTreeMap, HashSet},
+    ops::RangeInclusive,
     path::Path,
     sync::LazyLock,
 };
@@ -15,10 +16,25 @@ pub const PROFILE_SCHEMA_VERSION: &str = "otohane.profile.v1";
 pub const WORK_SCHEMA_VERSION: &str = "otohane.work.v1";
 pub const SOLO_SPEAKER_ID: &str = "solo";
 pub const DECLICK_MS: f64 = 3.0;
-pub const MIN_LONG_WAIT_SECONDS: f64 = 0.5;
 pub const MIN_FADE_MS: f64 = 1.0;
 pub const MAX_FADE_MS: f64 = 5_000.0;
 pub const MAX_PAUSE_SECONDS: f64 = 600.0;
+pub(super) const LONG_WAIT_SECONDS: RangeInclusive<f64> = 0.5..=600.0;
+pub(super) const TARGET_LUFS: RangeInclusive<f64> = -60.0..=-6.0;
+pub const OVERLAY_GAIN_DB: RangeInclusive<f64> = -144.0..=0.0;
+pub(super) const LOCAL_VOICE_DIFF_LU: RangeInclusive<f64> = -60.0..=60.0;
+pub(super) const CROSS_TRACK_DIFF_LU: RangeInclusive<f64> = 0.0..=60.0;
+
+fn require_within(name: &str, value: f64, range: RangeInclusive<f64>, unit: &str) -> Result<()> {
+    if range.contains(&value) {
+        return Ok(());
+    }
+    Err(Error::value(format!(
+        "{name} must be finite and within [{:?}, {:?}] {unit}",
+        range.start(),
+        range.end()
+    )))
+}
 
 fn deserialize_some_option<'de, T, D>(
     deserializer: D,
@@ -208,10 +224,6 @@ impl Default for FadeParams {
 }
 
 impl FadeParams {
-    pub fn protection_radius_ms(&self) -> f64 {
-        (self.nondialogue_crossfade_ms / 2.0).ceil()
-    }
-
     pub fn validate(&self) -> Result<()> {
         for (name, value) in [
             ("editing.fade.cut_in_ms", self.cut_in_ms),
@@ -445,14 +457,12 @@ pub struct ResolvedSettings {
 
 impl ResolvedSettings {
     pub fn validate(&self) -> Result<()> {
-        if !self.analysis.long_wait_s.is_finite()
-            || self.analysis.long_wait_s < MIN_LONG_WAIT_SECONDS
-            || self.analysis.long_wait_s > 600.0
-        {
-            return Err(Error::value(
-                "analysis.long_wait_s must be finite and within [0.5, 600.0] s",
-            ));
-        }
+        require_within(
+            "analysis.long_wait_s",
+            self.analysis.long_wait_s,
+            LONG_WAIT_SECONDS,
+            "s",
+        )?;
         if self
             .analysis
             .asr_prompt
@@ -524,34 +534,28 @@ impl ResolvedSettings {
             ));
         }
         self.editing.fade.validate()?;
-        if let Some(target) = self.editing.voice.target_lufs {
-            if !target.is_finite() || !(-60.0..=-6.0).contains(&target) {
-                return Err(Error::value(
-                    "editing.voice.target_lufs must be finite and within [-60.0, -6.0] LUFS",
-                ));
-            }
+        let voice = &self.editing.voice;
+        if let Some(target) = voice.target_lufs {
+            require_within("editing.voice.target_lufs", target, TARGET_LUFS, "LUFS")?;
         }
-        if !self.editing.voice.overlay_gain_db.is_finite()
-            || !(-144.0..=0.0).contains(&self.editing.voice.overlay_gain_db)
-        {
-            return Err(Error::value(
-                "editing.voice.overlay_gain_db must be finite and within [-144.0, 0.0] dB",
-            ));
-        }
-        if !self.qc.local_voice_diff_lu.is_finite()
-            || !(-60.0..=60.0).contains(&self.qc.local_voice_diff_lu)
-        {
-            return Err(Error::value(
-                "qc.local_voice_diff_lu must be finite and within [-60.0, 60.0] LU",
-            ));
-        }
-        if !self.qc.cross_track_diff_lu.is_finite()
-            || !(0.0..=60.0).contains(&self.qc.cross_track_diff_lu)
-        {
-            return Err(Error::value(
-                "qc.cross_track_diff_lu must be finite and within [0.0, 60.0] LU",
-            ));
-        }
+        require_within(
+            "editing.voice.overlay_gain_db",
+            voice.overlay_gain_db,
+            OVERLAY_GAIN_DB,
+            "dB",
+        )?;
+        require_within(
+            "qc.local_voice_diff_lu",
+            self.qc.local_voice_diff_lu,
+            LOCAL_VOICE_DIFF_LU,
+            "LU",
+        )?;
+        require_within(
+            "qc.cross_track_diff_lu",
+            self.qc.cross_track_diff_lu,
+            CROSS_TRACK_DIFF_LU,
+            "LU",
+        )?;
         Ok(())
     }
 }
@@ -856,7 +860,6 @@ mod tests {
         assert_eq!(def.editing.fade.cut_out_ms, 68.0);
         assert_eq!(def.editing.fade.quiet_crossfade_ms, 96.0);
         assert_eq!(def.editing.fade.nondialogue_crossfade_ms, 181.0);
-        assert_eq!(def.editing.fade.protection_radius_ms(), 91.0);
         assert_eq!(def.editing.fade.sounding_crossfade_ms, 7.0);
         assert_eq!(def.editing.voice.overlay_gain_db, 0.0);
         assert_eq!(
@@ -905,7 +908,6 @@ mod tests {
             resolve_settings(Preset::Asmr, None, work(&empty.0, &empty.1, &empty.2))
                 .expect("asmr preset");
         assert_eq!(asmr.editing.fade.nondialogue_crossfade_ms, 200.0);
-        assert_eq!(asmr.editing.fade.protection_radius_ms(), 100.0);
         assert_eq!(
             asmr_prov.origin_of("editing.fade.nondialogue_crossfade_ms"),
             Some(&ValueOrigin::Preset(Preset::Asmr))

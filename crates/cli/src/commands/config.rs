@@ -3,7 +3,7 @@ use crate::util::{invalid, sha256_hex, InvalidResultExt};
 use otohane_foundation::config::{
     params::{
         resolve_settings, PartialAnalysisParams, PartialEditingParams, PartialQcParams,
-        ResolvedSettings, SettingsLayer,
+        ResolvedSettings, SettingsLayer, OVERLAY_GAIN_DB,
     },
     schema::{machine_schema, profile_schema, se_labels_schema, se_library_schema, work_schema},
     CastMember, ConfigProvenance, Preset, ProfileDocument, ProjectConfig, ValueOrigin,
@@ -564,7 +564,7 @@ fn parse_tracks_array(
             return Err(invalid("voices_template requires cast or voices"));
         }
         if let Some(db) = track.overlay_gain_db {
-            if !db.is_finite() || !(-144.0..=0.0).contains(&db) {
+            if !OVERLAY_GAIN_DB.contains(&db) {
                 return Err(invalid(format!(
                     "track {}: overlay_gain_db must be finite and between -144.0 and 0.0",
                     track.id
