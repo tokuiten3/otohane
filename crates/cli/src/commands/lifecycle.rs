@@ -11,22 +11,14 @@ use std::{
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct LifecycleOptions {
+struct InstallOptions {
     verify: bool,
     machine_home: Option<String>,
     offline: bool,
-    onnx_dir: Option<PathBuf>,
-    ort_lib: Option<PathBuf>,
+    sources: RuntimeSourceOverrides,
 }
 
-impl LifecycleOptions {
-    fn sources(&self) -> RuntimeSourceOverrides {
-        RuntimeSourceOverrides {
-            onnx_dir: self.onnx_dir.clone(),
-            ort_lib: self.ort_lib.clone(),
-        }
-    }
-
+impl InstallOptions {
     fn operation(&self) -> &'static str {
         if self.verify {
             "install-verification"
@@ -41,46 +33,69 @@ pub(super) fn default_machine_home() -> io::Result<PathBuf> {
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))
 }
 
-fn error_envelope(
-    operation: &str,
-    code: &str,
-    message: impl Into<String>,
+#[derive(Debug)]
+struct InstallFailure {
+    operation: &'static str,
+    code: String,
+    message: String,
     attempt_id: Option<String>,
-) -> Value {
-    let mut payload = json!({
-        "status": "not_run",
-        "operation": operation,
-        "completed": [],
-        "issues": [{
-            "severity": "error",
-            "code": code,
-            "message": message.into(),
-            "impact": "Required module, runtime, and model readiness was not established."
-        }],
-        "next_actions": ["resolve the reported cause and rerun install"],
-    });
-    if let Some(attempt) = attempt_id {
-        payload["attempt_id"] = json!(attempt);
+}
+impl InstallFailure {
+    fn new(
+        operation: &'static str,
+        code: &str,
+        message: impl Into<String>,
+        attempt_id: Option<String>,
+    ) -> Self {
+        Self {
+            operation,
+            code: code.into(),
+            message: message.into(),
+            attempt_id,
+        }
     }
-    payload
+    fn to_text(&self) -> String {
+        let reason = if self.message.trim().is_empty() {
+            "失敗理由が報告されていません"
+        } else {
+            &self.message
+        };
+        let separator = if reason.contains('\n') { "\n" } else { " " };
+        format!("実行できませんでした:{separator}{reason}\n\n次にすること\n  上の点を直してから、もう一度実行してください。")
+    }
+    fn to_json(&self) -> Value {
+        let mut payload = json!({
+            "status": "not_run",
+            "operation":self.operation,
+            "completed": [],
+            "issues": [{
+                "severity": "error",
+                "code":self.code,
+                "message":self.message,
+                "impact": "Required module, runtime, and model readiness was not established."
+            }],
+            "next_actions": ["resolve the reported cause and rerun install"],
+        });
+        if let Some(attempt) = &self.attempt_id {
+            payload["attempt_id"] = json!(attempt);
+        }
+        payload
+    }
 }
 
 fn install_machine(
-    options: &LifecycleOptions,
+    options: &InstallOptions,
     mut setup: impl FnMut(SetupMode<'_>, &str) -> Result<Value, SetupFailure>,
-) -> (Status, Value) {
+) -> Result<Value, InstallFailure> {
     let operation = options.operation();
     let home = match &options.machine_home {
         Some(home) => home.clone(),
-        None => match default_machine_home() {
-            Ok(path) => path.to_string_lossy().into_owned(),
-            Err(error) => {
-                return (
-                    Status::NotRun,
-                    error_envelope(operation, "unsafe_home", error.to_string(), None),
-                );
-            }
-        },
+        None => default_machine_home()
+            .map_err(|error| {
+                InstallFailure::new(operation, "unsafe_home", error.to_string(), None)
+            })?
+            .to_string_lossy()
+            .into_owned(),
     };
     let result = if options.verify {
         setup(SetupMode::Verify, &home).map(|verified| {
@@ -91,10 +106,9 @@ fn install_machine(
             )
         })
     } else {
-        let sources = options.sources();
         let install = SetupMode::Install {
             offline: options.offline,
-            sources: &sources,
+            sources: &options.sources,
         };
         setup(install, &home).and_then(|installed| {
             Ok((
@@ -112,21 +126,20 @@ fn install_machine(
             report["issues"] = json!([]);
             report["next_actions"] = json!(transcription_setup(Path::new(&home)));
             report["verification"] = verification;
-            (Status::Complete, report)
+            Ok(report)
         }
-        Err(SetupFailure::Refused(error)) => (
-            Status::NotRun,
-            error_envelope(operation, error.kind.code(), error.message, None),
-        ),
-        Err(SetupFailure::Failed { reason, attempt_id }) => (
-            Status::NotRun,
-            error_envelope(
-                operation,
-                "machine_installation_failed",
-                reason,
-                Some(attempt_id),
-            ),
-        ),
+        Err(SetupFailure::Refused(error)) => Err(InstallFailure::new(
+            operation,
+            error.kind.code(),
+            error.message,
+            None,
+        )),
+        Err(SetupFailure::Failed { reason, attempt_id }) => Err(InstallFailure::new(
+            operation,
+            "machine_installation_failed",
+            reason,
+            Some(attempt_id),
+        )),
     }
 }
 
@@ -141,47 +154,7 @@ fn transcription_setup(home: &Path) -> Vec<String> {
     )]
 }
 
-fn install_local(options: &LifecycleOptions) -> (Status, Value) {
-    install_machine(options, |mode, home| {
-        setup_machine(mode, Some(Path::new(home)), None).map(|result| result.to_dict())
-    })
-}
-
-fn human_report(payload: &Value) -> String {
-    fn nonblank_string(value: Option<&Value>) -> Option<&str> {
-        value
-            .and_then(Value::as_str)
-            .filter(|text| !text.trim().is_empty())
-    }
-    fn unique_nonblank_issue_messages(issues: Option<&Value>) -> Vec<String> {
-        let mut lines: Vec<String> = Vec::new();
-        for message in issues
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|issue| nonblank_string(issue.get("message")))
-        {
-            if !lines.iter().any(|line| line == message) {
-                lines.push(message.to_owned());
-            }
-        }
-        lines
-    }
-    if payload["status"] == "not_run" {
-        let reason = nonblank_string(payload.get("message"))
-            .map(str::to_owned)
-            .or_else(|| {
-                let lines = unique_nonblank_issue_messages(payload.get("issues"));
-                (!lines.is_empty()).then(|| lines.join("\n"))
-            })
-            .or_else(|| nonblank_string(payload.get("error")).map(str::to_owned))
-            .unwrap_or_else(|| "失敗理由が報告されていません".into());
-        let separator = if reason.contains('\n') { "\n" } else { " " };
-        return format!(
-            "実行できませんでした:{separator}{reason}\n\n次にすること\n  上の点を直してから、もう一度実行してください。"
-        );
-    }
-
+fn success_text(payload: &Value) -> String {
     let mut report = payload
         .as_object()
         .map(|fields| {
@@ -222,14 +195,14 @@ pub(super) const HELP: &str = r"otohane install [--offline] [--verify] [--machin
 
 enum InstallRequest {
     Help,
-    Run(LifecycleOptions),
+    Run(InstallOptions),
 }
 
-fn parse_install_args(args: &[String]) -> Result<InstallRequest, Value> {
-    let reject = |message: &str| Err(error_envelope("install", "ValueError", message, None));
+fn parse_install_args(args: &[String]) -> Result<InstallRequest, InstallFailure> {
+    let reject = |message: &str| Err(InstallFailure::new("install", "ValueError", message, None));
     let duplicate = |flag: &str| reject(&format!("duplicate {flag} option"));
     let mut words = super::cli_args::ArgCursor::new(args);
-    let mut options = LifecycleOptions::default();
+    let mut options = InstallOptions::default();
     while let Some(word) = words.next() {
         let bare = !words.has_inline_value();
         match word {
@@ -256,28 +229,28 @@ fn parse_install_args(args: &[String]) -> Result<InstallRequest, Value> {
                 options.machine_home = Some(home.into());
             }
             "--onnx-dir" => {
-                if options.onnx_dir.is_some() {
+                if options.sources.onnx_dir.is_some() {
                     return duplicate(word);
                 }
                 let Some(dir) = words.value().filter(|value| !value.is_empty()) else {
                     return reject("--onnx-dir is empty; provide a directory or omit the option");
                 };
-                options.onnx_dir = Some(dir.into());
+                options.sources.onnx_dir = Some(dir.into());
             }
             "--ort-lib" => {
-                if options.ort_lib.is_some() {
+                if options.sources.ort_lib.is_some() {
                     return duplicate(word);
                 }
                 let Some(library) = words.value().filter(|value| !value.is_empty()) else {
                     return reject("--ort-lib is empty; provide a file or omit the option");
                 };
-                options.ort_lib = Some(library.into());
+                options.sources.ort_lib = Some(library.into());
             }
-            _ => return Err(error_envelope("install", "usage_error", HELP, None)),
+            _ => return Err(InstallFailure::new("install", "usage_error", HELP, None)),
         }
     }
-    if options.verify && (options.onnx_dir.is_some() || options.ort_lib.is_some()) {
-        return Err(error_envelope(
+    if options.verify && (options.sources.onnx_dir.is_some() || options.sources.ort_lib.is_some()) {
+        return Err(InstallFailure::new(
             options.operation(),
             "usage_error",
             "--onnx-dir and --ort-lib cannot be combined with --verify",
@@ -288,18 +261,33 @@ fn parse_install_args(args: &[String]) -> Result<InstallRequest, Value> {
 }
 
 pub(super) fn run(args: &[String], json: bool) -> i32 {
-    let (status, payload) = match parse_install_args(args) {
+    let result = match parse_install_args(args) {
         Ok(InstallRequest::Help) => {
             super::write_stdout(HELP);
             return 0;
         }
-        Ok(InstallRequest::Run(options)) => install_local(&options),
-        Err(payload) => (Status::NotRun, payload),
+        Ok(InstallRequest::Run(options)) => install_machine(&options, |mode, home| {
+            setup_machine(mode, Some(Path::new(home)), None).map(|r| r.to_dict())
+        }),
+        Err(failure) => Err(failure),
     };
-    let report = if json {
-        payload.to_string()
-    } else {
-        human_report(&payload)
+    let (status, report) = match result {
+        Ok(payload) => (
+            Status::Complete,
+            if json {
+                payload.to_string()
+            } else {
+                success_text(&payload)
+            },
+        ),
+        Err(failure) => (
+            Status::NotRun,
+            if json {
+                failure.to_json().to_string()
+            } else {
+                failure.to_text()
+            },
+        ),
     };
     super::write_stdout(&report);
     status.exit_code()
@@ -337,18 +325,19 @@ mod tests {
                 }))
             }
         };
-        let options = LifecycleOptions {
+        let options = InstallOptions {
             offline: true,
             machine_home: Some("/tmp/home".into()),
-            onnx_dir: Some(PathBuf::from("/tmp/onnx")),
-            ort_lib: Some(PathBuf::from("/tmp/libort.dylib")),
+            sources: RuntimeSourceOverrides {
+                onnx_dir: Some(PathBuf::from("/tmp/onnx")),
+                ort_lib: Some(PathBuf::from("/tmp/libort.dylib")),
+            },
             ..Default::default()
         };
-        let (status, report) = install_machine(&options, |mode, home| setup(false, mode, home));
-        assert_eq!(status, Status::Complete);
+        let report = install_machine(&options, |mode, home| setup(false, mode, home)).unwrap();
         assert_eq!(report["status"], "complete");
         assert_eq!(report["verification"]["attempt_id"], "verification");
-        let text = human_report(&report);
+        let text = success_text(&report);
         assert!(
             text.contains("module, runtime, and model installation completed"),
             "{text}"
@@ -369,12 +358,12 @@ mod tests {
                 (None, "/tmp/home".into())
             ]
         );
-        let (status, report) = install_machine(&options, |mode, home| setup(true, mode, home));
-        assert_eq!(status, Status::NotRun);
+        let failure = install_machine(&options, |mode, home| setup(true, mode, home)).unwrap_err();
+        let report = failure.to_json();
         assert_eq!(report["issues"][0]["message"], "broken");
         assert_eq!(report["attempt_id"], "id");
         assert_eq!(
-            human_report(&report),
+            failure.to_text(),
             "実行できませんでした: broken\n\n次にすること\n  上の点を直してから、もう一度実行してください。"
         );
     }
@@ -394,9 +383,16 @@ mod tests {
         };
         assert!(options.offline);
         assert_eq!(options.machine_home.as_deref(), Some("/abs/home"));
-        assert_eq!(options.onnx_dir, Some(PathBuf::from("/abs/onnx")));
-        assert_eq!(options.ort_lib, Some(PathBuf::from("/abs/libort.dylib")));
+        assert_eq!(options.sources.onnx_dir, Some(PathBuf::from("/abs/onnx")));
+        assert_eq!(
+            options.sources.ort_lib,
+            Some(PathBuf::from("/abs/libort.dylib"))
+        );
 
+        assert!(matches!(
+            parse_install_args(&words(&["--offline", "--help"])),
+            Ok(InstallRequest::Help)
+        ));
         for (bad, message) in [
             (
                 &["--machine-home="][..],
@@ -432,9 +428,26 @@ mod tests {
         ] {
             let payload = parse_install_args(&words(bad))
                 .err()
-                .unwrap_or_else(|| panic!("expected error for {bad:?}"));
+                .unwrap_or_else(|| panic!("expected error for {bad:?}"))
+                .to_json();
             assert_eq!(payload["status"], "not_run");
-            assert!(payload["operation"].is_string());
+            let conflict = message.contains("cannot be combined");
+            assert_eq!(
+                payload["operation"],
+                if conflict {
+                    "install-verification"
+                } else {
+                    "install"
+                }
+            );
+            assert_eq!(
+                payload["issues"][0]["code"],
+                if conflict || message == HELP {
+                    "usage_error"
+                } else {
+                    "ValueError"
+                }
+            );
             assert!(payload["completed"].is_array());
             assert_eq!(payload["issues"][0]["message"], message);
             assert!(payload["next_actions"].is_array());
@@ -449,7 +462,7 @@ mod tests {
         std::fs::create_dir(home.path().join("secrets")).expect("mkdir secrets");
         let key = home.path().join("secrets/openai.key");
         let machine_config = home.path().join(MACHINE_CONFIG_FILE);
-        let report = human_report(
+        let report = success_text(
             &json!({"status": "complete", "next_actions": [format!("write {}", machine_config.display())]}),
         );
         assert_eq!(
