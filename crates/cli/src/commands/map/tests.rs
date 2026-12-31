@@ -1,5 +1,4 @@
 use super::*;
-use crate::pass::dialogue_positions::v3_dialogue_ranges;
 use otohane_io::script::Line;
 use otohane_io::{analysis::SourceAsrSegment, script::LineKind};
 use otohane_plan::{
@@ -13,7 +12,6 @@ use otohane_plan::{
 };
 use otohane_plan::{
     decisions::SourceBinding,
-    discovery::AnalysisSet,
     edit_v3::{BoundaryOrigin, CheckEvidence, EditLedgerV3},
     interval::SourceRange,
 };
@@ -22,7 +20,7 @@ fn id(value: impl Into<String>) -> Id {
     Id::parse(value.into()).unwrap()
 }
 
-fn evidence_fixture() -> (SourceBinding, Script, AnalysisSet, Vec<SourceAsrSegment>) {
+fn evidence_fixture() -> (Archive, Script) {
     let clock = Clock::<Source>::new(7, SampleRate::new(48_000).unwrap()).unwrap();
     let raw = BindingInput {
         work_id: "work".into(),
@@ -32,7 +30,6 @@ fn evidence_fixture() -> (SourceBinding, Script, AnalysisSet, Vec<SourceAsrSegme
         clock,
         frame_count: 600_000,
     };
-    let binding = SourceBinding::parse(raw.clone()).unwrap();
     let script = Script {
         compiled: None,
         readings: Default::default(),
@@ -51,24 +48,7 @@ fn evidence_fixture() -> (SourceBinding, Script, AnalysisSet, Vec<SourceAsrSegme
             },
         ],
     };
-    let discovery = AnalysisSet {
-        binding: SourceBinding::parse(raw).unwrap(),
-        marker: None,
-        candidates: Vec::new(),
-        candidate_groups: Vec::new(),
-        candidate_edges: Vec::new(),
-        candidate_ranges: Vec::new(),
-    };
-    let asr = vec![SourceAsrSegment {
-        asr_index: 0,
-        id: "asr-1".into(),
-        range: SourceRange::from_values(clock, 408_000, 504_000).unwrap(),
-        text: "無駄です".into(),
-        dialogue_id: Some("L2".into()),
-        raw_dialogue_id: Some("L2".into()),
-        position_verified: true,
-    }];
-    (binding, script, discovery, asr)
+    (Archive::fixture(raw), script)
 }
 
 fn ledger(binding: &SourceBinding, take2: Span) -> EditLedgerV3 {
@@ -126,36 +106,36 @@ fn ledger(binding: &SourceBinding, take2: Span) -> EditLedgerV3 {
 
 #[test]
 fn a_clean_take_two_uses_recovered_ranges_without_a_dialogue_outside_finding() {
-    let (binding, script, discovery, asr) = evidence_fixture();
-    let clock = binding.clock();
+    let (mut archive, script) = evidence_fixture();
+    let clock = archive.source.clock();
     let range = |start, end| SourceRange::from_values(clock, start, end).unwrap();
+    archive.asr = vec![SourceAsrSegment {
+        asr_index: 0,
+        id: "asr-1".into(),
+        range: range(408_000, 504_000),
+        text: "無駄です".into(),
+        dialogue_id: Some("L2".into()),
+        raw_dialogue_id: Some("L2".into()),
+        position_verified: true,
+    }];
     let recovered = range(336_000, 504_000);
-    let ordinary = BTreeMap::from([
+    archive.dialogue_positions = BTreeMap::from([
         ("L1".into(), vec![range(0, 50_000)]),
         ("L2".into(), vec![range(408_000, 504_000)]),
     ]);
-    let ranges = v3_dialogue_ranges(
-        &script,
-        &binding,
-        &discovery,
-        &ordinary,
-        &asr,
-        &Default::default(),
-    )
-    .unwrap();
+    let ranges = archive
+        .v3_dialogue_ranges(&script, &Default::default())
+        .unwrap();
     assert!(!ranges[&id("L2")].contains(&recovered));
 
-    let mut with_recovery = ordinary;
-    with_recovery.get_mut("L2").unwrap().push(recovered);
-    let ranges = v3_dialogue_ranges(
-        &script,
-        &binding,
-        &discovery,
-        &with_recovery,
-        &asr,
-        &Default::default(),
-    )
-    .unwrap();
+    archive
+        .dialogue_positions
+        .get_mut("L2")
+        .unwrap()
+        .push(recovered);
+    let ranges = archive
+        .v3_dialogue_ranges(&script, &Default::default())
+        .unwrap();
     let evidence = CheckEvidence {
         dialogue_lines: vec![id("L1"), id("L2")],
         dialogue_ranges: ranges,
@@ -168,7 +148,7 @@ fn a_clean_take_two_uses_recovered_ranges_without_a_dialogue_outside_finding() {
         known_clips: None,
         drop_proofs: BTreeMap::new(),
     };
-    let clean = check_ledger(&ledger(&binding, [336_000, 504_000]), &evidence);
+    let clean = check_ledger(&ledger(&archive.source, [336_000, 504_000]), &evidence);
     assert!(
         !clean
             .findings
@@ -177,7 +157,7 @@ fn a_clean_take_two_uses_recovered_ranges_without_a_dialogue_outside_finding() {
         "{:?}",
         clean.findings
     );
-    let unrelated = check_ledger(&ledger(&binding, [100_000, 200_000]), &evidence);
+    let unrelated = check_ledger(&ledger(&archive.source, [100_000, 200_000]), &evidence);
     assert!(unrelated.findings.iter().any(|finding| matches!(
         finding,
         CheckFinding::DialogueLineOutsideUse { line_id, .. } if line_id == &id("L2")
@@ -229,10 +209,10 @@ fn map_valley_method_defaults_old_catalogs_to_legacy() {
 #[test]
 fn take_groups_populate_dialogue_ranges_without_verified_asr_positions() {
     use otohane_plan::discovery::{CandidateInput, DiscoveryGroupInput, DiscoveryGroupKindInput};
-    let (binding, script, mut discovery, _asr) = evidence_fixture();
-    let clock = binding.clock();
+    let (mut archive, script) = evidence_fixture();
+    let clock = archive.source.clock();
     let range = |start, end| SourceRange::from_values(clock, start, end).unwrap();
-    discovery.candidates = vec![
+    archive.discovery.candidates = vec![
         CandidateInput {
             id: "t1".into(),
             start: 100_000,
@@ -244,23 +224,17 @@ fn take_groups_populate_dialogue_ranges_without_verified_asr_positions() {
             end: 400_000,
         },
     ];
-    discovery.candidate_groups = vec![DiscoveryGroupInput {
+    archive.discovery.candidate_groups = vec![DiscoveryGroupInput {
         id: "group-take-L2".into(),
         kind: DiscoveryGroupKindInput::Take {
             dialogue_id: "L2".into(),
             candidate_ids: vec!["t1".into(), "t2".into()],
         },
     }];
-    let ordinary = BTreeMap::from([("L1".into(), vec![range(0, 50_000)])]);
-    let ranges = v3_dialogue_ranges(
-        &script,
-        &binding,
-        &discovery,
-        &ordinary,
-        &[],
-        &Default::default(),
-    )
-    .unwrap();
+    archive.dialogue_positions = BTreeMap::from([("L1".into(), vec![range(0, 50_000)])]);
+    let ranges = archive
+        .v3_dialogue_ranges(&script, &Default::default())
+        .unwrap();
     assert_eq!(
         ranges[&id("L2")],
         vec![
@@ -273,25 +247,19 @@ fn take_groups_populate_dialogue_ranges_without_verified_asr_positions() {
 
 #[test]
 fn mid_line_retake_gap_bridges_only_without_intervening_lines() {
-    let (binding, script, discovery, _asr) = evidence_fixture();
-    let clock = binding.clock();
+    let (mut archive, script) = evidence_fixture();
+    let clock = archive.source.clock();
     let range = |start, end| SourceRange::from_values(clock, start, end).unwrap();
-    let ordinary = BTreeMap::from([
+    archive.dialogue_positions = BTreeMap::from([
         ("L1".into(), vec![range(150_000, 180_000)]),
         (
             "L2".into(),
             vec![range(50_000, 100_000), range(200_000, 250_000)],
         ),
     ]);
-    let ranges = v3_dialogue_ranges(
-        &script,
-        &binding,
-        &discovery,
-        &ordinary,
-        &[],
-        &Default::default(),
-    )
-    .unwrap();
+    let ranges = archive
+        .v3_dialogue_ranges(&script, &Default::default())
+        .unwrap();
     assert_eq!(
         ranges[&id("L2")],
         vec![range(50_000, 100_000), range(200_000, 250_000)]

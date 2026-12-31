@@ -1,4 +1,3 @@
-use crate::pass::dialogue_positions::{self, dialogue_take_ranges};
 use crate::util::{invalid, InvalidResultExt};
 use otohane_foundation::config::ProjectConfig;
 use std::{
@@ -23,7 +22,10 @@ use otohane_plan::{
 };
 use serde::Deserialize;
 
-use super::Span;
+use super::{planning, Span};
+use crate::pass::dialogue_positions::{
+    bridge_mid_line_retake_gaps, dialogue_take_ranges, v3_dialogue_positions,
+};
 use crate::pass::{AnalysisSidecar, GapInputs, LineCoverageEvidence, SealedRevision};
 
 const SOURCE_CLOCK: u64 = 7;
@@ -349,14 +351,19 @@ impl Archive {
         script: &Script,
         project_config: &ProjectConfig,
     ) -> io::Result<BTreeMap<Id, Vec<SourceRange>>> {
-        dialogue_positions::v3_dialogue_ranges(
+        let mut positions = v3_dialogue_positions(
             script,
             &self.source,
             &self.discovery,
             &self.dialogue_positions,
             &self.asr,
             project_config,
-        )
+        )?;
+        bridge_mid_line_retake_gaps(&mut positions, self.source.clock())?;
+        positions
+            .into_iter()
+            .map(|(line, ranges)| Ok((planning::id(line)?, ranges)))
+            .collect()
     }
 }
 
@@ -531,24 +538,9 @@ mod tests {
             }],
             ..Archive::fixture(binding)
         };
-        let verify_ranges = crate::pass::dialogue_positions::v3_dialogue_ranges(
-            &script,
-            &archive.source,
-            &archive.discovery,
-            &archive.dialogue_positions,
-            &archive.asr,
-            &Default::default(),
-        )
-        .unwrap();
-        assert_eq!(
-            archive
-                .v3_dialogue_ranges(&script, &Default::default())
-                .unwrap(),
-            verify_ranges
-        );
-        assert_eq!(
-            verify_ranges[&Id::parse("line".into()).unwrap()],
-            [ordinary]
-        );
+        let ranges = archive
+            .v3_dialogue_ranges(&script, &Default::default())
+            .unwrap();
+        assert_eq!(ranges[&Id::parse("line".into()).unwrap()], [ordinary]);
     }
 }

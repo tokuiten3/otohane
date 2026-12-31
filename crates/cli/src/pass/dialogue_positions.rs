@@ -7,30 +7,15 @@ use otohane_io::script::Script;
 use otohane_perception::dialogue::kana::{kana_axes, normalized_distance, KanaAxes};
 use otohane_perception::dialogue::looks_nonverbal;
 use otohane_perception::dialogue::performed_sound::is_nonlexical;
-use otohane_plan::decisions::{Id, SourceBinding};
+use otohane_plan::decisions::SourceBinding;
 use otohane_plan::discovery::{AnalysisSet, CandidateInput, DiscoveryGroupKindInput};
 use otohane_plan::interval::SourceRange;
+use otohane_plan::time::{Clock, Source};
 
-use crate::util::{invalid, InvalidResultExt};
+use super::source_frames;
+use crate::util::InvalidResultExt;
 
 type Span = [i64; 2];
-
-pub(crate) fn v3_dialogue_ranges(
-    script: &Script,
-    source: &SourceBinding,
-    discovery: &AnalysisSet,
-    ordinary: &BTreeMap<String, Vec<SourceRange>>,
-    asr: &[SourceAsrSegment],
-    project_config: &ProjectConfig,
-) -> io::Result<BTreeMap<Id, Vec<SourceRange>>> {
-    let clock = source.clock();
-    let rate = i64::from(clock.rate().hz());
-    let mut out = v3_dialogue_positions(script, source, discovery, ordinary, asr, project_config)?;
-    bridge_mid_line_retake_gaps(&mut out, clock, rate)?;
-    out.into_iter()
-        .map(|(line, ranges)| Ok((Id::parse(line).map_err(invalid)?, ranges)))
-        .collect()
-}
 
 pub(crate) fn v3_dialogue_positions(
     script: &Script,
@@ -50,27 +35,19 @@ pub(crate) fn v3_dialogue_positions(
         }
     }
     add_retake_positions(&mut out, script, asr, rate, project_config);
-    for ranges in out.values_mut() {
-        ranges.sort_unstable_by_key(|range| (range.start().value(), range.end().value()));
-        ranges.dedup();
-    }
+    sort_ranges(&mut out);
     Ok(out)
 }
 
 const MAX_MID_LINE_RETAKE_GAP_SEC: i64 = 15;
 
-fn bridge_mid_line_retake_gaps(
-    out: &mut BTreeMap<String, Vec<SourceRange>>,
-    clock: otohane_plan::time::Clock<otohane_plan::time::Source>,
-    rate: i64,
+pub(crate) fn bridge_mid_line_retake_gaps(
+    positions: &mut BTreeMap<String, Vec<SourceRange>>,
+    clock: Clock<Source>,
 ) -> io::Result<()> {
-    let max_gap = rate.saturating_mul(MAX_MID_LINE_RETAKE_GAP_SEC);
-    let snapshot: Vec<(String, Vec<SourceRange>)> = out
-        .iter()
-        .map(|(line, ranges)| (line.clone(), ranges.clone()))
-        .collect();
-    for (line, ranges) in &snapshot {
-        let mut bridged = Vec::new();
+    let max_gap = i64::from(clock.rate().hz()) * MAX_MID_LINE_RETAKE_GAP_SEC;
+    let mut bridged = Vec::new();
+    for (line, ranges) in &*positions {
         for pair in ranges.windows(2) {
             let gap_start = pair[0].end().value();
             let gap_end = pair[1].start().value();
@@ -78,21 +55,26 @@ fn bridge_mid_line_retake_gaps(
                 continue;
             }
             let gap = SourceRange::from_values(clock, gap_start, gap_end).or_invalid()?;
-            let other_line_intervenes = snapshot.iter().any(|(other, other_ranges)| {
-                other != line && other_ranges.iter().any(|r| r.intersects(gap) == Ok(true))
+            let other_line_intervenes = positions.iter().any(|(other, ranges)| {
+                other != line && ranges.iter().any(|r| r.intersects(gap) == Ok(true))
             });
             if !other_line_intervenes {
-                bridged.push(gap);
+                bridged.push((line.clone(), gap));
             }
         }
-        if !bridged.is_empty() {
-            let entry = out.get_mut(line).expect("line in snapshot");
-            entry.extend(bridged);
-            entry.sort_unstable_by_key(|range| (range.start().value(), range.end().value()));
-            entry.dedup();
-        }
     }
+    for (line, gap) in bridged {
+        positions.entry(line).or_default().push(gap);
+    }
+    sort_ranges(positions);
     Ok(())
+}
+
+fn sort_ranges(positions: &mut BTreeMap<String, Vec<SourceRange>>) {
+    for ranges in positions.values_mut() {
+        ranges.sort_unstable_by_key(|&range| source_frames(range));
+        ranges.dedup();
+    }
 }
 
 pub(crate) fn dialogue_take_ranges(discovery: &AnalysisSet) -> BTreeMap<&str, Vec<Span>> {
