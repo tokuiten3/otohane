@@ -12,11 +12,16 @@ use otohane_plan::{
     measurement::{Finding, MeasurementResult, MeasurementState, RenderScope},
 };
 use otohane_render::{
-    cutcheck::script_review::{ScriptReview, CHECK_ID as SCRIPT_REVIEW_CHECK},
+    cutcheck::{
+        script::FINAL_ASR_CONTRACT,
+        script_review::{ScriptReview, CHECK_ID as SCRIPT_REVIEW_CHECK},
+        ALIGNMENT_CHECK,
+    },
     physical_qc::{PeakEvent, PhysicalMetric},
     voice_build::VoiceMeasurements,
 };
 
+pub(super) use otohane_render::cutcheck::script::SCRIPT_MATCH_CHECK;
 use serde_json::{json, Value};
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -45,7 +50,13 @@ pub(super) struct CheckFinding {
     pub(super) reason: String,
 }
 
-pub(super) const SCRIPT_MATCH_CHECK: &str = "voice.cutcheck.script-match";
+impl CheckReceipt {
+    pub(super) fn final_asr_provider(&self) -> Option<&str> {
+        (self.conditions.get("contract")? == FINAL_ASR_CONTRACT)
+            .then(|| self.conditions.get("provider").map(String::as_str))
+            .flatten()
+    }
+}
 
 pub(super) fn required_names() -> [&'static str; 7] {
     [
@@ -53,7 +64,7 @@ pub(super) fn required_names() -> [&'static str; 7] {
         "voice.geometry",
         "mix.saturation",
         "mix.true_peak",
-        "voice.cutcheck.alignment",
+        ALIGNMENT_CHECK,
         otohane_render::cutcheck::ctc_boundary::ID,
         SCRIPT_REVIEW_CHECK,
     ]

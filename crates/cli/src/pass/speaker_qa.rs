@@ -1053,10 +1053,7 @@ impl VerifiedPublication {
         let qa = speakers.measurements.get(speaker)?;
         qa.checks
             .get(checks::SCRIPT_MATCH_CHECK)
-            .filter(|check| {
-                check.conditions.get("contract").map(String::as_str) == Some("final-asr.v1")
-            })
-            .and_then(|check| check.conditions.get("provider").map(String::as_str))
+            .and_then(checks::CheckReceipt::final_asr_provider)
     }
 
     pub(crate) fn verify_and_update_acceptance(

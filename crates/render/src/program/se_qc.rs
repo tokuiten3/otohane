@@ -38,6 +38,7 @@ pub use levels::{LevelMetrics, LoudnessRatio, RatioBasis};
 const WINDOW: i64 = OUTPUT_RATE as i64 * 4 / 10;
 const HOP: i64 = OUTPUT_RATE as i64 / 10;
 const WEIGHTS: [f64; OUTPUT_CHANNELS] = [1.0; OUTPUT_CHANNELS];
+pub const SE_LEVEL_CHECK: &str = "se.placement.level";
 pub const SE_TRANSITION_IN_SILENCE: &str = "se_transition_in_silence";
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -596,13 +597,13 @@ fn context(
     placement: &SePlacement,
 ) -> io::Result<MeasurementContext> {
     let id = Id::parse(placement.id().as_str().into()).map_err(invalid)?;
-    let instance = format!("se.placement.level.{}", id.as_str());
+    let instance = format!("{SE_LEVEL_CHECK}.{}", id.as_str());
     let target = binding
         .target(pcm, RenderScope::SePlacement(id))
         .map_err(invalid)?;
     MeasurementContext::new(MeasurementContextInput {
         id: instance,
-        check_id: "se.placement.level".into(),
+        check_id: SE_LEVEL_CHECK.into(),
         target,
         method: meter.clone(),
         required: true,

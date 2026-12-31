@@ -67,7 +67,7 @@ pub struct DialogueGapMetric {
     pub proposed_delete: Option<DeleteCandidate>,
 }
 
-pub const MISSING_EVIDENCE_CHECK: &str = "voice.dialogue-gap";
+pub const DIALOGUE_GAP_CHECK: &str = "voice.dialogue-gap";
 
 pub(crate) fn unmeasured_dialogue_gap(
     snapshot: &InputSnapshot,
@@ -76,7 +76,7 @@ pub(crate) fn unmeasured_dialogue_gap(
     voice: &IdentifiedPcm,
 ) -> io::Result<MeasurementResult<DialogueGapMetric>> {
     let context = crate::types::required_context(
-        MISSING_EVIDENCE_CHECK,
+        DIALOGUE_GAP_CHECK,
         MeasurementTarget::rendered(snapshot, ir, ir_sha256, voice.sha256(), RenderScope::Voice)
             .map_err(invalid)?,
         meter()?,
@@ -193,7 +193,7 @@ pub fn check_dialogue_gaps(
             let key = pair.key();
             let context = MeasurementContext::new(MeasurementContextInput {
                 id: pair.measurement_id(),
-                check_id: "voice.dialogue-gap".into(),
+                check_id: DIALOGUE_GAP_CHECK.into(),
                 target: target.clone(),
                 method: meter.clone(),
                 required: true,

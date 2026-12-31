@@ -31,7 +31,7 @@ mod se_qc;
 pub use report::SeRenderReport;
 pub use se_qc::{
     archive_se_levels, check_archived_se_levels, IsolatedPcm, LevelMetrics, LoudnessRatio,
-    RatioBasis, SePlacementMetric, SE_TRANSITION_IN_SILENCE,
+    RatioBasis, SePlacementMetric, SE_LEVEL_CHECK, SE_TRANSITION_IN_SILENCE,
 };
 
 #[derive(Debug)]

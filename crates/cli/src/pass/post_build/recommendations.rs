@@ -1,9 +1,14 @@
 use std::collections::BTreeMap;
 
 use super::{Finding, Recommendation};
-use crate::pass::checks::{CheckFinding, CheckReceipt};
+use crate::pass::checks::{CheckFinding, CheckReceipt, SCRIPT_MATCH_CHECK};
 use crate::pass::se_program::InputDiagnostic;
 use crate::workflow::OutcomeReason;
+use otohane_render::{
+    dialogue_qc::DIALOGUE_GAP_CHECK,
+    seam_qc::{COVERED_BY, COVERED_BY_FINGERPRINT, FADE_CHECK},
+    voice_build::PROTECTED_FADE_CHECK,
+};
 
 fn check_recommendation(key: &str, check_id: &str) -> Recommendation {
     let id = if check_id.is_empty() { key } else { check_id };
@@ -19,10 +24,10 @@ fn check_recommendation(key: &str, check_id: &str) -> Recommendation {
     }
     if matches!(
         id,
-        "voice.cutcheck.script-match"
+        SCRIPT_MATCH_CHECK
             | otohane_render::cutcheck::ctc_boundary::ID
             | "voice.script_check"
-            | "voice.dialogue-gap"
+            | DIALOGUE_GAP_CHECK
             | "voice.segment.silent_after_retake"
             | "voice.gap.tail_noise_floor"
             | "mix.saturation"
@@ -30,8 +35,8 @@ fn check_recommendation(key: &str, check_id: &str) -> Recommendation {
             | "voice.integrated-retained"
     ) || id.starts_with("voice.seam.")
         || key.starts_with("voice.seam.")
-        || key.starts_with("voice.dialogue-gap")
-        || key == "voice.cutcheck.script-match"
+        || key.starts_with(DIALOGUE_GAP_CHECK)
+        || key == SCRIPT_MATCH_CHECK
         || key == "voice.script_check"
     {
         return Recommendation::EditorFix;
@@ -65,22 +70,19 @@ fn is_covered_fade_report(
     finding: &CheckFinding,
     checks: &BTreeMap<String, CheckReceipt>,
 ) -> bool {
-    if check.check_id != "voice.seam.fade-choice"
-        || check.state != "measured"
-        || finding.severity != "report"
-    {
+    if check.check_id != FADE_CHECK || check.state != "measured" || finding.severity != "report" {
         return false;
     }
-    let Some(cover_id) = check.conditions.get("review_covered_by") else {
+    let Some(cover_id) = check.conditions.get(COVERED_BY) else {
         return false;
     };
-    let Some(cover_fingerprint) = check.conditions.get("review_covered_by_fingerprint") else {
+    let Some(cover_fingerprint) = check.conditions.get(COVERED_BY_FINGERPRINT) else {
         return false;
     };
     let Some(cover) = checks.get(cover_id) else {
         return false;
     };
-    cover.check_id == "voice.seam.protected_short_fade"
+    cover.check_id == PROTECTED_FADE_CHECK
         && cover.state == "measured"
         && cover.target == check.target
         && cover.snapshot_sha256 == check.snapshot_sha256

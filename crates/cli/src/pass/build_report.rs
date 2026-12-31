@@ -13,7 +13,7 @@ use otohane_io::{
     script::{LineKind, Script},
 };
 use otohane_plan::{edit_v3::DropProof, se::Playback, snapshot::ContentHash};
-use otohane_render::program::LoudnessRatio;
+use otohane_render::program::{LoudnessRatio, SE_LEVEL_CHECK};
 
 use super::{
     acceptance, checks::CheckReceipt, digest, post_build::Inspection, read, se_program,
@@ -249,7 +249,7 @@ pub(super) fn se_placement_checks(
     report: &BuildReceipt,
 ) -> impl Iterator<Item = (&str, &CheckReceipt)> {
     report.checks.values().filter_map(move |check| {
-        if check.check_id == "se.placement.level"
+        if check.check_id == SE_LEVEL_CHECK
             && check.snapshot_sha256 == report.snapshot_sha256
             && check.timeline_sha256 == report.timeline_sha256
         {

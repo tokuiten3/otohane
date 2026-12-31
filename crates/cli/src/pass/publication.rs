@@ -204,11 +204,11 @@ pub(super) fn write_public_views(
     )?;
     let alignment = receipt
         .checks
-        .get("voice.cutcheck.alignment")
+        .get(otohane_render::cutcheck::ALIGNMENT_CHECK)
         .ok_or_else(|| invalid("missing cutcheck alignment receipt"))?;
     let script = receipt
         .checks
-        .get("voice.cutcheck.script-match")
+        .get(otohane_render::cutcheck::script::SCRIPT_MATCH_CHECK)
         .ok_or_else(|| invalid("missing cutcheck transcript receipt"))?;
     let (duplicates, clicks) = match evidence.qc.cutcheck.state() {
         MeasurementState::Measured(metrics) => (Some(&metrics.m2), Some(&metrics.m5)),

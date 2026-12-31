@@ -41,6 +41,7 @@ pub(crate) struct CutPlan<'ir, 'voice> {
     cached: Option<AlignmentMetrics>,
 }
 
+pub const ALIGNMENT_CHECK: &str = "voice.cutcheck.alignment";
 const CACHE_SCHEMA: &str = "otohane.voice-cutcheck-measurements.v1";
 const GEOMETRY_MISMATCH: &str = "voice or source geometry differs from the timeline";
 
@@ -191,7 +192,7 @@ pub(crate) fn plan_cut_defects<'ir, 'voice>(
         MeasurementTarget::rendered(snapshot, ir, timeline_sha256, pcm_id, RenderScope::Voice)
             .map_err(invalid)?;
     let context = crate::types::required_context(
-        "voice.cutcheck.alignment",
+        ALIGNMENT_CHECK,
         target,
         method,
         BTreeMap::from([("contract".into(), "CAL-15/CAL-16/CAL-17".into())]),

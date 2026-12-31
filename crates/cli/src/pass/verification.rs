@@ -19,8 +19,8 @@ use otohane_plan::{
 };
 use otohane_render::{
     cutcheck::script::{ScriptMatchEvidence, ScriptMatchInputs},
-    dialogue_qc::DialogueEvidence,
-    program::check_archived_se_levels,
+    dialogue_qc::{DialogueEvidence, DIALOGUE_GAP_CHECK},
+    program::{check_archived_se_levels, SE_LEVEL_CHECK},
     voice_build::{measure_published, VoiceQcInputs},
 };
 
@@ -28,7 +28,7 @@ use super::{
     acceptance,
     analysis::{load_analysis, LoadedAnalysis},
     build_report::{verify_report, BuildReceipt, REPORT_DIGEST, REPORT_FILE},
-    checks::{check_receipts, required_names, SCRIPT_MATCH_CHECK},
+    checks::{check_receipts, required_names, CheckReceipt, SCRIPT_MATCH_CHECK},
     edit::{self, CheckedEdit, EDIT_FILE},
     gain_reference,
     identity::{build_decisions_binding, drop_proof_contract, script_match_contract},
@@ -314,10 +314,7 @@ fn verify_publication(
             report
                 .checks
                 .get(SCRIPT_MATCH_CHECK)
-                .filter(|check| {
-                    check.conditions.get("contract").map(String::as_str) == Some("final-asr.v1")
-                })
-                .and_then(|check| check.conditions.get("provider").map(String::as_str))
+                .and_then(CheckReceipt::final_asr_provider)
         } else {
             None
         };
@@ -375,10 +372,10 @@ fn verify_publication(
         }
     }
     for placement in ir.se() {
-        let id = format!("se.placement.level.{}", placement.id().as_str());
+        let id = format!("{SE_LEVEL_CHECK}.{}", placement.id().as_str());
         let scope = format!("se:{}", placement.id().as_str());
         if report.checks.get(&id).is_none_or(|check| {
-            check.check_id != "se.placement.level" || !check.required || check.target != scope
+            check.check_id != SE_LEVEL_CHECK || !check.required || check.target != scope
         }) {
             return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
         }
@@ -390,7 +387,7 @@ fn verify_publication(
         .map(|gaps| gaps.evidence(ir))
         .transpose()?;
     if dialogue.is_none() {
-        let id = otohane_render::dialogue_qc::MISSING_EVIDENCE_CHECK;
+        let id = DIALOGUE_GAP_CHECK;
         if report.checks.get(id).is_none_or(|check| {
             check.check_id != id
                 || !check.required
@@ -403,7 +400,7 @@ fn verify_publication(
     for pair in dialogue.iter().flat_map(|evidence| &evidence.pairs) {
         let id = pair.measurement_id();
         if report.checks.get(&id).is_none_or(|check| {
-            check.check_id != "voice.dialogue-gap" || !check.required || check.target != "voice"
+            check.check_id != DIALOGUE_GAP_CHECK || !check.required || check.target != "voice"
         }) {
             return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
         }

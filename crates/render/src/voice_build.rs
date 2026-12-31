@@ -32,7 +32,7 @@ use crate::{
     voice_identity, voice_lanes,
 };
 
-pub use crate::gap_qc::VoiceGapMetric;
+pub use crate::gap_qc::{VoiceGapMetric, PROTECTED_FADE_CHECK};
 
 #[derive(Debug, Clone, Default)]
 pub struct VoiceBuildRuntime {

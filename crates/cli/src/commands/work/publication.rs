@@ -881,14 +881,15 @@ fn recorded_local_voice_diff_lu_matches(config: &serde_json::Value, current: f64
 }
 
 fn sealed_report_uses_final_asr(report_path: &Path) -> bool {
+    use otohane_render::cutcheck::script::{FINAL_ASR_CONTRACT, SCRIPT_MATCH_CHECK};
     let Ok(bytes) = pass::read(report_path) else {
         return false;
     };
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
         return false;
     };
-    value["checks"]["voice.cutcheck.script-match"]["conditions"]["contract"].as_str()
-        == Some("final-asr.v1")
+    value["checks"][SCRIPT_MATCH_CHECK]["conditions"]["contract"].as_str()
+        == Some(FINAL_ASR_CONTRACT)
 }
 
 fn report_path(report: &Path) -> io::Result<(PathBuf, BuildId)> {

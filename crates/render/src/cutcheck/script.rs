@@ -27,6 +27,8 @@ pub const PREPROCESSING_VERSION: &str = "cutcheck-parakeet-20ms-p95-minus30.v1";
 pub const PARAKEET_PROVIDER_NAME: &str = "otohane.adapters.cutcheck_asr.ParakeetASR";
 pub const PARAKEET_NORMALIZATION_VERSION: &str = crate::readings::VERSION;
 const MAX_TAIL_PADDING_FRAMES: usize = 48;
+pub const SCRIPT_MATCH_CHECK: &str = "voice.cutcheck.script-match";
+pub const FINAL_ASR_CONTRACT: &str = "final-asr.v1";
 pub const OFF: &str = "内容照合は対象外 (opt-in OFF)";
 mod cloud;
 pub use cloud::CloudScriptMatch;
@@ -190,8 +192,8 @@ pub(crate) fn check_script_match(
     let context = |required, conditions| {
         otohane_plan::measurement::MeasurementContext::new(
             otohane_plan::measurement::MeasurementContextInput {
-                id: "voice.cutcheck.script-match".into(),
-                check_id: "voice.cutcheck.script-match".into(),
+                id: SCRIPT_MATCH_CHECK.into(),
+                check_id: SCRIPT_MATCH_CHECK.into(),
                 required,
                 target: alignment.context().target().clone(),
                 method: method_identity("cutcheck-script-match")?,
@@ -215,7 +217,7 @@ pub(crate) fn check_script_match(
             compare(snapshot, output_duration_s, alignment, &input, recorded)
         }
         ScriptMatchEvidence::Cloud(runtime, saved) => {
-            conditions.insert("contract".into(), "final-asr.v1".into());
+            conditions.insert("contract".into(), FINAL_ASR_CONTRACT.into());
             conditions.insert("provider".into(), runtime.provider.to_string());
             cloud::compare(runtime, &input, audio, saved).map_err(|e| e.to_string())
         }
