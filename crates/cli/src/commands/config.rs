@@ -685,17 +685,7 @@ pub(super) fn extract_work_se_info(
 }
 
 fn resolve_work_path(root: &Path, raw: &str) -> io::Result<PathBuf> {
-    if raw.trim().is_empty() {
-        return Err(invalid("path must not be empty"));
-    }
-    validate_no_placeholders("path", raw)?;
-    let path = Path::new(raw);
-    let joined = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        root.join(path)
-    };
-    let resolved = resolve_input(&joined)?;
+    let resolved = resolve_input(&root.join(raw))?;
     let meta = fs::symlink_metadata(&resolved)?;
     if meta.file_type().is_symlink() {
         return Err(invalid(format!(
@@ -816,14 +806,13 @@ fn explain_payload(work_dir: &Path, key: Option<&str>) -> io::Result<Value> {
 fn validate_explicit_se_libraries(work: &WorkV1) -> io::Result<()> {
     for raw in &work.se_libraries {
         let path = resolve_work_path(&work.root, raw)?;
-        let meta = fs::symlink_metadata(&path)?;
-        if meta.file_type().is_symlink() || !meta.is_file() {
+        if !fs::metadata(&path)?.is_file() {
             return Err(invalid(format!(
                 "SE library must be a regular non-symlink file: {}",
                 path.display()
             )));
         }
-        let _ = otohane_io::se::library::LoadedSeLibrary::load_for_work(&path)?;
+        otohane_io::se::library::LoadedSeLibrary::load_for_work(&path)?;
     }
     Ok(())
 }
@@ -1200,6 +1189,23 @@ tracks:
         )
         .expect("write missing_lib yaml");
         assert!(validate_payload(&missing_work, None).is_err());
+
+        let directory_work = root.join("directory_lib");
+        fs::create_dir_all(directory_work.join("lib")).expect("mkdir directory_lib");
+        fs::write(
+            directory_work.join("otohane.yaml"),
+            "schema: otohane.work.v1\nwork_id: demo\nse:\n  libraries: [lib]\ntracks: [Tr1]\n",
+        )
+        .expect("write directory_lib yaml");
+        assert_eq!(
+            validate_payload(&directory_work, None)
+                .expect_err("directory library")
+                .to_string(),
+            format!(
+                "SE library must be a regular non-symlink file: {}",
+                directory_work.join("lib").display()
+            )
+        );
 
         let malformed_work = root.join("malformed_lib");
         fs::create_dir_all(&malformed_work).expect("mkdir malformed_lib");
