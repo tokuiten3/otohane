@@ -41,26 +41,13 @@ impl VoiceRole {
 
 #[derive(Clone)]
 pub struct VoiceLane<'a> {
-    media: VoiceLaneMedia<'a>,
+    pub audio: &'a AudioIdentity,
     role: VoiceRole,
     pub path: PathBuf,
     pub muted: bool,
 }
 
-#[derive(Clone)]
-pub struct VoiceLaneMedia<'a> {
-    pub audio: &'a AudioIdentity,
-}
-
-impl<'a> std::ops::Deref for VoiceLane<'a> {
-    type Target = VoiceLaneMedia<'a>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.media
-    }
-}
-
-impl<'a> VoiceLane<'a> {
+impl VoiceLane<'_> {
     pub fn role(&self) -> &'static str {
         self.role.name()
     }
@@ -103,7 +90,7 @@ pub fn voice_lanes_for_work<'a>(
     ] {
         match (snapshot.audio(role.audio_role()), path) {
             (Some(audio), Some(path)) => lanes.push(VoiceLane {
-                media: VoiceLaneMedia { audio },
+                audio,
                 role,
                 path,
                 muted,
