@@ -4,7 +4,12 @@ use super::super::{
 };
 use super::*;
 use crate::projection::session::SessionProjection;
+use crate::projection::session::{
+    fixture::{effect, project},
+    FadeOutShape,
+};
 use otohane_audio::{media::wave::AudioReader, output::wav::float_wave_header};
+use otohane_io::timeline_v3::ClipRole;
 use otohane_plan::snapshot::ContentHash;
 use std::collections::BTreeMap;
 
@@ -22,23 +27,24 @@ fn isolated_se_projection(
     se_sha: &str,
     other_sha: &str,
 ) -> SessionProjection {
-    serde_json::from_value(json!({
-        "sample_rate":48000,"program_frame_count":96000,"global_output_gain_db":-2.0,
-        "media":[{"media_id":"v-media","source_id":"v","path":voice_path,"content_sha256":voice_sha,"frame_count":96000}],
-        "tracks":[{"track_id":"voice","source_id":"v","roles":["edit_source"],"gain_db":1.0}],
-        "regions":[{"region_id":"v0","track_id":"voice","media_id":"v-media","program_start_frame":0,"source_start_frame":0,"frame_count":96000}],
-        "se_media":[
-            {"media_id":"s-media","placement_id":"target","path":se_path,"content_sha256":se_sha,"frame_count":48000,"sample_rate":48000,"channels":2},
-            {"media_id":"o-media","placement_id":"other","path":other_path,"content_sha256":other_sha,"frame_count":96000,"sample_rate":48000,"channels":2}
-        ],
-        "se_tracks":[{"track_id":"se","display_name":"対象","gain_db":-3.0},{"track_id":"other","display_name":"重なる別音","gain_db":0.0}],
-        "se_regions":[
-            {"region_id":"target:0","placement_id":"target","track_id":"se","media_id":"s-media","program_start_frame":0,"source_start_frame":0,"frame_count":48000,"gain_db":-6.0,"pan":0.0,"fade_in_frames":4800,"fade_out_frames":4800},
-            {"region_id":"target:1","placement_id":"target","track_id":"se","media_id":"s-media","program_start_frame":48000,"source_start_frame":0,"frame_count":48000,"gain_db":-6.0,"pan":0.0,"fade_in_frames":4800,"fade_out_frames":4800},
-            {"region_id":"other:0","placement_id":"other","track_id":"other","media_id":"o-media","program_start_frame":0,"source_start_frame":0,"frame_count":96000,"gain_db":0.0,"pan":0.0,"fade_in_frames":0,"fade_out_frames":0}
-        ]
-    }))
-    .unwrap()
+    let mut p = project(96000);
+    p.global_output_gain_db = -2.0;
+    p.add_voice("voice", "v-media", voice_path, voice_sha, 0..96000, None);
+    p.tracks[0].gain_db = 1.;
+    p.regions[0].region_id = "v0".into();
+    p.add_effect("se", "s-media", se_path, se_sha, 48000);
+    p.add_effect("other", "o-media", other_path, other_sha, 96000);
+    p.se_tracks[0].gain_db = -3.0;
+    for (start, id) in [(0, "target:0"), (48000, "target:1")] {
+        let mut region = effect("se", "s-media", "target", id, start..start + 48000);
+        region.gain_db = -6.;
+        region.fade_in_frames = 4800;
+        region.fade_out_frames = 4800;
+        p.se_regions.push(region);
+    }
+    p.se_regions
+        .push(effect("other", "o-media", "other", "other:0", 0..96000));
+    p
 }
 
 #[test]
@@ -61,18 +67,28 @@ fn separate_speaker_stems_sum_to_the_voice_bus_with_only_active_regions() {
     let (a, hash_a) = source("A.wav", 0.06, 0.06);
     let (b, hash_b) = source("B.wav", 0.25, 0.);
     let (se, hash_se) = source("tap.wav", 0., 0.25);
-    let mut projection: SessionProjection = serde_json::from_value(json!({
-        "sample_rate":48000,"program_frame_count":96000,
-        "media":[{"media_id":"mA","source_id":"a","path":a,"content_sha256":hash_a,"frame_count":96000},
-                 {"media_id":"mB","source_id":"b","path":b,"content_sha256":hash_b,"frame_count":96000}],
-        "tracks":[{"track_id":"A","speaker":"A","source_id":"a","roles":["edit_source"]},{"track_id":"B","speaker":"B","source_id":"b","roles":["edit_source"]}],
-        "regions":[{"region_id":"rA","track_id":"A","media_id":"mA","program_start_frame":0,"source_start_frame":0,"frame_count":72000,"utterance":{"block_id":"b0001","utterance_id":"b0002","role":"lead"}},
-                   {"region_id":"rB","track_id":"B","media_id":"mB","program_start_frame":48000,"source_start_frame":0,"frame_count":48000,"utterance":{"block_id":"b0001","utterance_id":"b0003","role":"overlay"}}],
-        "se_media":[{"media_id":"tap","placement_id":"se0001","path":se,"content_sha256":hash_se,"frame_count":96000,"sample_rate":48000,"channels":2}],
-        "se_tracks":[{"track_id":"se","display_name":"03 SE｜tap","gain_db":0.0}],
-        "se_regions":[{"region_id":"s1","placement_id":"se0001","track_id":"se","media_id":"tap","program_start_frame":0,"source_start_frame":0,"frame_count":96000,"gain_db":0.0,"pan":0.0,"fade_in_frames":0,"fade_out_frames":0}]
-    })).unwrap();
-    let speakers = BTreeMap::from([("A".into(), "a".into()), ("B".into(), "b".into())]);
+    let mut projection = project(96000);
+    projection.add_voice(
+        "A",
+        "mA",
+        &a,
+        &hash_a,
+        0..72000,
+        Some(("b0002", ClipRole::Lead)),
+    );
+    projection.add_voice(
+        "B",
+        "mB",
+        &b,
+        &hash_b,
+        48000..96000,
+        Some(("b0003", ClipRole::Overlay)),
+    );
+    projection.add_effect("se", "tap", &se, &hash_se, 96000);
+    projection
+        .se_regions
+        .push(effect("se", "tap", "se0001", "s1", 0..96000));
+    let speakers = BTreeMap::from([("A".into(), "mA".into()), ("B".into(), "mB".into())]);
     let out = dir.path().join("soundcraft");
     let hash = ContentHash::from([0; 32]);
     let render = render_speaker_projection(
@@ -98,7 +114,7 @@ fn separate_speaker_stems_sum_to_the_voice_bus_with_only_active_regions() {
         (f.check.as_ref(), f.ear.as_ref()),
         ("se_qc", "R") | ("voice_masks_voice", "L")
     )));
-    projection.regions[1].utterance.as_mut().unwrap().role = "peer".into();
+    projection.regions[1].utterance.as_mut().unwrap().role = ClipRole::Peer;
     let peer = ears::measure(&projection, &out, &render.wavs).unwrap();
     assert!(!peer.iter().any(|f| f.check == "voice_masks_voice"));
     assert!(render
@@ -140,12 +156,12 @@ fn projection_bounds_do_not_require_soundcraft() {
         "unused",
     );
     let mut oversized = projection.clone();
-    oversized.program_frame_count = i128::MAX;
+    oversized.program_frame_count = i64::MAX;
     assert_eq!(
         session::validate_session_inputs(&oversized).unwrap_err(),
         "program extent must be a bounded integer sample"
     );
-    oversized.regions[0].source_start_frame = i128::MAX;
+    oversized.regions[0].source_start_frame = i64::MAX;
     let error = crate::projection::validation::validate_projection(&oversized).unwrap_err();
     assert!(error.to_string().contains("exceeds full source"), "{error}");
 }
@@ -178,7 +194,7 @@ fn soundcraft_producer_isolates_loop_regions_and_all_fade_segments() {
     let rendered = dir.path().join("artifacts");
     let producer = render_soundcraft_projection(
         &projection,
-        "v",
+        "v-media",
         ProjectionBinding {
             snapshot_sha256: ContentHash::parse_hex(&voice_sha).unwrap(),
             ir_sha256: ContentHash::parse_hex(&voice_sha).unwrap(),
@@ -225,7 +241,7 @@ fn soundcraft_producer_isolates_loop_regions_and_all_fade_segments() {
     assert_eq!(isolated.wav.frame_count, 86400);
     let mut reference = projection.clone();
     reference.se_regions.retain(|r| r.placement_id == "target");
-    reference.se_media.retain(|m| m.placement_id == "target");
+    reference.se_media.retain(|m| m.media_id == "s-media");
     reference.se_tracks.retain(|t| t.track_id == "se");
     let reference =
         session::write_projection_session(&reference, &dir.path().join("reference-session"))
@@ -307,7 +323,7 @@ fn voice_crossfade_and_se_session_bytes_are_stable() {
     let mut incoming = p.regions[0].clone();
     p.regions[0].frame_count = 48000;
     p.regions[0].fade_out_frames = 480;
-    p.regions[0].fade_out_type = 5;
+    p.regions[0].fade_out_shape = FadeOutShape::EqualPower;
     incoming.region_id = "v1".into();
     incoming.program_start_frame = 48000;
     incoming.source_start_frame = 48000;

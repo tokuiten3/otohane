@@ -48,11 +48,7 @@ pub(super) fn assign<'a>(
         groups
             .entry((
                 category,
-                if effect.pan().value() == 0.0 {
-                    asset.channels
-                } else {
-                    2
-                },
+                super::pan::output_channels(asset.channels, effect.pan().value()),
             ))
             .or_default()
             .push(Placement { effect, asset });

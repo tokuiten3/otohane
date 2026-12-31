@@ -95,7 +95,7 @@ pub fn render_speaker_projection(
         !projection
             .tracks
             .iter()
-            .any(|track| track.speaker.as_ref() == Some(speaker) && &track.source_id == source)
+            .any(|track| track.speaker.as_ref() == Some(speaker) && &track.media_id == source)
     }) {
         return Err("speaker/source selection differs from projection".into());
     }
@@ -108,7 +108,7 @@ pub fn render_speaker_projection(
                 projection
                     .regions
                     .iter()
-                    .any(|r| r.track_id == t.track_id && !r.muted && r.frame_count > 0)
+                    .any(|r| r.track_id == t.track_id && r.frame_count > 0)
             });
         if !audible {
             return Err(format!("missing_active_voice: {speaker}").into());
@@ -133,13 +133,13 @@ fn render_selected_projection(
             .tracks
             .iter()
             .filter(|t| !t.muted)
-            .map(|t| t.source_id.clone())
+            .map(|t| t.media_id.clone())
             .collect()
     } else {
         speakers.values().cloned().collect()
     };
-    projection.media.retain(|m| sources.contains(&m.source_id));
-    projection.tracks.retain(|t| sources.contains(&t.source_id));
+    projection.media.retain(|m| sources.contains(&m.media_id));
+    projection.tracks.retain(|t| sources.contains(&t.media_id));
     let tracks: HashSet<_> = projection
         .tracks
         .iter()
@@ -153,10 +153,10 @@ fn render_selected_projection(
             projection
                 .media
                 .iter()
-                .filter(|m| &m.source_id == source)
+                .filter(|m| &m.media_id == source)
                 .count()
                 != 1
-                || !projection.tracks.iter().any(|t| &t.source_id == source)
+                || !projection.tracks.iter().any(|t| &t.media_id == source)
         })
     {
         return Err("SoundCraft projection requires one selected voice medium per speaker".into());

@@ -36,7 +36,7 @@ pub use se_qc::{
 #[derive(Debug)]
 pub struct ProgramRender {
     pub soundcraft: ProjectionRender,
-    pub se_report: SeRenderReport,
+    pub se_report: Option<SeRenderReport>,
 }
 
 #[expect(
@@ -57,17 +57,15 @@ pub fn render_session(
     let snapshot = &track.snapshot;
 
     let mut project = voice_projection(snapshot, ir, lanes)?;
-    let mut se_report = SeRenderReport::new(snapshot.identity(), ir_sha);
-    let converted = if ir.se().is_empty() {
+    let effects = if ir.se().is_empty() {
         None
     } else {
-        Some(tempfile::TempDir::new_in(
-            soundcraft_path.parent().unwrap_or(Path::new(".")),
-        )?)
+        let converted =
+            tempfile::TempDir::new_in(soundcraft_path.parent().unwrap_or(Path::new(".")))?;
+        let mut report = SeRenderReport::new(snapshot.identity(), ir_sha);
+        add_effects(track, ir, &mut project, &mut report, converted.path())?;
+        Some((report, converted))
     };
-    if let Some(converted) = &converted {
-        add_effects(track, ir, &mut project, &mut se_report, converted.path())?;
-    }
     set_stage(BuildStage::SoundCraft);
     let soundcraft = render_soundcraft_projection(
         &project,
@@ -81,7 +79,8 @@ pub fn render_session(
         voice_timeline_sha256,
     )
     .map_err(invalid)?;
-    if !ir.se().is_empty() {
+    let se_report = effects.map(|(report, _)| report);
+    if let Some(se_report) = &se_report {
         let mut manifest = serde_json::to_value(&soundcraft).map_err(invalid)?;
         manifest["se_rate_conversions"] =
             serde_json::to_value(&se_report.se_rate_conversions).map_err(invalid)?;
@@ -130,20 +129,9 @@ fn add_effects(
             .collect();
         let split = split_net_gains(&gains).map_err(invalid)?;
         let track_id = format!("se:{}:{}:{}", lane.category, lane.channels, lane.number);
-        let category =
-            otohane_io::se::se_category_display(lane.category, &track.project.se_categories);
         project.se_tracks.push(SeTrackProjection {
             track_id: track_id.clone(),
-            display_name: format!(
-                "{:02} SE｜{} [{:}ch.{}]",
-                project.tracks.len() + project.se_tracks.len() + 1,
-                category,
-                lane.channels,
-                lane.number
-            ),
-            muted: false,
             gain_db: split.fader.db(),
-            pan: 0.0,
         });
         for (item, gain) in lane.placements.into_iter().zip(split.regions) {
             let effect = item.effect;
@@ -152,123 +140,97 @@ fn add_effects(
             let media_id = match media.entry((asset_id, effect.pan().value().to_bits())) {
                 std::collections::btree_map::Entry::Occupied(existing) => existing.into_mut(),
                 std::collections::btree_map::Entry::Vacant(entry) => {
-                    let (reference, conversion) = source_media(
-                        bound,
-                        rate,
-                        effect.id().as_str(),
-                        effect.pan().value(),
-                        media_dir,
-                    )?;
+                    let (reference, conversion) =
+                        source_media(bound, rate, effect.pan().value(), media_dir)?;
                     if let Some(conversion) = conversion {
                         report.conversion(
                             reference.media_id.strip_prefix("se:").unwrap_or(asset_id),
                             conversion,
-                        )?;
+                        );
                     }
                     let id = reference.media_id.clone();
                     project.se_media.push(reference);
                     entry.insert(id)
                 }
             };
-            let regions = expand_regions(effect)?;
             let first_region = project.se_regions.len();
-            if regions.len() + first_region + project.regions.len() > MAX_SESSION_REGIONS {
-                return Err(invalid("SE expansion exceeds the session region limit"));
-            }
-
-            append_regions(
-                project,
-                effect,
-                &regions,
-                &track_id,
-                media_id,
-                gain.db(),
-                rate,
-            )?;
+            append_regions(project, effect, &track_id, media_id, gain.db())?;
             report.placement(effect, &project.se_regions[first_region]);
         }
     }
     Ok(())
 }
 
-struct ExpandedSeRegion {
-    id: String,
-    start: i64,
-    frames: i64,
-    source_offset: i64,
-}
-
-fn expand_regions(placement: &SePlacement) -> io::Result<Vec<ExpandedSeRegion>> {
-    let count = placement.segment_count();
-    if usize::try_from(count).map_err(invalid)? > MAX_SESSION_REGIONS {
-        return Err(invalid("SE expansion exceeds the session region limit"));
-    }
-    Ok(placement
-        .playback_segments()
-        .map(|segment| ExpandedSeRegion {
-            id: region_id(placement.id().as_str(), segment.iteration),
-            start: segment.program_start,
-            frames: segment.frames,
-            source_offset: segment.source_offset,
-        })
-        .collect())
+fn region_ids(placement: &SePlacement) -> impl Iterator<Item = String> + '_ {
+    (0..placement.segment_count())
+        .map(|iteration| format!("se-region:{}:{iteration}", placement.id().as_str()))
 }
 
 fn append_regions(
     project: &mut SessionProjection,
     effect: &SePlacement,
-    regions: &[ExpandedSeRegion],
     track_id: &str,
     media_id: &str,
     region_gain_db: f64,
-    rate: SampleRate,
 ) -> io::Result<()> {
+    let count = usize::try_from(effect.segment_count()).map_err(invalid)?;
+    if count > MAX_SESSION_REGIONS.saturating_sub(project.regions.len() + project.se_regions.len())
+    {
+        return Err(invalid("SE expansion exceeds the session region limit"));
+    }
     let placement_id = effect.id().as_str();
+    let rate = effect.program().clock().rate();
     let from = resampled_offset(
         effect.source().start().value(),
         effect.asset().media().rate(),
         rate,
     )
     .map_err(invalid)?;
-    for (index, region) in regions.iter().enumerate() {
+    for (index, (region_id, region)) in region_ids(effect)
+        .zip(effect.playback_segments())
+        .enumerate()
+    {
         project.se_regions.push(SeRegionProjection {
-            region_id: region.id.clone(),
             placement_id: placement_id.into(),
             track_id: track_id.into(),
             media_id: media_id.into(),
-            program_start_frame: region.start.into(),
-            source_start_frame: i128::from(from) + i128::from(region.source_offset),
-            frame_count: region.frames.into(),
+            program_start_frame: region.program_start,
+            source_start_frame: from.checked_add(region.source_offset).ok_or_else(|| {
+                invalid(format!(
+                    "region {} exceeds full source",
+                    otohane_foundation::quoted(&region_id)
+                ))
+            })?,
+            region_id,
+            frame_count: region.frames,
             gain_db: region_gain_db,
-            pan: 0.0,
             fade_in_frames: if index == 0 {
-                effect.fade_in_frames().into()
+                effect.fade_in_frames()
             } else {
                 0
             },
-            fade_out_frames: if index + 1 == regions.len() {
-                effect.fade_out_frames().into()
+            fade_out_frames: if index + 1 == count {
+                effect.fade_out_frames()
             } else {
                 0
             },
             instruction_gain_db: effect.gain().db(),
-            muted: false,
         });
     }
     Ok(())
 }
 
-fn region_id(placement_id: &str, iteration: i64) -> String {
-    format!("se-region:{placement_id}:{iteration}")
+struct Conversion {
+    clipped_samples: u64,
+    record: serde_json::Value,
 }
 
 fn source_media(
     asset: &Asset,
     target: SampleRate,
-    placement_id: &str,
     pan: f64,
     converted: &Path,
-) -> io::Result<(SeMediaReference, Option<serde_json::Value>)> {
+) -> io::Result<(SeMediaReference, Option<Conversion>)> {
     let original_rate = SampleRate::new(asset.rate).map_err(invalid)?;
     let frames = resampled_length(
         i64::try_from(asset.frames).map_err(invalid)?,
@@ -284,40 +246,37 @@ fn source_media(
         (
             media.path,
             media.record.output.content_sha256,
-            Some(serde_json::to_value(media.record).map_err(invalid)?),
+            Some(Conversion {
+                clipped_samples: media.record.clipped_samples as u64,
+                record: serde_json::to_value(media.record).map_err(invalid)?,
+            }),
         )
     };
-    if pan != 0.0 {
+    let (path, hash, conversion) = if pan != 0.0 {
         let (baked, digest) = pan::bake(asset, &path, hash, target, pan, converted)?;
-        let mut reference = media_reference(asset, target, placement_id, baked, digest, frames)?;
-        reference.media_id = format!("se:{}", pan::asset_key(&asset.id, pan));
-        reference.channels = 2;
-        let receipt = serde_json::json!({"method":pan::METHOD,"pan":pan,"origin_sha256":asset.sha256,"output_sha256":digest,"clipped_samples":conversion.as_ref().and_then(|v:&serde_json::Value|v["clipped_samples"].as_u64()).unwrap_or(0), "rate_conversion":conversion});
-        return Ok((reference, Some(receipt)));
-    }
-    let reference = media_reference(asset, target, placement_id, path, hash, frames)?;
-    Ok((reference, conversion))
-}
-
-fn media_reference(
-    asset: &Asset,
-    target: SampleRate,
-    placement_id: &str,
-    path: impl AsRef<Path>,
-    hash: ContentHash,
-    frames: i64,
-) -> io::Result<SeMediaReference> {
-    Ok(SeMediaReference {
-        media_id: format!("se:{}", asset.id),
-        placement_id: placement_id.into(),
+        let clipped_samples = conversion.as_ref().map_or(0, |c| c.clipped_samples);
+        let record = serde_json::json!({"method":pan::METHOD,"pan":pan,"origin_sha256":asset.sha256,"output_sha256":digest,"clipped_samples":clipped_samples,"rate_conversion":conversion.map(|c|c.record)});
+        (
+            baked,
+            digest,
+            Some(Conversion {
+                clipped_samples,
+                record,
+            }),
+        )
+    } else {
+        (path, hash, conversion)
+    };
+    let reference = SeMediaReference {
+        media_id: format!("se:{}", pan::asset_key(&asset.id, pan)),
         path: path
-            .as_ref()
             .to_str()
             .ok_or_else(|| invalid("SE asset path is not UTF-8"))?
             .into(),
         content_sha256: hash.to_hex(),
-        frame_count: frames.into(),
-        sample_rate: target.hz().into(),
-        channels: asset.channels.into(),
-    })
+        frame_count: frames,
+        sample_rate: target.hz(),
+        channels: pan::output_channels(asset.channels, pan),
+    };
+    Ok((reference, conversion))
 }

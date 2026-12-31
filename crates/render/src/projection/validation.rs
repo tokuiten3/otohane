@@ -1,27 +1,15 @@
 use crate::invalid;
-use crate::projection::session::{
-    SessionProjection, VoiceTrackProjection, FADE_OUT_TYPE_EQUAL_POWER,
+use crate::{
+    projection::session::{FadeOutShape, SessionProjection},
+    voice_lanes::VoiceRole,
 };
 use otohane_foundation::quoted;
 use std::collections::{HashMap, HashSet};
 
-fn has_source_role(track: &VoiceTrackProjection) -> bool {
-    track.display_name.is_some()
-        || track
-            .roles
-            .iter()
-            .any(|role| role == "edit_source" || role == "delivery_source")
-}
-
 impl super::session::ProjectedRegion<'_> {
-    fn validate(
-        &self,
-        program_frames: i128,
-        media_frames: i128,
-        allow_empty: bool,
-    ) -> std::io::Result<i128> {
+    fn validate(&self, program_frames: i64, media_frames: i64) -> std::io::Result<i64> {
         let id = quoted(self.id);
-        if self.source < 0 || self.length < 0 || (self.length == 0 && !allow_empty) {
+        if self.source < 0 || self.length < 0 || (self.length == 0 && self.se) {
             return Err(invalid(format!("region {id} has invalid source geometry")));
         }
         let end = self
@@ -48,15 +36,13 @@ impl super::session::ProjectedRegion<'_> {
         if !self.gain.is_finite() {
             return Err(invalid(format!("region {id} has non-finite gain")));
         }
-        if self.pan != 0.0 {
-            return Err(invalid("SE regions require baked center pan"));
-        }
+
         Ok(end)
     }
 }
 
 pub fn validate_projection(p: &SessionProjection) -> std::io::Result<()> {
-    if p.sample_rate <= 0 {
+    if p.sample_rate == 0 {
         return Err(invalid("projection sample_rate must be positive"));
     }
     if p.program_frame_count <= 0 {
@@ -66,7 +52,6 @@ pub fn validate_projection(p: &SessionProjection) -> std::io::Result<()> {
         return Err(invalid("session projection requires media and tracks"));
     }
     let media: HashMap<_, _> = p.media.iter().map(|m| (m.media_id.as_str(), m)).collect();
-    let sources: HashMap<_, _> = p.media.iter().map(|m| (m.source_id.as_str(), m)).collect();
     let tracks: HashMap<_, _> = p.tracks.iter().map(|t| (t.track_id.as_str(), t)).collect();
     let se_media: HashMap<_, _> = p
         .se_media
@@ -74,7 +59,7 @@ pub fn validate_projection(p: &SessionProjection) -> std::io::Result<()> {
         .map(|m| (m.media_id.as_str(), m))
         .collect();
     let se_tracks: HashSet<_> = p.se_tracks.iter().map(|t| t.track_id.as_str()).collect();
-    if media.len() != p.media.len() || sources.len() != p.media.len() {
+    if media.len() != p.media.len() {
         return Err(invalid(
             "projection media IDs and source IDs must be unique",
         ));
@@ -110,15 +95,15 @@ pub fn validate_projection(p: &SessionProjection) -> std::io::Result<()> {
     for t in &p.tracks {
         let owner = t.speaker.as_deref();
         if source_owners
-            .insert(&t.source_id, owner)
+            .insert(&t.media_id, owner)
             .is_some_and(|old| old != owner)
         {
             return Err(invalid("voice source has multiple speakers"));
         }
-        if t.roles.iter().any(|r| r == "edit_source")
+        if t.role == VoiceRole::Edit
             && edit_by_speaker
-                .insert(owner, &t.source_id)
-                .is_some_and(|old| old != &t.source_id)
+                .insert(owner, &t.media_id)
+                .is_some_and(|old| old != &t.media_id)
         {
             return Err(invalid(
                 "projection requires exactly one edit-source media identity per speaker",
@@ -141,7 +126,7 @@ pub fn validate_projection(p: &SessionProjection) -> std::io::Result<()> {
                 quoted(&m.media_id)
             )));
         }
-        if !p.tracks.iter().any(|t| t.source_id == m.source_id) {
+        if !p.tracks.iter().any(|t| t.media_id == m.media_id) {
             return Err(invalid(format!(
                 "media {} is not bound to a source track",
                 quoted(&m.media_id)
@@ -149,18 +134,13 @@ pub fn validate_projection(p: &SessionProjection) -> std::io::Result<()> {
         }
     }
     for t in &p.tracks {
-        if !sources.contains_key(t.source_id.as_str()) {
+        if !media.contains_key(t.media_id.as_str()) {
             return Err(invalid(format!(
                 "track {} references unknown source",
                 quoted(&t.track_id)
             )));
         }
-        if !has_source_role(t) {
-            return Err(invalid(format!(
-                "track {} has no output source role",
-                quoted(&t.track_id)
-            )));
-        }
+
         if !t.gain_db.is_finite() {
             return Err(invalid(format!(
                 "track {} has non-finite gain",
@@ -169,9 +149,6 @@ pub fn validate_projection(p: &SessionProjection) -> std::io::Result<()> {
         }
     }
     for t in &p.se_tracks {
-        if t.pan != 0.0 {
-            return Err(invalid("SE tracks require center pan"));
-        }
         if !t.gain_db.is_finite() {
             return Err(invalid(format!(
                 "track {} has non-finite gain",
@@ -196,7 +173,7 @@ pub fn validate_projection(p: &SessionProjection) -> std::io::Result<()> {
     let mut spans = Vec::new();
     let mut used = HashSet::new();
     for r in p.all_regions() {
-        let frames = if r.placement.is_some() {
+        let frames = if r.se {
             se_media
                 .get(r.media)
                 .filter(|_| se_tracks.contains(r.track))
@@ -207,12 +184,12 @@ pub fn validate_projection(p: &SessionProjection) -> std::io::Result<()> {
                 .filter(|m| {
                     tracks
                         .get(r.track)
-                        .is_some_and(|t| t.source_id == m.source_id)
+                        .is_some_and(|t| t.media_id == m.media_id)
                 })
                 .map(|m| m.frame_count)
         }
         .ok_or_else(|| invalid(format!("region {} has inconsistent bindings", quoted(r.id))))?;
-        let end = r.validate(p.program_frame_count, frames, r.placement.is_none())?;
+        let end = r.validate(p.program_frame_count, frames)?;
         spans.push((r.track, r.start, r.id, end));
         used.insert(r.media);
     }
@@ -244,9 +221,7 @@ pub fn validate_projection(p: &SessionProjection) -> std::io::Result<()> {
             if !preceding.is_some_and(|left| {
                 left.track_id == region.track_id
                     && left.media_id == region.media_id
-                    && !left.muted
-                    && !region.muted
-                    && left.fade_out_type == FADE_OUT_TYPE_EQUAL_POWER
+                    && left.fade_out_shape == FadeOutShape::EqualPower
                     && left.fade_out_frames > 0
                     && left.program_start_frame + left.frame_count == region.program_start_frame
                     && left.fade_out_frames <= region.source_start_frame

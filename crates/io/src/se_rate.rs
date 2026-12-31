@@ -35,7 +35,7 @@ pub struct RateRecord {
     down: usize,
     origin: Origin,
     pub output: Output,
-    clipped_samples: usize,
+    pub clipped_samples: usize,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

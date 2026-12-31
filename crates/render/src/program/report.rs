@@ -1,11 +1,11 @@
-use std::{collections::BTreeMap, io};
+use std::collections::BTreeMap;
 
 use crate::projection::session::SeRegionProjection;
 use otohane_plan::{se::SePlacement, snapshot::ContentHash};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::invalid;
+use super::Conversion;
 
 #[derive(Debug, Serialize)]
 pub struct SeRenderReport {
@@ -57,10 +57,8 @@ impl SeRenderReport {
         }
     }
 
-    pub(super) fn conversion(&mut self, id: &str, record: Value) -> io::Result<()> {
-        let clipped = record["clipped_samples"]
-            .as_u64()
-            .ok_or_else(|| invalid("SE rate conversion has no clipping count"))?;
+    pub(super) fn conversion(&mut self, id: &str, conversion: Conversion) {
+        let clipped = conversion.clipped_samples;
         if clipped > 0 {
             self.findings.push(SrcClipping {
                 kind: "se_src_clipping".into(),
@@ -69,8 +67,8 @@ impl SeRenderReport {
                 clipped_samples: clipped,
             });
         }
-        self.se_rate_conversions.insert(id.into(), record);
-        Ok(())
+        self.se_rate_conversions
+            .insert(id.into(), conversion.record);
     }
 
     pub(super) fn placement(&mut self, effect: &SePlacement, region: &SeRegionProjection) {

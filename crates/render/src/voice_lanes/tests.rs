@@ -171,7 +171,7 @@ fn crossfade_is_carried_by_the_outgoing_region_of_every_lane() {
                     r.source_start_frame,
                     r.frame_count,
                     r.fade_out_frames,
-                    r.fade_out_type,
+                    r.fade_out_shape,
                 )
             })
             .collect::<Vec<_>>()
@@ -180,8 +180,8 @@ fn crossfade_is_carried_by_the_outgoing_region_of_every_lane() {
     assert_eq!(
         edit,
         [
-            (0, 0, 528, 144, FADE_OUT_TYPE_EQUAL_POWER),
-            (528, 1008, 432, 0, 0)
+            (0, 0, 528, 144, FadeOutShape::EqualPower),
+            (528, 1008, 432, 0, FadeOutShape::Linear)
         ]
     );
     assert_eq!(edit, regions("voice-delivery_source"));
@@ -234,7 +234,6 @@ fn soundcraft_rejects_overlapping_se_envelopes_before_opening_media() {
     let mut project = fixture.project(&ir).unwrap();
     project.se_media.push(SeMediaReference {
         media_id: "se".into(),
-        placement_id: "tap".into(),
         path: "unused.wav".into(),
         content_sha256: String::new(),
         frame_count: 10,
@@ -243,10 +242,7 @@ fn soundcraft_rejects_overlapping_se_envelopes_before_opening_media() {
     });
     project.se_tracks.push(SeTrackProjection {
         track_id: "effects".into(),
-        display_name: "SE".into(),
-        muted: false,
         gain_db: 0.0,
-        pan: 0.0,
     });
     project.se_regions.push(SeRegionProjection {
         region_id: "tap".into(),
@@ -257,11 +253,9 @@ fn soundcraft_rejects_overlapping_se_envelopes_before_opening_media() {
         source_start_frame: 0,
         frame_count: 10,
         gain_db: 0.0,
-        pan: 0.0,
         fade_in_frames: 8,
         fade_out_frames: 8,
         instruction_gain_db: 0.0,
-        muted: false,
     });
     let digest = ContentHash::from([0; 32]);
     let error = render_soundcraft_projection(

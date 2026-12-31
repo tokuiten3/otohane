@@ -288,7 +288,7 @@ fn single_speaker_se_pan_override_changes_baked_stereo_lr_balance() {
 
         let mut project = SessionProjection {
             sample_rate: 48_000,
-            program_frame_count: planned.ir.length().into(),
+            program_frame_count: planned.ir.length(),
             media: vec![],
             tracks: vec![],
             regions: vec![],

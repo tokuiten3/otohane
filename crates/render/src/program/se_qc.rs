@@ -15,7 +15,7 @@ use otohane_plan::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{invalid, region_id};
+use super::{invalid, region_ids};
 use crate::build_timing::{self, TimingStage};
 use crate::dialogue_qc::DialogueEvidence;
 use crate::physical_qc::{finding, method_identity, OUTPUT_CHANNELS, OUTPUT_RATE};

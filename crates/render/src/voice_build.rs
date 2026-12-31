@@ -158,7 +158,7 @@ pub fn render_and_measure(
             )
         })?;
         let soundcraft = built.soundcraft;
-        let se_report = (!ir.se().is_empty()).then_some(built.se_report);
+        let se_report = built.se_report;
         stage_started = Some(BuildStage::Quality);
         let wav = |bus: &str| -> io::Result<(PathBuf, ContentHash)> {
             let item = soundcraft

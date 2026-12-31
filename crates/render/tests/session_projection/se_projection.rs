@@ -227,6 +227,8 @@ fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
     assert_eq!(manifest["pan_mapping"]["mono_center"]["law"], "minus_3_db");
     let clipped_samples = rendered
         .se_report
+        .as_ref()
+        .unwrap()
         .findings
         .iter()
         .find(|finding| finding.asset_id == "edge")
@@ -598,7 +600,7 @@ fn offline_effect_projection_expands_panned_loops_and_bounds_the_region_count() 
         let ir = voice.clone().with_added_se(vec![effect]).unwrap();
         let mut p = SessionProjection {
             sample_rate: 48000,
-            program_frame_count: ir.length().into(),
+            program_frame_count: ir.length(),
             media: vec![],
             regions: vec![],
             tracks: vec![],

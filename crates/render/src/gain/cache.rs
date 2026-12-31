@@ -65,7 +65,7 @@ impl Entry {
         digest.update(otohane_foundation::product_code::current());
         for lane in lanes {
             digest.update([u8::from(lane.muted)]);
-            digest.update(lane.role().as_bytes());
+            digest.update(lane.role().name().as_bytes());
             digest.update(lane.audio.sha256().as_bytes());
             digest.update(lane.audio.media().id().as_str().as_bytes());
             digest.update(lane.audio.media().rate().hz().to_le_bytes());

@@ -1,5 +1,6 @@
 use super::*;
 use otohane_io::timeline_v3::{ClipRole, Timeline};
+use otohane_render::projection::session::FadeOutShape;
 use otohane_render::projection::session::{
     SessionProjection, VoiceMediaReference, VoiceRegionProjection, VoiceTrackProjection,
 };
@@ -799,7 +800,7 @@ impl Runner<'_> {
                 })
                 .collect();
             timeline.program_frames = effects.length();
-            project.program_frame_count = effects.length().into();
+            project.program_frame_count = effects.length();
             let hash = ContentHash::of(serde_json::to_vec(&timeline).map_err(invalid)?);
             let media = otohane_render::program::project_speaker_effects(
                 &prepared,
@@ -839,8 +840,8 @@ impl Runner<'_> {
         timeline: &Timeline,
     ) -> io::Result<SessionProjection> {
         let mut project = SessionProjection {
-            sample_rate: timeline.program_clock.into(),
-            program_frame_count: timeline.program_frames.into(),
+            sample_rate: timeline.program_clock,
+            program_frame_count: timeline.program_frames,
             media: vec![],
             tracks: vec![],
             regions: vec![],
@@ -857,24 +858,22 @@ impl Runner<'_> {
                     .map_err(invalid)?
             {
                 let source = input.audio.media().id().as_str();
-                let track_id = format!("{speaker}:{}", input.role());
+                let track_id = format!("{speaker}:{}", input.role().name());
                 project.media.push(VoiceMediaReference {
                     media_id: source.into(),
-                    source_id: source.into(),
                     path: input
                         .path
                         .to_str()
                         .ok_or_else(|| invalid("invalid audio path"))?
                         .into(),
                     content_sha256: input.audio.sha256().to_hex(),
-                    frame_count: input.audio.media().frames().into(),
+                    frame_count: input.audio.media().frames(),
                 });
                 project.tracks.push(VoiceTrackProjection {
                     track_id: track_id.clone(),
                     speaker: Some(speaker.to_owned()),
-                    source_id: source.into(),
-                    roles: vec![input.role().into()],
-                    display_name: Some(track_id.clone()),
+                    media_id: source.into(),
+                    role: input.role(),
                     muted: input.muted,
                     gain_db: 0.,
                 });
@@ -886,24 +885,23 @@ impl Runner<'_> {
                         utterance: Some(otohane_render::projection::session::VoiceRegion {
                             block_id: clip.block_id.clone(),
                             utterance_id: clip.utterance_id.clone(),
-                            role: clip.role.as_str().into(),
+                            role: clip.role,
                         }),
                         region_id: format!("{track_id}-{}", index + 1),
                         track_id: track_id.clone(),
                         media_id: source.into(),
-                        program_start_frame: start.into(),
-                        source_start_frame: incoming
-                            .map_or(clip.source[0], |f| f.right_read[1])
-                            .into(),
-                        frame_count: (end - start).into(),
-                        display_name: Some(clip.utterance_id.clone()),
+                        program_start_frame: start,
+                        source_start_frame: incoming.map_or(clip.source[0], |f| f.right_read[1]),
+                        frame_count: end - start,
                         gain_db: region_gain_db(clip.role, track.overlay_gain_db),
-                        muted: false,
-                        fade_in_frames: clip.fade_in.into(),
+                        fade_in_frames: clip.fade_in,
                         fade_out_frames: outgoing
-                            .map_or(clip.fade_out, |f| f.program[1] - f.program[0])
-                            .into(),
-                        fade_out_type: if outgoing.is_some() { 5 } else { 0 },
+                            .map_or(clip.fade_out, |f| f.program[1] - f.program[0]),
+                        fade_out_shape: if outgoing.is_some() {
+                            FadeOutShape::EqualPower
+                        } else {
+                            FadeOutShape::Linear
+                        },
                     });
                 }
             }
@@ -1141,7 +1139,7 @@ mod overlay_gain_tests {
             utterance: Some(VoiceRegion {
                 block_id: "b1".into(),
                 utterance_id: id.into(),
-                role: role.as_str().into(),
+                role,
             }),
             region_id: id.into(),
             track_id: track_id.into(),
@@ -1149,12 +1147,10 @@ mod overlay_gain_tests {
             program_start_frame: 0,
             source_start_frame: 0,
             frame_count: 48000,
-            display_name: None,
             gain_db: region_gain_db(role, overlay_gain_db),
-            muted: false,
             fade_in_frames: 0,
             fade_out_frames: 0,
-            fade_out_type: 0,
+            fade_out_shape: super::FadeOutShape::Linear,
         };
         let project = SessionProjection {
             sample_rate: 48000,
@@ -1164,18 +1160,16 @@ mod overlay_gain_tests {
                 VoiceTrackProjection {
                     track_id: "A:edit".into(),
                     speaker: Some("A".into()),
-                    source_id: "m1".into(),
-                    roles: vec!["edit".into()],
-                    display_name: None,
+                    media_id: "m1".into(),
+                    role: otohane_render::voice_lanes::VoiceRole::Edit,
                     muted: false,
                     gain_db: 0.0,
                 },
                 VoiceTrackProjection {
                     track_id: "B:edit".into(),
                     speaker: Some("B".into()),
-                    source_id: "m1".into(),
-                    roles: vec!["edit".into()],
-                    display_name: None,
+                    media_id: "m1".into(),
+                    role: otohane_render::voice_lanes::VoiceRole::Edit,
                     muted: false,
                     gain_db: 0.0,
                 },
@@ -1272,10 +1266,7 @@ mod overlay_gain_tests {
             se_media: vec![],
             se_tracks: vec![SeTrackProjection {
                 track_id: "se:sfx:1:1".into(),
-                display_name: "01 SE".into(),
-                muted: false,
                 gain_db: 0.0,
-                pan: 0.0,
             }],
             se_regions: vec![SeRegionProjection {
                 region_id: "se-region:se:se1:0:0".into(),
@@ -1286,11 +1277,9 @@ mod overlay_gain_tests {
                 source_start_frame: 0,
                 frame_count: 4800,
                 gain_db: -0.1,
-                pan: 0.0,
                 fade_in_frames: 0,
                 fade_out_frames: 0,
                 instruction_gain_db: -0.1,
-                muted: false,
             }],
             global_output_gain_db: 0.0,
         };

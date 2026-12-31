@@ -187,7 +187,7 @@ pub(crate) fn voice_timeline_identity(
         voice_lanes: lanes
             .iter()
             .map(|lane| Lane {
-                role: lane.role(),
+                role: lane.role().name(),
                 media_id: lane.audio.media().id().as_str(),
                 content_sha256: lane.audio.sha256().to_hex(),
                 frames: lane.audio.media().frames(),

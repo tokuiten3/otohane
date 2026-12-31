@@ -2,6 +2,7 @@ use super::{SoundcraftError, WavReadback};
 use crate::projection::session::SessionProjection;
 use otohane_dsp::loudness::{lufs_to_energy, LoudnessMeter};
 use otohane_io::audio::Pcm24File;
+use otohane_io::timeline_v3::ClipRole;
 use otohane_plan::snapshot::ContentHash;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -53,15 +54,13 @@ pub(super) fn measure(
         let speaker = *tracks
             .get(region.track_id.as_str())
             .ok_or("missing speaker for ear QC")?;
-        if region.muted
-            || !seen.insert((
-                speaker,
-                &turn.block_id,
-                &turn.utterance_id,
-                region.program_start_frame,
-                region.frame_count,
-            ))
-        {
+        if !seen.insert((
+            speaker,
+            &turn.block_id,
+            &turn.utterance_id,
+            region.program_start_frame,
+            region.frame_count,
+        )) {
             continue;
         }
         if let std::collections::btree_map::Entry::Vacant(entry) = sources.entry(speaker) {
@@ -73,7 +72,7 @@ pub(super) fn measure(
         let entry = Turn {
             speaker,
             frames: start..end,
-            overlay: turn.role == "overlay",
+            overlay: turn.role == ClipRole::Overlay,
         };
         if entry.overlay && turn.block_id == turn.utterance_id {
             beds.push(entry);
@@ -84,7 +83,7 @@ pub(super) fn measure(
     if by_block.is_empty() {
         return Ok(vec![]);
     }
-    let rate = u32::try_from(project.sample_rate).map_err(|e| e.to_string())?;
+    let rate = project.sample_rate;
     let se = read("se")?;
     let mut findings = Vec::new();
     for (block, regions) in by_block {
@@ -193,29 +192,21 @@ mod tests {
             wavs.insert(key.to_owned(), write_pcm24_stereo(&path, 48_000, amp));
         }
         let dummy = "00".repeat(32);
-        let mut project: SessionProjection = serde_json::from_value(serde_json::json!({
-            "sample_rate": 48_000,
-            "program_frame_count": 48_000,
-            "media": [
-                {"media_id": "mL", "source_id": "lead", "path": dir.path().join("voice_Lead.wav"), "content_sha256": dummy, "frame_count": 48_000},
-                {"media_id": "mP", "source_id": "peer", "path": dir.path().join("voice_Peer.wav"), "content_sha256": dummy, "frame_count": 48_000},
-                {"media_id": "mO", "source_id": "overlay", "path": dir.path().join("voice_Overlay.wav"), "content_sha256": dummy, "frame_count": 48_000}
-            ],
-            "tracks": [
-                {"track_id": "Lead", "speaker": "Lead", "source_id": "lead", "roles": ["edit_source"]},
-                {"track_id": "Peer", "speaker": "Peer", "source_id": "peer", "roles": ["edit_source"]},
-                {"track_id": "Overlay", "speaker": "Overlay", "source_id": "overlay", "roles": ["edit_source"]}
-            ],
-            "regions": [
-                {"region_id": "rL", "track_id": "Lead", "media_id": "mL", "program_start_frame": 0, "source_start_frame": 0, "frame_count": 48_000, "utterance": {"block_id": "b0001", "utterance_id": "b0002", "role": "lead"}},
-                {"region_id": "rP", "track_id": "Peer", "media_id": "mP", "program_start_frame": 0, "source_start_frame": 0, "frame_count": 48_000, "utterance": {"block_id": "b0001", "utterance_id": "b0003", "role": "peer"}},
-                {"region_id": "rO", "track_id": "Overlay", "media_id": "mO", "program_start_frame": 0, "source_start_frame": 0, "frame_count": 48_000, "utterance": {"block_id": "b0001", "utterance_id": "b0004", "role": "overlay"}}
-            ],
-            "se_media": [],
-            "se_tracks": [],
-            "se_regions": []
-        }))
-        .unwrap();
+        let mut project = crate::projection::session::fixture::project(48000);
+        for (track, media, id, role) in [
+            ("Lead", "mL", "b0002", ClipRole::Lead),
+            ("Peer", "mP", "b0003", ClipRole::Peer),
+            ("Overlay", "mO", "b0004", ClipRole::Overlay),
+        ] {
+            project.add_voice(
+                track,
+                media,
+                &dir.path().join(format!("voice_{track}.wav")),
+                &dummy,
+                0..48000,
+                Some((id, role)),
+            );
+        }
         let masked = measure(&project, dir.path(), &wavs).unwrap();
         assert!(masked.iter().all(|f| f.check == "voice_masks_voice"));
         assert!(masked.iter().any(|f| f.speaker == "Lead"));
@@ -226,7 +217,7 @@ mod tests {
 
         project.regions[2].utterance.as_mut().unwrap().block_id = "b0004".into();
         assert_eq!(measure(&project, dir.path(), &wavs).unwrap(), masked);
-        project.regions[2].utterance.as_mut().unwrap().role = "peer".into();
+        project.regions[2].utterance.as_mut().unwrap().role = ClipRole::Peer;
         let peer_only = measure(&project, dir.path(), &wavs).unwrap();
         assert!(!peer_only.iter().any(|f| f.check == "voice_masks_voice"));
     }

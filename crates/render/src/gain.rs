@@ -227,7 +227,7 @@ fn read_retained(
             .then(|| LoudnessMeter::new(&weights[..channels], ir.clock().rate().hz()))
             .transpose()
             .map_err(invalid)?;
-        pcm.update(lane.role().as_bytes());
+        pcm.update(lane.role().name().as_bytes());
         pcm.update([0, channels as u8]);
         let consume = |reader: &mut otohane_io::audio::AudioReader| {
             let info = reader.info();

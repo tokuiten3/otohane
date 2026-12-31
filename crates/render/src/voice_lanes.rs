@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use crate::{
     invalid,
     projection::session::{
-        SessionProjection, VoiceMediaReference, VoiceRegionProjection, VoiceTrackProjection,
-        FADE_OUT_TYPE_EQUAL_POWER,
+        FadeOutShape, SessionProjection, VoiceMediaReference, VoiceRegionProjection,
+        VoiceTrackProjection,
     },
 };
 use otohane_io::work::{Role, Work};
@@ -14,16 +14,31 @@ use otohane_plan::{
     timeline::{FadeLaw, SeamTransition, TimelineIr, VoiceClip},
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceRole {
+    Edit,
+    Processed,
+    Delivery,
+}
+impl VoiceRole {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Edit => "edit_source",
+            Self::Processed => "processed",
+            Self::Delivery => "delivery_source",
+        }
+    }
+}
 #[derive(Clone)]
 pub struct VoiceLane<'a> {
     pub audio: &'a AudioIdentity,
-    role: &'static str,
+    role: VoiceRole,
     pub path: PathBuf,
     pub muted: bool,
 }
 
 impl VoiceLane<'_> {
-    pub fn role(&self) -> &'static str {
+    pub fn role(&self) -> VoiceRole {
         self.role
     }
 }
@@ -57,19 +72,19 @@ pub fn voice_lanes_for_work<'a>(
     for (kind, role, path, muted) in [
         (
             AudioRole::Edit,
-            "edit_source",
+            VoiceRole::Edit,
             Some(paths.edit.clone()),
             processed || mute_program,
         ),
         (
             AudioRole::Processed,
-            "processed",
+            VoiceRole::Processed,
             paths.processed.clone(),
             mute_program,
         ),
         (
             AudioRole::Delivery,
-            "delivery_source",
+            VoiceRole::Delivery,
             paths.delivery.clone(),
             mute_center,
         ),
@@ -84,7 +99,8 @@ pub fn voice_lanes_for_work<'a>(
             (None, None) => (),
             _ => {
                 return Err(invalid(format!(
-                    "missing or unexpected audio source for {role}"
+                    "missing or unexpected audio source for {}",
+                    role.name()
                 )))
             }
         }
@@ -98,11 +114,11 @@ pub(crate) fn voice_projection(
     lanes: &[VoiceLane<'_>],
 ) -> std::io::Result<SessionProjection> {
     let mut project = SessionProjection {
-        sample_rate: i128::from(ir.clock().rate().hz()),
+        sample_rate: ir.clock().rate().hz(),
         media: Vec::new(),
         tracks: Vec::new(),
         regions: Vec::new(),
-        program_frame_count: i128::from(ir.length()),
+        program_frame_count: ir.length(),
         se_media: Vec::new(),
         se_tracks: Vec::new(),
         se_regions: Vec::new(),
@@ -121,26 +137,22 @@ pub(crate) fn voice_projection(
         let audio = lane.audio;
         let source_id = audio.media().id().as_str().to_owned();
         let role = lane.role();
-        let display_name =
-            (audio.role() == AudioRole::Processed).then(|| format!("PROCESSED｜{source_id}"));
-        let track_id = format!("voice-{role}");
+        let track_id = format!("voice-{}", role.name());
         project.media.push(VoiceMediaReference {
             media_id: source_id.clone(),
-            source_id: source_id.clone(),
             path: lane
                 .path
                 .to_str()
                 .ok_or_else(|| invalid("media path is not UTF-8"))?
                 .into(),
             content_sha256: audio.sha256().to_hex(),
-            frame_count: i128::from(audio.media().frames()),
+            frame_count: audio.media().frames(),
         });
         project.tracks.push(VoiceTrackProjection {
             speaker: None,
             track_id: track_id.clone(),
-            source_id: source_id.clone(),
-            roles: vec![role.into()],
-            display_name,
+            media_id: source_id.clone(),
+            role,
             muted: lane.muted,
             gain_db: 0.0,
         });
@@ -150,15 +162,13 @@ pub(crate) fn voice_projection(
                 region_id: format!("{track_id}:{}", clip.id()),
                 track_id: track_id.clone(),
                 media_id: source_id.clone(),
-                program_start_frame: i128::from(geometry.program_start.value()),
-                source_start_frame: i128::from(geometry.source_start.value()),
-                frame_count: i128::from(geometry.frames),
-                display_name: Some(clip.id().into()),
+                program_start_frame: geometry.program_start.value(),
+                source_start_frame: geometry.source_start.value(),
+                frame_count: geometry.frames,
                 gain_db: clip.gain().db(),
-                muted: false,
-                fade_out_frames: i128::from(geometry.fade_out),
-                fade_in_frames: i128::from(geometry.fade_in),
-                fade_out_type: geometry.fade_type,
+                fade_out_frames: geometry.fade_out,
+                fade_in_frames: geometry.fade_in,
+                fade_out_shape: geometry.fade_out_shape,
             });
         }
     }
@@ -171,7 +181,7 @@ struct VoiceGeometry {
     frames: i64,
     fade_in: i64,
     fade_out: i64,
-    fade_type: i32,
+    fade_out_shape: FadeOutShape,
 }
 
 fn voice_geometry(
@@ -183,7 +193,7 @@ fn voice_geometry(
     let mut program_end = clip.program().end();
     let mut source_start = clip.source().start();
     let mut source_end = clip.source().end();
-    let (mut fade_in, mut fade_out, mut fade_type) = (0, 0, 0);
+    let (mut fade_in, mut fade_out, mut fade_out_shape) = (0, 0, FadeOutShape::Linear);
     let previous = index.checked_sub(1).and_then(|index| ir.seams().get(index));
     if let Some(previous) = previous {
         match previous.transition {
@@ -220,7 +230,7 @@ fn voice_geometry(
                 program_end = fade.program.end();
                 source_end = fade.left_read.end();
                 fade_out = fade.program.len();
-                fade_type = FADE_OUT_TYPE_EQUAL_POWER;
+                fade_out_shape = FadeOutShape::EqualPower;
             }
         }
     }
@@ -243,7 +253,7 @@ fn voice_geometry(
         frames,
         fade_in,
         fade_out,
-        fade_type,
+        fade_out_shape,
     })
 }
 

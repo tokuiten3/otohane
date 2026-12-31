@@ -9,6 +9,13 @@ use std::{
 
 pub(super) const METHOD: &str = "soundcraft-dual-panner-v1";
 
+pub(super) fn output_channels(channels: u32, pan: f64) -> u32 {
+    if pan == 0.0 {
+        channels
+    } else {
+        2
+    }
+}
 pub(super) fn asset_key(id: &str, pan: f64) -> String {
     if pan == 0.0 {
         id.to_owned()

@@ -1,7 +1,6 @@
 use super::SoundcraftError;
-use crate::projection::session::SeTrackProjection;
 use crate::projection::session::SessionProjection;
-use crate::projection::session::VoiceMediaReference;
+use crate::projection::session::{FadeOutShape, ProjectedRegion};
 use crate::projection::validation::validate_projection;
 use otohane_foundation::quoted;
 use otohane_foundation::tempspace::expand_current_user;
@@ -22,12 +21,6 @@ pub fn json_bytes(value: &Value) -> serde_json::Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec_pretty(value)?;
     bytes.push(b'\n');
     Ok(bytes)
-}
-fn frame(value: i128, name: &str, positive: bool) -> Result<i64, String> {
-    i64::try_from(value)
-        .ok()
-        .filter(|value| (((positive) as i64)..=(1i64 << 53) - 1).contains(value))
-        .ok_or_else(|| format!("{name} must be a bounded integer sample"))
 }
 pub const TRACK_GAIN_DB: std::ops::RangeInclusive<f64> = -144.0..=12.0;
 pub const CLIP_GAIN_DB: std::ops::RangeInclusive<f64> = -144.0..=48.0;
@@ -51,19 +44,16 @@ fn track(
     name: &str,
     channels: i64,
     volume: f64,
-    pan: f64,
     muted: bool,
     kind: &str,
 ) -> Result<Value, String> {
     let panners = if channels == 1 {
-        vec![pan]
-    } else if pan >= 0.0 {
-        vec![2.0 * pan - 1.0, 1.0]
+        vec![0.0]
     } else {
-        vec![-1.0, 2.0 * pan + 1.0]
+        vec![-1.0, 1.0]
     };
     let name: String = name.chars().take(256).collect();
-    let comments = json!({"otohane_pan": pan, "mapping": "soundcraft-dual-panner-v1"}).to_string();
+    let comments = json!({"otohane_pan": 0.0, "mapping": "soundcraft-dual-panner-v1"}).to_string();
     Ok(
         json!({"id":identifier,"name":name,"kind":kind,"format":if channels==1 {"Mono"} else {"Stereo"},"color":[86,132,214],"height":"Medium","playlists":[{"name":name,"clips":[]}],"active_playlist":0,"mixer":mixer(volume,panners,muted)?,"automation":[],"view":"waveform","comments":comments}),
     )
@@ -73,7 +63,10 @@ pub(super) fn validate_session_inputs(projection: &SessionProjection) -> Result<
     if projection.sample_rate != 48000 {
         return Err("SoundCraft program requires 48000 Hz without resampling".into());
     }
-    let extent = frame(projection.program_frame_count, "program extent", true)?;
+    let extent = projection.program_frame_count;
+    if extent >= 1 << 53 {
+        return Err("program extent must be a bounded integer sample".into());
+    }
     if extent > 48000 * 4 * 3600 {
         return Err("SoundCraft bounce is limited to four hours".into());
     }
@@ -158,34 +151,6 @@ pub(super) fn verify_soundcraft_session(
     if document != session.document {
         return Err("SoundCraft session readback mismatch".into());
     }
-    let tracks = document["tracks"].as_array().ok_or("invalid tracks")?;
-    let mut by_id = HashMap::new();
-    for clip in tracks
-        .iter()
-        .flat_map(|track| track["playlists"].as_array().into_iter().flatten())
-        .flat_map(|playlist| playlist["clips"].as_array().into_iter().flatten())
-    {
-        let id = clip["id"].as_i64().ok_or("invalid clip id")?;
-        if by_id.insert(id, clip).is_some() {
-            return Err("duplicate clip id".into());
-        }
-    }
-    for placement in &session.placements {
-        for segment in &placement.segments {
-            let clip = by_id.get(&segment.clip_id).ok_or("missing clip")?;
-            for (a, b) in [
-                (&clip["start"], segment.start),
-                (&clip["length"], segment.length),
-                (&clip["content"]["Audio"]["offset"], segment.offset),
-                (&clip["fade_in"]["len"], segment.fade_in),
-                (&clip["fade_out"]["len"], segment.fade_out),
-            ] {
-                if a.as_i64() != Some(b) {
-                    return Err("SoundCraft placement readback mismatch".into());
-                }
-            }
-        }
-    }
     Ok(())
 }
 
@@ -193,8 +158,7 @@ pub(super) fn absolute(path: &Path) -> Result<PathBuf, SoundcraftError> {
     let expanded = expand_current_user(path).map_err(|e| SoundcraftError::io_path(e, path))?;
     std::fs::canonicalize(expanded).map_err(|e| SoundcraftError::io_path(e, path))
 }
-fn file_format(path: &Path) -> Result<&'static str, String> {
-    let info = otohane_audio::media::audio_io::sound_info(path).map_err(|e| e.to_string())?;
+fn file_format(info: &otohane_audio::media::audio_io::SoundInfo) -> Result<&'static str, String> {
     match info.container.name() {
         "WAV" | "WAVEX" => Ok("Wav"),
         "AIFF" => Ok("Aiff"),
@@ -217,8 +181,6 @@ fn preflight_media(
                 &m.content_sha256,
                 &m.frame_count,
                 None,
-                None,
-                Some(&m.source_id),
             )
         })
         .chain(p.se_media.iter().map(|m| {
@@ -228,33 +190,25 @@ fn preflight_media(
                 &m.content_sha256,
                 &m.frame_count,
                 Some(&m.channels),
-                Some(&m.sample_rate),
-                None,
             )
         }));
-    for (id, path, expected, frames, channels, rate, source_id) in items {
+    for (id, path, expected, frames, channels) in items {
         let path = absolute(Path::new(path))?;
         let before = otohane_persistence::path_snapshot(&path)?;
         let digest = file_sha256(&path)?;
         let info = otohane_audio::media::audio_io::sound_info(&path).map_err(|e| e.detail)?;
-        let format = file_format(&path);
         let after = otohane_persistence::path_snapshot(&path)?;
         if &digest != expected || file_identity(&before) != file_identity(&after) {
             return Err(format!("media SHA or stability mismatch: {id}").into());
         }
-        if info.samplerate != 48000
-            || *frames != i128::from(info.frames)
-            || !(1..=2).contains(&info.channels)
-        {
+        if info.samplerate != 48000 || *frames != info.frames || !(1..=2).contains(&info.channels) {
             return Err(format!("media geometry mismatch: {id}").into());
         }
-        if channels.is_some_and(|c| *c != i128::from(info.channels)) {
+        if channels.is_some_and(|c| *c != info.channels as u32) {
             return Err(format!("media channel mismatch: {id}").into());
         }
-        if rate.is_some_and(|r| *r != i128::from(info.samplerate)) {
-            return Err(format!("media sample rate mismatch: {id}").into());
-        }
-        let format = format?;
+
+        let format = file_format(&info)?;
         let number = media.len() as i64 + 1;
         let path = path.to_string_lossy().to_string();
         sources.push(json!({"id":number,"name":format!("source-{number}"),"path":path,"channels":info.channels,"frames":info.frames,"sample_rate":info.samplerate,"format":format}));
@@ -265,81 +219,11 @@ fn preflight_media(
             sample_rate: info.samplerate as i64,
             channels: info.channels as i64,
             frame_count: info.frames,
-            source_id: source_id.unwrap_or(id).clone(),
+            source_id: id.clone(),
             id: number,
         });
     }
     Ok((media, sources))
-}
-
-#[derive(Clone)]
-struct Region<'a> {
-    id: &'a str,
-    track: &'a str,
-    medium: &'a str,
-    start: i64,
-    offset: i64,
-    length: i64,
-    fade_in: i64,
-    fade_out: i64,
-    gain: f64,
-    muted: bool,
-    pan: f64,
-    fade_type: i64,
-}
-fn native_region(r: crate::projection::session::ProjectedRegion<'_>) -> Result<Region<'_>, String> {
-    Ok(Region {
-        id: r.id,
-        track: r.track,
-        medium: r.media,
-        start: frame(r.start, "clip start", false)?,
-        offset: frame(r.source, "source offset", false)?,
-        length: frame(r.length, "clip length", r.placement.is_some())?,
-        fade_in: frame(r.fade_in, "fade in", false)?,
-        fade_out: frame(r.fade_out, "fade out", false)?,
-        gain: r.gain,
-        muted: r.muted,
-        pan: r.pan,
-        fade_type: r.fade_type.into(),
-    })
-}
-
-struct BuiltSession {
-    document: Value,
-    placements: Vec<Placement>,
-    media: Vec<MediaRecord>,
-}
-fn select_voice_media<'a>(
-    selected: &VoiceMediaReference,
-    media: &'a [MediaRecord],
-) -> Result<&'a MediaRecord, String> {
-    let chosen = media
-        .iter()
-        .find(|medium| medium.media_id == selected.media_id)
-        .ok_or("selected media missing")?;
-    if !(1..=2).contains(&chosen.channels) || selected.frame_count != i128::from(chosen.frame_count)
-    {
-        return Err("selected voice geometry does not match source".into());
-    }
-    Ok(chosen)
-}
-
-type RegionsByTrack<'a> = HashMap<&'a str, Vec<Region<'a>>>;
-
-fn validate_regions<'a>(
-    p: &'a SessionProjection,
-) -> Result<(Vec<Region<'a>>, RegionsByTrack<'a>), String> {
-    let mut regions: Vec<Region> = Vec::new();
-    let mut by_track: HashMap<&str, Vec<Region>> = HashMap::new();
-    for result in p.all_regions().map(native_region) {
-        let r = result?;
-        by_track.entry(r.track).or_default().push(r.clone());
-        regions.push(r);
-    }
-    for rs in by_track.values_mut() {
-        rs.sort_by_key(|r| (r.start, r.length > 0, r.id));
-    }
-    Ok((regions, by_track))
 }
 
 struct SessionTrack {
@@ -358,7 +242,7 @@ struct SessionClip {
 }
 
 fn placement(
-    region: &Region<'_>,
+    region: &ProjectedRegion<'_>,
     component: &'static str,
     clip_id: i64,
     track_id: i64,
@@ -368,43 +252,36 @@ fn placement(
         component: component.into(),
         region_id: region.id.into(),
         track_id: region.track.into(),
-        media_id: region.medium.into(),
+        media_id: region.media.into(),
         clip_id,
         soundcraft_track_id: track_id,
         original_start: region.start,
-        original_offset: region.offset,
+        original_offset: region.source,
         original_length: region.length,
         start,
         offset,
         length,
         fade_in,
         fade_out: region.fade_out,
-        pan: region.pan,
+        pan: 0.0,
         segments: Vec::new(),
     }
 }
 
 fn append_voice_documents(
     p: &SessionProjection,
-    media: &[MediaRecord],
-    by_track: &HashMap<&str, Vec<Region<'_>>>,
+    by_media: &HashMap<&str, &MediaRecord>,
     documents: &mut Vec<SessionTrack>,
     placements: &mut Vec<Placement>,
     mut next: i64,
 ) -> Result<i64, String> {
     for t in &p.tracks {
-        let selected = p
-            .media
-            .iter()
-            .find(|m| m.source_id == t.source_id)
-            .ok_or("missing voice track source")?;
-        let chosen = select_voice_media(selected, media)?;
+        let chosen = by_media[t.media_id.as_str()];
         let document = track(
             next,
             &format!("voice-{next}"),
             chosen.channels,
             t.gain_db,
-            0.0,
             t.muted,
             "Audio",
         )?;
@@ -414,27 +291,17 @@ fn append_voice_documents(
             clips: Vec::new(),
         };
         next += 1;
-        let rs = by_track
-            .get(t.track_id.as_str())
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
+        let mut rs: Vec<_> = p.all_regions().filter(|r| r.track == t.track_id).collect();
+        rs.sort_unstable_by_key(|r| (r.start, r.length > 0, r.id));
         for (index, r) in rs.iter().enumerate() {
-            if r.medium != chosen.media_id {
-                return Err("voice region source differs from its track".into());
-            }
             let (mut start, mut offset, mut length, mut fin) =
-                (r.start, r.offset, r.length, r.fade_in);
+                (r.start, r.source, r.length, r.fade_in);
             let mut shape = "Linear";
             if index > 0 {
                 let prev = &rs[index - 1];
-                if prev.fade_type == 5 && prev.fade_out > 0 {
+                if prev.fade_out_shape == FadeOutShape::EqualPower && prev.fade_out > 0 {
                     let overlap = prev.fade_out;
-                    if prev.start + prev.length != start
-                        || prev.medium != r.medium
-                        || r.muted
-                        || prev.muted
-                        || fin != 0
-                    {
+                    if prev.start + prev.length != start || prev.media != r.media || fin != 0 {
                         return Err(
                             "closed crossfade requires an adjacent unmuted compatible clip".into(),
                         );
@@ -449,7 +316,10 @@ fn append_voice_documents(
                     shape = "EqualPower";
                 }
             }
-            if r.fade_type == 5 && r.fade_out > 0 && index + 1 == rs.len() {
+            if r.fade_out_shape == FadeOutShape::EqualPower
+                && r.fade_out > 0
+                && index + 1 == rs.len()
+            {
                 return Err("closed crossfade has no incoming clip".into());
             }
             if fin + r.fade_out > length {
@@ -459,9 +329,9 @@ fn append_voice_documents(
                 placement: placements.len(),
                 source: chosen.id,
                 gain: r.gain,
-                muted: Some(r.muted),
+                muted: Some(false),
                 incoming: shape,
-                outgoing: if r.fade_type == 5 {
+                outgoing: if r.fade_out_shape == FadeOutShape::EqualPower {
                     "EqualPower"
                 } else {
                     "Linear"
@@ -483,30 +353,28 @@ fn append_voice_documents(
 
 fn append_se_documents(
     p: &SessionProjection,
-    regions: &[Region<'_>],
     by_media: &HashMap<&str, &MediaRecord>,
-    stracks: &HashMap<&str, &SeTrackProjection>,
     documents: &mut Vec<SessionTrack>,
     placements: &mut Vec<Placement>,
     mut next: i64,
 ) -> Result<i64, String> {
-    let mut groups: Vec<(String, i64, f64, bool, usize)> = Vec::new();
-    for r in regions.iter().skip(p.regions.len()) {
-        let m = by_media[r.medium];
-        let idx = if let Some(g) = groups
-            .iter()
-            .find(|g| g.0 == r.track && g.1 == m.channels && g.2 == r.pan && g.3 == r.muted)
-        {
-            g.4
+    let mut groups = HashMap::new();
+    for r in p.all_regions().filter(|r| r.se) {
+        let m = by_media[r.media];
+        let idx = if let Some(&idx) = groups.get(&(r.track, m.channels)) {
+            idx
         } else {
-            let t = stracks.get(r.track).ok_or_else(|| quoted(r.track))?;
+            let t = p
+                .se_tracks
+                .iter()
+                .find(|t| t.track_id == r.track)
+                .ok_or_else(|| quoted(r.track))?;
             let document = track(
                 next,
                 &format!("se-{next}"),
                 m.channels,
                 t.gain_db,
-                r.pan,
-                t.muted || r.muted,
+                false,
                 "Audio",
             )?;
             let idx = documents.len();
@@ -516,7 +384,7 @@ fn append_se_documents(
                 clips: Vec::new(),
             });
             next += 1;
-            groups.push((r.track.to_string(), m.channels, r.pan, r.muted, idx));
+            groups.insert((r.track, m.channels), idx);
             idx
         };
         let doc = &mut documents[idx];
@@ -529,11 +397,11 @@ fn append_se_documents(
             outgoing: "Linear",
         });
         placements.push(placement(
-            r,
+            &r,
             "se",
             next,
             doc.id,
-            [r.start, r.offset, r.length, r.fade_in],
+            [r.start, r.source, r.length, r.fade_in],
         ));
         next += 1;
     }
@@ -546,15 +414,7 @@ fn append_output_track(
     mut next: i64,
 ) -> Result<i64, String> {
     if p.global_output_gain_db != 0.0 {
-        let document = track(
-            next,
-            "output",
-            2,
-            p.global_output_gain_db,
-            0.0,
-            false,
-            "Master",
-        )?;
+        let document = track(next, "output", 2, p.global_output_gain_db, false, "Master")?;
         documents.push(SessionTrack {
             id: next,
             document,
@@ -569,40 +429,27 @@ fn build_soundcraft_session(
     p: &SessionProjection,
     media: Vec<MediaRecord>,
     sources: Vec<Value>,
-) -> Result<BuiltSession, String> {
+    session_path: PathBuf,
+) -> Result<SoundcraftSession, String> {
     let by_media: HashMap<_, _> = media.iter().map(|m| (m.media_id.as_str(), m)).collect();
-    let stracks: HashMap<_, _> = p
-        .se_tracks
-        .iter()
-        .map(|t| (t.track_id.as_str(), t))
-        .collect();
-    let (regions, by_track) = validate_regions(p)?;
     let mut documents = Vec::new();
     let mut placements = Vec::new();
     let next = append_voice_documents(
         p,
-        &media,
-        &by_track,
+        &by_media,
         &mut documents,
         &mut placements,
         media.len() as i64 + 1,
     )?;
-    let next = append_se_documents(
-        p,
-        &regions,
-        &by_media,
-        &stracks,
-        &mut documents,
-        &mut placements,
-        next,
-    )?;
+    let next = append_se_documents(p, &by_media, &mut documents, &mut placements, next)?;
     let mut next = append_output_track(p, &mut documents, next)?;
     verify_clip_overlaps(&documents, &placements)?;
     let documents = documents
         .into_iter()
         .map(|track| split_envelope_clips(track, &mut placements, &mut next))
         .collect();
-    Ok(BuiltSession {
+    Ok(SoundcraftSession {
+        session_path,
         document: assemble_document(sources, documents, next),
         placements,
         media,
@@ -615,24 +462,17 @@ pub(super) fn write_projection_session(
 ) -> Result<SoundcraftSession, SoundcraftError> {
     validate_gains(p)?;
     let (media, sources) = preflight_media(p)?;
-    let mut built = build_soundcraft_session(p, media, sources)?;
+    let mut session = build_soundcraft_session(p, media, sources, root.join("program.scraft"))?;
     if let Some(parent) = root.parent() {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::create_dir(root).map_err(|e| SoundcraftError::io_path(e, root))?;
     let result = (|| {
         std::fs::create_dir(root.join("Audio Files"))?;
-        package_se_media(p, root, &mut built)?;
-        let path = root.join("program.scraft");
-        std::fs::write(&path, json_bytes(&built.document)?)?;
-        let s = SoundcraftSession {
-            session_path: path,
-            document: built.document,
-            placements: built.placements,
-            media: built.media,
-        };
-        verify_soundcraft_session(&s)?;
-        Ok(s)
+        package_se_media(p, root, &mut session)?;
+        std::fs::write(&session.session_path, json_bytes(&session.document)?)?;
+        verify_soundcraft_session(&session)?;
+        Ok(session)
     })();
     if result.is_err() {
         let _ = std::fs::remove_dir_all(root);
@@ -643,7 +483,7 @@ pub(super) fn write_projection_session(
 fn package_se_media(
     projection: &SessionProjection,
     root: &Path,
-    built: &mut BuiltSession,
+    built: &mut SoundcraftSession,
 ) -> Result<(), SoundcraftError> {
     use otohane_persistence::{create_immutable_file_from_path, FileDigest};
     let se_ids: HashSet<_> = projection

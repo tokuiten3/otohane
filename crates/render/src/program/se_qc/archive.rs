@@ -164,7 +164,7 @@ pub fn check_archived_se_levels(
             ));
         }
         let receipt: IsolatedReceipt = serde_json::from_slice(&bytes).map_err(invalid)?;
-        let (origin, stop, regions) = isolated_scope(placement, span, ir.length())?;
+        let (origin, stop, regions) = isolated_scope(placement, span, ir.length());
         if !receipt.matches(placement, &inputs, origin, stop, &regions) {
             return Err(invalid(
                 "archived SE stem identifies a different placement or session",
@@ -186,17 +186,10 @@ fn isolated_scope(
     placement: &SePlacement,
     [start, end]: [i64; 2],
     frames: i64,
-) -> io::Result<(i64, i64, Vec<String>)> {
+) -> (i64, i64, Vec<String>) {
     let origin = start.saturating_sub(WINDOW).max(0) / HOP * HOP;
     let stop = (end.saturating_add(WINDOW + HOP - 1) / HOP * HOP).min(frames);
-    let count = placement.segment_count();
-    if usize::try_from(count).map_err(invalid)? > crate::program::MAX_SESSION_REGIONS {
-        return Err(invalid("SE expansion exceeds the session region limit"));
-    }
-    let regions = (0..count)
-        .map(|iteration| region_id(placement.id().as_str(), iteration))
-        .collect();
-    Ok((origin, stop, regions))
+    (origin, stop, region_ids(placement).collect())
 }
 
 fn stem_base(root: &Path, placement: &SePlacement) -> std::path::PathBuf {
@@ -220,7 +213,7 @@ fn isolate(
     soundcraft: &Path,
     inputs: &ProgramPcm,
 ) -> io::Result<(Bus, IsolatedPcm, ContentHash)> {
-    let (origin, stop, regions) = isolated_scope(placement, span, frames)?;
+    let (origin, stop, regions) = isolated_scope(placement, span, frames);
     let scratch = tempfile::Builder::new()
         .prefix(".otohane-se-qc-")
         .tempdir_in(
