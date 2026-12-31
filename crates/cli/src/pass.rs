@@ -36,7 +36,6 @@ pub(crate) use build::{finish_edit_with_drop_energy_cached, BuildDestination};
 mod build_report;
 pub(crate) use build_report::{
     mix_inputs, probe_build, published_gain, published_se_levels, ProbeBuild, PublishedSeLevel,
-    SePlayback,
 };
 mod checks;
 pub mod edit;

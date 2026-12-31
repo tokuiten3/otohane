@@ -103,7 +103,9 @@ impl SeAsset {
         AssetRange::from_values(self.clock, 0, self.media.frames()).expect("SE asset invariant")
     }
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Playback {
     Once,

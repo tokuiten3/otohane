@@ -12,7 +12,7 @@ use otohane_io::{
     filesystem::publish_file_in,
     script::{LineKind, Script},
 };
-use otohane_plan::{edit_v3::DropProof, snapshot::ContentHash};
+use otohane_plan::{edit_v3::DropProof, se::Playback, snapshot::ContentHash};
 use otohane_render::program::LoudnessRatio;
 
 use super::{
@@ -272,13 +272,6 @@ fn se_levels(report: &BuildReceipt) -> impl Iterator<Item = (&str, &serde_json::
     })
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum SePlayback {
-    Once,
-    Repeat,
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct PublishedSeRatios {
     pub with_voice: Option<LoudnessRatio>,
@@ -290,7 +283,7 @@ pub(crate) struct PublishedSeRatios {
 pub(crate) struct PublishedSeLevel {
     pub track: String,
     pub placement_id: String,
-    pub playback: SePlayback,
+    pub playback: Playback,
     pub asset_id: String,
     pub label: Option<String>,
     #[serde(flatten)]
@@ -315,7 +308,7 @@ pub(crate) fn published_se_levels(
     struct Placement {
         id: String,
         asset_id: String,
-        playback: SePlayback,
+        playback: Playback,
     }
     let timeline = read(&directory.join("timeline.json"))?;
     if digest(&timeline)?.to_hex() != report.timeline_sha256 {

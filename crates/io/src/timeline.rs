@@ -128,7 +128,6 @@ pub enum Item<'a> {
     },
     Silence {
         program: Span,
-        #[serde(with = "GapPurposeWire")]
         purpose: GapPurpose,
         reference_id: Cow<'a, str>,
     },
@@ -168,21 +167,15 @@ fn item(item: &TimelineItem) -> Item<'_> {
 pub struct Boundary {
     pub index: usize,
     pub frame: i64,
-    #[serde(with = "SeamKindWire")]
     pub kind: SeamKind,
     pub transition: Transition,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub fade_choice: Option<RecordedFadeChoice>,
+    pub fade_choice: Option<FadeChoice>,
 }
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct RecordedFadeChoice(pub FadeChoice);
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Ramp {
     pub program: Span,
-    #[serde(with = "FadeLawWire")]
     pub law: FadeLaw,
 }
 
@@ -201,7 +194,6 @@ pub enum Transition {
     None,
     Crossfade {
         program: Span,
-        #[serde(with = "FadeLawWire")]
         law: FadeLaw,
         #[serde(skip_serializing_if = "Option::is_none")]
         before: Option<i64>,
@@ -245,7 +237,7 @@ fn seam(seam: Seam) -> Boundary {
         frame: seam.at.value(),
         kind: seam.kind,
         transition,
-        fade_choice: seam.choice.map(RecordedFadeChoice),
+        fade_choice: seam.choice,
     }
 }
 
@@ -258,7 +250,6 @@ pub struct Effect<'a> {
     pub asset_frames: i64,
     pub source: Span,
     pub program: Span,
-    #[serde(with = "PlaybackWire")]
     pub playback: Playback,
     pub period_frames: i64,
     #[serde(default)]
@@ -400,37 +391,4 @@ pub fn decode(bytes: &[u8]) -> io::Result<TimelineDocument<'static>> {
         Pan::new(effect.pan).map_err(crate::invalid)?;
     }
     Ok(timeline)
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "GapPurpose", rename_all = "snake_case")]
-enum GapPurposeWire {
-    InactiveSpeaker,
-    SeSpacing,
-    DeclaredPause,
-    Tail,
-    InPlaceDrop,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "SeamKind", rename_all = "snake_case")]
-enum SeamKindWire {
-    VoiceToVoice,
-    VoiceToSilence,
-    SilenceToVoice,
-    SilenceToSilence,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "FadeLaw", rename_all = "snake_case")]
-enum FadeLawWire {
-    Linear,
-    EqualPower,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "Playback", rename_all = "snake_case")]
-enum PlaybackWire {
-    Once,
-    Repeat,
 }

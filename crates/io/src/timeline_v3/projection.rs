@@ -1,7 +1,7 @@
 use super::{Span, Timeline, SCHEMA};
 use crate::invalid;
 use otohane_plan::{
-    se::{GainDb, Pan},
+    se::{GainDb, Pan, Playback},
     snapshot::ContentHash,
 };
 use serde_json::Value;
@@ -78,9 +78,6 @@ impl Timeline {
             {
                 return Err(invalid("invalid SE interval"));
             }
-            if !matches!(effect.playback.as_deref(), None | Some("once" | "repeat")) {
-                return Err(invalid("unknown SE playback"));
-            }
             let fade_limit = if effect.fade_in_frames > 0 && effect.fade_out_frames > 0 {
                 (end - start) / 2
             } else {
@@ -88,7 +85,7 @@ impl Timeline {
             };
             if !(0..=fade_limit).contains(&effect.fade_in_frames)
                 || !(0..=fade_limit).contains(&effect.fade_out_frames)
-                || (effect.playback.as_deref() == Some("once")
+                || (effect.playback == Some(Playback::Once)
                     && (effect.fade_in_frames != 0 || effect.fade_out_frames != 0))
             {
                 return Err(invalid("invalid SE fade"));

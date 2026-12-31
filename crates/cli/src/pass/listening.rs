@@ -452,7 +452,7 @@ pub(super) mod test_support {
             asset_id: asset,
             program: FrameRange::new(program.0, program.1, 480_000).unwrap(),
             context: super::se_reconcile::ConfiguredPlayback {
-                playback: crate::pass::build_report::SePlayback::Once,
+                playback: otohane_plan::se::Playback::Once,
                 configured_gain_db: -6.0,
             },
             measurement,

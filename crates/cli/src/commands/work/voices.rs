@@ -889,13 +889,7 @@ impl Runner<'_> {
                 .map(|e| otohane_io::timeline_v3::Effect {
                     id: e.id().as_str().into(),
                     asset: e.asset().media().id().as_str().into(),
-                    playback: Some(
-                        match e.playback() {
-                            otohane_plan::se::Playback::Once => "once",
-                            otohane_plan::se::Playback::Repeat => "repeat",
-                        }
-                        .into(),
-                    ),
+                    playback: Some(e.playback()),
                     fade_in_frames: e.fade_in_frames(),
                     fade_out_frames: e.fade_out_frames(),
                     source: [e.source().start().value(), e.source().end().value()],

@@ -7,7 +7,7 @@ pub use projection::{FadeSide, ProjectedCrossfade, Projection};
 mod tests;
 
 use crate::invalid;
-use otohane_plan::{edit_v4::VoiceLedger, snapshot::ContentHash};
+use otohane_plan::{edit_v4::VoiceLedger, se::Playback, snapshot::ContentHash};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io};
 
@@ -97,7 +97,7 @@ pub struct Effect {
     #[serde(rename = "asset_id", alias = "asset")]
     pub asset: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub playback: Option<String>,
+    pub playback: Option<Playback>,
     #[serde(default)]
     pub fade_in_frames: i64,
     #[serde(default)]

@@ -1,5 +1,6 @@
 use std::{fs, io, path::Path};
 
+use otohane_plan::se::Playback;
 use otohane_render::program::LoudnessRatio;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -78,14 +79,14 @@ pub(super) struct Placement<T> {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(super) struct ConfiguredPlayback {
-    pub(super) playback: build_report::SePlayback,
+    pub(super) playback: Playback,
     pub(super) configured_gain_db: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(super) struct NearbyPlayback {
     pub(super) distance_frames: u64,
-    pub(super) playback: build_report::SePlayback,
+    pub(super) playback: Playback,
 }
 
 pub(super) type SePlacementEvidence = Placement<ConfiguredPlayback>;
@@ -134,7 +135,7 @@ struct PlacementFields {
     id: String,
     asset_id: String,
     program: [i64; 2],
-    playback: build_report::SePlayback,
+    playback: Playback,
     #[serde(default)]
     gain_db: f64,
     #[serde(default)]

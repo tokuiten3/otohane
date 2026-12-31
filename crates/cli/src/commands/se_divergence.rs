@@ -1,9 +1,10 @@
 use std::{collections::BTreeMap, fmt::Display};
 
+use otohane_plan::se::Playback;
 use otohane_render::program::{LoudnessRatio, RatioBasis};
 use serde::Serialize;
 
-use crate::pass::{PublishedSeLevel, SePlayback};
+use crate::pass::PublishedSeLevel;
 
 const CODE: &str = "se_cross_track_divergence";
 const MIN_DIVERGENCE_LU: f64 = 6.0;
@@ -19,7 +20,7 @@ enum Match {
 pub(super) struct Finding {
     code: &'static str,
     severity: &'static str,
-    playback: SePlayback,
+    playback: Playback,
     compared_metric: &'static str,
     spread_lu: f64,
     matched_by: Vec<Match>,
@@ -74,8 +75,8 @@ pub(super) fn find_with_limit(levels: &[PublishedSeLevel], limit: Option<f64>) -
                 severity: "review",
                 playback,
                 compared_metric: match playback {
-                    SePlayback::Once => "without_voice",
-                    SePlayback::Repeat => "with_voice_median",
+                    Playback::Once => "without_voice",
+                    Playback::Repeat => "with_voice_median",
                 },
                 spread_lu,
                 matched_by: vec![match_key],
@@ -90,8 +91,8 @@ fn cross_track_spread<'a>(rows: impl Iterator<Item = &'a PublishedSeLevel>) -> O
     let mut readings: Vec<_> = rows
         .filter_map(|row| {
             let ratio = match row.playback {
-                SePlayback::Once => row.ratios.without_voice.as_ref(),
-                SePlayback::Repeat => row
+                Playback::Once => row.ratios.without_voice.as_ref(),
+                Playback::Repeat => row
                     .ratios
                     .with_voice
                     .as_ref()
@@ -151,7 +152,7 @@ mod tests {
         track: &str,
         asset: &str,
         label: &str,
-        playback: SePlayback,
+        playback: Playback,
         with: f64,
         without: f64,
     ) -> PublishedSeLevel {
@@ -172,9 +173,9 @@ mod tests {
     #[test]
     fn oneshot_compares_solo_by_label_and_includes_both_ratios() {
         let mut rows = [
-            level("A", "tap-1", "tap", SePlayback::Once, -12.0, -34.1),
-            level("B", "tap-2", "tap", SePlayback::Once, -12.1, -28.1),
-            level("B", "tap-1", "tap", SePlayback::Repeat, -50.0, -15.0),
+            level("A", "tap-1", "tap", Playback::Once, -12.0, -34.1),
+            level("B", "tap-2", "tap", Playback::Once, -12.1, -28.1),
+            level("B", "tap-1", "tap", Playback::Repeat, -50.0, -15.0),
         ];
         rows[0].ratios.local_voice_diff_lu = Some(-8.0);
         assert!(super::find_with_limit(&rows, Some(7.)).is_empty());
@@ -200,9 +201,9 @@ mod tests {
     #[test]
     fn repeat_compares_medians_across_tracks_even_when_assets_have_different_labels() {
         let mut rows = [
-            level("A", "loop", "movement", SePlayback::Repeat, -20.0, -35.0),
-            level("A", "loop", "movement", SePlayback::Repeat, -30.0, -36.0),
-            level("B", "loop", "cloth", SePlayback::Repeat, -23.0, -12.0),
+            level("A", "loop", "movement", Playback::Repeat, -20.0, -35.0),
+            level("A", "loop", "movement", Playback::Repeat, -30.0, -36.0),
+            level("B", "loop", "cloth", Playback::Repeat, -23.0, -12.0),
         ];
         assert!(find(&rows[..2]).is_empty());
         let result = find(&rows);
