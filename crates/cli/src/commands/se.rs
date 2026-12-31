@@ -14,7 +14,7 @@ use otohane_io::{
     },
     work::expand_track_path,
 };
-use otohane_perception::setup_machine::machine_home_candidate;
+use otohane_perception::setup::machine_home_candidate;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,

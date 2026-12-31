@@ -232,7 +232,7 @@ pub fn local_ffmpeg() -> Result<PathBuf> {
     let home = if env_override.as_ref().is_some_and(|v| !v.is_empty()) {
         None
     } else {
-        crate::setup_machine::machine_home_candidate(None).ok()
+        otohane_foundation::config::machine_home().ok()
     };
     resolve_ffmpeg_for_home(home.as_deref(), env_override)
 }

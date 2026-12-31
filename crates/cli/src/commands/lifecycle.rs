@@ -1,5 +1,9 @@
+use crate::workflow::Status;
 use otohane_foundation::config::MACHINE_CONFIG_FILE;
-use otohane_perception::setup_machine::{RuntimeSourceOverrides, SetupFailure};
+use otohane_perception::{
+    setup::{machine_home_candidate, RuntimeSourceOverrides},
+    setup_machine::{setup_machine, SetupFailure, SetupMode},
+};
 use serde_json::{json, Value};
 use std::{
     io,
@@ -16,6 +20,13 @@ struct LifecycleOptions {
 }
 
 impl LifecycleOptions {
+    fn sources(&self) -> RuntimeSourceOverrides {
+        RuntimeSourceOverrides {
+            onnx_dir: self.onnx_dir.clone(),
+            ort_lib: self.ort_lib.clone(),
+        }
+    }
+
     fn operation(&self) -> &'static str {
         if self.verify {
             "install-verification"
@@ -23,43 +34,11 @@ impl LifecycleOptions {
             "install"
         }
     }
-
-    fn sources(&self) -> RuntimeSourceOverrides {
-        RuntimeSourceOverrides {
-            onnx_dir: self.onnx_dir.clone(),
-            ort_lib: self.ort_lib.clone(),
-        }
-    }
 }
 
 pub(super) fn default_machine_home() -> io::Result<PathBuf> {
-    otohane_perception::setup_machine::machine_home_candidate(None)
+    machine_home_candidate(None)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))
-}
-
-pub fn exit_code(status: &str) -> i32 {
-    match status {
-        "complete" => 0,
-        "incomplete" => 2,
-        "waiting_for_user" => 3,
-        _ => 4,
-    }
-}
-
-fn setup_machine(
-    verify: bool,
-    offline: bool,
-    home: &str,
-    sources: &RuntimeSourceOverrides,
-) -> Result<Value, SetupFailure> {
-    otohane_perception::setup_machine::setup_machine(
-        verify,
-        offline,
-        Some(Path::new(home)),
-        None,
-        sources,
-    )
-    .map(|r| r.to_dict())
 }
 
 fn error_envelope(
@@ -88,61 +67,65 @@ fn error_envelope(
 
 fn install_machine(
     options: &LifecycleOptions,
-    mut setup: impl FnMut(bool, bool, &str, &RuntimeSourceOverrides) -> Result<Value, SetupFailure>,
-) -> Value {
+    mut setup: impl FnMut(SetupMode<'_>, &str) -> Result<Value, SetupFailure>,
+) -> (Status, Value) {
     let operation = options.operation();
     let home = match &options.machine_home {
         Some(home) => home.clone(),
         None => match default_machine_home() {
             Ok(path) => path.to_string_lossy().into_owned(),
             Err(error) => {
-                return error_envelope(operation, "unsafe_home", error.to_string(), None);
+                return (
+                    Status::NotRun,
+                    error_envelope(operation, "unsafe_home", error.to_string(), None),
+                );
             }
         },
     };
-    let verify = options.verify;
-    let offline = options.offline;
-    let sources = options.sources();
-    let result = (|| {
-        let installed = setup(verify, offline, &home, &sources)?;
-        let verification = if verify {
-            installed.clone()
-        } else {
-            setup(true, false, &home, &RuntimeSourceOverrides::default())?
+    let result = if options.verify {
+        setup(SetupMode::Verify, &home).map(|verified| {
+            (
+                verified.clone(),
+                verified,
+                "module, runtime, and model readiness was verified",
+            )
+        })
+    } else {
+        let sources = options.sources();
+        let install = SetupMode::Install {
+            offline: options.offline,
+            sources: &sources,
         };
-        Ok::<_, SetupFailure>((installed, verification))
-    })();
+        setup(install, &home).and_then(|installed| {
+            Ok((
+                installed,
+                setup(SetupMode::Verify, &home)?,
+                "module, runtime, and model installation completed and was reverified",
+            ))
+        })
+    };
     match result {
-        Ok((mut installed, verification)) => {
-            if let Some(obj) = installed.as_object_mut() {
-                let completed = if verify {
-                    "module, runtime, and model readiness was verified"
-                } else {
-                    "module, runtime, and model installation completed and was reverified"
-                };
-                obj.extend([
-                    ("status".into(), json!("complete")),
-                    ("operation".into(), json!(operation)),
-                    ("completed".into(), json!([completed])),
-                    ("issues".into(), json!([])),
-                    (
-                        "next_actions".into(),
-                        json!(transcription_setup(Path::new(&home))),
-                    ),
-                    ("verification".into(), verification),
-                ]);
-            }
-            installed
+        Ok((mut report, verification, completed)) => {
+            report["status"] = json!("complete");
+            report["operation"] = json!(operation);
+            report["completed"] = json!([completed]);
+            report["issues"] = json!([]);
+            report["next_actions"] = json!(transcription_setup(Path::new(&home)));
+            report["verification"] = verification;
+            (Status::Complete, report)
         }
-        Err(SetupFailure::Other(e)) => error_envelope(operation, e.kind.code(), e.message, None),
-        Err(SetupFailure::Usage(e)) => {
-            error_envelope(operation, &e.code, e.reason.clone(), e.attempt_id.clone())
-        }
-        Err(SetupFailure::Machine(e)) => error_envelope(
-            operation,
-            "machine_installation_failed",
-            e.reason,
-            e.attempt_id,
+        Err(SetupFailure::Refused(error)) => (
+            Status::NotRun,
+            error_envelope(operation, error.kind.code(), error.message, None),
+        ),
+        Err(SetupFailure::Failed { reason, attempt_id }) => (
+            Status::NotRun,
+            error_envelope(
+                operation,
+                "machine_installation_failed",
+                reason,
+                Some(attempt_id),
+            ),
         ),
     }
 }
@@ -156,6 +139,12 @@ fn transcription_setup(home: &Path) -> Vec<String> {
         "クラウド ASR やローカル互換サーバーを使う場合は {} に接続先を登録してください（align や pack asr + --asr-transcript のオフライン運用のみなら不要です）。設定例は docs/setup.md にあります。",
         machine_config.display()
     )]
+}
+
+fn install_local(options: &LifecycleOptions) -> (Status, Value) {
+    install_machine(options, |mode, home| {
+        setup_machine(mode, Some(Path::new(home)), None).map(|result| result.to_dict())
+    })
 }
 
 fn human_report(payload: &Value) -> String {
@@ -299,18 +288,19 @@ fn parse_install_args(args: &[String]) -> Result<InstallRequest, Value> {
 }
 
 pub(super) fn run(args: &[String], json: bool) -> i32 {
-    let payload = match parse_install_args(args) {
+    let (status, payload) = match parse_install_args(args) {
         Ok(InstallRequest::Help) => {
             super::write_stdout(HELP);
             return 0;
         }
         Ok(InstallRequest::Run(options)) => match crate::pass::prepare_resources() {
-            Ok(()) => install_machine(&options, setup_machine),
-            Err(error) => {
-                error_envelope(options.operation(), "RuntimeError", error.to_string(), None)
-            }
+            Ok(()) => install_local(&options),
+            Err(error) => (
+                Status::NotRun,
+                error_envelope(options.operation(), "RuntimeError", error.to_string(), None),
+            ),
         },
-        Err(payload) => payload,
+        Err(payload) => (Status::NotRun, payload),
     };
     let report = if json {
         payload.to_string()
@@ -318,7 +308,7 @@ pub(super) fn run(args: &[String], json: bool) -> i32 {
         human_report(&payload)
     };
     super::write_stdout(&report);
-    exit_code(payload["status"].as_str().unwrap_or("not_run"))
+    status.exit_code()
 }
 
 #[cfg(test)]
@@ -332,19 +322,19 @@ mod tests {
 
     #[test]
     fn install_reverifies_and_propagates_failure_with_explicit_sources() {
-        use otohane_perception::setup_machine::{SetupFailure, SetupMachineError};
         let calls = RefCell::new(Vec::new());
-        let setup = |fail_verify, verify, offline, home: &str, sources: &RuntimeSourceOverrides| {
-            calls
-                .borrow_mut()
-                .push((verify, offline, home.to_owned(), sources.clone()));
+        let setup = |fail_verify, mode: SetupMode<'_>, home: &str| {
+            let install = match mode {
+                SetupMode::Verify => None,
+                SetupMode::Install { offline, sources } => Some((offline, sources.clone())),
+            };
+            let verify = install.is_none();
+            calls.borrow_mut().push((install, home.to_owned()));
             if verify && fail_verify {
-                Err(SetupFailure::Machine(Box::new(SetupMachineError::new(
-                    "failure",
-                    "broken",
-                    Some("id".into()),
-                    None,
-                ))))
+                Err(SetupFailure::Failed {
+                    reason: "broken".into(),
+                    attempt_id: "id".into(),
+                })
             } else {
                 Ok(json!({
                     "attempt_id": if verify { "verification" } else { "installation" },
@@ -360,7 +350,8 @@ mod tests {
             ort_lib: Some(PathBuf::from("/tmp/libort.dylib")),
             ..Default::default()
         };
-        let report = install_machine(&options, |v, o, h, s| setup(false, v, o, h, s));
+        let (status, report) = install_machine(&options, |mode, home| setup(false, mode, home));
+        assert_eq!(status, Status::Complete);
         assert_eq!(report["status"], "complete");
         assert_eq!(report["verification"]["attempt_id"], "verification");
         let text = human_report(&report);
@@ -372,23 +363,20 @@ mod tests {
             *calls.borrow(),
             [
                 (
-                    false,
-                    true,
+                    Some((
+                        true,
+                        RuntimeSourceOverrides {
+                            onnx_dir: Some(PathBuf::from("/tmp/onnx")),
+                            ort_lib: Some(PathBuf::from("/tmp/libort.dylib")),
+                        }
+                    )),
                     "/tmp/home".into(),
-                    RuntimeSourceOverrides {
-                        onnx_dir: Some(PathBuf::from("/tmp/onnx")),
-                        ort_lib: Some(PathBuf::from("/tmp/libort.dylib")),
-                    }
                 ),
-                (
-                    true,
-                    false,
-                    "/tmp/home".into(),
-                    RuntimeSourceOverrides::default()
-                )
+                (None, "/tmp/home".into())
             ]
         );
-        let report = install_machine(&options, |v, o, h, s| setup(true, v, o, h, s));
+        let (status, report) = install_machine(&options, |mode, home| setup(true, mode, home));
+        assert_eq!(status, Status::NotRun);
         assert_eq!(report["issues"][0]["message"], "broken");
         assert_eq!(report["attempt_id"], "id");
         assert_eq!(

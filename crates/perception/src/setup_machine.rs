@@ -1,4 +1,5 @@
-pub use crate::setup::RuntimeSourceOverrides;
+use crate::local::{active_runtime_root, ACTIVE_RUNTIME, RUNTIME_DIRECTORY_NAME};
+use crate::setup::{machine_home_candidate, RuntimeSourceOverrides};
 use crate::{Error, ErrorKind, Result};
 use otohane_foundation::config::{
     AsrProviderEntry, FallbackPolicy, MachineConfig as MachineTomlConfig, MACHINE_CONFIG_FILE,
@@ -53,153 +54,73 @@ pub struct MachineDiagnostics {
     pub capabilities: CapabilitySummary,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct SetupMachineError {
-    pub code: String,
-    pub reason: String,
-    pub attempt_id: Option<String>,
-    pub details: serde_json::Map<String, Value>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetupMode<'a> {
+    Verify,
+    Install {
+        offline: bool,
+        sources: &'a RuntimeSourceOverrides,
+    },
 }
-impl SetupMachineError {
-    pub fn new(
-        code: impl Into<String>,
-        reason: impl Into<String>,
-        attempt_id: Option<String>,
-        details: Option<serde_json::Map<String, Value>>,
-    ) -> Self {
-        Self {
-            code: code.into(),
-            reason: reason.into(),
-            attempt_id,
-            details: details.unwrap_or_default(),
-        }
-    }
-}
-impl std::fmt::Display for SetupMachineError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.reason.fmt(f)
-    }
-}
-impl std::error::Error for SetupMachineError {}
-#[derive(Clone, Debug, PartialEq)]
-pub struct SetupUsageError(pub SetupMachineError);
-impl SetupUsageError {
-    pub fn new(
-        code: impl Into<String>,
-        reason: impl Into<String>,
-        attempt_id: Option<String>,
-        details: Option<serde_json::Map<String, Value>>,
-    ) -> Self {
-        Self(SetupMachineError::new(code, reason, attempt_id, details))
-    }
-}
-impl std::ops::Deref for SetupUsageError {
-    type Target = SetupMachineError;
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-impl std::fmt::Display for SetupUsageError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
-    }
-}
-impl std::error::Error for SetupUsageError {}
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SetupFailure {
-    Usage(Box<SetupUsageError>),
-    Machine(Box<SetupMachineError>),
-    Other(Error),
-}
-impl std::fmt::Display for SetupFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Usage(e) => e.fmt(f),
-            Self::Machine(e) => e.fmt(f),
-            Self::Other(e) => e.fmt(f),
-        }
-    }
-}
-impl std::error::Error for SetupFailure {}
-impl From<std::io::Error> for SetupFailure {
-    fn from(e: std::io::Error) -> Self {
-        Self::Other(e.into())
-    }
+    Refused(Error),
+    Failed { reason: String, attempt_id: String },
 }
 impl From<Error> for SetupFailure {
-    fn from(e: Error) -> Self {
-        if matches!(
-            e.kind,
-            ErrorKind::UnsafeHome
-                | ErrorKind::UnsafeTempRoot
-                | ErrorKind::UnsafeRootAlias
-                | ErrorKind::UnsafeRootOverlap
-                | ErrorKind::UnsafePermissions
-                | ErrorKind::InvalidMachine
-        ) {
-            Self::Usage(Box::new(SetupUsageError::new(
-                e.kind.code(),
-                e.message,
-                None,
-                None,
-            )))
-        } else {
-            Self::Other(e)
-        }
+    fn from(error: Error) -> Self {
+        Self::Refused(error)
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct SetupProfileResult {
-    pub profile_id: String,
-    pub profile_digest: String,
-    pub status: String,
-    pub activation_receipt_digest: Option<String>,
-}
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SetupMachineResult {
     pub attempt_id: String,
-    pub status: String,
-    pub profiles: Vec<SetupProfileResult>,
-    pub details: serde_json::Map<String, Value>,
+    pub runtime: PathBuf,
+    pub receipt_digest: String,
 }
 impl SetupMachineResult {
     pub fn to_dict(&self) -> Value {
-        let profiles: Vec<_> = self.profiles.iter().map(|p| json!({"profile_id":p.profile_id,"profile_digest":p.profile_digest,"status":p.status,"activation_receipt_digest":p.activation_receipt_digest})).collect();
-        let mut fields = serde_json::Map::from_iter([
-            ("attempt_id".into(), json!(self.attempt_id)),
-            ("status".into(), json!(self.status)),
-            ("profiles".into(), json!(profiles)),
-        ]);
-        for (key, value) in &self.details {
-            if !fields.contains_key(key) {
-                fields.insert(key.clone(), value.clone());
-            }
-        }
-        Value::Object(fields)
+        json!({
+            "attempt_id": self.attempt_id,
+            "status": "complete",
+            "profiles": [{
+                "profile_id": "alignment",
+                "profile_digest": self.receipt_digest,
+                "status": "ready",
+                "activation_receipt_digest": self.receipt_digest,
+            }],
+            "runtime": self.runtime,
+            "receipt_digest": self.receipt_digest,
+        })
     }
 }
 
-pub fn require_safe_layout(home: &Path, temp_root: &Path) -> Result<(PathBuf, PathBuf)> {
-    let home = std::path::PathBuf::from(home);
-    let temp_root = std::path::PathBuf::from(temp_root);
-    if std::fs::symlink_metadata(&home).is_ok_and(|m| otohane_foundation::platform::link(&m)) {
+fn safe_home(home: &Path, temp_root: &Path) -> Result<PathBuf> {
+    use otohane_foundation::tempspace::machine_temp::{
+        require_disjoint_machine_temp_roots, Error as LayoutError,
+    };
+    if std::fs::symlink_metadata(home).is_ok_and(|m| otohane_foundation::platform::link(&m)) {
         return Err(Error::new(
             ErrorKind::UnsafeHome,
             "OTOHANE_HOME must not be a symlink",
         ));
     }
-    use otohane_foundation::tempspace::machine_temp;
-    machine_temp::require_disjoint_machine_temp_roots(&home, &temp_root).map_err(|e| match e {
-        machine_temp::Error::SymlinkPrefix => Error::new(ErrorKind::UnsafeRootAlias, e.to_string()),
-        machine_temp::Error::Overlap => Error::new(ErrorKind::UnsafeRootOverlap, e.to_string()),
-        machine_temp::Error::Io(e) => e.into(),
-    })
+    match require_disjoint_machine_temp_roots(home, temp_root) {
+        Ok((home, _)) => Ok(home),
+        Err(e @ LayoutError::SymlinkPrefix) => {
+            Err(Error::new(ErrorKind::UnsafeRootAlias, e.to_string()))
+        }
+        Err(e @ LayoutError::Overlap) => {
+            Err(Error::new(ErrorKind::UnsafeRootOverlap, e.to_string()))
+        }
+        Err(LayoutError::Io(e)) => Err(e.into()),
+    }
 }
 
-pub fn require_private_directory(path: &Path, label: &str) -> Result<()> {
-    let info = std::fs::symlink_metadata(std::path::PathBuf::from(path))?;
+fn require_private_directory(path: &Path, label: &str) -> Result<()> {
+    let info = std::fs::symlink_metadata(path)?;
     if !info.is_dir() || otohane_foundation::platform::link(&info) {
         return Err(Error::new(
             ErrorKind::UnsafePermissions,
@@ -240,36 +161,28 @@ fn regular_file(path: &Path) -> Result<bool> {
     }
 }
 
-fn ensure_configuration(home: &Path, verify: bool) -> Result<()> {
-    let secrets = home.join("secrets");
-    if !verify {
-        otohane_persistence::durable_mkdirs(&secrets, 0o700)?;
-        require_private_directory(&secrets, "secrets")?;
-    } else if secrets.exists() || std::fs::symlink_metadata(&secrets).is_ok() {
-        require_private_directory(&secrets, "secrets")?;
+fn directory_exists(path: &Path) -> Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() && !otohane_foundation::platform::link(&metadata) => {
+            Ok(true)
+        }
+        Ok(_) => Err(Error::value(format!(
+            "runtime path must be a non-symlink directory: {}",
+            path.display()
+        ))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
     }
-    let config_toml = home.join(MACHINE_CONFIG_FILE);
-    if regular_file(&config_toml)? {
+}
+
+fn check_configuration(home: &Path) -> Result<()> {
+    if regular_file(&home.join(MACHINE_CONFIG_FILE))? {
         MachineTomlConfig::load_from_home(home).map_err(|e| Error::value(e.to_string()))?;
     }
     Ok(())
 }
 
-pub fn machine_home_candidate(value: Option<&Path>) -> Result<PathBuf> {
-    let raw = match value {
-        Some(value) => value.to_path_buf(),
-        None => otohane_foundation::config::machine_home()
-            .map_err(|e| Error::new(ErrorKind::UnsafeHome, e.to_string()))?,
-    };
-    if !raw.is_absolute() {
-        return Err(Error::new(
-            ErrorKind::UnsafeHome,
-            "OTOHANE_HOME must be absolute",
-        ));
-    }
-    Ok(raw)
-}
-pub fn temp_root_candidate(value: Option<&Path>) -> Result<PathBuf> {
+fn temp_root_candidate(value: Option<&Path>) -> Result<PathBuf> {
     let raw = match value {
         Some(value) => otohane_foundation::tempspace::expand_current_user(value)
             .map_err(|e| Error::new(ErrorKind::UnsafeTempRoot, e.to_string()))?,
@@ -284,155 +197,130 @@ pub fn temp_root_candidate(value: Option<&Path>) -> Result<PathBuf> {
     }
     Ok(raw)
 }
-pub fn setup_machine(
-    verify: bool,
-    offline: bool,
-    home: Option<&Path>,
-    temp_root: Option<&Path>,
-    sources: &RuntimeSourceOverrides,
-) -> std::result::Result<SetupMachineResult, SetupFailure> {
-    if verify && sources.has_overrides() {
-        return Err(SetupFailure::Usage(Box::new(SetupUsageError::new(
-            "usage_error",
-            "--onnx-dir and --ort-lib cannot be combined with --verify",
-            None,
-            None,
-        ))));
-    }
-    let home = machine_home_candidate(home)?;
-    let temp = temp_root_candidate(temp_root)?;
-    let (home, _) = require_safe_layout(&home, &temp)?;
-    let runtime = home.join("runtime");
-    let base = runtime.join(crate::local::RUNTIME_DIRECTORY_NAME);
+
+fn random_uuid_v4() -> Result<String> {
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|e| std::io::Error::other(e.to_string()))?;
     random[6] = (random[6] & 15) | 64;
     random[8] = (random[8] & 63) | 128;
     let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let attempt_id = format!(
+    Ok(format!(
         "{}-{}-{}-{}-{}",
         hex(&random[..4]),
         hex(&random[4..6]),
         hex(&random[6..8]),
         hex(&random[8..10]),
         hex(&random[10..]),
-    );
-    let operation = || -> Result<(PathBuf, Value)> {
-        let _lock = if verify {
-            None
-        } else {
-            otohane_persistence::durable_mkdirs(&home, 0o700)?;
-            require_private_directory(&home, "OTOHANE_HOME")?;
-            Some(
-                otohane_persistence::try_exclusive_lock(home.join("setup.lock"))?.ok_or_else(
-                    || Error::new(ErrorKind::SetupBusy, "machine setup is already running"),
-                )?,
-            )
-        };
-        if verify {
-            if std::fs::symlink_metadata(&home).is_ok() {
-                require_private_directory(&home, "OTOHANE_HOME")?;
-            }
-            ensure_configuration(&home, verify)?;
-        }
-        let directory_exists = |path: &Path| -> Result<bool> {
-            match std::fs::symlink_metadata(path) {
-                Ok(metadata)
-                    if metadata.is_dir() && !otohane_foundation::platform::link(&metadata) =>
-                {
-                    Ok(true)
-                }
-                Ok(_) => Err(Error::value(format!(
-                    "runtime path must be a non-symlink directory: {}",
-                    path.display()
-                ))),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-                Err(e) => Err(e.into()),
-            }
-        };
-        let base_exists = directory_exists(&runtime)? && directory_exists(&base)?;
+    ))
+}
 
-        if verify {
-            let root = crate::local::active_runtime_root(&base)?;
-            if base_exists {
-                let _ = directory_exists(&root)?;
-            }
-            return Ok((root.clone(), crate::setup::verify_runtime_receipt(&root)?));
+pub fn setup_machine(
+    mode: SetupMode<'_>,
+    home: Option<&Path>,
+    temp_root: Option<&Path>,
+) -> std::result::Result<SetupMachineResult, SetupFailure> {
+    let home = machine_home_candidate(home)?;
+    let home = safe_home(&home, &temp_root_candidate(temp_root)?)?;
+    let attempt_id = random_uuid_v4()?;
+    let outcome = match mode {
+        SetupMode::Verify => verify_runtime(&home),
+        SetupMode::Install { offline, sources } => {
+            install_runtime(&home, &attempt_id, offline, sources)
         }
-        let configured = crate::setup::model_source_configured_with(offline, sources);
-        let mut installed = None;
-        if base_exists && !sources.has_overrides() {
-            if let Ok(root) = crate::local::active_runtime_root(&base) {
-                let has_receipt =
-                    directory_exists(&root)? && root.join(crate::setup::RECEIPT).try_exists()?;
-                if has_receipt {
-                    match crate::setup::verify_runtime_receipt(&root) {
-                        Ok(receipt) => installed = Some((root, receipt)),
-                        Err(error) if !configured && !offline => return Err(error),
-                        Err(_) => {}
-                    }
-                }
-            }
-        }
-        ensure_configuration(&home, verify)?;
-        if let Some((root, receipt)) = installed {
-            return Ok((root, receipt));
-        }
-        crate::setup::preflight(&home)?;
-        let name = format!("{}-{attempt_id}", crate::local::RUNTIME_DIRECTORY_NAME);
-        let generation = runtime.join(&name);
-        let cache = runtime.join(crate::setup::DOWNLOAD_CACHE);
-        let receipt = build_and_activate_runtime(&base, &generation, &name, || {
-            crate::setup::install_with_sources(&generation, &cache, offline, sources)
-        })?;
-        match std::fs::remove_dir_all(&cache) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                eprintln!("download cache cleanup: {error}");
-            }
-            _ => {}
-        }
-        Ok((generation, receipt))
     };
-    let (root, receipt) = operation().map_err(|e| {
-        if matches!(
-            e.kind,
-            ErrorKind::Os
-                | ErrorKind::Url
-                | ErrorKind::Http
-                | ErrorKind::FileNotFound
-                | ErrorKind::Value
-        ) {
-            SetupFailure::Machine(Box::new(SetupMachineError::new(
-                "alignment_setup_failed",
-                e.message,
-                Some(attempt_id.clone()),
-                None,
-            )))
-        } else {
-            SetupFailure::from(e)
+    match outcome {
+        Ok((runtime, receipt_digest)) => Ok(SetupMachineResult {
+            attempt_id,
+            runtime,
+            receipt_digest,
+        }),
+        Err(error)
+            if matches!(
+                error.kind,
+                ErrorKind::Os | ErrorKind::Url | ErrorKind::Http | ErrorKind::Value
+            ) =>
+        {
+            Err(SetupFailure::Failed {
+                reason: error.message,
+                attempt_id,
+            })
         }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn verify_runtime(home: &Path) -> Result<(PathBuf, String)> {
+    let secrets = home.join("secrets");
+    for (path, label) in [(home, "OTOHANE_HOME"), (&secrets, "secrets")] {
+        if std::fs::symlink_metadata(path).is_ok() {
+            require_private_directory(path, label)?;
+        }
+    }
+    check_configuration(home)?;
+    let runtime = home.join("runtime");
+    let base = runtime.join(RUNTIME_DIRECTORY_NAME);
+    directory_exists(&runtime)?;
+    directory_exists(&base)?;
+    let root = active_runtime_root(&base)?;
+    directory_exists(&root)?;
+    let digest = crate::setup::verify_runtime_receipt(&root)?;
+    Ok((root, digest))
+}
+
+fn install_runtime(
+    home: &Path,
+    attempt_id: &str,
+    offline: bool,
+    sources: &RuntimeSourceOverrides,
+) -> Result<(PathBuf, String)> {
+    otohane_persistence::durable_mkdirs(home, 0o700)?;
+    require_private_directory(home, "OTOHANE_HOME")?;
+    let _lock = otohane_persistence::try_exclusive_lock(home.join("setup.lock"))?
+        .ok_or_else(|| Error::new(ErrorKind::SetupBusy, "machine setup is already running"))?;
+    let runtime = home.join("runtime");
+    let base = runtime.join(RUNTIME_DIRECTORY_NAME);
+    directory_exists(&runtime)?;
+    directory_exists(&base)?;
+    let installed = if sources.has_overrides() {
+        None
+    } else {
+        reusable_runtime(&base, offline)?
+    };
+    let secrets = home.join("secrets");
+    otohane_persistence::durable_mkdirs(&secrets, 0o700)?;
+    require_private_directory(&secrets, "secrets")?;
+    check_configuration(home)?;
+    if let Some(installed) = installed {
+        return Ok(installed);
+    }
+    crate::setup::preflight(home)?;
+    let name = format!("{RUNTIME_DIRECTORY_NAME}-{attempt_id}");
+    let generation = runtime.join(&name);
+    let cache = runtime.join(crate::setup::DOWNLOAD_CACHE);
+    let digest = build_and_activate_runtime(&base, &generation, &name, || {
+        crate::setup::install_with_sources(&generation, &cache, offline, sources)
     })?;
-    let digest = receipt
-        .get("receipt_digest")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::value("receipt digest missing"))?
-        .to_owned();
-    Ok(SetupMachineResult {
-        attempt_id,
-        status: "complete".into(),
-        profiles: vec![SetupProfileResult {
-            profile_id: "alignment".into(),
-            profile_digest: digest.clone(),
-            status: "ready".into(),
-            activation_receipt_digest: Some(digest.clone()),
-        }],
-        details: [
-            ("runtime".into(), json!(root)),
-            ("receipt_digest".into(), json!(digest)),
-        ]
-        .into_iter()
-        .collect(),
-    })
+    match std::fs::remove_dir_all(&cache) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            eprintln!("download cache cleanup: {error}");
+        }
+        _ => {}
+    }
+    Ok((generation, digest))
+}
+
+fn reusable_runtime(base: &Path, offline: bool) -> Result<Option<(PathBuf, String)>> {
+    let Ok(root) = active_runtime_root(base) else {
+        return Ok(None);
+    };
+    if !directory_exists(&root)? || !root.join(crate::setup::RECEIPT).try_exists()? {
+        return Ok(None);
+    }
+    match crate::setup::verify_runtime_receipt(&root) {
+        Ok(digest) => Ok(Some((root, digest))),
+        Err(error) if !offline && !crate::setup::default_model_source_exists() => Err(error),
+        Err(_) => Ok(None),
+    }
 }
 
 fn build_and_activate_runtime(
@@ -440,7 +328,7 @@ fn build_and_activate_runtime(
     generation: &Path,
     name: &str,
     prepare: impl FnOnce() -> Result<()>,
-) -> Result<Value> {
+) -> Result<String> {
     let parent = base
         .parent()
         .ok_or_else(|| Error::value("runtime has no parent"))?;
@@ -451,13 +339,12 @@ fn build_and_activate_runtime(
     }
     let prepared = (|| -> Result<_> {
         prepare()?;
-        let receipt = crate::setup::verify_runtime_receipt(generation)?;
-
+        let digest = crate::setup::verify_runtime_receipt(generation)?;
         otohane_persistence::durable_mkdirs(base, 0o700)?;
-        Ok(receipt)
+        Ok(digest)
     })();
-    let receipt = match prepared {
-        Ok(prepared) => prepared,
+    let digest = match prepared {
+        Ok(digest) => digest,
         Err(mut error) => {
             if let Err(cleanup) = std::fs::remove_dir_all(generation) {
                 if cleanup.kind() != std::io::ErrorKind::NotFound {
@@ -470,7 +357,7 @@ fn build_and_activate_runtime(
             return Err(error);
         }
     };
-    let active = base.join(crate::local::ACTIVE_RUNTIME);
+    let active = base.join(ACTIVE_RUNTIME);
     let write = |file: &mut std::fs::File| Ok(file.write_all(name.as_bytes())?);
     match std::fs::symlink_metadata(&active) {
         Ok(_) => otohane_persistence::replace_file(&active, parent, write)?,
@@ -479,14 +366,12 @@ fn build_and_activate_runtime(
         }
         Err(error) => return Err(error.into()),
     }
-    Ok(receipt)
+    Ok(digest)
 }
 
 fn check_onnx_runtime(home: &Path) -> DiagnosticCheck {
-    let base = home
-        .join("runtime")
-        .join(crate::local::RUNTIME_DIRECTORY_NAME);
-    let root = match crate::local::active_runtime_root(&base) {
+    let base = home.join("runtime").join(RUNTIME_DIRECTORY_NAME);
+    let root = match active_runtime_root(&base) {
         Ok(root) => root,
         Err(error) => {
             return DiagnosticCheck {
@@ -512,19 +397,13 @@ fn check_onnx_runtime(home: &Path) -> DiagnosticCheck {
         };
     }
     match crate::setup::verify_runtime_receipt(&root) {
-        Ok(receipt) => {
-            let digest = receipt
-                .get("receipt_digest")
-                .and_then(Value::as_str)
-                .unwrap_or("verified");
-            DiagnosticCheck {
-                name: "onnx_runtime".into(),
-                status: CheckStatus::Ok,
-                message: format!("ONNX alignment runtime verified ({digest})"),
-                path: Some(root),
-                hint: None,
-            }
-        }
+        Ok(digest) => DiagnosticCheck {
+            name: "onnx_runtime".into(),
+            status: CheckStatus::Ok,
+            message: format!("ONNX alignment runtime verified ({digest})"),
+            path: Some(root),
+            hint: None,
+        },
         Err(error) => DiagnosticCheck {
             name: "onnx_runtime".into(),
             status: CheckStatus::Error,
@@ -1087,30 +966,10 @@ pub fn diagnose_machine(home: &Path) -> MachineDiagnostics {
 mod tests {
     use super::*;
     #[test]
-    fn typed_error_data() {
-        let mut details = serde_json::Map::new();
-        details.insert("key".into(), json!("value"));
-        let error = SetupMachineError::new(
-            "code",
-            "reason",
-            Some("attempt".into()),
-            Some(details.clone()),
-        );
-        assert_eq!(error.code, "code");
-        assert_eq!(error.to_string(), "reason");
-        assert_eq!(error.attempt_id.as_deref(), Some("attempt"));
-        assert_eq!(error.details, details);
-        let usage = SetupUsageError::new(ErrorKind::UnsafeHome, "bad", None, None);
-        assert_eq!(usage.code, "unsafe_home");
-        assert_eq!(usage.to_string(), "bad");
-        assert_eq!(usage.attempt_id, None);
-        assert!(usage.details.is_empty());
-    }
-    #[test]
     fn overlap() {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().canonicalize().unwrap().join("home");
-        let error = require_safe_layout(&home, &home.join("temp")).unwrap_err();
+        let error = safe_home(&home, &home.join("temp")).unwrap_err();
         assert_eq!(error.kind, ErrorKind::UnsafeRootOverlap);
     }
 
@@ -1204,19 +1063,13 @@ api_key_file = "{}"
             onnx_dir: Some(onnx_dir),
             ort_lib: Some(ort_lib),
         };
-        let installed = setup_machine(false, true, Some(&home), Some(&temp), &sources)
-            .expect("install with explicit sources");
-        assert_eq!(installed.status, "complete");
+        let install = SetupMode::Install {
+            offline: true,
+            sources: &sources,
+        };
+        setup_machine(install, Some(&home), Some(&temp)).expect("install with explicit sources");
 
-        let verified = setup_machine(
-            true,
-            true,
-            Some(&home),
-            Some(&temp),
-            &RuntimeSourceOverrides::default(),
-        )
-        .expect("verify");
-        assert_eq!(verified.status, "complete");
+        setup_machine(SetupMode::Verify, Some(&home), Some(&temp)).expect("verify");
 
         let diag = diagnose_machine(&home);
         assert!(
@@ -1288,28 +1141,25 @@ api_key_file = "{}"
         let bad_home = link_parent.join("home");
         let temp = base.join("temp");
 
-        let err = setup_machine(
-            false,
-            true,
-            Some(&bad_home),
-            Some(&temp),
-            &RuntimeSourceOverrides::default(),
-        )
-        .expect_err("symlink prefix home must fail");
-        assert!(matches!(err, SetupFailure::Usage(ref u) if u.code == "unsafe_root_alias"));
+        let defaults = RuntimeSourceOverrides::default();
+        let offline_defaults = SetupMode::Install {
+            offline: true,
+            sources: &defaults,
+        };
+        let err = setup_machine(offline_defaults, Some(&bad_home), Some(&temp))
+            .expect_err("symlink prefix home must fail");
+        assert!(
+            matches!(err, SetupFailure::Refused(ref e) if e.kind == ErrorKind::UnsafeRootAlias)
+        );
         assert!(!real_parent.join("home").exists());
 
         let overlap_home = base.join("overlap-home");
         let overlap_temp = overlap_home.join("tmp");
-        let err = setup_machine(
-            false,
-            true,
-            Some(&overlap_home),
-            Some(&overlap_temp),
-            &RuntimeSourceOverrides::default(),
-        )
-        .expect_err("overlapping home/temp must fail");
-        assert!(matches!(err, SetupFailure::Usage(ref u) if u.code == "unsafe_root_overlap"));
+        let err = setup_machine(offline_defaults, Some(&overlap_home), Some(&overlap_temp))
+            .expect_err("overlapping home/temp must fail");
+        assert!(
+            matches!(err, SetupFailure::Refused(ref e) if e.kind == ErrorKind::UnsafeRootOverlap)
+        );
         assert!(!overlap_home.exists());
 
         let home = base.join("home");
@@ -1355,59 +1205,40 @@ api_key_file = "{}"
             onnx_dir: Some(onnx_dir),
             ort_lib: Some(ort_lib),
         };
-        let err = setup_machine(true, true, Some(&home), Some(&temp), &sources)
-            .expect_err("verify with overrides must fail");
-        assert!(matches!(err, SetupFailure::Usage(ref u) if u.code == "usage_error"));
-
-        setup_machine(false, true, Some(&home), Some(&temp), &sources).expect("initial install");
+        let install = SetupMode::Install {
+            offline: true,
+            sources: &sources,
+        };
+        setup_machine(install, Some(&home), Some(&temp)).expect("initial install");
 
         let lock = otohane_persistence::try_exclusive_lock(home.join("setup.lock"))
             .expect("lock setup.lock")
             .expect("acquired setup.lock");
-        let busy = setup_machine(false, true, Some(&home), Some(&temp), &sources)
+        let busy = setup_machine(install, Some(&home), Some(&temp))
             .expect_err("concurrent setup must return setup_busy");
-        assert!(matches!(busy, SetupFailure::Other(ref e) if e.kind == ErrorKind::SetupBusy));
+        assert!(matches!(busy, SetupFailure::Refused(ref e) if e.kind == ErrorKind::SetupBusy));
         drop(lock);
 
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755))
             .expect("chmod home 0755");
-        let bad_perm = setup_machine(
-            true,
-            true,
-            Some(&home),
-            Some(&temp),
-            &RuntimeSourceOverrides::default(),
-        )
-        .expect_err("verify must reject non-private OTOHANE_HOME");
-        assert!(matches!(bad_perm, SetupFailure::Usage(ref u) if u.code == "unsafe_permissions"));
+        let bad_perm = setup_machine(SetupMode::Verify, Some(&home), Some(&temp))
+            .expect_err("verify must reject non-private OTOHANE_HOME");
+        assert!(
+            matches!(bad_perm, SetupFailure::Refused(ref e) if e.kind == ErrorKind::UnsafePermissions)
+        );
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700))
             .expect("restore home 0700");
 
         let active_ptr = home
             .join("runtime")
-            .join(crate::local::RUNTIME_DIRECTORY_NAME)
-            .join(crate::local::ACTIVE_RUNTIME);
+            .join(RUNTIME_DIRECTORY_NAME)
+            .join(ACTIVE_RUNTIME);
         std::fs::write(&active_ptr, "corrupt-generation-pointer").expect("corrupt pointer");
-        assert!(setup_machine(
-            true,
-            true,
-            Some(&home),
-            Some(&temp),
-            &RuntimeSourceOverrides::default()
-        )
-        .is_err());
+        assert!(setup_machine(SetupMode::Verify, Some(&home), Some(&temp)).is_err());
 
-        let recovered = setup_machine(false, true, Some(&home), Some(&temp), &sources)
+        setup_machine(install, Some(&home), Some(&temp))
             .expect("install recovers corrupt current-generation");
-        assert_eq!(recovered.status, "complete");
-        assert!(setup_machine(
-            true,
-            true,
-            Some(&home),
-            Some(&temp),
-            &RuntimeSourceOverrides::default()
-        )
-        .is_ok());
+        assert!(setup_machine(SetupMode::Verify, Some(&home), Some(&temp)).is_ok());
 
         let expanded =
             temp_root_candidate(Some(Path::new("~/otohane-temp-test"))).expect("tilde temp root");

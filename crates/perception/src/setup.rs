@@ -2,7 +2,7 @@ mod archive;
 mod assets;
 mod preflight;
 pub use crate::digest::path_sha256 as digest;
-use crate::{Error, Result};
+use crate::{Error, ErrorKind, Result};
 pub(crate) use assets::{find_executable, local_ffmpeg_for_home};
 pub use assets::{local_ffmpeg, require_executable};
 pub(crate) use preflight::preflight;
@@ -133,14 +133,24 @@ fn path_var(name: &str) -> Option<PathBuf> {
 fn text_var(name: &str) -> Option<String> {
     env::var(name).ok().filter(|v| !v.is_empty())
 }
-pub(crate) fn model_source_configured_with(
-    offline: bool,
-    sources: &RuntimeSourceOverrides,
-) -> bool {
-    sources.has_overrides()
-        || path_var("OTOHANE_CTC_ONNX_DIR").is_some()
-        || (!offline && text_var("OTOHANE_CTC_ONNX_URL").is_some())
-        || (!offline && pinned_runtime_release(PLATFORM).is_complete())
+pub(crate) fn default_model_source_exists() -> bool {
+    path_var("OTOHANE_CTC_ONNX_DIR").is_some()
+        || text_var("OTOHANE_CTC_ONNX_URL").is_some()
+        || pinned_runtime_release(PLATFORM).is_complete()
+}
+pub fn machine_home_candidate(value: Option<&Path>) -> Result<PathBuf> {
+    let raw = match value {
+        Some(value) => value.to_path_buf(),
+        None => otohane_foundation::config::machine_home()
+            .map_err(|e| Error::new(ErrorKind::UnsafeHome, e.to_string()))?,
+    };
+    if !raw.is_absolute() {
+        return Err(Error::new(
+            ErrorKind::UnsafeHome,
+            "OTOHANE_HOME must be absolute",
+        ));
+    }
+    Ok(raw)
 }
 pub fn model_root() -> Result<PathBuf> {
     #[cfg(debug_assertions)]
@@ -153,14 +163,21 @@ pub fn model_root() -> Result<PathBuf> {
         }
         return Ok(dir);
     }
-    let base = crate::setup_machine::machine_home_candidate(None)?
+    let base = machine_home_candidate(None)?
         .join("runtime")
         .join(crate::local::RUNTIME_DIRECTORY_NAME);
     let root = crate::local::active_runtime_root(&base)?;
     verify_runtime_receipt(&root)?;
     Ok(root)
 }
-fn receipt(root: &Path) -> Result<Value> {
+#[derive(serde::Serialize)]
+struct Receipt {
+    schema: &'static str,
+    files: serde_json::Map<String, Value>,
+    receipt_digest: String,
+}
+
+fn receipt(root: &Path) -> Result<Receipt> {
     let mut files = serde_json::Map::new();
     for name in FILES {
         let path = root.join(name);
@@ -178,10 +195,13 @@ fn receipt(root: &Path) -> Result<Value> {
     {
         return Err(Error::value("invalid Beatrice ONNX manifest or digest"));
     }
-    let hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&files)?));
-    Ok(json!({"schema":RECEIPT_SCHEMA,"files":files,"receipt_digest":hash}))
+    Ok(Receipt {
+        schema: RECEIPT_SCHEMA,
+        receipt_digest: format!("{:x}", Sha256::digest(serde_json::to_vec(&files)?)),
+        files,
+    })
 }
-pub(crate) fn verify_runtime_receipt(root: &Path) -> Result<Value> {
+pub(crate) fn verify_runtime_receipt(root: &Path) -> Result<String> {
     let bytes = match fs::read(root.join(RECEIPT)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err(Error::value(format!(
@@ -196,10 +216,11 @@ pub(crate) fn verify_runtime_receipt(root: &Path) -> Result<Value> {
             "the installed alignment runtime is not an ONNX runtime; {INSTALL_HINT}"
         )));
     }
-    if saved != receipt(root)? {
+    let current = receipt(root)?;
+    if saved != serde_json::to_value(&current)? {
         return Err(Error::value("ONNX installation digest mismatch"));
     }
-    Ok(saved)
+    Ok(current.receipt_digest)
 }
 pub(crate) fn install_with_sources(
     root: &Path,
@@ -278,7 +299,6 @@ pub(crate) fn install_with_sources(
             return Err(Error::value(format!("{name} SHA-256 mismatch")));
         }
     }
-    let value = receipt(root)?;
-    fs::write(root.join(RECEIPT), serde_json::to_vec(&value)?)?;
+    fs::write(root.join(RECEIPT), serde_json::to_vec(&receipt(root)?)?)?;
     Ok(())
 }
