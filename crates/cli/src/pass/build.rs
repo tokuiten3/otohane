@@ -20,11 +20,9 @@ use otohane_plan::{
 };
 use otohane_render::build_cache::sha256_json;
 use otohane_render::{
-    build_cache::RenderCacheContext,
     program::SE_TRANSITION_IN_SILENCE,
     voice_build::{
-        render_with_work_and_qc_with_runtime, BuildStage, VoiceBuildError, VoiceBuildEvidence,
-        VoiceBuildRuntime, VoiceQcInputs,
+        render_and_measure, BuildStage, VoiceBuildError, VoiceBuildEvidence, VoiceQcInputs,
     },
 };
 
@@ -439,12 +437,8 @@ fn render_voice_pass(
         work.resolved_settings.editing.fade,
     )
     .map_err(not_run)?;
-    let runtime = VoiceBuildRuntime {
-        cache: RenderCacheContext {
-            voice_input_sha256: Some(voice_input_sha256),
-        },
-    };
-    let evidence = render_with_work_and_qc_with_runtime(
+
+    let evidence = render_and_measure(
         track,
         &program.ir,
         work,
@@ -455,7 +449,7 @@ fn render_voice_pass(
             dialogue: dialogue.as_ref(),
             ledger: Some(&active.ledger),
         },
-        Some(&runtime),
+        Some(&voice_input_sha256),
     )?;
     let quality_failure = |source| VoiceBuildError::Stopped {
         stage: BuildStage::Quality,

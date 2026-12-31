@@ -1,7 +1,6 @@
 use crate::voice_build::BuildStage;
 use std::{collections::BTreeMap, fs, io, path::Path};
 
-use crate::build_cache::RenderCacheContext;
 use crate::projection::session::{
     SeMediaReference, SeRegionProjection, SeTrackProjection, SessionProjection, MAX_SESSION_REGIONS,
 };
@@ -51,7 +50,7 @@ pub fn render_session(
     binary: &Path,
     soundcraft_path: &Path,
     ir_sha: ContentHash,
-    cache_context: Option<&RenderCacheContext>,
+    voice_timeline_sha256: Option<&str>,
     mut set_stage: impl FnMut(BuildStage),
 ) -> io::Result<ProgramRender> {
     set_stage(BuildStage::ProgramProjection);
@@ -79,7 +78,7 @@ pub fn render_session(
         },
         binary,
         soundcraft_path,
-        cache_context,
+        voice_timeline_sha256,
     )
     .map_err(invalid)?;
     if !ir.se().is_empty() {

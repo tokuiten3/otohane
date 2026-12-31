@@ -35,12 +35,12 @@ pub struct SeamStep {
     pub step_db: FiniteValue,
 }
 
-pub fn check_voice_seams_with_identity(
+pub fn check_voice_seams(
     snapshot: &InputSnapshot,
     ir: &TimelineIr,
     ir_hash: ContentHash,
     voice: &IdentifiedPcm,
-    voice_identity_sha256: Option<&str>,
+    voice_identity_sha256: &str,
 ) -> Result<Vec<MeasurementResult<SeamStep>>> {
     let hash = voice.sha256();
     let method = method_identity("voice-seam-level")?;
@@ -51,13 +51,10 @@ pub fn check_voice_seams_with_identity(
                 || left.source().end() != right.source().start()
         })
         .map(|(index, _, right)| (index, right.program().start().value()));
-    let identity = voice_identity_sha256
-        .map(str::to_owned)
-        .unwrap_or_else(|| ir_hash.to_hex());
 
     let cache_key = sha256_json(&key_document(
         hash,
-        &identity,
+        voice_identity_sha256,
         otohane_foundation::product_code::current(),
     ))
     .map_err(|_| otohane_plan::Error::Invalid("voice seam cache key"))?;

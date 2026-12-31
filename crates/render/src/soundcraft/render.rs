@@ -14,7 +14,6 @@ pub use isolated_se::IsolatedSeRenderer;
 pub use wav::{verify_bus_sum, WavReadback};
 
 use super::{session, SoundcraftError};
-use crate::build_cache::RenderCacheContext;
 use crate::build_timing::{self, TimingStage};
 use crate::projection::session::SessionProjection;
 use bounce::Bounce;
@@ -58,7 +57,7 @@ pub fn render_soundcraft_projection(
     binding: ProjectionBinding,
     binary: &Path,
     output: &Path,
-    cache_context: Option<&RenderCacheContext>,
+    voice_timeline_sha256: Option<&str>,
 ) -> Result<ProjectionRender, SoundcraftError> {
     render_selected_projection(
         projection,
@@ -66,7 +65,7 @@ pub fn render_soundcraft_projection(
         binding,
         binary,
         output,
-        cache_context,
+        voice_timeline_sha256,
     )
 }
 
@@ -124,7 +123,7 @@ fn render_selected_projection(
     binding: ProjectionBinding,
     binary: &Path,
     output: &Path,
-    cache_context: Option<&RenderCacheContext>,
+    voice_timeline_sha256: Option<&str>,
 ) -> Result<ProjectionRender, SoundcraftError> {
     let extent = session::validate_session_inputs(projection)?;
     let mut projection = projection.clone();
@@ -231,7 +230,7 @@ fn render_selected_projection(
             &session,
             stage.path(),
             extent,
-            cache_context,
+            voice_timeline_sha256,
         );
         let lane_runs: Vec<_> = handles.into_iter().map(join_bounce).collect();
         (components, lane_runs)

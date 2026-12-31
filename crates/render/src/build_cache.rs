@@ -42,11 +42,6 @@ pub struct BuildCache {
     mode: CacheMode,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct RenderCacheContext {
-    pub voice_input_sha256: Option<String>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CacheMissReason {
     Disabled,

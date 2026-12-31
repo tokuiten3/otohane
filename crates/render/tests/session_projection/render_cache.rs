@@ -40,8 +40,7 @@ fn soundcraft_se_gain_only_rebuild_reuses_voice_and_matches_cold_build() {
     use otohane_plan::measurement::MeasurementState;
 
     use otohane_render::{
-        dialogue_qc::DialogueEvidence, program::archive_se_levels,
-        voice_build::render_with_work_and_qc_with_runtime,
+        dialogue_qc::DialogueEvidence, program::archive_se_levels, voice_build::render_and_measure,
     };
 
     let binary = binary();
@@ -131,7 +130,7 @@ fn soundcraft_se_gain_only_rebuild_reuses_voice_and_matches_cold_build() {
         )
     };
     let voice_build = |ir: &TimelineIr, name: &str| {
-        render_with_work_and_qc_with_runtime(
+        render_and_measure(
             &track,
             ir,
             &track.load_build_work(work).unwrap(),

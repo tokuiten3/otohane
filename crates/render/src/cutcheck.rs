@@ -181,7 +181,7 @@ pub(crate) fn plan_cut_defects<'ir, 'voice>(
     timeline_sha256: ContentHash,
     voice: &'voice IdentifiedPcm,
     source: &'ir AudioIdentity,
-    voice_identity_sha256: Option<&str>,
+    voice_identity_sha256: &str,
 ) -> io::Result<CutPlan<'ir, 'voice>> {
     let pcm_id = voice.sha256();
 
@@ -204,8 +204,7 @@ pub(crate) fn plan_cut_defects<'ir, 'voice>(
         "voice_pcm_sha256":pcm_id.to_hex(),
         "source_media_sha256":source.sha256().to_hex(),
         "source_media_id":source.media().id().as_str(),
-        "voice_identity_sha256":voice_identity_sha256
-            .map_or_else(|| timeline_sha256.to_hex(), str::to_owned),
+        "voice_identity_sha256":voice_identity_sha256,
         "product_code":otohane_foundation::product_code::current(),
     }))?;
     let cache = BuildCache::from_env();

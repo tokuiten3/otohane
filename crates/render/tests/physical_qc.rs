@@ -234,7 +234,7 @@ fn clipping_reports_grouped_frame_ranges_and_peak_values() {
 
 #[test]
 fn seam_step_compares_rounded_level_and_floor_differences() {
-    use otohane_render::seam_qc::check_voice_seams_with_identity;
+    use otohane_render::seam_qc::check_voice_seams;
     let (snapshot, ir) = fixture_with_spans(96_001, &[(0, 48_000), (48_001, 96_001)], 0);
     let boundary = 48_000;
     let window = 960;
@@ -248,12 +248,12 @@ fn seam_step_compares_rounded_level_and_floor_differences() {
             } else {
                 samples[2 * boundary..].fill(0.001 * multiplier);
             }
-            let results = check_voice_seams_with_identity(
+            let results = check_voice_seams(
                 &snapshot,
                 &ir,
                 hash(6),
                 &voice_wav(&samples).pcm,
-                None,
+                &hash(6).to_hex(),
             )
             .unwrap();
             let check = format!("voice.seam.{kind}");

@@ -127,7 +127,7 @@ fn check_prepared_work(processed: bool) {
     let ir = plan_voice_v3(snapshot, &ready, input).unwrap();
 
     let output = work.join("verified");
-    let evidence = otohane_render::voice_build::render_with_work_and_qc_with_runtime(
+    let evidence = otohane_render::voice_build::render_and_measure(
         &prepared,
         &ir,
         &prepared.load_build_work(work).unwrap(),

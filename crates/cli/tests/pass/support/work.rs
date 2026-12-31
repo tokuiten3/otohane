@@ -377,7 +377,7 @@ impl Fixture {
         use otohane_plan::gain_plan::GainOutcome;
         use otohane_render::{
             gain::{RetainedMeasurer, RetainedTrack},
-            voice_build::{render_with_work_and_qc_with_runtime, VoiceQcInputs},
+            voice_build::{render_and_measure, VoiceQcInputs},
         };
         let snapshot = &self.track.snapshot;
         let mut plan = voice_plan(snapshot.bundle().clock());
@@ -401,7 +401,7 @@ impl Fixture {
         };
         plan.gain = gain.tracks.as_slice()[0].voice_gain;
         let reference_ir = plan_voice_v3(snapshot, ready, plan).unwrap();
-        render_with_work_and_qc_with_runtime(
+        render_and_measure(
             &self.track,
             &reference_ir,
             &work,

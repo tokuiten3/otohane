@@ -4,7 +4,7 @@ use super::{
     wav::{restore_verified_wav, verify_soundcraft_wav},
     SoundcraftError, WavReadback,
 };
-use crate::build_cache::{sha256_json, BuildCache, CacheKind, RenderCacheContext};
+use crate::build_cache::{sha256_json, BuildCache, CacheKind};
 use crate::build_timing::{self, TimingStage};
 use serde_json::{json, Value};
 use std::{
@@ -54,7 +54,7 @@ fn bounce_cached_voice(
     mut document: Value,
     output: &Path,
     extent: i64,
-    cache_context: Option<&RenderCacheContext>,
+    voice_timeline_sha256: Option<&str>,
     run: impl FnOnce() -> Result<String, SoundcraftError>,
 ) -> Result<WavReadback, SoundcraftError> {
     let (mut tracks, mut media_ids) = (HashSet::new(), HashSet::new());
@@ -90,7 +90,7 @@ fn bounce_cached_voice(
         &stem_sha256,
         renderer_binary_sha256,
         extent,
-        cache_context,
+        voice_timeline_sha256,
         &media_identity,
         otohane_foundation::product_code::current(),
     ))?;
@@ -125,7 +125,7 @@ pub(super) fn bounce_components(
     s: &SoundcraftSession,
     root: &Path,
     extent: i64,
-    cache_context: Option<&RenderCacheContext>,
+    voice_timeline_sha256: Option<&str>,
 ) -> Result<(Vec<Value>, std::collections::BTreeMap<String, WavReadback>), SoundcraftError> {
     let mut commands = Vec::new();
     let cache = BuildCache::from_env();
@@ -169,7 +169,7 @@ pub(super) fn bounce_components(
                                 document,
                                 &output_path,
                                 extent,
-                                cache_context,
+                                voice_timeline_sha256,
                                 run,
                             )
                         }
@@ -206,7 +206,7 @@ fn key_document(
     stem_sha256: &str,
     renderer_binary_sha256: &str,
     extent: i64,
-    cache_context: Option<&RenderCacheContext>,
+    voice_timeline_sha256: Option<&str>,
     media_identity: &[Value],
     product_code: &str,
 ) -> serde_json::Value {
@@ -220,7 +220,7 @@ fn key_document(
         "channels":2,
         "bit_depth":24,
         "product_code":product_code,
-        "voice_input_sha256":cache_context.and_then(|context| context.voice_input_sha256.as_deref()),
+        "voice_input_sha256":voice_timeline_sha256,
         "media":media_identity,
     })
 }
@@ -243,9 +243,7 @@ fn cache_identity_is_stable() {
             "session",
             "binary",
             48000,
-            Some(&RenderCacheContext {
-                voice_input_sha256: Some("timeline".into())
-            }),
+            Some("timeline"),
             &[],
             "product"
         ))

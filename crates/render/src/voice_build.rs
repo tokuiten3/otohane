@@ -19,7 +19,6 @@ use otohane_plan::{
 };
 
 use crate::{
-    build_cache::RenderCacheContext,
     build_timing::{self, TimingStage},
     cutcheck,
     dialogue_qc::{self, DialogueEvidence, DialogueGapMetric},
@@ -33,11 +32,6 @@ use crate::{
 };
 
 pub use crate::gap_qc::{VoiceGapMetric, PROTECTED_FADE_CHECK};
-
-#[derive(Debug, Clone, Default)]
-pub struct VoiceBuildRuntime {
-    pub cache: RenderCacheContext,
-}
 
 #[derive(Default)]
 pub struct VoiceQcInputs<'a> {
@@ -114,7 +108,7 @@ impl std::error::Error for VoiceBuildError {
     clippy::too_many_arguments,
     reason = "Publication accepts separate project, renderer and optional QC evidence"
 )]
-pub fn render_with_work_and_qc_with_runtime(
+pub fn render_and_measure(
     track: &PreparedTrack,
     ir: &TimelineIr,
     work: &Work,
@@ -122,7 +116,7 @@ pub fn render_with_work_and_qc_with_runtime(
     output: &Path,
     script: Option<cutcheck::script::ScriptMatchInputs<'_>>,
     inputs: VoiceQcInputs<'_>,
-    runtime: Option<&VoiceBuildRuntime>,
+    voice_input_sha256: Option<&str>,
 ) -> Result<VoiceBuildEvidence, VoiceBuildError> {
     let snapshot = &track.snapshot;
     let timeline = timeline::encode(snapshot, ir).map_err(VoiceBuildError::NotRun)?;
@@ -137,19 +131,14 @@ pub fn render_with_work_and_qc_with_runtime(
         )));
     }
     let timeline_sha256 = timeline.sha256;
-    let voice_settings_sha256 = runtime
-        .and_then(|runtime| runtime.cache.voice_input_sha256.clone())
+    let voice_settings_sha256 = voice_input_sha256
+        .map(str::to_owned)
         .unwrap_or_else(|| snapshot.identity().to_hex());
     let voice_timeline_sha256 = build_timing::measure(TimingStage::VoiceTimelineHash, || {
         voice_identity::voice_timeline_identity(snapshot, ir, &lanes, &voice_settings_sha256)
     })
     .map_err(VoiceBuildError::NotRun)?;
-    let cache_context = RenderCacheContext {
-        voice_input_sha256: Some(voice_timeline_sha256.to_hex()),
-    };
-    let measurement_runtime = VoiceBuildRuntime {
-        cache: cache_context.clone(),
-    };
+    let voice_identity = voice_timeline_sha256.to_hex();
     let mut stage_started = None;
     publish_render(output, |stage| {
         fs::write(stage.join("timeline.json"), timeline.bytes.as_slice())?;
@@ -162,7 +151,7 @@ pub fn render_with_work_and_qc_with_runtime(
                 soundcraft_binary,
                 &render_root,
                 timeline_sha256,
-                Some(&cache_context),
+                Some(&voice_identity),
                 |stage| stage_started = Some(stage),
             )
         })?;
@@ -204,7 +193,7 @@ pub fn render_with_work_and_qc_with_runtime(
                 sources,
                 script,
                 &inputs,
-                Some(&measurement_runtime),
+                &voice_identity,
             )?;
             qc.se_levels = se_levels.join().expect("SE level QC panicked")?;
             Ok::<_, io::Error>(qc)
@@ -250,7 +239,15 @@ pub fn measure_published(
     let sources = measurement_sources(snapshot, &lanes)?;
     let (mix_pcm, voice_pcm) = read_output_pcm(mix, voice)?;
     measure_outputs(
-        snapshot, ir, ir_sha256, mix_pcm, &voice_pcm, sources, script, &inputs, None,
+        snapshot,
+        ir,
+        ir_sha256,
+        mix_pcm,
+        &voice_pcm,
+        sources,
+        script,
+        &inputs,
+        &ir_sha256.to_hex(),
     )
 }
 
@@ -312,7 +309,7 @@ fn measure_outputs(
     sources: MeasurementSources<'_>,
     script: Option<cutcheck::script::ScriptMatchInputs<'_>>,
     inputs: &VoiceQcInputs<'_>,
-    runtime: Option<&VoiceBuildRuntime>,
+    voice_identity: &str,
 ) -> io::Result<VoiceMeasurements> {
     let dialogue = inputs.dialogue;
     let voice = &voice_wav.pcm;
@@ -326,13 +323,7 @@ fn measure_outputs(
         });
         let seams = scope.spawn(|| {
             let seams = build_timing::measure(TimingStage::SeamQc, || {
-                seam_qc::check_voice_seams_with_identity(
-                    snapshot,
-                    ir,
-                    ir_sha256,
-                    voice,
-                    runtime.and_then(|runtime| runtime.cache.voice_input_sha256.as_deref()),
-                )
+                seam_qc::check_voice_seams(snapshot, ir, ir_sha256, voice, voice_identity)
             })
             .map_err(invalid)?;
             Ok::<_, io::Error>(seams)
@@ -367,7 +358,7 @@ fn measure_outputs(
                 voice,
                 script,
                 script_audio,
-                runtime,
+                voice_identity,
             )
         };
 
@@ -414,7 +405,7 @@ fn measure_cuts(
     voice: &IdentifiedPcm,
     script: Option<cutcheck::script::ScriptMatchInputs<'_>>,
     script_audio: cutcheck::script::ScriptMatchAudio<'_>,
-    runtime: Option<&VoiceBuildRuntime>,
+    voice_identity: &str,
 ) -> io::Result<CutMeasurements> {
     let (audio, source_path) = (sources.voice.audio, sources.voice.path.as_path());
     let join_plan =
@@ -422,14 +413,8 @@ fn measure_cuts(
     let onset_plan =
         onset_qc::plan_source_onsets(snapshot, ir, ir_sha256, voice, sources.edit.audio)
             .map_err(invalid)?;
-    let cut_plan = cutcheck::plan_cut_defects(
-        snapshot,
-        ir,
-        ir_sha256,
-        voice,
-        audio,
-        runtime.and_then(|runtime| runtime.cache.voice_input_sha256.as_deref()),
-    )?;
+    let cut_plan =
+        cutcheck::plan_cut_defects(snapshot, ir, ir_sha256, voice, audio, voice_identity)?;
     let shared_source = std::ptr::eq(sources.edit, sources.voice);
     let (join_states, shared_onsets, cut_measured) = if join_plan.needs_source()
         || (shared_source && onset_plan.needs_source())

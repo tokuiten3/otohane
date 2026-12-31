@@ -16,7 +16,7 @@ use otohane_plan::{
     time::Source,
     timeline::{FadeBranch, GapPurpose, SeamTransition, TimelineIr, TimelineItem},
 };
-use otohane_render::voice_build::render_with_work_and_qc_with_runtime;
+use otohane_render::voice_build::render_and_measure;
 
 use super::*;
 use crate::pass::test_support::{analyze_recorded, recorded};
@@ -338,7 +338,7 @@ fn render_pauses(fixture: PauseFixture) -> RenderedPauses {
     .unwrap();
     let ir = program.ir;
     let rendered = root.join("rendered");
-    let built = render_with_work_and_qc_with_runtime(
+    let built = render_and_measure(
         &track,
         &ir,
         &work,

@@ -64,7 +64,7 @@ fn check_rendered_join(root: &Path, binary: &Path, polarity: [i16; 2]) {
     );
     let work = prepared.load_build_work(root).unwrap();
     let measure = |ir, name: &str| {
-        otohane_render::voice_build::render_with_work_and_qc_with_runtime(
+        otohane_render::voice_build::render_and_measure(
             &prepared,
             ir,
             &work,
