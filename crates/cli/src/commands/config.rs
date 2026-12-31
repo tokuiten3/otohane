@@ -1017,63 +1017,131 @@ tracks:
     }
 
     #[test]
-    fn config_validation_matches_work_load_rules() {
+    fn config_validation_reports_each_rejected_field() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path().canonicalize().expect("canonicalize");
-        let check_err = |name: &str, yaml: &str| {
-            let work = root.join(name);
-            fs::create_dir_all(&work).expect("mkdir");
-            fs::write(work.join("otohane.yaml"), yaml).expect("write yaml");
-            assert!(
-                load_work_v1(&work).is_err(),
-                "expected config validation to reject {name}"
+        let audio_fields = "expected one of `recording_session`, `reference_lufs`, `edit`, `delivery`, `processed`, `marker`";
+        let marker = "track Tr1: audio.marker requires explicit recording.marker_detection settings in otohane.yaml";
+        for (yaml, message) in [
+            (
+                "audio: { bogus: x }\ntracks: [Tr1]",
+                format!("unknown field `bogus`, {audio_fields}"),
+            ),
+            (
+                "audio: x\ntracks: [Tr1]",
+                "invalid type: string \"x\", expected struct AudioSpec".into(),
+            ),
+            (
+                "recording: x\ntracks: [Tr1]",
+                "invalid type: string \"x\", expected struct RecordingSpec".into(),
+            ),
+            (
+                "se: x\ntracks: [Tr1]",
+                "invalid type: string \"x\", expected struct SeSection".into(),
+            ),
+            (
+                "cast: { a: { name: A, acting: ' ' } }\ntracks: [Tr1]",
+                "cast.a.acting must not be empty".into(),
+            ),
+            (
+                "output: 'build/{track}'\ntracks: [Tr1]",
+                "otohane.yaml output must not contain placeholders".into(),
+            ),
+            (
+                "extends: '{track}.toml'\ntracks: [Tr1]",
+                "otohane.yaml extends must not contain placeholders".into(),
+            ),
+            ("tracks: [Tr1, Tr1]", "duplicate track: Tr1".into()),
+            (
+                "tracks: [{ id: Tr1, bogus: 1 }]",
+                "unknown field `bogus`, expected one of `id`, `script`, `audio`, `voices`, `voices_template`, `overlay_gain_db`".into(),
+            ),
+            ("tracks: [{ audio: {} }]", "missing field `id`".into()),
+            (
+                "tracks: [{ id: Tr1, audio: { bogus: 1 } }]",
+                format!("unknown field `bogus`, {audio_fields}"),
+            ),
+            (
+                "tracks: [{ id: Tr1, audio: x }]",
+                "invalid type: string \"x\", expected struct AudioOverrides".into(),
+            ),
+            (
+                "tracks: [{ id: Tr1, voices: {}, overlay_gain_db: 2.0 }]",
+                "empty voices".into(),
+            ),
+            (
+                "cast: { a: { name: A } }\ntracks: [{ id: Tr1, voices: { b: {} } }]",
+                "track Tr1: unknown voice speaker \"b\" not in cast".into(),
+            ),
+            (
+                "tracks: [{ id: Tr1, voices: { 'b c': {} } }]",
+                "invalid identifier: \"b c\"".into(),
+            ),
+            (
+                "tracks: [{ id: Tr1, voices_template: {} }]",
+                "voices_template requires cast or voices".into(),
+            ),
+            (
+                "tracks: [{ id: Tr1, overlay_gain_db: 2.0 }]",
+                "track Tr1: overlay_gain_db must be finite and between -144.0 and 0.0".into(),
+            ),
+            (
+                "tracks: [{ id: Tr1, audio: { edit: ' ' } }]",
+                "track Tr1.audio.edit must not be empty".into(),
+            ),
+            (
+                "tracks: [{ id: Tr1, voices: { a: { edit: ' ' } } }]",
+                "track Tr1.voices.a.edit must not be empty".into(),
+            ),
+            (
+                "recording: { mute: [delivery] }\naudio: { edit: a.wav }\ntracks: [Tr1]",
+                "mute delivery requires audio.delivery".into(),
+            ),
+            (
+                "cast: { a: { name: A } }\nrecording: { mute: [delivery] }\naudio: { edit: '{speaker}.wav' }\ntracks: [Tr1]",
+                "mute delivery requires audio.delivery".into(),
+            ),
+            (
+                "audio: { edit: a.wav, marker: m.wav }\ntracks: [Tr1]",
+                marker.into(),
+            ),
+            (
+                "cast: { a: { name: A } }\naudio: { edit: '{speaker}.wav', marker: m.wav }\ntracks: [Tr1]",
+                marker.into(),
+            ),
+            (
+                "tracks: [Tr1]\nreferences: [x]",
+                "invalid type: string \"x\", expected struct ReferenceSpec".into(),
+            ),
+            (
+                "tracks: [Tr1]\nreferences: [{ id: r, audio: r.wav, bogus: 1 }]",
+                "unknown field `bogus`, expected one of `id`, `audio`, `note`, `kind`, `track`".into(),
+            ),
+            (
+                "tracks: [Tr1]\nreferences: [{ id: r, audio: r.wav, kind: alternate_take, track: No }]",
+                "reference r: alternate_take requires a declared track".into(),
+            ),
+            (
+                "tracks: [Tr1]\nreferences: [{ id: r, audio: r.wav, track: Tr1 }]",
+                "reference r: track is only allowed for alternate_take".into(),
+            ),
+        ] {
+            fs::write(
+                dir.path().join("otohane.yaml"),
+                format!("schema: otohane.work.v1\nwork_id: d\n{yaml}\n"),
+            )
+            .expect("write yaml");
+            assert_eq!(
+                load_work_v1(dir.path()).expect_err(yaml).to_string(),
+                message,
+                "{yaml}"
             );
-        };
-
-        check_err(
-            "mute_delivery_without_delivery_path",
-            "schema: otohane.work.v1\nwork_id: d\nrecording:\n  mute: [delivery]\naudio:\n  edit: a.wav\ntracks: [Tr1]\n",
-        );
-        check_err(
-            "marker_without_detection",
-            "schema: otohane.work.v1\nwork_id: d\naudio:\n  edit: a.wav\n  marker: m.wav\ntracks: [Tr1]\n",
-        );
-        check_err(
-            "track_unknown_field",
-            "schema: otohane.work.v1\nwork_id: d\ntracks:\n  - id: Tr1\n    bogus: true\n",
-        );
-        check_err(
-            "duplicate_track_id",
-            "schema: otohane.work.v1\nwork_id: d\ntracks: [Tr1, Tr1]\n",
-        );
-        check_err(
-            "voice_not_in_cast",
-            "schema: otohane.work.v1\nwork_id: d\ncast:\n  a: { name: \"A\" }\ntracks:\n  - id: Tr1\n    voices:\n      b: { edit: b.wav }\n",
-        );
-        check_err(
-            "bad_overlay_gain",
-            "schema: otohane.work.v1\nwork_id: d\ntracks:\n  - id: Tr1\n    overlay_gain_db: 2.0\n",
-        );
-        check_err(
-            "blank_cast_acting",
-            "schema: otohane.work.v1\nwork_id: d\ncast:\n  a: { name: \"A\", acting: \"   \" }\ntracks: [Tr1]\n",
-        );
-        check_err(
-            "placeholder_in_output",
-            "schema: otohane.work.v1\nwork_id: d\noutput: \"build/{track}\"\ntracks: [Tr1]\n",
-        );
-        check_err(
-            "placeholder_in_extends",
-            "schema: otohane.work.v1\nwork_id: d\nextends: \"{track}.toml\"\ntracks: [Tr1]\n",
-        );
-        check_err(
-            "bad_reference_alternate_take",
-            "schema: otohane.work.v1\nwork_id: d\ntracks: [Tr1]\nreferences:\n  - id: ref1\n    audio: r.wav\n    kind: alternate_take\n    track: Missing\n",
-        );
-        check_err(
-            "bad_audio_unknown_field",
-            "schema: otohane.work.v1\nwork_id: d\naudio:\n  unknown: a.wav\ntracks: [Tr1]\n",
-        );
+        }
+        fs::write(
+            dir.path().join("otohane.yaml"),
+            "schema: otohane.work.v1\nwork_id: d\naudio: { edit: a.wav, marker: m.wav }\ntracks: [{ id: Tr1, audio: { marker: null } }]\n",
+        )
+        .expect("write yaml");
+        load_work_v1(dir.path()).expect("a null override clears the common marker");
     }
 
     #[test]

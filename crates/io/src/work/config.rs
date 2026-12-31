@@ -537,6 +537,33 @@ mod config_regression_tests {
     }
 
     #[test]
+    fn malformed_track_lists_keep_their_parse_errors() {
+        for (yaml, message) in [
+            (
+                "tracks: [{ id: Tr1, bogus: 1 }]",
+                "data did not match any variant of untagged enum TrackSpecV1",
+            ),
+            ("cast: {}", "missing field `tracks`"),
+            ("tracks: ['b c']", "invalid identifier"),
+            (
+                "tracks: [{ id: Tr1, voices_template: {} }]",
+                "voices_template requires cast or voices",
+            ),
+            (
+                "tracks: [{ id: Tr1, audio: { reference_lufs: .nan } }]",
+                "track Tr1.audio: reference_lufs must be finite",
+            ),
+        ] {
+            assert_eq!(
+                parse_work_document(&format!("schema: otohane.work.v1\nwork_id: demo\n{yaml}\n"))
+                    .unwrap_err()
+                    .to_string(),
+                message
+            );
+        }
+    }
+
+    #[test]
     fn resolve_v1_se_libraries_returns_empty_when_no_labels_and_no_libraries() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
