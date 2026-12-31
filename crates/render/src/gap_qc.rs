@@ -26,6 +26,7 @@ const RATE: usize = OUTPUT_RATE as usize;
 const SHORT_FADE: usize = RATE / 200;
 const QUIET_WINDOW: usize = RATE / 20;
 const ACTIVE_WINDOW: usize = RATE / 5;
+const PAGE: usize = ACTIVE_WINDOW * 16;
 const ADJACENT_ACTIVE_DB: f64 = -42.0;
 const QUIET_DB: f64 = -48.0;
 const MIN_SEAM_GAP: usize = RATE / 2;
@@ -454,7 +455,7 @@ fn silent_use_levels(pcm: VoiceFrames<'_>, ranges: &[Range<usize>]) -> Result<Op
     let mut energy = 0.;
     let mut peak = -200.0_f64;
     for range in ranges {
-        let stats = range_levels(pcm, range.clone(), false)?;
+        let stats = range_levels(pcm, range.clone())?;
         energy += stats.energy;
         peak = peak.max(stats.peak);
     }
@@ -522,7 +523,7 @@ fn intra_take_pause_noise(
             }
             let start = (pause.start().value() + shift) as usize;
             let end = (pause.end().value() + shift) as usize;
-            let stats = range_levels(pcm, start..end, true)?;
+            let stats = range_levels(pcm, start..end)?;
             let (peak_offset, peak_db, floor_db) = (stats.offset, stats.peak, stats.floor);
             if peak_db >= NOISE_MIN_DB && peak_db - floor_db >= NOISE_ABOVE_FLOOR_DB {
                 let peak_start = start + peak_offset;
@@ -590,7 +591,7 @@ fn tail_noise_floor(
     if end > pcm.len() || end.saturating_sub(start) < MIN_TAIL {
         return Ok(None);
     }
-    let stats = range_levels(pcm, start..end, true)?;
+    let stats = range_levels(pcm, start..end)?;
     let (peak_db, floor_db) = (stats.peak, stats.floor);
     let speech_db = speech_level(pcm, end)?;
     if floor_db <= TAIL_FLOOR_DB || floor_db > speech_db - NOISE_ABOVE_FLOOR_DB {
@@ -621,18 +622,20 @@ fn tail_noise_floor(
 
 fn speech_level(pcm: VoiceFrames<'_>, end: usize) -> Result<f64> {
     let mut levels = Vec::new();
-    let step = ACTIVE_WINDOW * 16;
-    for start in (0..end).step_by(step) {
-        let data = pcm.stereo(start..(start + step).min(end))?;
-        levels.extend(
-            data.as_chunks::<ACTIVE_WINDOW>()
-                .0
-                .iter()
-                .map(|block| rms_db(block_energy(block), ACTIVE_WINDOW)),
-        );
+    for start in (0..end).step_by(PAGE) {
+        let data = pcm.stereo(start..(start + PAGE).min(end))?;
+        levels.extend(window_levels(&data));
     }
     levels.sort_by(f64::total_cmp);
     Ok(levels.get(levels.len() * 9 / 10).copied().unwrap_or(-200.))
+}
+
+fn window_levels(frames: &[[f64; 2]]) -> impl Iterator<Item = f64> + '_ {
+    frames
+        .as_chunks::<ACTIVE_WINDOW>()
+        .0
+        .iter()
+        .map(|block| rms_db(block_energy(block), ACTIVE_WINDOW))
 }
 
 struct RangeLevels {
@@ -642,7 +645,7 @@ struct RangeLevels {
     floor: f64,
 }
 
-fn range_levels(pcm: VoiceFrames<'_>, range: Range<usize>, floor: bool) -> Result<RangeLevels> {
+fn range_levels(pcm: VoiceFrames<'_>, range: Range<usize>) -> Result<RangeLevels> {
     let window = ACTIVE_WINDOW.min(range.len());
     let mut ring = vec![0.; window];
     let mut energy = 0.;
@@ -650,17 +653,9 @@ fn range_levels(pcm: VoiceFrames<'_>, range: Range<usize>, floor: bool) -> Resul
     let mut peak = 0.;
     let mut offset = 0;
     let mut levels = Vec::new();
-    let step = ACTIVE_WINDOW * 16;
-    for start in range.clone().step_by(step) {
-        let data = pcm.stereo(start..(start + step).min(range.end))?;
-        if floor {
-            levels.extend(
-                data.as_chunks::<ACTIVE_WINDOW>()
-                    .0
-                    .iter()
-                    .map(|b| rms_db(block_energy(b), ACTIVE_WINDOW)),
-            );
-        }
+    for start in range.clone().step_by(PAGE) {
+        let data = pcm.stereo(start..(start + PAGE).min(range.end))?;
+        levels.extend(window_levels(&data));
         for (index, frame) in data.into_iter().enumerate() {
             let i = start - range.start + index;
             let v = frame_energy(frame);

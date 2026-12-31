@@ -270,6 +270,10 @@ fn final_asr_fixed_responses_review_omission_repeat_insertion_and_substitution()
     }
     let off = check_script_match(&snap, 3., &alignment, None, audio()).unwrap();
     assert!(!off.context().required());
+    assert_eq!(
+        off.context().conditions()["contract"],
+        "recorded-script-match.v1"
+    );
     assert!(matches!(
         off.state(),
         MeasurementState::NotApplicable { reason } if reason == OFF

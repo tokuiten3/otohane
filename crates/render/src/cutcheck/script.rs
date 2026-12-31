@@ -194,40 +194,40 @@ pub(crate) fn check_script_match(
     audio: ScriptMatchAudio<'_>,
 ) -> Result<MeasurementResult<ScriptMatch>> {
     let mut conditions = BTreeMap::from([("contract".into(), "recorded-script-match.v1".into())]);
-    let measured = match input {
-        Some(input) => match input.evidence {
-            ScriptMatchEvidence::Recorded(recorded) => {
-                conditions.insert(
-                    "recorded_transcripts_sha256".into(),
-                    recorded.sha256.to_hex(),
-                );
-                compare(snapshot, output_duration_s, alignment, &input, recorded)
-            }
-            ScriptMatchEvidence::Cloud(runtime, saved) => {
-                conditions.insert("contract".into(), "final-asr.v1".into());
-                conditions.insert("provider".into(), runtime.provider.to_string());
-                cloud::compare(runtime, &input, audio, saved).map_err(|e| e.to_string())
-            }
-        },
-        None => Err(OFF.into()),
+    let context = |required, conditions| {
+        otohane_plan::measurement::MeasurementContext::new(
+            otohane_plan::measurement::MeasurementContextInput {
+                id: "voice.cutcheck.script-match".into(),
+                check_id: "voice.cutcheck.script-match".into(),
+                required,
+                target: alignment.context().target().clone(),
+                method: method_identity("cutcheck-script-match")?,
+                conditions,
+            },
+        )
     };
-    let context = otohane_plan::measurement::MeasurementContext::new(
-        otohane_plan::measurement::MeasurementContextInput {
-            id: "voice.cutcheck.script-match".into(),
-            check_id: "voice.cutcheck.script-match".into(),
-            required: input.is_some(),
-            target: alignment.context().target().clone(),
-            method: method_identity("cutcheck-script-match")?,
-            conditions,
-        },
-    )?;
-    if input.is_none() {
+    let Some(input) = input else {
         return MeasurementResult::new(
-            context,
+            context(false, conditions)?,
             MeasurementState::NotApplicable { reason: OFF.into() },
             vec![],
         );
-    }
+    };
+    let measured = match input.evidence {
+        ScriptMatchEvidence::Recorded(recorded) => {
+            conditions.insert(
+                "recorded_transcripts_sha256".into(),
+                recorded.sha256.to_hex(),
+            );
+            compare(snapshot, output_duration_s, alignment, &input, recorded)
+        }
+        ScriptMatchEvidence::Cloud(runtime, saved) => {
+            conditions.insert("contract".into(), "final-asr.v1".into());
+            conditions.insert("provider".into(), runtime.provider.to_string());
+            cloud::compare(runtime, &input, audio, saved).map_err(|e| e.to_string())
+        }
+    };
+    let context = context(true, conditions)?;
     crate::types::bind_measurement(context, measured, |context, result| {
         let line_finding = |item: &LineItem| {
             let coverage = item.raw_used_by_final_frac.flatten();

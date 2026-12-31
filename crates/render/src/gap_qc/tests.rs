@@ -11,7 +11,7 @@ fn identified(pcm: &[[f64; 2]]) -> IdentifiedPcm<'_> {
 }
 
 fn pause_levels(pcm: &[[f64; 2]]) -> (usize, f64, f64) {
-    let stats = range_levels(&identified(pcm), 0..pcm.len(), true).unwrap();
+    let stats = range_levels(&identified(pcm), 0..pcm.len()).unwrap();
     (stats.offset, stats.peak, stats.floor)
 }
 use crate::types::qc_support::{gap_timeline, ramp, timeline};
