@@ -2,12 +2,12 @@ use std::collections::BTreeSet;
 
 use crate::{
     decisions::Id,
-    discovery::{
-        AsrSegmentRef, CandidateInput, DiscoveryGroupInput, DiscoveryGroupKindInput, EvidenceState,
-        SpanGroupEvidence,
-    },
+    discovery::{AsrSegmentRef, CandidateInput, EvidenceState, SpanGroupEvidence},
     interval::{DisjointSpans, SourceRange},
-    observation::{AsrPositionEvidence, Observation, ObservationKind, ObservationOrigin},
+    observation::{
+        AcousticEnvelope, AsrPositionEvidence, AsrTranscript, Observation, ObservationKind,
+        ObservationOrigin,
+    },
     snapshot::{AudioRole, InputSnapshot, VersionedContent},
     time::{Clock, Source},
     Error, Result,
@@ -78,8 +78,8 @@ pub struct GapCandidateReason {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GapReason {
-    pub group_id: String,
+pub struct GapGroup {
+    pub id: String,
     pub evidence: SpanGroupEvidence,
     pub candidates: Vec<GapCandidateReason>,
     pub independent: Vec<IndependentGapEvidence>,
@@ -97,8 +97,54 @@ pub struct IndependentGapEvidence {
 #[derive(Debug, Clone)]
 pub struct GapDiscovery {
     pub candidates: Vec<CandidateInput>,
-    pub candidate_groups: Vec<DiscoveryGroupInput>,
-    pub reasons: Vec<GapReason>,
+    pub groups: Vec<GapGroup>,
+}
+
+impl GapDiscovery {
+    fn push_group(
+        &mut self,
+        evidence: SpanGroupEvidence,
+        pieces: Vec<GapPiece>,
+        independent: Vec<IndependentGapEvidence>,
+    ) {
+        let mut candidates = Vec::with_capacity(pieces.len());
+        for GapPiece {
+            range,
+            kind,
+            audible,
+        } in pieces
+        {
+            let (start, end) = (range.start().value(), range.end().value());
+            let candidate_id = gap_candidate_id(kind, audible, start, end);
+            self.candidates.push(CandidateInput {
+                id: candidate_id.clone(),
+                start,
+                end,
+            });
+            candidates.push(GapCandidateReason {
+                candidate_id,
+                kind,
+                audible,
+                independent_observations: independent
+                    .iter()
+                    .filter(|item| {
+                        item.range.start().value() < end && start < item.range.end().value()
+                    })
+                    .map(|item| item.observation_id.clone())
+                    .collect(),
+            });
+        }
+        self.groups.push(GapGroup {
+            id: format!(
+                "group-gap-{}-{}",
+                evidence.range.start().value(),
+                evidence.range.end().value()
+            ),
+            evidence,
+            candidates,
+            independent,
+        });
+    }
 }
 
 pub struct DialogueGapRange {
@@ -116,6 +162,144 @@ pub struct GapOptions<'a> {
     pub long_wait_s: Option<f64>,
 }
 
+struct GapPiece {
+    range: SourceRange,
+    kind: GapReasonKind,
+    audible: bool,
+}
+
+struct Speech {
+    verified: Vec<AsrSegmentRef>,
+    verified_coverage: DisjointSpans<Source>,
+    unbound: DisjointSpans<Source>,
+    uncertain: DisjointSpans<Source>,
+}
+
+impl Speech {
+    fn bind(
+        transcript: &AsrTranscript,
+        clock: Clock<Source>,
+        options: &GapOptions<'_>,
+    ) -> Result<Self> {
+        let segments = |position| {
+            transcript
+                .segments
+                .iter()
+                .enumerate()
+                .filter(move |(_, segment)| segment.position == position)
+                .map(|(index, segment)| AsrSegmentRef {
+                    index,
+                    range: segment.range,
+                })
+        };
+        let (verified, mut unbound): (Vec<_>, Vec<_>) =
+            segments(AsrPositionEvidence::ProviderVerified).partition(|reference| {
+                options
+                    .script_segments
+                    .is_none_or(|indices| indices.contains(&reference.index))
+            });
+        if let Some(extra) = options.unbound_unverified {
+            unbound.extend(
+                segments(AsrPositionEvidence::Unverified).filter(|reference| {
+                    extra.contains(&reference.index)
+                        && options
+                            .script_segments
+                            .is_none_or(|indices| !indices.contains(&reference.index))
+                }),
+            );
+        }
+        let mut resolved = BTreeSet::new();
+        for part in options.dialogue_ranges {
+            let segment = transcript
+                .segments
+                .get(part.asr_index)
+                .ok_or(Error::Invalid(
+                    "unknown ASR segment in dialogue source range",
+                ))?;
+            if segment.position != AsrPositionEvidence::ProviderVerified
+                || !segment.range.contains(part.range)?
+            {
+                return Err(Error::Invalid(
+                    "dialogue source range does not bind verified ASR",
+                ));
+            }
+            resolved.insert(part.asr_index);
+        }
+        let coverage = |references: &[AsrSegmentRef], scripted| {
+            coverage_from_ranges(
+                clock,
+                references
+                    .iter()
+                    .filter(|reference| !resolved.contains(&reference.index))
+                    .map(|reference| reference.range)
+                    .chain(
+                        options
+                            .dialogue_ranges
+                            .iter()
+                            .filter(|part| part.scripted == scripted)
+                            .map(|part| part.range),
+                    ),
+            )
+        };
+        Ok(Self {
+            verified_coverage: coverage(&verified, true)?,
+            unbound: coverage(&unbound, false)?,
+            uncertain: coverage_from_ranges(
+                clock,
+                segments(AsrPositionEvidence::Unverified).map(|reference| reference.range),
+            )?,
+            verified,
+        })
+    }
+}
+
+struct Flanks<'a> {
+    verified: &'a [AsrSegmentRef],
+    by_end: Vec<&'a AsrSegmentRef>,
+    by_start: Vec<(i64, usize)>,
+    first_position_from: Vec<usize>,
+}
+
+impl<'a> Flanks<'a> {
+    fn new(verified: &'a [AsrSegmentRef]) -> Self {
+        let mut by_end: Vec<_> = verified.iter().collect();
+        by_end.sort_by_key(|reference| (reference.range.end().value(), reference.index));
+        let mut by_start: Vec<_> = verified
+            .iter()
+            .enumerate()
+            .map(|(position, reference)| (reference.range.start().value(), position))
+            .collect();
+        by_start.sort_unstable();
+        let mut first_position_from = vec![usize::MAX; by_start.len() + 1];
+        for i in (0..by_start.len()).rev() {
+            first_position_from[i] = first_position_from[i + 1].min(by_start[i].1);
+        }
+        Self {
+            verified,
+            by_end,
+            by_start,
+            first_position_from,
+        }
+    }
+
+    fn around(&self, gap: SourceRange) -> (Option<AsrSegmentRef>, Option<AsrSegmentRef>) {
+        let ended = self
+            .by_end
+            .partition_point(|reference| reference.range.end().value() <= gap.start().value());
+        let started = self
+            .by_start
+            .partition_point(|&(start, _)| start < gap.end().value());
+        (
+            self.by_end[..ended]
+                .last()
+                .map(|&reference| reference.clone()),
+            self.verified
+                .get(self.first_position_from[started])
+                .cloned(),
+        )
+    }
+}
+
 pub fn build(
     snapshot: &InputSnapshot,
     asr: &Observation,
@@ -124,58 +308,12 @@ pub fn build(
     protected: &DisjointSpans<Source>,
     options: GapOptions<'_>,
 ) -> Result<GapDiscovery> {
-    let GapOptions {
-        conflicts,
-        script_segments,
-        unbound_unverified,
-        dialogue_ranges,
-        long_wait_s,
-    } = options;
-    let long_wait_seconds = match long_wait_s {
-        Some(seconds) => {
-            if !seconds.is_finite() || seconds < *LONG_WAIT_SECONDS.start() {
-                return Err(Error::Invalid(
-                    "long_wait_s must be finite and at least 0.5 seconds",
-                ));
-            }
-            seconds
-        }
-        None => DEFAULT_LONG_WAIT_SECONDS,
-    };
     let extent = snapshot.bundle().extent();
     let clock = extent.clock();
-    let minimum_frames_f64 = (long_wait_seconds * f64::from(clock.rate().hz())).round();
-    if !minimum_frames_f64.is_finite() || minimum_frames_f64 > (i64::MAX / 2) as f64 {
-        return Err(Error::Invalid("long_wait_s overflows frame count"));
-    }
-    let minimum = minimum_frames_f64 as i64;
-    check_observation(snapshot, asr, ObservationKind::Asr)?;
-    check_observation(snapshot, envelope, ObservationKind::Envelope)?;
-    if protected.clock() != clock {
-        return Err(Error::ClockMismatch);
-    }
-    for &range in protected.spans() {
-        if !extent.contains(range)? {
-            return Err(Error::OutOfBounds);
-        }
-    }
-    let mut evidence_ids = BTreeSet::new();
-    for evidence in conflicts {
-        if !extent.contains(evidence.range)? {
-            return Err(Error::Invalid(
-                "gap evidence does not bind this source snapshot",
-            ));
-        }
-        if !evidence_ids.insert(&evidence.observation_id)
-            || [asr.id(), envelope.id()].contains(&&evidence.observation_id)
-        {
-            return Err(Error::Invalid(
-                "gap evidence must identify a separate observation",
-            ));
-        }
-    }
-    let mut independent_by_start: Vec<_> = conflicts.iter().collect();
-    independent_by_start.sort_by_key(|evidence| evidence.range.start().value());
+    let minimum = long_wait_frames(options.long_wait_s, clock)?;
+    check_inputs(snapshot, asr, envelope, protected, options.conflicts)?;
+    let mut conflicts: Vec<_> = options.conflicts.iter().collect();
+    conflicts.sort_by_key(|evidence| evidence.range.start().value());
 
     let measured = coverage_from_ranges(
         clock,
@@ -191,91 +329,23 @@ pub fn build(
 
     let mut output = GapDiscovery {
         candidates: Vec::new(),
-        candidate_groups: Vec::new(),
-        reasons: Vec::new(),
+        groups: Vec::new(),
     };
     let (Some(transcript), Some(acoustics)) = (asr.asr(), envelope.envelope()) else {
         return Ok(output);
     };
     let present = present_sound(acoustics, clock)?;
     let known = transcript.coverage.intersection(&measured)?;
-    let (verified, mut unbound): (Vec<_>, Vec<_>) = transcript
-        .segments
-        .iter()
-        .enumerate()
-        .filter(|(_, segment)| segment.position == AsrPositionEvidence::ProviderVerified)
-        .map(|(index, segment)| AsrSegmentRef {
-            index,
-            range: segment.range,
-        })
-        .partition(|reference| {
-            script_segments.is_none_or(|indices| indices.contains(&reference.index))
-        });
-    if let Some(extra) = unbound_unverified {
-        unbound.extend(
-            transcript
-                .segments
-                .iter()
-                .enumerate()
-                .filter(|(index, segment)| {
-                    segment.position == AsrPositionEvidence::Unverified
-                        && extra.contains(index)
-                        && script_segments.is_none_or(|indices| !indices.contains(index))
-                })
-                .map(|(index, segment)| AsrSegmentRef {
-                    index,
-                    range: segment.range,
-                }),
-        );
-        unbound.sort_by_key(|reference| (reference.range.start().value(), reference.index));
-    }
-    let mut resolved = BTreeSet::new();
-    for part in dialogue_ranges {
-        let segment = transcript
-            .segments
-            .get(part.asr_index)
-            .ok_or(Error::Invalid(
-                "unknown ASR segment in dialogue source range",
-            ))?;
-        if segment.position != AsrPositionEvidence::ProviderVerified
-            || !segment.range.contains(part.range)?
-        {
-            return Err(Error::Invalid(
-                "dialogue source range does not bind verified ASR",
-            ));
-        }
-        resolved.insert(part.asr_index);
-    }
-    let ranges = |references: &[AsrSegmentRef], scripted| {
-        let mut ranges: Vec<_> = references
-            .iter()
-            .filter(|reference| !resolved.contains(&reference.index))
-            .map(|reference| reference.range)
-            .collect();
-        ranges.extend(
-            dialogue_ranges
-                .iter()
-                .filter(|part| part.scripted == scripted)
-                .map(|part| part.range),
-        );
-        ranges
-    };
-    let verified_coverage = coverage_from_ranges(clock, ranges(&verified, true))?;
-    let unbound = coverage_from_ranges(clock, ranges(&unbound, false))?;
-    let uncertain = coverage_from_ranges(
-        clock,
-        transcript
-            .segments
-            .iter()
-            .filter(|segment| segment.position == AsrPositionEvidence::Unverified)
-            .map(|segment| segment.range),
-    )?;
-    let has_verified_read = !known.intersection(&verified_coverage)?.spans().is_empty();
-    let has_unbound_speech = !known.intersection(&unbound)?.spans().is_empty();
+    let speech = Speech::bind(transcript, clock, &options)?;
+    let has_verified_read = !known
+        .intersection(&speech.verified_coverage)?
+        .spans()
+        .is_empty();
+    let has_unbound_speech = !known.intersection(&speech.unbound)?.spans().is_empty();
     let gaps = if !has_verified_read && !has_unbound_speech {
         known.difference(audible)?
     } else {
-        known.difference(&verified_coverage)?
+        known.difference(&speech.verified_coverage)?
     };
     let mut boundaries = BTreeSet::new();
     for range in acoustics
@@ -289,45 +359,30 @@ pub fn build(
     }
 
     let audible_present = audible.intersection(&present)?;
-    let mut by_end: Vec<&AsrSegmentRef> = verified.iter().collect();
-    by_end.sort_by_key(|reference| (reference.range.end().value(), reference.index));
-    let mut by_start: Vec<(i64, usize)> = verified
-        .iter()
-        .enumerate()
-        .map(|(position, reference)| (reference.range.start().value(), position))
-        .collect();
-    by_start.sort_unstable();
-    let mut first_position_from = vec![usize::MAX; by_start.len() + 1];
-    for i in (0..by_start.len()).rev() {
-        first_position_from[i] = first_position_from[i + 1].min(by_start[i].1);
-    }
+    let flanks = Flanks::new(&speech.verified);
     for &gap in gaps.spans() {
         let long_gap = gap.len() > minimum && (has_verified_read || !has_unbound_speech);
         let eligible = DisjointSpans::new(clock, vec![gap])?.difference(protected)?;
         let mut pieces = Vec::new();
-        let first = unbound
+        for &part in overlapping(&speech.unbound, gap)?
+            .intersection(&eligible)?
             .spans()
-            .partition_point(|span| span.end().value() <= gap.start().value());
-        for &range in unbound.spans()[first..]
-            .iter()
-            .take_while(|span| span.start().value() < gap.end().value())
         {
-            for &part in DisjointSpans::new(clock, vec![range])?
-                .intersection(&eligible)?
-                .spans()
-            {
-                if part.len() > minimum {
-                    split_unbound_piece(part, audible, &boundaries, &mut pieces)?;
-                } else {
-                    pieces.push((part, GapReasonKind::UnboundSpeech, true));
-                }
+            if part.len() > minimum {
+                split_unbound_piece(part, audible, &boundaries, &mut pieces)?;
+            } else {
+                pieces.push(GapPiece {
+                    range: part,
+                    kind: GapReasonKind::UnboundSpeech,
+                    audible: true,
+                });
             }
         }
-        let eligible = eligible.difference(&unbound)?;
-        let first = independent_by_start
+        let eligible = eligible.difference(&speech.unbound)?;
+        let first = conflicts
             .partition_point(|evidence| evidence.range.start().value() < gap.start().value());
         let mut independent = Vec::new();
-        for &evidence in independent_by_start[first..]
+        for &evidence in conflicts[first..]
             .iter()
             .take_while(|evidence| evidence.range.start().value() < gap.end().value())
         {
@@ -335,38 +390,24 @@ pub fn build(
                 independent.push(evidence.clone());
             }
         }
-        let source_evidence = DisjointSpans::covering(
-            clock,
-            independent.iter().map(|evidence| evidence.range).collect(),
-        )?;
         if !long_gap && independent.is_empty() && pieces.is_empty() {
             continue;
         }
-        let left_asr = by_end[..by_end
-            .partition_point(|reference| reference.range.end().value() <= gap.start().value())]
-            .last()
-            .map(|reference| (*reference).clone());
-        let right_asr = verified
-            .get(
-                first_position_from
-                    [by_start.partition_point(|&(start, _)| start < gap.end().value())],
-            )
-            .cloned();
-        let (quiet, sounding) = if !long_gap {
-            let shown = if pieces.is_empty() {
-                source_evidence.clone()
-            } else {
-                source_evidence.union(&overlapping(audible, gap)?)?
-            };
+        let (quiet, sounding) = if long_gap {
+            let sounding = join_short_gaps(&eligible, &overlapping(&audible_present, gap)?)?;
+            (eligible.difference(&sounding)?, sounding)
+        } else {
+            let mut shown =
+                coverage_from_ranges(clock, independent.iter().map(|evidence| evidence.range))?;
+            if !pieces.is_empty() {
+                shown = shown.union(&overlapping(audible, gap)?)?;
+            }
             (
                 DisjointSpans::empty(clock),
                 join_short_gaps(&eligible, &shown)?,
             )
-        } else {
-            let sounding = join_short_gaps(&eligible, &overlapping(&audible_present, gap)?)?;
-            (eligible.difference(&sounding)?, sounding)
         };
-        for (&range, is_audible) in quiet
+        for (&range, audible) in quiet
             .spans()
             .iter()
             .map(|range| (range, false))
@@ -375,57 +416,63 @@ pub fn build(
             let Some(range) = bounded_piece(range, &boundaries)? else {
                 continue;
             };
-            if long_gap && is_audible && uncertain.intersects(range)? {
+            let uncertain = speech.uncertain.intersects(range)?;
+            if long_gap && audible && uncertain {
                 let whole = DisjointSpans::new(clock, vec![range])?;
-                for &part in whole.intersection(&uncertain)?.spans() {
-                    pieces.push((part, GapReasonKind::UnverifiedSpeechPosition, true));
-                }
-                for &part in whole.difference(&uncertain)?.spans() {
-                    pieces.push((part, GapReasonKind::AudibleWithoutAsr, true));
+                for (parts, kind) in [
+                    (
+                        whole.intersection(&speech.uncertain)?,
+                        GapReasonKind::UnverifiedSpeechPosition,
+                    ),
+                    (
+                        whole.difference(&speech.uncertain)?,
+                        GapReasonKind::AudibleWithoutAsr,
+                    ),
+                ] {
+                    pieces.extend(parts.spans().iter().map(|&range| GapPiece {
+                        range,
+                        kind,
+                        audible,
+                    }));
                 }
                 continue;
             }
-            {
-                let kind = if uncertain.intersects(range)? {
-                    GapReasonKind::UnverifiedSpeechPosition
-                } else if is_audible {
-                    GapReasonKind::AudibleWithoutAsr
-                } else {
-                    GapReasonKind::LongWait
-                };
-                pieces.push((range, kind, is_audible));
-            }
+            let kind = if uncertain {
+                GapReasonKind::UnverifiedSpeechPosition
+            } else if audible {
+                GapReasonKind::AudibleWithoutAsr
+            } else {
+                GapReasonKind::LongWait
+            };
+            pieces.push(GapPiece {
+                range,
+                kind,
+                audible,
+            });
         }
         if pieces.is_empty() {
             continue;
         }
-        pieces.sort_by_key(|(range, ..)| range.start().value());
+        pieces.sort_by_key(|piece| piece.range.start().value());
         if gap.end() == extent.end() {
-            if let (Some((last, _, true)), Some(window)) =
-                (pieces.last_mut(), acoustics.windows.last())
-            {
-                if window.range.end() == extent.end()
-                    && window.range.start().value() <= last.end().value()
-                    && last.end().value() < extent.end().value()
-                {
-                    let tail = SourceRange::new(last.end(), extent.end())?;
-                    if eligible.contains(tail)?
-                        && !audible.intersects(tail)?
-                        && !uncertain.intersects(tail)?
-                    {
-                        *last = SourceRange::new(last.start(), extent.end())?;
-                    }
-                }
-            }
+            extend_into_tail(
+                &mut pieces,
+                extent,
+                acoustics,
+                &eligible,
+                audible,
+                &speech.uncertain,
+            )?;
         }
         let acoustic = if pieces
             .iter()
-            .any(|(_, kind, audible)| *audible || *kind == GapReasonKind::UnverifiedSpeechPosition)
+            .any(|piece| piece.audible || piece.kind == GapReasonKind::UnverifiedSpeechPosition)
         {
             EvidenceState::Disagree
         } else {
             EvidenceState::Agree
         };
+        let (left_asr, right_asr) = flanks.around(gap);
         let evidence = SpanGroupEvidence {
             range: gap,
             asr_id: asr.id().clone(),
@@ -441,16 +488,92 @@ pub fn build(
             acoustic,
         };
         independent.sort_by_key(|item| (item.range.start().value(), item.observation_id.clone()));
-        add_group(&mut output, evidence, pieces, independent);
+        output.push_group(evidence, pieces, independent);
     }
     Ok(output)
+}
+
+fn long_wait_frames(seconds: Option<f64>, clock: Clock<Source>) -> Result<i64> {
+    let seconds = seconds.unwrap_or(DEFAULT_LONG_WAIT_SECONDS);
+    if !seconds.is_finite() || seconds < *LONG_WAIT_SECONDS.start() {
+        return Err(Error::Invalid(
+            "long_wait_s must be finite and at least 0.5 seconds",
+        ));
+    }
+    let frames = (seconds * f64::from(clock.rate().hz())).round();
+    if !frames.is_finite() || frames > (i64::MAX / 2) as f64 {
+        return Err(Error::Invalid("long_wait_s overflows frame count"));
+    }
+    Ok(frames as i64)
+}
+
+fn check_inputs(
+    snapshot: &InputSnapshot,
+    asr: &Observation,
+    envelope: &Observation,
+    protected: &DisjointSpans<Source>,
+    conflicts: &[IndependentGapEvidence],
+) -> Result<()> {
+    check_observation(snapshot, asr, ObservationKind::Asr)?;
+    check_observation(snapshot, envelope, ObservationKind::Envelope)?;
+    let extent = snapshot.bundle().extent();
+    if protected.clock() != extent.clock() {
+        return Err(Error::ClockMismatch);
+    }
+    for &range in protected.spans() {
+        if !extent.contains(range)? {
+            return Err(Error::OutOfBounds);
+        }
+    }
+    let mut ids = BTreeSet::from([asr.id(), envelope.id()]);
+    for evidence in conflicts {
+        if !extent.contains(evidence.range)? {
+            return Err(Error::Invalid(
+                "gap evidence does not bind this source snapshot",
+            ));
+        }
+        if !ids.insert(&evidence.observation_id) {
+            return Err(Error::Invalid(
+                "gap evidence must identify a separate observation",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn extend_into_tail(
+    pieces: &mut [GapPiece],
+    extent: SourceRange,
+    acoustics: &AcousticEnvelope,
+    eligible: &DisjointSpans<Source>,
+    audible: &DisjointSpans<Source>,
+    uncertain: &DisjointSpans<Source>,
+) -> Result<()> {
+    let (Some(last), Some(window)) = (
+        pieces.last_mut().filter(|piece| piece.audible),
+        acoustics.windows.last(),
+    ) else {
+        return Ok(());
+    };
+    let end = last.range.end();
+    if window.range.end() != extent.end()
+        || window.range.start().value() > end.value()
+        || end.value() >= extent.end().value()
+    {
+        return Ok(());
+    }
+    let tail = SourceRange::new(end, extent.end())?;
+    if eligible.contains(tail)? && !audible.intersects(tail)? && !uncertain.intersects(tail)? {
+        last.range = SourceRange::new(last.range.start(), extent.end())?;
+    }
+    Ok(())
 }
 
 fn split_unbound_piece(
     part: SourceRange,
     audible: &DisjointSpans<Source>,
     boundaries: &BTreeSet<i64>,
-    pieces: &mut Vec<(SourceRange, GapReasonKind, bool)>,
+    pieces: &mut Vec<GapPiece>,
 ) -> Result<()> {
     let whole = DisjointSpans::new(part.clock(), vec![part])?;
     let mut quiet = Vec::new();
@@ -470,14 +593,17 @@ fn split_unbound_piece(
             .difference(&quiet)?
             .spans()
             .iter()
-            .map(|&range| (range, GapReasonKind::UnboundSpeech, true)),
+            .map(|&range| GapPiece {
+                range,
+                kind: GapReasonKind::UnboundSpeech,
+                audible: true,
+            }),
     );
-    pieces.extend(
-        quiet
-            .spans()
-            .iter()
-            .map(|&range| (range, GapReasonKind::LongWait, false)),
-    );
+    pieces.extend(quiet.spans().iter().map(|&range| GapPiece {
+        range,
+        kind: GapReasonKind::LongWait,
+        audible: false,
+    }));
     Ok(())
 }
 
@@ -489,7 +615,7 @@ const PRESENT_SOUND_ABOVE_FLOOR_DB: f64 = 18.0;
 const FLOOR_QUANTILE: f64 = 0.1;
 
 fn present_sound(
-    acoustics: &crate::observation::AcousticEnvelope,
+    acoustics: &AcousticEnvelope,
     clock: Clock<Source>,
 ) -> Result<DisjointSpans<Source>> {
     let power: Vec<f64> = acoustics
@@ -578,55 +704,6 @@ fn bounded_piece(range: SourceRange, boundaries: &BTreeSet<i64>) -> Result<Optio
         return Ok(None);
     };
     Ok(Some(SourceRange::from_values(range.clock(), start, end)?))
-}
-
-fn add_group(
-    output: &mut GapDiscovery,
-    evidence: SpanGroupEvidence,
-    pieces: Vec<(SourceRange, GapReasonKind, bool)>,
-    independent: Vec<IndependentGapEvidence>,
-) {
-    let group_id = format!(
-        "group-gap-{}-{}",
-        evidence.range.start().value(),
-        evidence.range.end().value()
-    );
-    let mut candidates = Vec::new();
-    for (range, kind, audible) in pieces {
-        let (start, end) = (range.start().value(), range.end().value());
-        let candidate_id = gap_candidate_id(kind, audible, start, end);
-        output.candidates.push(CandidateInput {
-            id: candidate_id.clone(),
-            start,
-            end,
-        });
-        candidates.push(GapCandidateReason {
-            candidate_id,
-            kind,
-            audible,
-            independent_observations: independent
-                .iter()
-                .filter(|item| item.range.start().value() < end && start < item.range.end().value())
-                .map(|item| item.observation_id.clone())
-                .collect(),
-        });
-    }
-    output.candidate_groups.push(DiscoveryGroupInput {
-        id: group_id.clone(),
-        kind: DiscoveryGroupKindInput::SpanGroup {
-            candidate_ids: candidates
-                .iter()
-                .map(|candidate| candidate.candidate_id.clone())
-                .collect(),
-            evidence: evidence.clone(),
-        },
-    });
-    output.reasons.push(GapReason {
-        group_id,
-        evidence,
-        candidates,
-        independent,
-    });
 }
 
 fn check_observation(

@@ -87,11 +87,11 @@ pub fn from_observations(
         return Err(invalid("analysis script differs from the snapshot"));
     }
     let independent_gap_evidence = output
-        .reasons
+        .groups
         .iter()
-        .flat_map(|reason| {
-            reason.independent.iter().filter_map(|item| {
-                let candidate_ids: Vec<_> = reason
+        .flat_map(|group| {
+            group.independent.iter().filter_map(|item| {
+                let candidate_ids: Vec<_> = group
                     .candidates
                     .iter()
                     .filter(|candidate| {
@@ -137,12 +137,17 @@ pub fn from_observations(
         sample_rate: audio.media().rate().hz(),
         frame_count: audio.media().frames(),
     });
-    let reasons: BTreeMap<_, _> = output
-        .reasons
-        .iter()
-        .map(|reason| {
+    let mut candidates: Vec<Candidate> = output
+        .candidates
+        .into_iter()
+        .map(Candidate::Range)
+        .collect();
+    let mut candidate_groups = output
+        .groups
+        .into_iter()
+        .map(|group| {
             let mut seen = BTreeSet::new();
-            let text = reason
+            let reason = group
                 .candidates
                 .iter()
                 .map(|candidate| match candidate.kind {
@@ -154,34 +159,17 @@ pub fn from_observations(
                 .filter(|label| seen.insert(*label))
                 .collect::<Vec<_>>()
                 .join("、");
-            (reason.group_id.as_str(), text)
-        })
-        .collect();
-    let mut candidates: Vec<Candidate> = output
-        .candidates
-        .into_iter()
-        .map(Candidate::Range)
-        .collect();
-    let mut candidate_groups = output
-        .candidate_groups
-        .into_iter()
-        .map(|group| {
-            let DiscoveryGroupKindInput::SpanGroup {
-                candidate_ids,
-                evidence,
-            } = group.kind
-            else {
-                return Err(invalid("gap planner returned a non-span discovery group"));
-            };
-            let reason = reasons
-                .get(group.id.as_str())
-                .ok_or_else(|| invalid("missing gap group reason"))?;
             Ok(DiscoveryGroup {
                 group_id: group.id,
-                reason: reason.clone(),
+                reason,
                 kind: DiscoveryGroupKind::SpanGroup {
-                    candidate_ids,
-                    evidence: evidence
+                    candidate_ids: group
+                        .candidates
+                        .into_iter()
+                        .map(|candidate| candidate.candidate_id)
+                        .collect(),
+                    evidence: group
+                        .evidence
                         .try_map_ranges(|range, _| Ok::<_, io::Error>(interval(range)))?,
                 },
             })

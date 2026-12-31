@@ -158,20 +158,22 @@ fn unbound_retake_cues_and_staff_speech_become_gap_unbound_candidates() {
         "dialogue protection must not swallow adjacent unbound speech: {:?}",
         dialogue.protected
     );
-    let unbound_candidates: Vec<(i64, i64)> =
-        gaps.candidates
-            .iter()
-            .filter_map(|candidate| match candidate {
-                CandidateInput { id, start, end }
-                    if gaps.reasons.iter().flat_map(|r| &r.candidates).any(|r| {
-                        &r.candidate_id == id && r.kind == GapReasonKind::UnboundSpeech
-                    }) =>
-                {
-                    Some((*start, *end))
-                }
-                _ => None,
-            })
-            .collect();
+    let unbound_candidates: Vec<(i64, i64)> = gaps
+        .candidates
+        .iter()
+        .filter_map(|candidate| match candidate {
+            CandidateInput { id, start, end }
+                if gaps
+                    .groups
+                    .iter()
+                    .flat_map(|group| &group.candidates)
+                    .any(|r| &r.candidate_id == id && r.kind == GapReasonKind::UnboundSpeech) =>
+            {
+                Some((*start, *end))
+            }
+            _ => None,
+        })
+        .collect();
     assert_eq!(
         unbound_candidates,
         [
@@ -182,11 +184,11 @@ fn unbound_retake_cues_and_staff_speech_become_gap_unbound_candidates() {
         ]
     );
     assert!(
-        gaps.candidate_groups
+        gaps.groups
             .iter()
             .all(|q| q.id != "group-gap-530000-570000"),
         "short gap containing only an unverified breath must not emit a group: {:?}",
-        gaps.candidate_groups
+        gaps.groups
     );
 }
 
@@ -323,10 +325,7 @@ fn check_gap_take_edge(
     expected_take: (i64, i64),
     expected_unbound: (i64, i64),
 ) {
-    use otohane_plan::{
-        discovery::{CandidateInput, DiscoveryGroupKindInput},
-        gap_discovery::GapReasonKind,
-    };
+    use otohane_plan::{discovery::CandidateInput, gap_discovery::GapReasonKind};
 
     let (dialogue, gaps) = analyze_gap_take_edge(leading_unbound);
     let takes = take_candidate_ranges(&dialogue);
@@ -349,9 +348,9 @@ fn check_gap_take_edge(
         }
     }
     let unbound_id = gaps
-        .reasons
+        .groups
         .iter()
-        .flat_map(|reason| &reason.candidates)
+        .flat_map(|group| &group.candidates)
         .filter(|candidate| candidate.kind == GapReasonKind::UnboundSpeech)
         .find_map(|candidate| {
             gaps.candidates.iter().find_map(|item| match item {
@@ -365,17 +364,9 @@ fn check_gap_take_edge(
                 _ => None,
             })
         });
-    let Some(unbound_id) = unbound_id else {
-        panic!("no unbound-speech gap candidate clipped to {expected_unbound:?}");
-    };
     assert!(
-        gaps.candidate_groups.iter().any(|group| match &group.kind {
-            DiscoveryGroupKindInput::SpanGroup { candidate_ids, .. } => {
-                candidate_ids.contains(&unbound_id)
-            }
-            _ => false,
-        }),
-        "unbound gap candidate {unbound_id} must be referenced by a span-group group"
+        unbound_id.is_some(),
+        "no unbound-speech gap candidate clipped to {expected_unbound:?}"
     );
 }
 
@@ -408,9 +399,9 @@ fn project_long_wait_threshold_decides_which_pauses_are_asked() {
             &[],
             &config,
         );
-        gaps.reasons
+        gaps.groups
             .iter()
-            .flat_map(|reason| &reason.candidates)
+            .flat_map(|group| &group.candidates)
             .any(|candidate| candidate.kind == GapReasonKind::LongWait)
     };
     assert!(!asks_long_wait(5.0));

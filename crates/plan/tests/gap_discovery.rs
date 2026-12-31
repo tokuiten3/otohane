@@ -4,7 +4,9 @@ mod support;
 
 use otohane_plan::{
     decisions::Id,
-    discovery::{AnalysisSet, CandidateInput, EvidenceState},
+    discovery::{
+        AnalysisSet, CandidateInput, DiscoveryGroupInput, DiscoveryGroupKindInput, EvidenceState,
+    },
     edit_v3::DropReasonV3,
     gap_discovery::{
         build, gap_candidate_id, GapCandidateFacts, GapDiscovery, GapOptions, GapReasonKind,
@@ -206,9 +208,9 @@ fn candidates(output: &GapDiscovery) -> Vec<(i64, i64, GapReasonKind)> {
                 *start,
                 *end,
                 output
-                    .reasons
+                    .groups
                     .iter()
-                    .flat_map(|reason| &reason.candidates)
+                    .flat_map(|group| &group.candidates)
                     .find(|reason| &reason.candidate_id == id)
                     .unwrap()
                     .kind,
@@ -239,15 +241,11 @@ fn normal_breaths_and_exactly_five_seconds_do_not_create_groups() {
     ]);
     let protected = f.spans(&[(1_000, 1_200), (5_700, 6_000)]);
     let output = f.measured(&asr, &audible, &protected);
-    assert!(output.candidate_groups.is_empty());
+    assert!(output.groups.is_empty());
     assert!(output.candidates.is_empty());
-    assert!(output.reasons.is_empty());
     let quiet = f.spans(&[]);
     let output = f.measured(&asr, &quiet, &quiet);
-    assert!(
-        output.candidate_groups.is_empty(),
-        "5 s is not longer than 5 s"
-    );
+    assert!(output.groups.is_empty(), "5 s is not longer than 5 s");
 }
 
 #[test]
@@ -309,17 +307,27 @@ fn a_long_gap_stays_eligible_when_breath_splits_it_into_short_parts() {
         ]
     );
     let group_id = "group-gap-1000-10000";
-    assert_eq!(output.candidate_groups.len(), 1);
-    let reason = &output.reasons[0];
-    assert_eq!(reason.group_id, group_id);
-    assert_eq!(reason.evidence.asr_id, *asr.id());
-    assert_eq!(reason.evidence.envelope_id, *envelope.id());
-    assert_eq!(reason.evidence.acoustic, EvidenceState::Disagree);
+    assert_eq!(output.groups.len(), 1);
+    let group = &output.groups[0];
+    assert_eq!(group.id, group_id);
+    assert_eq!(group.evidence.asr_id, *asr.id());
+    assert_eq!(group.evidence.envelope_id, *envelope.id());
+    assert_eq!(group.evidence.acoustic, EvidenceState::Disagree);
     let mut raw_groups = AnalysisSet {
         binding: f.snapshot.source_binding().clone(),
         marker: None,
         candidates: output.candidates,
-        candidate_groups: output.candidate_groups,
+        candidate_groups: vec![DiscoveryGroupInput {
+            id: group_id.into(),
+            kind: DiscoveryGroupKindInput::SpanGroup {
+                candidate_ids: group
+                    .candidates
+                    .iter()
+                    .map(|candidate| candidate.candidate_id.clone())
+                    .collect(),
+                evidence: group.evidence.clone(),
+            },
+        }],
         candidate_edges: vec![],
         candidate_ranges: vec![],
     };
@@ -354,10 +362,10 @@ fn five_seconds_and_one_sample_is_one_group_after_protection_and_activity_split(
     let asr = |end| f.asr_with_gap(1_000, end);
     assert!(f
         .discover(&asr(6_000), &envelope, &audible, &protected)
-        .candidate_groups
+        .groups
         .is_empty());
     let output = f.discover(&asr(6_001), &envelope, &audible, &protected);
-    assert_eq!(output.candidate_groups.len(), 1);
+    assert_eq!(output.groups.len(), 1);
     assert_eq!(
         candidates(&output),
         [
@@ -393,8 +401,8 @@ fn a_candidate_uses_measured_boundaries_when_asr_edges_lack_protection() {
     );
     let protected = f.spans(&[(400, 600), (5_600, 5_700), (11_000, 11_200)]);
     let output = f.discover(&multiple, &envelope, &silent, &protected);
-    assert_eq!(output.reasons[0].evidence.range, f.range(500, 5_700));
-    assert_eq!(output.reasons[1].evidence.range, f.range(5_800, 11_100));
+    assert_eq!(output.groups[0].evidence.range, f.range(500, 5_700));
+    assert_eq!(output.groups[1].evidence.range, f.range(5_800, 11_100));
     assert_eq!(
         candidates(&output)[1],
         (6_000, 11_000, GapReasonKind::LongWait)
@@ -402,7 +410,7 @@ fn a_candidate_uses_measured_boundaries_when_asr_edges_lack_protection() {
 
     let partial = f.asr(&[(0, 6_001)], &[], &[]);
     let output = f.discover(&partial, &envelope, &silent, &silent);
-    assert_eq!(output.reasons[0].evidence.range, f.range(0, 6_001));
+    assert_eq!(output.groups[0].evidence.range, f.range(0, 6_001));
     assert_eq!(candidates(&output), [(0, 6_000, GapReasonKind::LongWait)]);
 }
 
@@ -431,19 +439,15 @@ fn short_sounding_gaps_require_independent_evidence_and_preserve_protection() {
     let no_evidence = run(&[]);
     assert_eq!(format!("{default:?}"), format!("{no_evidence:?}"));
     let short = f.range(2_000, 2_200);
-    assert!(run(&[evidence(f.range(2_400, 2_600))])
-        .candidate_groups
-        .is_empty());
-    assert!(run(&[evidence(f.range(1_000, 1_100))])
-        .candidate_groups
-        .is_empty());
+    assert!(run(&[evidence(f.range(2_400, 2_600))]).groups.is_empty());
+    assert!(run(&[evidence(f.range(1_000, 1_100))]).groups.is_empty());
     let audible_evidence = run(&[evidence(short)]);
     assert_eq!(
         candidates(&audible_evidence),
         [(2_000, 2_200, GapReasonKind::AudibleWithoutAsr)]
     );
     assert_eq!(
-        audible_evidence.reasons[0].candidates[0].independent_observations[0].as_str(),
+        audible_evidence.groups[0].candidates[0].independent_observations[0].as_str(),
         "independent"
     );
     let nearby = f.evidence("second-observation", f.range(2_650, 2_800));
@@ -453,13 +457,13 @@ fn short_sounding_gaps_require_independent_evidence_and_preserve_protection() {
         [(2_000, 2_800, GapReasonKind::AudibleWithoutAsr)]
     );
     assert_eq!(
-        joined.reasons[0].candidates[0]
+        joined.groups[0].candidates[0]
             .independent_observations
             .len(),
         2
     );
     assert_eq!(
-        audible_evidence.reasons[0].evidence.alignment,
+        audible_evidence.groups[0].evidence.alignment,
         EvidenceState::Disagree
     );
 }
@@ -476,7 +480,7 @@ fn without_verified_speech_only_silence_is_grouped() {
     let empty = f.spans(&[]);
     let audible = f.spans(&[(0, 4_000), (6_000, FRAMES)]);
     let output = f.measured(&asr, &audible, &empty);
-    assert!(output.candidate_groups.is_empty());
+    assert!(output.groups.is_empty());
     let no_speech_in_first_part = f.spans(&[(6_000, FRAMES)]);
     let output = f.measured(&asr, &no_speech_in_first_part, &empty);
     assert_eq!(
@@ -503,15 +507,14 @@ fn evidence_and_flanking_segment_references_follow_source_order() {
     let output = f.measured(&asr, &silent, &protected);
     assert_eq!(
         output
-            .candidate_groups
+            .groups
             .iter()
             .map(|q| q.id.as_str())
             .collect::<Vec<_>>(),
         ["group-gap-100-5300", "group-gap-5500-10900",]
     );
-    for (index, reason) in output.reasons.iter().enumerate() {
-        assert_eq!(reason.group_id, output.candidate_groups[index].id);
-        let evidence = &reason.evidence;
+    for (index, group) in output.groups.iter().enumerate() {
+        let evidence = &group.evidence;
         assert_eq!(evidence.left_asr.as_ref().unwrap().index, index);
         assert_eq!(evidence.right_asr.as_ref().unwrap().index, index + 1);
         assert_eq!(
@@ -566,7 +569,7 @@ fn unmeasured_and_failed_envelope_are_not_silence() {
     ] {
         let observation = f.observation("envelope", state, &[]);
         let output = f.discover(&asr, &observation, &empty, &empty);
-        assert!(output.candidate_groups.is_empty());
+        assert!(output.groups.is_empty());
         assert!(f
             .discover_with(
                 &asr,
@@ -646,8 +649,8 @@ fn promoted_unverified_unbound_segment_emits_unbound_speech_in_short_gap() {
         )
         .unwrap();
     assert_eq!(candidates(&output), [(1_500, 2_000, UnboundSpeech)]);
-    assert_eq!(output.candidate_groups.len(), 1);
-    assert_eq!(output.candidate_groups[0].id, "group-gap-1000-4000");
+    assert_eq!(output.groups.len(), 1);
+    assert_eq!(output.groups[0].id, "group-gap-1000-4000");
 }
 
 proptest::proptest! {
@@ -672,7 +675,7 @@ fn the_last_audible_candidate_absorbs_the_quiet_terminal_fraction(tail in 1_i64.
     )
     .unwrap();
     proptest::prop_assert_eq!(candidates(&output), [(10_000, FRAMES, AudibleWithoutAsr)]);
-    proptest::prop_assert_eq!(output.candidate_groups[0].id.as_str(), "group-gap-9000-12000");
+    proptest::prop_assert_eq!(output.groups[0].id.as_str(), "group-gap-9000-12000");
     let retained = edit::retained_sources(&f.snapshot, &[(10_000, FRAMES, DropReasonV3::Noise)], None);
     proptest::prop_assert_eq!(retained, [f.range(0, 10_000)]);
 
@@ -738,10 +741,9 @@ fn a_long_unbound_read_splits_measured_quiet_from_the_remaining_sound() {
             (19_500, 29_500, LongWait),
         ]
     );
-    assert_eq!(output.candidate_groups.len(), 1);
-    let reason = &output.reasons[0];
-    assert_eq!(reason.group_id, output.candidate_groups[0].id);
-    assert_eq!(reason.evidence.acoustic, EvidenceState::Disagree);
+    assert_eq!(output.groups.len(), 1);
+    let group = &output.groups[0];
+    assert_eq!(group.evidence.acoustic, EvidenceState::Disagree);
     let wait_drops: Vec<_> = candidates(&output)
         .into_iter()
         .filter_map(|(start, end, kind)| {

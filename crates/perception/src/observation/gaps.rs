@@ -96,16 +96,13 @@ pub fn analyze_with_gaps(
     drop_outside_asked_by_gaps(&mut dialogue, &gaps);
     ask_between_takes(&mut dialogue, &gaps, input.audible)?;
     tail::ask_hidden_retake(&input, &mut dialogue, &gaps)?;
-    for (group, reason) in gaps.candidate_groups.iter_mut().zip(&mut gaps.reasons) {
+    for group in &mut gaps.groups {
         compare_gap(
             &dialogue,
             emission.map(|(_, frames)| frames),
             use_winners,
-            &mut reason.evidence,
+            &mut group.evidence,
         )?;
-        if let DiscoveryGroupKindInput::SpanGroup { evidence, .. } = &mut group.kind {
-            *evidence = reason.evidence.clone();
-        }
     }
     Ok((dialogue, gaps))
 }
@@ -263,11 +260,8 @@ fn split_long_waits(gaps: &mut GapDiscovery) {
             by_id.entry(id.clone()).or_default().push(index);
         }
     }
-    for (group, reason) in gaps.candidate_groups.iter_mut().zip(&mut gaps.reasons) {
-        let DiscoveryGroupKindInput::SpanGroup { candidate_ids, .. } = &mut group.kind else {
-            continue;
-        };
-        let gap = reason.evidence.range;
+    for group in &mut gaps.groups {
+        let gap = group.evidence.range;
         let rate = f64::from(gap.clock().rate().hz());
         let frames = |seconds: f64| (seconds * rate).round() as i64;
         let cuts = [
@@ -277,9 +271,8 @@ fn split_long_waits(gaps: &mut GapDiscovery) {
         if cuts[0] >= cuts[1] {
             continue;
         }
-        let mut ids = Vec::new();
         let mut reasons = Vec::new();
-        for item in std::mem::take(&mut reason.candidates) {
+        for item in std::mem::take(&mut group.candidates) {
             let position = by_id.get(&item.candidate_id).and_then(|indices| {
                 indices
                     .iter()
@@ -289,7 +282,6 @@ fn split_long_waits(gaps: &mut GapDiscovery) {
             let (Some(position), GapReasonKind::LongWait | GapReasonKind::AudibleWithoutAsr) =
                 (position, item.kind)
             else {
-                ids.push(item.candidate_id.clone());
                 reasons.push(item);
                 continue;
             };
@@ -306,15 +298,13 @@ fn split_long_waits(gaps: &mut GapDiscovery) {
                     start: pair[0],
                     end: pair[1],
                 }));
-                ids.push(id.clone());
                 reasons.push(otohane_plan::gap_discovery::GapCandidateReason {
                     candidate_id: id,
                     ..item.clone()
                 });
             }
         }
-        *candidate_ids = ids;
-        reason.candidates = reasons;
+        group.candidates = reasons;
     }
     gaps.candidates = entries.into_iter().flatten().collect();
 }

@@ -3,6 +3,7 @@ use super::scene;
 use super::scene::{hash, Scene};
 use observation::dialogue::{DialogueInput, DialogueOccurrence, RestartTarget, RestartWord};
 use otohane_perception::observation;
+use otohane_plan::discovery::{DiscoveryGroupInput, DiscoveryGroupKindInput};
 use otohane_plan::interval::{DisjointSpans, SourceRange};
 use otohane_plan::observation::{
     MethodIdentity, MethodIdentityInput, Observation, ObservationOrigin,
@@ -140,7 +141,19 @@ pub(super) fn analysis_input(
     let mut candidate_groups = dialogue.candidate_groups.clone();
     if let Some(gaps) = gaps {
         candidates.extend_from_slice(&gaps.candidates);
-        candidate_groups.extend_from_slice(&gaps.candidate_groups);
+        candidate_groups.extend(gaps.groups.iter().map(|group| {
+            DiscoveryGroupInput {
+                id: group.id.clone(),
+                kind: DiscoveryGroupKindInput::SpanGroup {
+                    candidate_ids: group
+                        .candidates
+                        .iter()
+                        .map(|candidate| candidate.candidate_id.clone())
+                        .collect(),
+                    evidence: group.evidence.clone(),
+                },
+            }
+        }));
     }
     otohane_plan::discovery::AnalysisSet {
         binding: source.clone(),

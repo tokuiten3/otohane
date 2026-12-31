@@ -154,7 +154,7 @@ fn ordinary_observations_produce_dialogue_take_and_independent_gap_evidence() {
             )
             .unwrap();
             assert!(without_ctc.alignments.is_empty() && without_ctc.restarts.is_empty());
-            assert!(gaps.candidate_groups.is_empty());
+            assert!(gaps.groups.is_empty());
             assert!(without_ctc
                 .protected
                 .contains(range(104_640, 105_600))
@@ -211,12 +211,12 @@ fn ordinary_observations_produce_dialogue_take_and_independent_gap_evidence() {
                     ..
                 }]
             ));
-            let [reason] = gaps.reasons.as_slice() else {
+            let [group] = gaps.groups.as_slice() else {
                 panic!("expected one short-gap group")
             };
-            assert_eq!(reason.evidence.alignment, EvidenceState::Disagree);
+            assert_eq!(group.evidence.alignment, EvidenceState::Disagree);
             assert_eq!(
-                reason.evidence.marker,
+                group.evidence.marker,
                 if !with_marker {
                     EvidenceState::Unavailable
                 } else if with_wrong_marker {
@@ -225,10 +225,7 @@ fn ordinary_observations_produce_dialogue_take_and_independent_gap_evidence() {
                     EvidenceState::Agree
                 }
             );
-            assert!(matches!(gaps.candidate_groups.as_slice(), [group]
-                if matches!(&group.kind, DiscoveryGroupKindInput::SpanGroup { evidence, .. }
-                    if evidence == &reason.evidence)));
-            let [independent] = reason.independent.as_slice() else {
+            let [independent] = group.independent.as_slice() else {
                 panic!("expected independent CTC evidence")
             };
             assert_eq!(independent.range, range(81_600, 82_560));
@@ -238,11 +235,11 @@ fn ordinary_observations_produce_dialogue_take_and_independent_gap_evidence() {
             );
             assert_eq!(independent.origin, origin);
             assert_eq!(
-                reason.candidates[0].independent_observations.as_slice(),
+                group.candidates[0].independent_observations.as_slice(),
                 std::slice::from_ref(&independent.observation_id)
             );
         } else {
-            assert!(gaps.candidates.is_empty() && gaps.candidate_groups.is_empty());
+            assert!(gaps.candidates.is_empty() && gaps.groups.is_empty());
         }
         analysis_input(&snapshot, &output, Some(&gaps))
             .validate()

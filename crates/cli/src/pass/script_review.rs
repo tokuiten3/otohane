@@ -148,9 +148,9 @@ mod tests {
         let refined = input.refine();
         let unbound_candidates: BTreeSet<_> = refined
             .gaps
-            .reasons
+            .groups
             .iter()
-            .flat_map(|reason| &reason.candidates)
+            .flat_map(|group| &group.candidates)
             .filter(|candidate| candidate.kind == GapReasonKind::UnboundSpeech)
             .map(|candidate| candidate.candidate_id.clone())
             .collect();

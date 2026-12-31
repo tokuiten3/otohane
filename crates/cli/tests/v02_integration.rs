@@ -916,9 +916,9 @@ fn presets_change_cal10_and_gap_discovery_outputs() {
     let gap_empty = DisjointSpans::empty(gap_snapshot.bundle().clock());
     let long_wait_ranges = |discovery: &GapDiscovery| -> Vec<(i64, i64)> {
         discovery
-            .reasons
+            .groups
             .iter()
-            .flat_map(|reason| &reason.candidates)
+            .flat_map(|group| &group.candidates)
             .filter(|candidate| candidate.kind == GapReasonKind::LongWait)
             .filter_map(|candidate| {
                 discovery
