@@ -137,7 +137,7 @@ pub(super) fn place_blocks<'a>(
     spacing: &'a BTreeMap<String, [i64; 2]>,
     fade: &'a FadeParams,
 ) -> io::Result<Vec<StandaloneGap<'a>>> {
-    let joins = script.pause_targets()?;
+    let joins = script.pause_targets();
     let doc = script
         .compiled
         .as_ref()

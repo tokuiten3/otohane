@@ -1,5 +1,6 @@
 mod compiled;
 pub mod txt;
+mod u2;
 use crate::filesystem::open_source;
 use crate::invalid;
 pub(crate) use compiled::BlockKind;
@@ -8,7 +9,7 @@ use otohane_foundation::config::CastMember;
 use otohane_plan::decisions::Id;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::BTreeMap,
     io::{self, Read},
     path::Path,
 };
@@ -94,26 +95,12 @@ pub struct Line {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Script {
     pub compiled: Option<CompiledScript>,
-    pub readings: std::collections::BTreeMap<String, (String, Vec<(usize, usize)>)>,
+    pub readings: BTreeMap<String, ReadingMap>,
     pub events: std::collections::BTreeMap<String, EventPlacement>,
     pub sha256: String,
     pub lines: Vec<Line>,
 }
-fn norm(s: &str) -> String {
-    s.nfc()
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn is_standalone_se(s: &str) -> bool {
-    let s = txt::trim_line(s);
-    matches!(
-        txt::parse_se_tag_prefix(s, &txt::Cast::default(), 1, false),
-        Ok(Some((_, rest))) if txt::trim_line(rest).is_empty()
-    )
-}
+pub type ReadingMap = (String, Vec<(usize, usize)>);
 impl Script {
     pub(crate) fn se_starts(&self) -> impl Iterator<Item = (&Line, &str, &CueMode)> {
         self.lines.iter().filter_map(|line| match &line.kind {
@@ -227,13 +214,20 @@ impl Script {
             })
     }
 
-    pub fn pause_targets(&self) -> io::Result<std::collections::BTreeMap<String, UtteranceJoin>> {
-        compiled::pause_targets(self.compiled.as_deref())
+    pub fn pause_targets(&self) -> BTreeMap<String, UtteranceJoin> {
+        self.compiled
+            .as_ref()
+            .map(|doc| doc.joins.clone())
+            .unwrap_or_default()
     }
 
     pub fn inline_cues(&self) -> impl Iterator<Item = (&str, &str, usize)> {
-        let compiled_cues =
-            compiled::utterances(self.compiled.as_deref()).flat_map(|(id, block)| {
+        let compiled_cues = self
+            .compiled
+            .iter()
+            .flat_map(CompiledScript::voices)
+            .flat_map(|(block, _)| {
+                let id = block["id"].as_str().expect("validated utterance id");
                 block["cues"].as_object().into_iter().flatten().filter_map(
                     move |(cue, position)| {
                         Some((
@@ -286,16 +280,6 @@ impl Script {
         path: &Path,
         cast: Option<&BTreeMap<String, CastMember>>,
     ) -> io::Result<Self> {
-        if Self::is_compiled(path) {
-            return Self::read_with_cast(path, cast, true);
-        }
-        if cast.is_some_and(|map| map.len() >= 2) {
-            let mut text = String::new();
-            open_source(path)?.read_to_string(&mut text)?;
-            let sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
-            let compiled = txt::parse_script_txt(&text, cast)?.into_compiled();
-            return compiled::load_value(compiled, sha256, true);
-        }
         Self::read_with_cast(path, cast, true)
     }
 
@@ -381,353 +365,11 @@ impl Script {
         if Self::is_compiled(path) {
             return compiled::load(&text, sha256, interpret_cues);
         }
-        let cast = txt::Cast::parse(cast)?;
-        let mut active: HashMap<String, (usize, String, String)> = HashMap::new();
-        let mut seen_anchors: BTreeSet<String> = BTreeSet::new();
-        let mut angles: BTreeMap<String, f64> = BTreeMap::new();
-        let mut lines = Vec::new();
-        type ReadingEntry = (String, (String, Vec<(usize, usize)>));
-        let mut pending_readings: Vec<ReadingEntry> = Vec::new();
-        let mut pending_events: Vec<(String, EventPlacement)> = Vec::new();
-        let mut has_content = false;
-        let mut has_track = false;
-
-        let push_se_line = |lines: &mut Vec<Line>,
-                            active: &mut HashMap<String, (usize, String, String)>,
-                            line_number: usize,
-                            pending_id: String,
-                            label: String,
-                            action: txt::SeAction|
-         -> io::Result<()> {
-            let label = norm(&label);
-            let (mode, resolved_label, linked_start) = match action {
-                txt::SeAction::Once => (CueMode::OneShot, label, None),
-                txt::SeAction::StreamStart { stream } => {
-                    let stream_key = norm(&stream);
-                    if let Some((first, _, _)) = active.insert(
-                        stream_key.clone(),
-                        (line_number, pending_id.clone(), label.clone()),
-                    ) {
-                        return Err(invalid(format!(
-                            "line {line_number}, {stream_key:?}: continuous SE already started at line {first}"
-                        )));
-                    }
-                    (CueMode::Start, label, None)
-                }
-                txt::SeAction::StreamStop { stream } => {
-                    let stream_key = norm(&stream);
-                    let (_, start_id, start_label) =
-                        active.remove(&stream_key).ok_or_else(|| {
-                            invalid(format!(
-                                "line {line_number}, {stream_key:?}: continuous SE stop has no matching start"
-                            ))
-                        })?;
-                    (CueMode::Stop, start_label, Some(start_id))
-                }
-            };
-            lines.push(Line {
-                id: pending_id,
-                line_number,
-                kind: LineKind::Se {
-                    label: resolved_label,
-                    mode,
-                    linked_start,
-                },
-            });
-            Ok(())
-        };
-
-        for (line_number, raw) in txt::numbered_lines(&text) {
-            let trimmed = txt::trim_line(raw);
-            if trimmed.is_empty() || txt::is_rule_line(trimmed) {
-                continue;
-            }
-            let id = format!("pending:{line_number}");
-
-            if txt::parse_track_heading(trimmed).is_some() {
-                if has_track || has_content {
-                    return Err(invalid(format!("{line_number}行: トラック見出し重複")));
-                }
-                has_track = true;
-                lines.push(Line {
-                    id,
-                    line_number,
-                    kind: LineKind::Other(trimmed.to_owned()),
-                });
-                continue;
-            }
-            if let Some((acting_speaker, body)) = txt::parse_acting_line(trimmed) {
-                let normalized = norm(body);
-                if normalized.is_empty() {
-                    return Err(invalid("empty performance"));
-                }
-                if let Some(speaker_name) = acting_speaker {
-                    if cast.resolve(speaker_name).is_none() {
-                        return Err(invalid(format!(
-                            "{line_number}行: 演技対象が未登録または未指定です {speaker_name}"
-                        )));
-                    }
-                }
-                lines.push(Line {
-                    id,
-                    line_number,
-                    kind: LineKind::Performance(normalized),
-                });
-                continue;
-            }
-            if let Some((parsed_se, rest)) =
-                txt::parse_se_tag_prefix(trimmed, &cast, line_number, interpret_cues)?
-            {
-                if txt::trim_line(rest).is_empty() {
-                    if !interpret_cues {
-                        lines.push(Line {
-                            id,
-                            line_number,
-                            kind: LineKind::Other(trimmed.to_owned()),
-                        });
-                        continue;
-                    }
-                    txt::track_se_anchors(&parsed_se.anchor_id, &mut seen_anchors, line_number)?;
-                    has_content = true;
-                    push_se_line(
-                        &mut lines,
-                        &mut active,
-                        line_number,
-                        id,
-                        parsed_se.label,
-                        parsed_se.action,
-                    )?;
-                    continue;
-                }
-            }
-            if let Some(value) = txt::parse_stage_direction_tag(trimmed) {
-                let normalized = norm(value);
-                if normalized.is_empty() {
-                    return Err(invalid(format!("{line_number}行: ト書きが空です")));
-                }
-                lines.push(Line {
-                    id,
-                    line_number,
-                    kind: LineKind::StageDirection(normalized),
-                });
-                continue;
-            }
-            if txt::is_section_tag(trimmed) {
-                lines.push(Line {
-                    id,
-                    line_number,
-                    kind: LineKind::Other(trimmed.to_owned()),
-                });
-                continue;
-            }
-            if let Some(value) = trimmed
-                .strip_prefix("///")
-                .or_else(|| trimmed.strip_prefix("／／／"))
-            {
-                lines.push(Line {
-                    id,
-                    line_number,
-                    kind: LineKind::StageDirection(norm(value)),
-                });
-                continue;
-            }
-            if let Some(body) = txt::strip_standalone_parenthesized(trimmed) {
-                let kind = if is_standalone_se(body) {
-                    LineKind::Other(trimmed.to_owned())
-                } else {
-                    LineKind::StageDirection(body.to_owned())
-                };
-                lines.push(Line {
-                    id,
-                    line_number,
-                    kind,
-                });
-                continue;
-            }
-
-            let mut dialogue_slice = trimmed;
-            if let Some((binaural, rest)) = txt::parse_japanese_binaural_prefix(trimmed) {
-                angles.insert(cast.first_id().to_owned(), f64::from(binaural.angle));
-                lines.push(Line {
-                    id: format!("pending:{line_number}:binaural"),
-                    line_number,
-                    kind: LineKind::Binaural {
-                        angle: binaural.angle.to_string(),
-                        distance: binaural.distance_m.to_string(),
-                        voice: binaural.voice.to_owned(),
-                    },
-                });
-                let rest_trimmed = txt::trim_line(rest);
-                if rest_trimmed.is_empty() {
-                    continue;
-                }
-                dialogue_slice = rest_trimmed;
-            } else if let Some(note) = txt::classify_non_binaural_bracketed(trimmed) {
-                match note {
-                    txt::BracketedNote::TrackHeader => {
-                        lines.push(Line {
-                            id,
-                            line_number,
-                            kind: LineKind::Other(trimmed.to_owned()),
-                        });
-                        continue;
-                    }
-                    txt::BracketedNote::InvalidBinaural(inner) => {
-                        return Err(invalid(format!(
-                            "{line_number}行: 不正なバイノーラル定位タグ: 【{inner}】"
-                        )));
-                    }
-                    txt::BracketedNote::Performance => {
-                        lines.push(Line {
-                            id,
-                            line_number,
-                            kind: LineKind::Performance(trimmed.to_owned()),
-                        });
-                        continue;
-                    }
-                }
-            }
-
-            let parsed = txt::parse_speech(dialogue_slice, &cast, line_number, interpret_cues)?;
-            has_content = true;
-            if let Some(reading) = txt::build_reading_map(&parsed.text, &parsed.ruby_spans) {
-                pending_readings.push((id.clone(), reading));
-            }
-            let dialogue_pending_id = id.clone();
-            lines.push(Line {
-                id,
-                line_number,
-                kind: LineKind::Dialogue(parsed.text),
-            });
-            if interpret_cues {
-                txt::track_se_anchors(
-                    parsed
-                        .se_events
-                        .iter()
-                        .filter_map(|event| event.anchor_id.as_ref()),
-                    &mut seen_anchors,
-                    line_number,
-                )?;
-                for (se_idx, se_ev) in parsed.se_events.into_iter().enumerate() {
-                    let se_pending_id = format!("pending:{line_number}:se:{se_idx}");
-                    let offset = match &se_ev.at {
-                        EventAnchor::Cue(cue) => {
-                            parsed.cues.get(cue).map(|cue| cue.codepoint_offset)
-                        }
-                        EventAnchor::Start | EventAnchor::End => None,
-                    };
-                    let resolved_angle =
-                        se_ev.owner.as_deref().and_then(|s| angles.get(s).copied());
-                    push_se_line(
-                        &mut lines,
-                        &mut active,
-                        line_number,
-                        se_pending_id.clone(),
-                        se_ev.label,
-                        se_ev.action,
-                    )?;
-                    pending_events.push((
-                        se_pending_id,
-                        EventPlacement {
-                            offset,
-                            standalone: false,
-                            gap_override_s: None,
-                            utterance: Some(dialogue_pending_id.clone()),
-                            at: se_ev.at,
-                            owner: se_ev.owner,
-                            angle: resolved_angle,
-                            pan: se_ev.pan,
-                        },
-                    ));
-                }
-            }
+        if cast.is_some_and(|map| map.len() >= 2) {
+            let compiled = txt::parse_script_txt(&text, cast)?.into_compiled();
+            return compiled::load_value(compiled, sha256, interpret_cues);
         }
-        if let Some((label, (first, _, _))) = active
-            .iter()
-            .min_by_key(|(stream, (n, _, _))| (*n, *stream))
-        {
-            return Err(invalid(format!(
-                "line {first}, {label:?}: continuous SE has no matching stop"
-            )));
-        }
-        let keys: Vec<String> = lines
-            .iter()
-            .map(|line| {
-                let text = match &line.kind {
-                    LineKind::Dialogue(s) => format!("dialogue:{s}"),
-                    LineKind::StageDirection(s) => format!("stage:{s}"),
-                    LineKind::Performance(s) => format!("performance:{s}"),
-                    LineKind::Binaural {
-                        angle,
-                        distance,
-                        voice,
-                    } => format!("binaural:{angle:?}:{distance:?}:{voice:?}"),
-                    LineKind::Se { label, mode, .. } => format!("se:{label:?}:{mode:?}"),
-                    LineKind::Other(s) => format!("other:{s}"),
-                };
-                format!("{:x}", Sha256::digest(text.as_bytes()))
-            })
-            .collect();
-        let mut occurrences = HashMap::new();
-        let mut replacements = HashMap::new();
-        for (i, line) in lines.iter_mut().enumerate() {
-            let previous = if i == 0 { "start" } else { &keys[i - 1] };
-            let next = if i + 1 == keys.len() {
-                "end"
-            } else {
-                &keys[i + 1]
-            };
-            let key = (&keys[i], previous, next);
-            let occurrence = occurrences.entry(key).or_insert(0u64);
-            let mut h = Sha256::new();
-            h.update(b"otohane-script-line-v1\0");
-            for part in [keys[i].as_str(), previous, next] {
-                h.update((part.len() as u64).to_be_bytes());
-                h.update(part.as_bytes());
-            }
-            h.update(occurrence.to_be_bytes());
-            *occurrence += 1;
-            let digest = format!("{:x}", h.finalize());
-            let id = format!("line:{digest:.24}");
-            replacements.insert(line.id.clone(), id.clone());
-            line.id = id;
-        }
-        for line in &mut lines {
-            if let LineKind::Se {
-                linked_start: Some(id),
-                ..
-            } = &mut line.kind
-            {
-                *id = replacements
-                    .get(id)
-                    .expect("linked start is in the script")
-                    .clone();
-            }
-        }
-        let mut readings = BTreeMap::new();
-        for (pending_id, reading) in pending_readings {
-            if let Some(final_id) = replacements.get(&pending_id) {
-                readings.insert(final_id.clone(), reading);
-            }
-        }
-        let mut events = BTreeMap::new();
-        for (pending_se_id, mut placement) in pending_events {
-            if let Some(final_se_id) = replacements.get(&pending_se_id) {
-                if let Some(pending_utt_id) = placement.utterance.as_deref() {
-                    if let Some(final_utt_id) = replacements.get(pending_utt_id) {
-                        placement.utterance = Some(final_utt_id.clone());
-                    }
-                }
-                events.insert(final_se_id.clone(), placement);
-            }
-        }
-        Ok(Self {
-            sha256,
-            lines,
-            compiled: None,
-            readings,
-            events,
-        })
+        u2::load(&text, sha256, txt::Cast::parse(cast)?, interpret_cues)
     }
 }
 
@@ -811,8 +453,11 @@ mod tests {
         let (_, (reading, _)) = script.readings.iter().next().expect("reading entry");
         assert_eq!(reading, "よるの風が気持ちいいね。");
         assert_eq!(script.events.len(), 3);
-        let pause_targets = script.pause_targets().expect("pause_targets");
+        let pause_targets = script.pause_targets();
         assert_eq!(pause_targets.len(), 1);
+        let mut other = script.clone();
+        other.retain_voice("b").unwrap();
+        assert!(other.pause_targets().is_empty());
         let inspected = Script::inspect_json(&path, Some(&cast)).expect("inspect_json");
         assert_eq!(inspected["schema"], txt::SCRIPT_INSPECT_SCHEMA_VERSION);
         assert_eq!(inspected["mode"], "u2m");
@@ -888,6 +533,20 @@ mod tests {
         .expect("write bad binaural");
         assert!(Script::load(&bad_binaural).is_err());
         assert!(Script::inspect(&bad_binaural, None).is_err());
+    }
+
+    #[test]
+    fn compiled_fields_are_limited_to_their_own_block_kind() {
+        for (block, expected) in [
+            ("{id: b0001, kind: parallel_group, lead: {id: b0002, speaker: a, text: あ, offset_ms: 5}}",
+             "unknown script field offset_ms in parallel_group.lead"),
+            ("{id: b0001, kind: utterance, speaker: a, text: あ, se_events: [{id: se0001, label: tap, ref_speaker: a}]}",
+             "unknown script field ref_speaker in se_event"),
+        ] {
+            let text = format!("schema: otohane.script.v1\nvariant: recording\ncast: {{a: {{}}}}\ntimeline:\n  - {block}\n");
+            let error=compiled::load(&text,String::new(),true).unwrap_err();
+            assert_eq!(error.to_string(),expected);
+        }
     }
 
     #[test]

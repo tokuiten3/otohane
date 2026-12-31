@@ -138,7 +138,7 @@ impl VoicePlanner<'_> {
             ..
         } = self;
         let positions = &archive.analysis.dialogue_positions;
-        let targets = track.script.pause_targets()?;
+        let targets = track.script.pause_targets();
         let Some(acoustics) = archive
             .acoustics
             .as_ref()

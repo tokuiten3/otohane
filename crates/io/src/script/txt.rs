@@ -273,7 +273,63 @@ pub(crate) fn numbered_lines(text: &str) -> impl Iterator<Item = (usize, &str)> 
         })
 }
 
-pub(crate) fn is_rule_line(text: &str) -> bool {
+pub(super) enum TxtLine<'a> {
+    Blank,
+    Rule,
+    TrackHeading(String, String),
+    Acting(Option<&'a str>, &'a str),
+    StandaloneSe(ParsedSe),
+    StageDirection(&'a str),
+    Section,
+    SlashDirection(&'a str),
+    Parenthesized(&'a str),
+    Speech,
+}
+
+pub(super) fn classify_line<'a>(
+    line: &'a str,
+    cast: &Cast,
+    line_no: usize,
+    validate_owner: bool,
+) -> io::Result<TxtLine<'a>> {
+    if line.is_empty() {
+        return Ok(TxtLine::Blank);
+    }
+    if is_rule_line(line) {
+        return Ok(TxtLine::Rule);
+    }
+    if let Some((track, title)) = parse_track_heading(line) {
+        return Ok(TxtLine::TrackHeading(track, title));
+    }
+    if let Some((speaker, body)) = parse_acting_line(line) {
+        return Ok(TxtLine::Acting(speaker, body));
+    }
+    if let Some((se, rest)) = parse_se_tag_prefix(line, cast, line_no, validate_owner)? {
+        if trim_line(rest).is_empty() {
+            return Ok(TxtLine::StandaloneSe(se));
+        }
+    }
+    if let Some(body) = parse_stage_direction_tag(line) {
+        return Ok(TxtLine::StageDirection(body));
+    }
+    if cast.mode() == ScriptMode::U2 {
+        if is_section_tag(line) {
+            return Ok(TxtLine::Section);
+        }
+        if let Some(body) = line
+            .strip_prefix("///")
+            .or_else(|| line.strip_prefix("／／／"))
+        {
+            return Ok(TxtLine::SlashDirection(body));
+        }
+        if let Some(body) = strip_standalone_parenthesized(line) {
+            return Ok(TxtLine::Parenthesized(body));
+        }
+    }
+    Ok(TxtLine::Speech)
+}
+
+fn is_rule_line(text: &str) -> bool {
     let mut chars = text.chars();
     let is_rule = |c| matches!(c, '━' | '─' | '═' | '=' | '-' | '＝' | '―' | '～');
     chars.next().is_some_and(is_rule) && chars.next().is_some_and(is_rule) && chars.all(is_rule)
@@ -870,7 +926,7 @@ pub(crate) struct ParsedSpeech {
 pub(crate) fn build_reading_map(
     text: &str,
     ruby_spans: &[InspectRubySpan],
-) -> Option<(String, Vec<(usize, usize)>)> {
+) -> Option<super::ReadingMap> {
     if ruby_spans.is_empty() {
         return None;
     }
@@ -1326,23 +1382,6 @@ impl TxtParser {
     }
 
     fn line(&mut self, line: &str, line_no: usize) -> io::Result<&'static str> {
-        if line.is_empty() {
-            if let Turn::Open(Voice::Unison { spoken, .. }) = self.turn {
-                self.turn = if spoken { Turn::Idle } else { Turn::Dangling };
-            }
-            return Ok("blank");
-        }
-        if is_rule_line(line) {
-            return Ok("rule");
-        }
-        if let Some((track, title)) = parse_track_heading(line) {
-            if self.track.is_some() || !self.timeline.is_empty() {
-                return Err(line_err(line_no, "トラック見出し重複"));
-            }
-            self.track = Some(track);
-            self.title = Some(title);
-            return Ok("track_heading");
-        }
         let mode = self.cast.mode();
         if mode == ScriptMode::U2m {
             if let Some(duration_hint_sec) = parse_simultaneous_start(line, line_no)? {
@@ -1354,50 +1393,58 @@ impl TxtParser {
                 return Ok("parallel_end");
             }
         }
-        if let Some((speaker, body)) = parse_acting_line(line) {
-            self.acting(speaker, body, line_no)?;
-            return Ok("acting");
-        }
-        if let Some((se, rest)) = parse_se_tag_prefix(line, &self.cast, line_no, true)? {
-            if trim_line(rest).is_empty() {
+        Ok(match classify_line(line, &self.cast, line_no, true)? {
+            TxtLine::Blank => {
+                if let Turn::Open(Voice::Unison { spoken, .. }) = self.turn {
+                    self.turn = if spoken { Turn::Idle } else { Turn::Dangling };
+                }
+                "blank"
+            }
+            TxtLine::Rule => "rule",
+            TxtLine::TrackHeading(track, title) => {
+                if self.track.is_some() || !self.timeline.is_empty() {
+                    return Err(line_err(line_no, "トラック見出し重複"));
+                }
+                self.track = Some(track);
+                self.title = Some(title);
+                "track_heading"
+            }
+            TxtLine::Acting(speaker, body) => {
+                self.acting(speaker, body, line_no)?;
+                "acting"
+            }
+            TxtLine::StandaloneSe(se) => {
                 self.standalone_se(se, line_no)?;
-                return Ok("se_event");
+                "se_event"
             }
-        }
-        if let Some(body) = parse_stage_direction_tag(line) {
-            let direction = normalize_inline(trim_line(body));
-            if direction.is_empty() {
-                return Err(line_err(line_no, "ト書きが空です"));
-            }
-            self.direction = Some(direction);
-            return Ok("stage_direction");
-        }
-        match mode {
-            ScriptMode::U2 => {
-                if is_section_tag(line) {
-                    return Ok("section");
+            TxtLine::StageDirection(body) => {
+                let direction = normalize_inline(trim_line(body));
+                if direction.is_empty() {
+                    return Err(line_err(line_no, "ト書きが空です"));
                 }
-                if let Some(body) = line
-                    .strip_prefix("///")
-                    .or_else(|| line.strip_prefix("／／／"))
-                    .or_else(|| strip_standalone_parenthesized(line))
-                {
-                    let direction = normalize_inline(trim_line(body));
-                    if !direction.is_empty() {
-                        self.direction = Some(direction);
-                    }
-                    return Ok("stage_direction");
-                }
+                self.direction = Some(direction);
+                "stage_direction"
             }
-            ScriptMode::U2m => {
-                if let Some((header_raw, body)) = line.split_once('：') {
-                    if let Some(header) = parse_speaker_header(header_raw, &self.cast, line_no)? {
-                        return self.speaker_header(header, trim_line(body), line_no);
+            TxtLine::Section => "section",
+            TxtLine::SlashDirection(body) | TxtLine::Parenthesized(body) => {
+                let direction = normalize_inline(trim_line(body));
+                if !direction.is_empty() {
+                    self.direction = Some(direction);
+                }
+                "stage_direction"
+            }
+            TxtLine::Speech => {
+                if mode == ScriptMode::U2m {
+                    if let Some((header_raw, body)) = line.split_once('：') {
+                        if let Some(header) = parse_speaker_header(header_raw, &self.cast, line_no)?
+                        {
+                            return self.speaker_header(header, trim_line(body), line_no);
+                        }
                     }
                 }
+                return self.speech(line, line_no);
             }
-        }
-        self.speech(line, line_no)
+        })
     }
 
     fn open_simultaneous(
