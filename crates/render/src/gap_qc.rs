@@ -3,7 +3,7 @@ use std::ops::Range;
 #[cfg(test)]
 mod tests;
 
-use otohane_dsp::seam_level::SEAM_FLOOR_QUANTILE;
+use otohane_dsp::{seam_level::SEAM_FLOOR_QUANTILE, silence::DIGITAL_SILENCE_DBFS};
 use otohane_plan::{
     decisions::Severity,
     edit_v3::{DropReasonV3, EditLedgerV3, SegmentKindV3},
@@ -177,7 +177,7 @@ fn rms_db(energy: f64, frames: usize) -> f64 {
     if energy > 0.0 {
         10.0 * (energy / frames as f64).log10()
     } else {
-        -200.0
+        DIGITAL_SILENCE_DBFS
     }
 }
 
@@ -227,7 +227,7 @@ fn protected_short_fade(
     ]
     .into_iter()
     .map(|side| peak_rms(&side, QUIET_WINDOW).1)
-    .fold(-200.0, f64::max);
+    .fold(DIGITAL_SILENCE_DBFS, f64::max);
     let gap = before + after;
     Ok(
         (active > ADJACENT_ACTIVE_DB || gap >= MIN_SEAM_GAP).then_some({
@@ -451,7 +451,7 @@ fn silent_use_levels(pcm: StereoVoice<'_>, ranges: &[Range<usize>]) -> Result<Op
         return Ok(None);
     }
     let mut energy = 0.;
-    let mut peak = -200.0_f64;
+    let mut peak = DIGITAL_SILENCE_DBFS;
     for range in ranges {
         let stats = range_levels(pcm, range.clone())?;
         energy += stats.energy;

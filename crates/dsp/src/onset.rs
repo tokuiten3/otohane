@@ -1,4 +1,4 @@
-use crate::stats::quantile;
+use crate::{silence::DIGITAL_SILENCE_DBFS, stats::quantile};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SourceOnset {
@@ -49,7 +49,7 @@ pub fn source_onset<E>(
     }
     let mut nonzero: Vec<_> = levels
         .iter()
-        .filter_map(|&(_, db)| (db > -200.0).then_some(db))
+        .filter_map(|&(_, db)| (db > DIGITAL_SILENCE_DBFS).then_some(db))
         .collect();
     let Some(floor_db) = quantile(&mut nonzero, 0.1) else {
         return Ok(None);

@@ -1,6 +1,6 @@
 use crate::types::*;
 use crate::{Error, Result};
-use otohane_dsp::stats::median;
+use otohane_dsp::{silence::DIGITAL_SILENCE_DBFS, stats::median};
 use otohane_plan::timeline::{Seam, TimelineIr};
 use std::collections::{BTreeMap, HashMap};
 
@@ -333,7 +333,11 @@ fn align(f: &mut impl Signal, r: &mut impl Signal) -> Result<Vec<AlignmentWindow
             |&v| v,
         ));
     }
-    let mut nz: Vec<_> = lv.iter().copied().filter(|x| *x > -200.0).collect();
+    let mut nz: Vec<_> = lv
+        .iter()
+        .copied()
+        .filter(|x| *x > DIGITAL_SILENCE_DBFS)
+        .collect();
     if nz.is_empty() {
         return Err(Error::new("voice has no nonzero alignment windows"));
     }
@@ -623,10 +627,10 @@ fn click_measurement<T>(
         .0
         .iter()
         .map(|frame| rms_db(frame, &sample))
-        .filter(|x| *x > -200.0)
+        .filter(|x| *x > DIGITAL_SILENCE_DBFS)
         .collect();
     let floor_db = if floor.is_empty() {
-        -200.0
+        DIGITAL_SILENCE_DBFS
     } else {
         percentile(&mut floor, 0.1)
     };

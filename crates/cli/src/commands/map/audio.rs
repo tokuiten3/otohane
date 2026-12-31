@@ -4,7 +4,7 @@ use std::{fs::File, io, io::Write, path::Path};
 
 use otohane_dsp::{
     excerpt::{window_frames, BandMeter},
-    silence::{quiet_cutoff_db, PAUSE_SPIKE_MARGIN_DB},
+    silence::{quiet_cutoff_db, DIGITAL_SILENCE_DBFS, PAUSE_SPIKE_MARGIN_DB},
 };
 use otohane_io::{
     audio::AudioReader,
@@ -19,6 +19,7 @@ use super::Span;
 use crate::pass::SPLICE_ABSOLUTE_DBFS;
 use crate::wav;
 
+const DIGITAL_SILENCE: f32 = DIGITAL_SILENCE_DBFS as f32;
 const LISTEN_PEAK_DBFS: f64 = -1.0;
 const SPLICE_FLOOR_MARGIN_DB: f32 = 20.0;
 const SPLICE_VALLEY_SEARCH_MS: i64 = 1_000;
@@ -116,7 +117,7 @@ impl Envelope {
         let mint_quiet_below = ((f64::from(floor) + PAUSE_SPIKE_MARGIN_DB) as f32).min(peak);
         let mut audible: Vec<Span> = Vec::new();
         for (index, &level) in levels.iter().enumerate() {
-            if level > -200.0 && level >= quiet_below {
+            if level > DIGITAL_SILENCE && level >= quiet_below {
                 let start = index as i64 * window as i64;
                 let end = (start + window as i64).min(frames);
                 match audible.last_mut() {
@@ -201,7 +202,7 @@ impl Envelope {
                 let level = levels[VALLEY_MIN_WINDOWS / 2];
                 let valid = levels
                     .iter()
-                    .all(|&level| level < threshold || level == -200.0);
+                    .all(|&level| level < threshold || level == DIGITAL_SILENCE);
                 let frame = span[0] + (span[1] - span[0]) / 2;
                 (valid && start < frame && frame < end).then_some((level, frame))
             })
@@ -221,7 +222,7 @@ impl Envelope {
                 values.sort_unstable_by(f32::total_cmp);
                 Some(values[VALLEY_PEAK_WINDOWS / 2])
             })
-            .filter(|level| level.is_finite() && *level > -200.0)
+            .filter(|level| level.is_finite() && *level > DIGITAL_SILENCE)
             .fold(None, |peak, level| {
                 Some(peak.map_or(level, |peak: f32| peak.max(level)))
             })
@@ -243,7 +244,7 @@ impl Envelope {
                 let to = (from + self.window).min(self.frames);
                 ([from, to], self.levels[index as usize])
             })
-            .filter(|&(_, level)| level < self.mint_quiet_below || level == -200.0)
+            .filter(|&(_, level)| level < self.mint_quiet_below || level == DIGITAL_SILENCE)
     }
 
     pub(super) fn loud_splice(&self, frame: i64, bounds: Span, rate: u32) -> Option<LoudSplice> {
@@ -342,7 +343,7 @@ impl Envelope {
 
     pub(super) fn mint_quiet_at(&self, frame: i64) -> bool {
         let level = self.levels[(frame / self.window) as usize];
-        level < self.mint_quiet_below || level == -200.0
+        level < self.mint_quiet_below || level == DIGITAL_SILENCE
     }
 
     pub(super) fn wait_quiet(&self, [start, end]: Span) -> bool {
@@ -350,7 +351,7 @@ impl Envelope {
         let last = (end as u64).div_ceil(self.window as u64) as usize;
         self.levels[first..last]
             .iter()
-            .all(|&level| level <= -200.0 || level < self.floor + 3.0)
+            .all(|&level| level <= DIGITAL_SILENCE || level < self.floor + 3.0)
     }
 }
 

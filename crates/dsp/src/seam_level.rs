@@ -1,4 +1,4 @@
-use crate::stats::quantile;
+use crate::{silence::DIGITAL_SILENCE_DBFS, stats::quantile};
 use serde::{Deserialize, Serialize};
 
 pub const SEAM_LEVEL_SECONDS: f64 = 0.02;
@@ -114,7 +114,9 @@ pub fn join_attenuation(
     let gain =
         joined_rms(out_left, out_right)? - joined_rms(reference.get(left)?, reference.get(right)?)?;
     let reference = rms_db(reference.get(center_window.clone())?).ok()??;
-    let output = rms_db(out.get(center_window)?).ok()?.unwrap_or(-200.0);
+    let output = rms_db(out.get(center_window)?)
+        .ok()?
+        .unwrap_or(DIGITAL_SILENCE_DBFS);
     Some(round1(reference + gain - output))
 }
 

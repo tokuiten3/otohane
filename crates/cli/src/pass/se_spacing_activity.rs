@@ -1,7 +1,7 @@
 use crate::util::{invalid, InvalidResultExt};
 use std::io;
 
-use otohane_dsp::silence::{levels_db, quiet_cutoff_db};
+use otohane_dsp::silence::{levels_db, quiet_cutoff_db, DIGITAL_SILENCE_DBFS};
 use otohane_io::{envelope_levels::EnvelopeLevels, observations::pause_window_frames};
 use otohane_plan::{
     bundle::Channels,
@@ -14,15 +14,20 @@ use super::acoustics::LoadedAcoustics;
 
 pub(crate) const SPLICE_ABSOLUTE_DBFS: f32 = -48.0;
 
+const DIGITAL_SILENCE: f32 = DIGITAL_SILENCE_DBFS as f32;
 const MAX_IGNORED_SPIKE_WINDOWS: usize = 2;
 const MIN_QUIET_SHOULDER_WINDOWS: usize = 5;
 
 fn channel_active_cutoff_db(levels: &[f32]) -> Option<f32> {
     let (floor, cutoff) = quiet_cutoff_db(levels)?;
-    if floor > -200.0 {
+    if floor > DIGITAL_SILENCE {
         return Some(cutoff);
     }
-    let nz: Vec<f32> = levels.iter().copied().filter(|&db| db > -200.0).collect();
+    let nz: Vec<f32> = levels
+        .iter()
+        .copied()
+        .filter(|&db| db > DIGITAL_SILENCE)
+        .collect();
     let (_, nz_cutoff) = quiet_cutoff_db(&nz)?;
     Some(nz_cutoff.min(SPLICE_ABSOLUTE_DBFS))
 }
@@ -83,7 +88,7 @@ pub(super) fn channel_active_from_levels(
             continue;
         };
         for (slot, level) in active.iter_mut().zip(dbfs) {
-            if level > -200.0 && level >= cutoff {
+            if level > DIGITAL_SILENCE && level >= cutoff {
                 *slot = true;
             }
         }

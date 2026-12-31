@@ -1,5 +1,6 @@
 use std::io;
 
+use otohane_dsp::silence::DIGITAL_SILENCE_DBFS;
 use otohane_io::audio::AudioReader;
 
 use crate::wav::{read_exact_frames, seek_range};
@@ -38,12 +39,12 @@ pub(super) fn apply_gain_and_floor(
     applied_gain_db: f64,
     quiet_floor_dbfs: Option<f64>,
 ) -> Levels {
-    let dbfs = |power: f64| (10.0 * power.log10() + applied_gain_db).max(-200.0);
+    let dbfs = |power: f64| (10.0 * power.log10() + applied_gain_db).max(DIGITAL_SILENCE_DBFS);
     let max_window_dbfs = dbfs(levels.max_window_power);
     Levels {
         peak_dbfs: levels.peak_power.map(dbfs),
         floor_excess_db: quiet_floor_dbfs
-            .map(|floor| max_window_dbfs - (floor + applied_gain_db).max(-200.0)),
+            .map(|floor| max_window_dbfs - (floor + applied_gain_db).max(DIGITAL_SILENCE_DBFS)),
     }
 }
 

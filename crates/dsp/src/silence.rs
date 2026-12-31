@@ -1,5 +1,8 @@
 use crate::numeric::pairwise_sum;
 
+/// Level reported for audio without any energy.
+pub const DIGITAL_SILENCE_DBFS: f64 = -200.0;
+
 pub const WINDOW_SECONDS: f64 = 0.02;
 pub const FLOOR_QUANTILE: f64 = 0.10;
 pub const QUIET_MARGIN_DB: f64 = 6.0;
