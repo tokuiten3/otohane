@@ -208,13 +208,7 @@ impl Timeline {
                 return Err(invalid("voice lane clock or speaker mismatch"));
             }
             timeline.lanes.insert(speaker.clone(), input.empty_lane());
-            timeline.pans.extend(
-                input
-                    .ledger
-                    .pans()
-                    .iter()
-                    .map(|(cue, pan)| (cue.as_str().to_owned(), pan.value())),
-            );
+
             input.cut_clips(&mut parts)?;
         }
         let parts = parts

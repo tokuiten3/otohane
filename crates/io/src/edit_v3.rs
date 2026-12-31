@@ -1,6 +1,7 @@
 use crate::invalid;
+use crate::parse_id;
 use otohane_plan::{
-    decisions::{BindingInput, Id, MarkerBinding, PointEdge, SourceBinding},
+    decisions::{BindingInput, MarkerBinding, PointEdge, SourceBinding},
     edit::TrackDecisions,
     edit_v3::{
         AcceptedFindingV3, BoundaryCatalog, BoundaryPoint, EditLedgerV3, HeardLineV3,
@@ -64,7 +65,7 @@ struct SourceAnchorDocument {
     voice: String,
     segment: String,
     boundary: String,
-    edge: AnchorEdge,
+    edge: PointEdge,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -79,34 +80,6 @@ struct AnchorDocument {
     role: otohane_plan::edit_v3::SeAnchorRole,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum AnchorEdge {
-    Start,
-    End,
-    Inside,
-}
-
-impl From<AnchorEdge> for PointEdge {
-    fn from(value: AnchorEdge) -> Self {
-        match value {
-            AnchorEdge::Start => Self::Start,
-            AnchorEdge::End => Self::End,
-            AnchorEdge::Inside => Self::Inside,
-        }
-    }
-}
-
-impl From<PointEdge> for AnchorEdge {
-    fn from(value: PointEdge) -> Self {
-        match value {
-            PointEdge::Start => Self::Start,
-            PointEdge::End => Self::End,
-            PointEdge::Inside => Self::Inside,
-        }
-    }
-}
-
 impl From<&SeAnchorV3> for AnchorDocument {
     fn from(value: &SeAnchorV3) -> Self {
         Self {
@@ -115,7 +88,7 @@ impl From<&SeAnchorV3> for AnchorDocument {
                 voice: s.voice.as_str().into(),
                 segment: s.segment.as_str().into(),
                 boundary: value.boundary_id.as_str().into(),
-                edge: s.edge.into(),
+                edge: s.edge,
             }),
             boundary_id: value
                 .source
@@ -136,7 +109,7 @@ impl TryFrom<AnchorDocument> for SeAnchorV3 {
                 Some(otohane_plan::edit_v3::SourceAnchor {
                     voice: parse_id(s.voice)?,
                     segment: parse_id(s.segment)?,
-                    edge: s.edge.into(),
+                    edge: s.edge,
                 }),
             ),
             _ => return Err(invalid("SE requires exactly one boundary binding")),
@@ -153,9 +126,6 @@ impl TryFrom<AnchorDocument> for SeAnchorV3 {
                 .map_err(invalid)?,
         })
     }
-}
-fn parse_id(value: String) -> io::Result<Id> {
-    Id::parse(value).map_err(invalid)
 }
 
 pub fn encode_edit_v3(ledger: &EditLedgerV3) -> io::Result<String> {
@@ -325,6 +295,7 @@ fn source_clock(id: u64, sample_rate: u32) -> io::Result<Clock<Source>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use otohane_plan::decisions::Id;
     use otohane_plan::edit::HeardLineAttribution;
     use serde_json::json;
 

@@ -11,16 +11,22 @@ impl Timeline {
         script: &Script,
         inputs: &BTreeMap<String, LaneInput<'_>>,
     ) -> io::Result<()> {
-        use otohane_plan::{decisions::PointEdge, edit_v4::Anchor};
+        use otohane_plan::{
+            decisions::PointEdge,
+            edit_v4::{Anchor, ProgramEdge},
+        };
         let mut overrides = BTreeMap::new();
         for (speaker, input) in inputs {
             for (id, anchor) in input.ledger.anchors() {
                 if !script.events.contains_key(id.as_str())
                     || overrides
-                        .insert(id.as_str(), (speaker, input, anchor))
+                        .insert(id.as_str(), (speaker, input, &anchor.target))
                         .is_some()
                 {
                     return Err(invalid("unknown or duplicate SE anchor"));
+                }
+                if let Some(pan) = anchor.pan {
+                    self.pans.insert(id.as_str().to_owned(), pan.value());
                 }
             }
         }
@@ -29,7 +35,7 @@ impl Timeline {
                 Some((_, _, Anchor::Program { block_id, edge })) => self
                     .blocks
                     .get(block_id.as_str())
-                    .map(|span| span[usize::from(*edge == PointEdge::End)]),
+                    .map(|span| span[usize::from(*edge == ProgramEdge::End)]),
                 Some((
                     speaker,
                     input,

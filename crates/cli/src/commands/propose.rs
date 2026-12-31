@@ -127,45 +127,6 @@ fn resolve_lane_maps(
     Ok(resolved)
 }
 
-fn encode_partial_v4(
-    work_id: &str,
-    track: &Track,
-    proposals: &[map::LaneProposal],
-) -> io::Result<Vec<u8>> {
-    let mut voices = serde_json::Map::new();
-    for (speaker, proposal) in track.voices.keys().zip(proposals) {
-        let edit_text = otohane_io::edit_v3::encode_edit_v3(&proposal.ledger)?;
-        otohane_io::edit_v3::decode_edit_v3(&edit_text)?;
-        let edit: Value = serde_json::from_str(&edit_text).map_err(invalid)?;
-        let allocations: Vec<Value> = proposal
-            .allocations
-            .iter()
-            .map(|a| {
-                json!({
-                    "segment": a.segment.as_str(),
-                    "utterance_id": a.utterance_id.as_str(),
-                    "src_start": a.source.start().value(),
-                    "src_end": a.source.end().value(),
-                })
-            })
-            .collect();
-        voices.insert(
-            speaker.clone(),
-            json!({
-                "edit": edit,
-                "allocations": allocations,
-            }),
-        );
-    }
-    serde_json::to_vec_pretty(&json!({
-        "schema": otohane_plan::edit_v4::SCHEMA,
-        "work_id": work_id,
-        "track": track.name,
-        "voices": voices,
-    }))
-    .map_err(invalid)
-}
-
 fn publish_new(out: &Path, encoded: &[u8]) -> io::Result<()> {
     otohane_persistence::create_immutable_bytes(out, encoded)
         .map_err(|error| match io::Error::from(error) {
@@ -227,7 +188,17 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
         otohane_io::edit_v3::decode_edit_v3(&encoded)?;
         encoded.into_bytes()
     } else if has_unadopted {
-        encode_partial_v4(&work.work_id, track, &proposals)?
+        let voices = track
+            .voices
+            .keys()
+            .cloned()
+            .zip(
+                proposals
+                    .into_iter()
+                    .map(|proposal| (proposal.ledger, proposal.allocations)),
+            )
+            .collect();
+        otohane_io::edit_v4::encode_draft(&work.work_id, &track.name, &voices)?
     } else {
         let slots = Script::load_with_cast(&track.script, work.cast())?.voice_slots()?;
         let mut voices = BTreeMap::new();
@@ -238,7 +209,6 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
                 slots
                     .get(speaker)
                     .ok_or_else(|| invalid(format!("台本に話者がありません: {speaker}")))?,
-                BTreeMap::new(),
                 BTreeMap::new(),
             )
             .map_err(invalid)?;
@@ -315,6 +285,12 @@ mod tests {
             .join("Tr1")
             .join("edit.proposed.json");
         assert!(expected_out.is_file());
+        assert_eq!(
+            otohane_io::snapshot::hash_path(&expected_out)
+                .unwrap()
+                .to_hex(),
+            "0d1d37e5b72fec41e50ff393607a45963a7f93800b284d2ac0c2b364097e960a"
+        );
         let written: Value =
             serde_json::from_slice(&fs::read(&expected_out).expect("read proposed"))
                 .expect("parse proposed");
@@ -373,6 +349,10 @@ mod tests {
         );
         assert!(speaker_b["unreviewed_segments"].as_u64().unwrap_or(0) >= 1);
 
+        assert_eq!(
+            otohane_io::snapshot::hash_path(&out).unwrap().to_hex(),
+            "90c204528b759680c75b0eca19ea55a243b6e3cf1e1e6ddb5d2c7c447c5c8e07"
+        );
         let written: Value =
             serde_json::from_slice(&fs::read(&out).expect("read proposed")).expect("parse");
         assert_eq!(written["schema"], json!("otohane.edit.v4"));

@@ -1,11 +1,12 @@
 use crate::invalid;
+use crate::parse_id;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
 };
 
 use otohane_plan::{
-    decisions::{Id, MarkerBinding, SourceBinding},
+    decisions::{MarkerBinding, SourceBinding},
     discovery::{
         AnalysisSet, CandidateInput, DiscoveryGroupInput, DiscoveryGroupKindInput,
         SpanGroupEvidence, ANALYSIS_SCHEMA as SCHEMA,
@@ -479,7 +480,7 @@ impl Document {
         }
         let mut dialogue = BTreeSet::new();
         for line in &self.dialogue {
-            check_id(&line.dialogue_id)?;
+            parse_id(&line.dialogue_id)?;
             check_text(&line.text, "dialogue text")?;
             if !dialogue.insert(line.dialogue_id.as_str()) {
                 return Err(invalid("duplicate dialogue id"));
@@ -533,7 +534,7 @@ impl Document {
             }
         }
         for recovered in &self.recovered_dialogue_positions {
-            check_id(&recovered.dialogue_id)?;
+            parse_id(&recovered.dialogue_id)?;
             if !dialogue.contains(recovered.dialogue_id.as_str())
                 || recovered.mean_probability_x10000 > 10_000
                 || recovered.supported_tokens > recovered.total_tokens
@@ -616,7 +617,7 @@ impl Document {
         }
         let mut evidence_ids = BTreeSet::new();
         for item in self.independent_gap_evidence {
-            check_id(&item.observation_id)?;
+            parse_id(&item.observation_id)?;
             check_text(&item.reason, "independent gap reason")?;
             validate_origin(
                 Some(item.origin),
@@ -677,7 +678,7 @@ impl Observation {
         dialogue: &BTreeSet<&str>,
         marker_channels: Option<u32>,
     ) -> io::Result<()> {
-        check_id(&self.observation_id)?;
+        parse_id(&self.observation_id)?;
         let range =
             SourceRange::from_values(extent.clock(), self.start, self.end).map_err(invalid)?;
         if !extent.contains(range).map_err(invalid)? {
@@ -754,7 +755,7 @@ impl Observation {
             let mut ids = BTreeSet::new();
             let mut prior = self.start;
             for segment in segments {
-                check_id(&segment.observation_id)?;
+                parse_id(&segment.observation_id)?;
                 check_text(&segment.text, "ASR segment text")?;
                 check_text(&segment.classification, "ASR classification")?;
                 if segment.position_verified {
@@ -880,10 +881,6 @@ fn require_dialogue(id: &str, known: &BTreeSet<&str>) -> io::Result<()> {
         return Err(invalid(format!("unknown dialogue {id}")));
     }
     Ok(())
-}
-
-fn check_id(id: &str) -> io::Result<Id> {
-    Id::parse(id.into()).map_err(invalid)
 }
 
 fn check_text(text: &str, description: &str) -> io::Result<()> {

@@ -165,12 +165,14 @@ impl MarkerBinding {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PointEdge {
-    Inside,
     Start,
     End,
+    Inside,
 }
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourcePoint {
     sample: SourceFrame,

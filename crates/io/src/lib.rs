@@ -26,3 +26,7 @@ mod test_wav;
 fn invalid(reason: impl std::fmt::Display) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, reason.to_string())
 }
+
+fn parse_id(value: impl Into<String>) -> std::io::Result<otohane_plan::decisions::Id> {
+    otohane_plan::decisions::Id::parse(value.into()).map_err(invalid)
+}

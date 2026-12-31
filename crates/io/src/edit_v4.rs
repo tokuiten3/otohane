@@ -1,11 +1,8 @@
-use crate::{
-    edit_v3::{self, AnchorEdge},
-    invalid,
-};
+use crate::{edit_v3, invalid, parse_id};
 use otohane_plan::{
     decisions::{Id, PointEdge, VoiceKey},
-    edit_v3::BoundaryPoint,
-    edit_v4::{Anchor, SegmentAllocation, VoiceLedger, SCHEMA},
+    edit_v3::{BoundaryPoint, EditLedgerV3},
+    edit_v4::{Anchor, BoundAnchor, ProgramEdge, SegmentAllocation, VoiceLedger, SCHEMA},
     interval::SourceRange,
 };
 use serde::{Deserialize, Serialize};
@@ -36,7 +33,7 @@ enum Target {
         voice: String,
         segment: String,
         boundary: String,
-        edge: AnchorEdge,
+        edge: PointEdge,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -65,29 +62,36 @@ fn pan_value<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<f64>, 
         .transpose()
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum ProgramEdge {
-    Start,
-    End,
-}
-impl From<ProgramEdge> for PointEdge {
-    fn from(value: ProgramEdge) -> Self {
-        match value {
-            ProgramEdge::Start => Self::Start,
-            ProgramEdge::End => Self::End,
+impl Target {
+    fn bind(self, track: &Id) -> io::Result<BoundAnchor> {
+        let pan = match &self {
+            Self::Program { pan, .. } | Self::Source { pan, .. } => *pan,
         }
-    }
-}
-impl TryFrom<PointEdge> for ProgramEdge {
-    type Error = io::Error;
-
-    fn try_from(value: PointEdge) -> io::Result<Self> {
-        match value {
-            PointEdge::Start => Ok(Self::Start),
-            PointEdge::End => Ok(Self::End),
-            PointEdge::Inside => Err(invalid("invalid program anchor edge")),
-        }
+        .map(otohane_plan::se::Pan::new)
+        .transpose()
+        .map_err(invalid)?;
+        let target = match self {
+            Self::Program { block_id, edge, .. } => Anchor::Program {
+                block_id: parse_id(block_id)?,
+                edge,
+            },
+            Self::Source {
+                voice,
+                segment,
+                boundary,
+                edge,
+                ..
+            } => Anchor::Source {
+                voice: VoiceKey {
+                    track: track.clone(),
+                    speaker: Some(parse_id(voice)?),
+                },
+                segment: parse_id(segment)?,
+                boundary: parse_id(boundary)?,
+                edge,
+            },
+        };
+        Ok(BoundAnchor { target, pan })
     }
 }
 
@@ -98,10 +102,6 @@ struct Allocation {
     utterance_id: String,
     src_start: i64,
     src_end: i64,
-}
-
-fn id(text: String) -> io::Result<Id> {
-    Id::parse(text).map_err(invalid)
 }
 
 pub fn decode(
@@ -129,54 +129,21 @@ pub fn decode(
                 .into_iter()
                 .map(|a| {
                     Ok(SegmentAllocation {
-                        segment: id(a.segment)?,
-                        utterance_id: id(a.utterance_id)?,
+                        segment: parse_id(a.segment)?,
+                        utterance_id: parse_id(a.utterance_id)?,
                         source: SourceRange::from_values(source.clock(), a.src_start, a.src_end)
                             .map_err(invalid)?,
                     })
                 })
                 .collect::<io::Result<_>>()?;
-            let mut pans = BTreeMap::new();
+
             let anchors = lane
                 .se_anchors
                 .into_iter()
-                .map(|(key, target)| {
-                    if let Some(p) = match &target {
-                        Target::Program { pan, .. } | Target::Source { pan, .. } => *pan,
-                    } {
-                        pans.insert(
-                            id(key.clone())?,
-                            otohane_plan::se::Pan::new(p).map_err(invalid)?,
-                        );
-                    }
-                    let target = match target {
-                        Target::Program {
-                            block_id, edge: e, ..
-                        } => Anchor::Program {
-                            block_id: id(block_id)?,
-                            edge: e.into(),
-                        },
-                        Target::Source {
-                            voice,
-                            segment,
-                            boundary,
-                            edge: e,
-                            ..
-                        } => Anchor::Source {
-                            voice: VoiceKey {
-                                track: source.track_id().clone(),
-                                speaker: Some(id(voice)?),
-                            },
-                            segment: id(segment)?,
-                            boundary: id(boundary)?,
-                            edge: e.into(),
-                        },
-                    };
-                    Ok((id(key)?, target))
-                })
+                .map(|(key, target)| Ok((parse_id(key)?, target.bind(source.track_id())?)))
                 .collect::<io::Result<_>>()?;
-            let ledger = VoiceLedger::new(edit, allocations, &slots[&speaker], anchors, pans)
-                .map_err(invalid)?;
+            let ledger =
+                VoiceLedger::new(edit, allocations, &slots[&speaker], anchors).map_err(invalid)?;
             Ok((speaker, ledger))
         })
         .collect()
@@ -188,6 +155,44 @@ pub fn encode(voices: &BTreeMap<String, VoiceLedger>) -> io::Result<Vec<u8>> {
 
 pub fn encode_without_accepts(voices: &BTreeMap<String, VoiceLedger>) -> io::Result<Vec<u8>> {
     encode_inner(voices, false)
+}
+
+fn allocations(parts: &[SegmentAllocation]) -> Vec<Allocation> {
+    parts
+        .iter()
+        .map(|a| Allocation {
+            segment: a.segment.as_str().into(),
+            utterance_id: a.utterance_id.as_str().into(),
+            src_start: a.source.start().value(),
+            src_end: a.source.end().value(),
+        })
+        .collect()
+}
+
+pub fn encode_draft(
+    work_id: &str,
+    track: &str,
+    voices: &BTreeMap<String, (EditLedgerV3, Vec<SegmentAllocation>)>,
+) -> io::Result<Vec<u8>> {
+    let mut doc = Document {
+        schema: SCHEMA.into(),
+        work_id: work_id.into(),
+        track: track.into(),
+        voices: BTreeMap::new(),
+    };
+    for (speaker, (ledger, parts)) in voices {
+        let edit = edit_v3::document(ledger, ledger.accepted_findings());
+        edit_v3::decode_edit_v3(&serde_json::to_string(&edit).map_err(invalid)?)?;
+        doc.voices.insert(
+            speaker.clone(),
+            Lane {
+                edit,
+                allocations: allocations(parts),
+                se_anchors: BTreeMap::new(),
+            },
+        );
+    }
+    serde_json::to_vec_pretty(&doc).map_err(invalid)
 }
 
 fn encode_inner(
@@ -220,16 +225,7 @@ fn encode_inner(
         } else {
             edit_v3::document(edit, &[])
         };
-        let allocations = voice
-            .allocations()
-            .iter()
-            .map(|a| Allocation {
-                segment: a.segment.as_str().into(),
-                utterance_id: a.utterance_id.as_str().into(),
-                src_start: a.source.start().value(),
-                src_end: a.source.end().value(),
-            })
-            .collect();
+        let allocations = allocations(voice.allocations());
         doc.voices.insert(
             speaker.clone(),
             Lane {
@@ -239,11 +235,11 @@ fn encode_inner(
                     .anchors()
                     .iter()
                     .map(|(key, a)| {
-                        let pan = voice.pans().get(key).map(|p| p.value());
-                        let target = match a {
+                        let pan = a.pan.map(|p| p.value());
+                        let target = match &a.target {
                             Anchor::Program { block_id, edge } => Target::Program {
                                 block_id: block_id.as_str().into(),
-                                edge: (*edge).try_into()?,
+                                edge: *edge,
                                 pan,
                             },
                             Anchor::Source {
@@ -260,7 +256,7 @@ fn encode_inner(
                                     .into(),
                                 segment: segment.as_str().into(),
                                 boundary: boundary.as_str().into(),
-                                edge: (*edge).into(),
+                                edge: *edge,
                                 pan,
                             },
                         };
@@ -320,6 +316,25 @@ mod tests {
             BTreeMap::from([(Id::parse("b0001".into()).unwrap(), 0)]),
         )]);
         let bytes = serde_json::to_vec(&doc).unwrap();
+        for (target, expected) in [
+            (
+                json!({"kind":"source","voice":"a","segment":"u0","boundary":"s","edge":"other"}),
+                "unknown variant `other`, expected one of `start`, `end`, `inside`",
+            ),
+            (
+                json!({"kind":"program","block_id":"b0001","edge":"inside"}),
+                "unknown variant `inside`, expected `start` or `end`",
+            ),
+        ] {
+            let mut invalid = doc.clone();
+            invalid["voices"]["a"]["se_anchors"]["se0001"] = target;
+            assert_eq!(
+                decode(&serde_json::to_vec(&invalid).unwrap(), &slots)
+                    .unwrap_err()
+                    .to_string(),
+                expected
+            );
+        }
         let base = decode(&bytes, &slots).unwrap();
 
         let mut accepted_doc = doc.clone();
