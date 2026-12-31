@@ -1,8 +1,10 @@
 mod decode;
 mod events;
 mod lane;
+mod place;
 mod plan;
 mod projection;
+mod spacing;
 pub use projection::{FadeSide, ProjectedCrossfade, Projection};
 #[cfg(test)]
 mod tests;
@@ -160,6 +162,10 @@ fn single_frame(mut frames: impl Iterator<Item = i64>) -> Option<i64> {
 
 fn add(a: i64, b: i64) -> io::Result<i64> {
     a.checked_add(b).ok_or_else(|| invalid("timeline overflow"))
+}
+
+fn shifted([start, end]: Span, by: i64) -> io::Result<Span> {
+    Ok([add(start, by)?, add(end, by)?])
 }
 
 fn frames(seconds: f64, rate: u32) -> io::Result<i64> {

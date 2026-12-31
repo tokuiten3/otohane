@@ -14,13 +14,6 @@ impl Timeline {
         use otohane_plan::{decisions::PointEdge, edit_v4::Anchor};
         let mut overrides = BTreeMap::new();
         for (speaker, input) in inputs {
-            self.pans.extend(
-                input
-                    .ledger
-                    .pans()
-                    .iter()
-                    .map(|(k, p)| (k.as_str().to_owned(), p.value())),
-            );
             for (id, anchor) in input.ledger.anchors() {
                 if !script.events.contains_key(id.as_str())
                     || overrides
