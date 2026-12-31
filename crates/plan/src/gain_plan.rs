@@ -402,12 +402,6 @@ pub struct SeTrackGains {
     pub placements: Vec<SeGainLayers>,
 }
 
-impl GainPlan {
-    pub fn se_gain(&self, word_db: f64, layer_db: f64) -> Result<GainDb> {
-        se_mix_gain(self.common_gain.db(), word_db, layer_db)
-    }
-}
-
 pub fn se_mix_gain(common_db: f64, word_db: f64, layer_db: f64) -> Result<GainDb> {
     if !word_db.is_finite() || !layer_db.is_finite() {
         return Err(Error::Invalid("nonfinite SE gain"));
@@ -711,8 +705,8 @@ mod tests {
         assert_eq!(plan2.tracks[0].offset_db, 2.0);
         assert_eq!(plan2.tracks[0].voice_gain.db(), 4.0);
         assert_eq!(
-            plan1.se_gain(-6.0, 0.0).expect("se gain 1"),
-            plan2.se_gain(-6.0, 0.0).expect("se gain 2")
+            se_mix_gain(plan1.common_gain.db(), -6.0, 0.0).expect("se gain 1"),
+            se_mix_gain(plan2.common_gain.db(), -6.0, 0.0).expect("se gain 2")
         );
 
         let (snap3, meas3) = measured_track("work", "Tr3", Some(-27.0), -3.5).expect("track 3");

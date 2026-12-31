@@ -102,9 +102,7 @@ pub(crate) fn speaker_effects(
     let mut adjustments = GainAdjustments::new(track);
     let mut cues = Vec::new();
     let mut diagnostics = Vec::new();
-    let mut gains = BTreeMap::new();
     let mut raw_gains = BTreeMap::new();
-    let id = track.snapshot.source_binding().track_id();
     let anchor = |id: &str| {
         timeline
             .se_anchors
@@ -170,13 +168,10 @@ pub(crate) fn speaker_effects(
             diagnostics.push(serde_json::json!({"kind":"se_word_gain_default","cue_id":line.id,"line":line.line_number,"label":label,"gain_db":0.0}));
         }
         let word = word.unwrap_or(0.);
+        let word_gain = GainDb::new(word).map_err(invalid)?;
         for layer in &mut layers {
             layer.pan = pan;
             raw_gains.insert(layer.id.as_str().to_owned(), (word, layer.gain.db()));
-            gains.insert(
-                layer.id.clone(),
-                otohane_plan::gain_plan::se_mix_gain(0., word, layer.gain.db()).map_err(invalid)?,
-            );
         }
         let duration = if *mode == CueMode::Start {
             let stop = script
@@ -236,27 +231,22 @@ pub(crate) fn speaker_effects(
         cues.push(Cue {
             physical,
             id: line.id.clone(),
-            track_id: id.clone(),
             anchor: anchor(&line.id)?,
             duration,
             layers,
-            word_gain: GainDb::unity(),
+            word_gain,
             spacing: None,
             allow_nonverbal_overlap: binding.allow_nonverbal_overlap,
             continuous_fades: [None, None],
         });
     }
     adjustments.finish()?;
-    let placed = se_plan::plan_timing_only(&ir, id, &cues, &BTreeMap::new(), |_| Ok(false))
+    let placed = se_plan::plan(&ir, &cues, GainDb::unity(), &BTreeMap::new(), |_| Ok(false))
         .map_err(invalid)?;
     for overlap in placed.overlaps {
         diagnostics.push(serde_json::json!({"kind":"se_overlap","left":overlap.single_cue,"right":overlap.continuous_cue,"basis":format!("{:?}",overlap.basis)}));
     }
-    Ok((
-        placed.ir.with_se_gains(&gains).map_err(invalid)?,
-        diagnostics,
-        raw_gains,
-    ))
+    Ok((placed.ir, diagnostics, raw_gains))
 }
 
 fn require_speaker_voice_overlap(
@@ -552,12 +542,13 @@ mod tests {
             se: vec![],
             spacing_blocks: vec![],
         };
-        let (_, _, raw_gains) =
+        let (ir, _, raw_gains) =
             speaker_effects(&prepared, definition, &script, &timeline, prog_clock, -23.0)
                 .expect("speaker effects");
         let &(word_db, layer_db) = raw_gains.get("se:se1:0").expect("raw gain entry");
         assert_eq!(word_db, -0.05);
         assert_eq!(layer_db, 0.0);
+        assert_eq!(ir.se()[0].gain().db(), -0.1);
         let final_gain =
             otohane_plan::gain_plan::se_mix_gain(1.0, word_db, layer_db).expect("se_mix_gain");
         assert_eq!(final_gain.db(), 1.0);

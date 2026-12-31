@@ -15,7 +15,7 @@ use otohane_plan::{
     edit_v3::ReadyEditLedgerV3,
     interval::{AssetRange, DisjointSpans, SourceRange},
     se::{GainDb, Pan, SeAsset, SePlacementId},
-    se_plan::{self, Anchor, Cue, CueTiming, Duration, Layer, NextVoice, Spacing},
+    se_plan::{self, Anchor, Cue, CueTiming, Duration, Layer, Spacing},
     time::{Clock, SampleRate, Source},
     timeline::TimelineIr,
 };
@@ -300,7 +300,6 @@ fn timing_cue(fixture: &TimingFixture, source_frame: i64, spacing: Option<Spacin
     Cue {
         physical: Default::default(),
         id: "se:test".into(),
-        track_id: Id::parse("Tr1".to_owned()).unwrap(),
         anchor: Anchor::Point(point.sample()),
         duration: Duration::Once,
         layers: vec![short_layer()],
@@ -315,16 +314,10 @@ fn planned_length(cue: Cue, timing: Option<CueTiming>, fixture: &TimingFixture) 
     let timings = timing
         .map(|value| BTreeMap::from([(cue.id.clone(), value)]))
         .unwrap_or_default();
-    se_plan::plan_timing_only(
-        &fixture.ir,
-        &Id::parse("Tr1".to_owned()).unwrap(),
-        &[cue],
-        &timings,
-        |_| Ok(true),
-    )
-    .unwrap()
-    .ir
-    .length()
+    se_plan::plan(&fixture.ir, &[cue], GainDb::unity(), &timings, |_| Ok(true))
+        .unwrap()
+        .ir
+        .length()
 }
 
 impl TimingFixture {
@@ -406,12 +399,6 @@ fn spacing_activity_uses_breath_instead_of_a_spike_after_se() {
     let new = resolve(&fixture.spacing);
     let old_next = old.spacing.unwrap().next_voice;
     let new_next = new.spacing.unwrap().next_voice;
-    let NextVoice::Point(old_next) = old_next else {
-        panic!("point expected")
-    };
-    let NextVoice::Point(new_next) = new_next else {
-        panic!("point expected")
-    };
     assert_eq!(old_next.value(), (5.62 * f64::from(RATE)) as i64);
     assert_eq!(new_next.value(), 6 * i64::from(RATE));
     assert_eq!(

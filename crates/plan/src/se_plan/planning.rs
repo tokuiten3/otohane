@@ -1,47 +1,39 @@
 use super::{
     placement::ResolvedLayer,
-    resources::{conflicting_physical_resources, conflicting_resources},
+    resources::conflicting_resources,
     timing::{
         apply_voice_lead, crosses_continuous, extents, required_spacing_end, shifted,
         start_position, LeadAction,
     },
-    BoundarySide, Cue, CueTiming, Duration, ExistingPlacement, Overlap, OverlapBasis, Placed,
-    Resolved, ResolvedDuration, ResolvedSpacing, SePlan, SpacingReview, StartPosition,
-    UNSAFE_INSERTION,
+    Anchor, BoundarySide, Cue, CueTiming, Duration, Overlap, OverlapBasis, Placed, Resolved,
+    ResolvedDuration, ResolvedSpacing, SePlan, SpacingReview, StartPosition, UNSAFE_INSERTION,
 };
 use crate::{
-    decisions::Id,
-    gain_plan::GainPlan,
-    se::{Playback, SePlacement, SePlacementId},
+    se::{GainDb, Playback, SePlacement},
     time::ProgramFrame,
     timeline::{GapPurpose, SilenceInsertion, SilentGap, TimelineIr},
     Error, Result,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) fn plan_spacing(
+/// `can_insert` decides whether new silence may be inserted at a program frame,
+/// including boundaries between contiguous retained clips.
+pub fn plan(
     ir: &TimelineIr,
-    track_id: &Id,
     cues: &[Cue],
-    existing_metadata: &BTreeMap<SePlacementId, ExistingPlacement>,
-    gain_plan: Option<&GainPlan>,
+    common_gain: GainDb,
     timing: &BTreeMap<String, CueTiming>,
     can_insert: impl Fn(ProgramFrame) -> Result<bool>,
 ) -> Result<SePlan> {
-    if existing_metadata.iter().any(|(id, meta)| {
-        meta.cue_id.trim().is_empty() || !ir.se().iter().any(|placement| placement.id() == id)
-    }) {
+    if !ir.se().is_empty() {
         return Err(Error::Invalid(
-            "SE metadata must identify an existing placement and cue",
+            "SE planning must run on a timeline without SE",
         ));
     }
     let clock = ir.clock();
     let mut ids = BTreeSet::new();
     let mut resolved = Vec::new();
     for cue in cues {
-        if &cue.track_id != track_id {
-            return Err(Error::Invalid("SE cue belongs to another track"));
-        }
         if cue.id.trim().is_empty() || !ids.insert(&cue.id) {
             return Err(Error::DuplicateId);
         }
@@ -68,23 +60,17 @@ pub(super) fn plan_spacing(
         let spacing = cue
             .spacing
             .map(|spacing| {
-                if spacing.insertion_at.is_some_and(|at| at.clock() != clock) {
-                    return Err(Error::ClockMismatch);
-                }
                 if spacing.minimum_gap < 0 {
                     return Err(Error::OutOfBounds);
                 }
                 Ok(ResolvedSpacing {
-                    next: spacing.next_voice.resolve(ir)?.value(),
-                    insertion_at: spacing.insertion_at,
+                    next: Anchor::Point(spacing.next_voice).resolve(ir)?.value(),
                     minimum_gap: spacing.minimum_gap,
                 })
             })
             .transpose()?;
         let position = if matches!(duration, ResolvedDuration::Once)
-            && spacing.is_some_and(|s| {
-                s.next == start && s.insertion_at.is_some_and(|at| at.value() == start)
-            })
+            && spacing.is_some_and(|s| s.next == start)
             && ir.is_item_boundary(start)
             && can_insert(clock.at(start)?)?
         {
@@ -95,7 +81,7 @@ pub(super) fn plan_spacing(
         let layers = cue
             .layers
             .iter()
-            .map(|layer| ResolvedLayer::new(layer, cue, duration, clock.rate(), gain_plan))
+            .map(|layer| ResolvedLayer::new(layer, cue, duration, clock.rate(), common_gain))
             .collect::<Result<_>>()?;
         resolved.push(Resolved {
             cue,
@@ -200,18 +186,12 @@ pub(super) fn plan_spacing(
         if needed > target {
             let mut try_insert = || -> Result<Option<&'static str>> {
                 let r = &resolved[i];
-                let Some(at) = spacing.insertion_at else {
-                    return Ok(Some("no insertion boundary specified"));
-                };
-                let frame = at.value();
+                let at = clock.at(next)?;
                 if !can_insert(at)? {
                     return Ok(Some(UNSAFE_INSERTION));
                 }
-                if !ir.is_item_boundary(frame)
-                    || frame < start
-                    || (frame == start && r.cue.anchor.after_gap() && !inside)
-                    || frame > next
-                    || matches!(r.duration, ResolvedDuration::Until { end, .. } if end > frame)
+                if !ir.is_item_boundary(next)
+                    || matches!(r.duration, ResolvedDuration::Until { end, .. } if end > next)
                 {
                     return Ok(Some("no usable boundary between cue and following voice"));
                 }
@@ -219,7 +199,7 @@ pub(super) fn plan_spacing(
                     return Ok(Some("boundary conflicts with existing fade or SE"));
                 }
                 let mut proposed = gaps.clone();
-                extend_gap(&mut proposed, frame, needed - target)?;
+                extend_gap(&mut proposed, next, needed - target)?;
                 if shifted(next, &proposed, BoundarySide::After)?
                     < required_spacing_end(r, spacing, &proposed, clock)?
                 {
@@ -300,37 +280,22 @@ pub(super) fn plan_spacing(
             }
         }
     }
-    let mut metadata = Vec::new();
-    for p in expanded.se() {
-        let existing = existing_metadata.get(p.id());
-        metadata.push(Placed {
-            placement: p,
-            cue_id: existing.map_or(p.id().as_str(), |m| &m.cue_id),
-            content_hash: existing.and_then(|m| m.content_hash),
-            allow_nonverbal_overlap: existing.is_some_and(|m| m.allow_nonverbal_overlap),
-            existing: true,
-        });
-    }
-    for ((cue, layer), p) in cues
+    let placed: Vec<_> = cues
         .iter()
         .flat_map(|cue| cue.layers.iter().map(move |layer| (cue, layer)))
         .zip(&placements)
-    {
-        metadata.push(Placed {
-            placement: p,
-            cue_id: &cue.id,
+        .map(|((cue, layer), placement)| Placed {
+            placement,
+            cue,
             content_hash: layer.content_hash,
-            allow_nonverbal_overlap: cue.allow_nonverbal_overlap,
-            existing: false,
-        });
-    }
-    let cue_map: BTreeMap<&str, &Cue> = cues.iter().map(|cue| (cue.id.as_str(), cue)).collect();
+        })
+        .collect();
     let mut overlaps = BTreeMap::new();
-    for single in metadata
+    for single in placed
         .iter()
-        .filter(|p| p.placement.playback() == Playback::Once && !p.allow_nonverbal_overlap)
+        .filter(|p| p.placement.playback() == Playback::Once && !p.cue.allow_nonverbal_overlap)
     {
-        for continuous in metadata
+        for continuous in placed
             .iter()
             .filter(|p| p.placement.playback() == Playback::Repeat)
         {
@@ -341,41 +306,27 @@ pub(super) fn plan_spacing(
             {
                 continue;
             }
-            let physical_conflicts =
-                match (cue_map.get(single.cue_id), cue_map.get(continuous.cue_id)) {
-                    (Some(s_cue), Some(c_cue)) => {
-                        conflicting_physical_resources(&s_cue.physical, &c_cue.physical)
-                    }
-                    _ => Vec::new(),
-                };
             let basis = if single.placement.asset().media().id()
                 == continuous.placement.asset().media().id()
                 || single.content_hash.is_some() && single.content_hash == continuous.content_hash
             {
-                Some(OverlapBasis::SameAsset)
-            } else if !physical_conflicts.is_empty() {
-                Some(OverlapBasis::StreamConflict {
-                    resources: physical_conflicts,
-                })
-            } else if continuous.lacks_existing_evidence() && single.has_new_evidence()
-                || single.lacks_existing_evidence() && continuous.has_new_evidence()
-            {
-                Some(OverlapBasis::Undetermined {
-                    reason: "existing placement lacks content hash for material comparison",
-                })
+                OverlapBasis::SameAsset
             } else {
-                None
+                let resources =
+                    conflicting_resources(&single.cue.physical, &continuous.cue.physical);
+                if resources.is_empty() {
+                    continue;
+                }
+                OverlapBasis::StreamConflict { resources }
             };
-            if let Some(basis) = basis {
-                overlaps
-                    .entry((single.cue_id.to_owned(), continuous.cue_id.to_owned()))
-                    .and_modify(|old| {
-                        if basis < *old {
-                            *old = basis.clone();
-                        }
-                    })
-                    .or_insert(basis);
-            }
+            overlaps
+                .entry((single.cue.id.clone(), continuous.cue.id.clone()))
+                .and_modify(|old| {
+                    if basis < *old {
+                        *old = basis.clone();
+                    }
+                })
+                .or_insert(basis);
         }
     }
     let mut repeat_placements: Vec<(&Cue, &SePlacement, i64, i64)> = Vec::new();
@@ -414,7 +365,7 @@ pub(super) fn plan_spacing(
             ) {
                 continue;
             }
-            let resources = conflicting_resources(left_cue, right_cue);
+            let resources = conflicting_resources(&left_cue.physical, &right_cue.physical);
             if !resources.is_empty() {
                 overlaps.insert(
                     (left_cue.id.clone(), right_cue.id.clone()),
@@ -481,8 +432,8 @@ mod tests {
     use crate::{
         bundle::{ChannelBundle, Channels, MediaAsset, MediaId, SourceMaterial},
         interval::{AssetRange, DisjointSpans, SourceRange},
-        se::{GainDb, Pan, SeAsset},
-        se_plan::{Anchor, Layer},
+        se::{Pan, SeAsset, SePlacementId},
+        se_plan::Layer,
         time::{Asset, Clock, Program, SampleRate, Source},
         timeline::{ClipRequest, ItemRequest},
     };
@@ -491,7 +442,6 @@ mod tests {
     struct Fixture {
         ir: TimelineIr,
         source: Clock<Source>,
-        track_id: Id,
         asset_a: SeAsset,
         asset_b: SeAsset,
     }
@@ -530,8 +480,6 @@ mod tests {
             Ok(Self {
                 ir,
                 source,
-                track_id: Id::parse("Tr1".into())
-                    .map_err(|_| Error::Invalid("invalid track id"))?,
                 asset_a,
                 asset_b,
             })
@@ -552,7 +500,6 @@ mod tests {
                     .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                     .collect(),
                 id: id.into(),
-                track_id: self.track_id.clone(),
                 anchor: Anchor::Point(self.source.at(start)?),
                 duration,
                 layers: vec![Layer {
@@ -599,12 +546,10 @@ mod tests {
                 false,
             )
             .expect("single cue");
-        let planned = plan_spacing(
+        let planned = plan(
             &f.ir,
-            &f.track_id,
             &[single_same, continuous.clone()],
-            &BTreeMap::new(),
-            None,
+            GainDb::unity(),
             &BTreeMap::new(),
             |_| Ok(true),
         )
@@ -629,12 +574,10 @@ mod tests {
                 false,
             )
             .expect("different cue");
-        let no_conflict = plan_spacing(
+        let no_conflict = plan(
             &f.ir,
-            &f.track_id,
             &[single_different, continuous.clone()],
-            &BTreeMap::new(),
-            None,
+            GainDb::unity(),
             &BTreeMap::new(),
             |_| Ok(true),
         )
@@ -651,12 +594,10 @@ mod tests {
                 false,
             )
             .expect("after cue");
-        let non_overlapping = plan_spacing(
+        let non_overlapping = plan(
             &f.ir,
-            &f.track_id,
             &[single_after, continuous.clone()],
-            &BTreeMap::new(),
-            None,
+            GainDb::unity(),
             &BTreeMap::new(),
             |_| Ok(true),
         )
@@ -673,12 +614,10 @@ mod tests {
                 true,
             )
             .expect("allowed cue");
-        let allowed = plan_spacing(
+        let allowed = plan(
             &f.ir,
-            &f.track_id,
             &[single_allowed, continuous],
-            &BTreeMap::new(),
-            None,
+            GainDb::unity(),
             &BTreeMap::new(),
             |_| Ok(true),
         )
@@ -712,12 +651,10 @@ mod tests {
                 false,
             )
             .expect("same site cue");
-        let planned = plan_spacing(
+        let planned = plan(
             &f.ir,
-            &f.track_id,
             &[same_site, continuous.clone()],
-            &BTreeMap::new(),
-            None,
+            GainDb::unity(),
             &BTreeMap::new(),
             |_| Ok(true),
         )
@@ -739,12 +676,10 @@ mod tests {
                 false,
             )
             .expect("diff site cue");
-        let clean = plan_spacing(
+        let clean = plan(
             &f.ir,
-            &f.track_id,
             &[diff_site, continuous],
-            &BTreeMap::new(),
-            None,
+            GainDb::unity(),
             &BTreeMap::new(),
             |_| Ok(true),
         )
@@ -783,12 +718,10 @@ mod tests {
                 false,
             )
             .expect("second");
-        let post_conflict = plan_spacing(
+        let post_conflict = plan(
             &f.ir,
-            &f.track_id,
             &[first_post, second_after],
-            &BTreeMap::new(),
-            None,
+            GainDb::unity(),
             &BTreeMap::new(),
             |_| Ok(true),
         )
@@ -829,12 +762,10 @@ mod tests {
             )
             .expect("second");
         second_head.layers[0].semantic_offset = 10;
-        let head_conflict = plan_spacing(
+        let head_conflict = plan(
             &f.ir,
-            &f.track_id,
             &[first_head, second_head],
-            &BTreeMap::new(),
-            None,
+            GainDb::unity(),
             &BTreeMap::new(),
             |_| Ok(true),
         )
@@ -876,12 +807,10 @@ mod tests {
             )
             .expect("sw_in");
         sw_in.continuous_fades = [Some(6), None];
-        let switch_ok = plan_spacing(
+        let switch_ok = plan(
             &f.ir,
-            &f.track_id,
             &[sw_out, sw_in],
-            &BTreeMap::new(),
-            None,
+            GainDb::unity(),
             &BTreeMap::new(),
             |_| Ok(true),
         )

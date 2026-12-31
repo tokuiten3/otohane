@@ -15,7 +15,7 @@ use otohane_plan::{
     edit_v3::VoicePlanInput,
     interval::{DisjointSpans, SourceRange},
     se::continuous_fade_frames,
-    se_plan::{Anchor, CueTiming, NextVoice, Spacing},
+    se_plan::{Anchor, CueTiming, Spacing},
     time::{ProgramFrame, SampleRate, Source, SourceFrame},
     timeline::TimelineIr,
 };
@@ -454,16 +454,10 @@ pub(super) fn cue_space<'a>(
     if want_post {
         let (source, program) = following.expect("want_post has following");
         spacing = Some(Spacing {
-            next_voice: NextVoice::Point(source),
+            next_voice: source,
             minimum_gap: post.unwrap_or(0),
-            insertion_at: Some(program),
         });
-        let items = ir.items();
-        let boundary = program.value() == 0
-            || items
-                .get(items.partition_point(|item| item.program().end().value() < program.value()))
-                .is_some_and(|item| item.program().end() == program);
-        let ample = boundary
+        let ample = ir.is_item_boundary(program.value())
             || cue_end(binding, anchor_program, stop, rate)?.is_some_and(|end| {
                 end.checked_add(post.unwrap_or(0))
                     .is_some_and(|required| required <= program.value())

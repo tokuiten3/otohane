@@ -137,7 +137,6 @@ pub(super) fn plan(
         });
     }
     let rate = ir.clock().rate();
-    let id = track.snapshot.source_binding().track_id();
     let labels = track
         .labels
         .as_ref()
@@ -254,7 +253,6 @@ pub(super) fn plan(
                 physical
             },
             id: line.id.clone(),
-            track_id: id.clone(),
             anchor: anchor(&bindings.bound[line.id.as_str()]),
             duration,
             layers,
@@ -268,19 +266,8 @@ pub(super) fn plan(
 
     let can_insert =
         |at| silence_insertion_is_safe(&ir, at, evidence.acoustics, evidence.spacing_audible);
-    let placed = match gain {
-        Some(gain) => se_plan::plan_with_checked_spacing(
-            &ir,
-            id,
-            &cues,
-            &BTreeMap::new(),
-            gain,
-            &timing,
-            can_insert,
-        ),
-        None => se_plan::plan_timing_only(&ir, id, &cues, &timing, can_insert),
-    }
-    .or_invalid()?;
+    let common_gain = gain.map_or(GainDb::unity(), |gain| gain.common_gain);
+    let placed = se_plan::plan(&ir, &cues, common_gain, &timing, can_insert).or_invalid()?;
     let by_id: BTreeMap<_, _> = placed
         .ir
         .se()
@@ -384,14 +371,13 @@ pub(super) fn check_plan(
         )
     });
     let overlaps = plan.overlaps.iter().map(|overlap| {
-        let (severity, reason, basis) = match &overlap.basis {
-            OverlapBasis::StreamConflict { resources } => (Severity::Review,"継続SEの物理的な割り当てが競合しています",json!({"kind":"stream_conflict","resources":resources})),
-            OverlapBasis::SameAsset => (Severity::Review, "単発SEと継続SEの素材が一致します", json!({"kind": "same_asset"})),
-            OverlapBasis::Undetermined { reason } => (Severity::Report, *reason, json!({"kind":"undetermined"})),
+        let (reason, basis) = match &overlap.basis {
+            OverlapBasis::StreamConflict { resources } => ("継続SEの物理的な割り当てが競合しています",json!({"kind":"stream_conflict","resources":resources})),
+            OverlapBasis::SameAsset => ("単発SEと継続SEの素材が一致します", json!({"kind": "same_asset"})),
         };
         record(
             format!("{}.{}.{}", if matches!(&overlap.basis,OverlapBasis::StreamConflict{..}) {"se_stream_conflict"} else {"se_one_shot_over_continuous"},overlap.single_cue, overlap.continuous_cue),
-            severity, reason.into(),
+            Severity::Review, reason.into(),
             json!({"single_cue": overlap.single_cue, "continuous_cue": overlap.continuous_cue, "basis": basis}),
         )
     });

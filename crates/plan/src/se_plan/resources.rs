@@ -1,4 +1,3 @@
-use super::{Cue, Placed};
 use std::collections::BTreeMap;
 use unicode_normalization::UnicodeNormalization;
 
@@ -11,7 +10,7 @@ fn non_empty(map: &BTreeMap<String, String>, key: &str) -> Option<String> {
     }
 }
 
-pub(super) fn conflicting_physical_resources(
+pub(super) fn conflicting_resources(
     left: &BTreeMap<String, String>,
     right: &BTreeMap<String, String>,
 ) -> Vec<String> {
@@ -42,20 +41,6 @@ pub(super) fn conflicting_physical_resources(
     resources
 }
 
-pub(super) fn conflicting_resources(left: &Cue, right: &Cue) -> Vec<String> {
-    conflicting_physical_resources(&left.physical, &right.physical)
-}
-
-impl Placed<'_> {
-    pub(super) fn has_new_evidence(&self) -> bool {
-        !self.existing && self.content_hash.is_some()
-    }
-
-    pub(super) fn lacks_existing_evidence(&self) -> bool {
-        self.existing && self.content_hash.is_none()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,38 +53,38 @@ mod tests {
     }
 
     #[test]
-    fn conflicting_physical_resources_detects_object_site_and_target() {
+    fn conflicting_resources_detects_object_site_and_target() {
         assert_eq!(
-            conflicting_physical_resources(
+            conflicting_resources(
                 &physical(&[("object", "door")]),
                 &physical(&[("object", "door")]),
             ),
             vec!["object=door"]
         );
-        assert!(conflicting_physical_resources(
+        assert!(conflicting_resources(
             &physical(&[("object", "door")]),
             &physical(&[("object", "window")]),
         )
         .is_empty());
-        assert!(conflicting_physical_resources(
+        assert!(conflicting_resources(
             &physical(&[("object", "   ")]),
             &physical(&[("object", "   ")]),
         )
         .is_empty());
         assert_eq!(
-            conflicting_physical_resources(
+            conflicting_resources(
                 &physical(&[("target", "door"), ("site", "knob")]),
                 &physical(&[("target", "door"), ("site", "knob")]),
             ),
             vec!["site=knob", "target=door"]
         );
-        assert!(conflicting_physical_resources(
+        assert!(conflicting_resources(
             &physical(&[("target", "door"), ("site", "knob")]),
             &physical(&[("target", "door"), ("site", "hinge")]),
         )
         .is_empty());
         assert_eq!(
-            conflicting_physical_resources(
+            conflicting_resources(
                 &physical(&[("target", "door")]),
                 &physical(&[("target", "door"), ("site", "knob")]),
             ),
@@ -108,29 +93,29 @@ mod tests {
     }
 
     #[test]
-    fn conflicting_physical_resources_trims_normalizes_nfc_and_handles_missing_owner() {
+    fn conflicting_resources_trims_normalizes_nfc_and_handles_missing_owner() {
         assert_eq!(
-            conflicting_physical_resources(
+            conflicting_resources(
                 &physical(&[("object", "  か\u{3099}  ")]),
                 &physical(&[("object", "が")]),
             ),
             vec!["object=が"]
         );
         assert_eq!(
-            conflicting_physical_resources(
+            conflicting_resources(
                 &physical(&[("site", " rim ")]),
                 &physical(&[("target", "cup"), ("site", "rim")]),
             ),
             vec!["site=rim"]
         );
         assert_eq!(
-            conflicting_physical_resources(
+            conflicting_resources(
                 &physical(&[("actor", "alice"), ("site", "ear")]),
                 &physical(&[("site", "ear")]),
             ),
             vec!["site=ear"]
         );
-        assert!(conflicting_physical_resources(
+        assert!(conflicting_resources(
             &physical(&[("actor", "alice"), ("site", "ear")]),
             &physical(&[("actor", "bob"), ("site", "ear")]),
         )

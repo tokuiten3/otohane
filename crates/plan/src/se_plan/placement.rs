@@ -1,6 +1,6 @@
 use super::{Cue, Layer, ResolvedDuration};
 use crate::{
-    gain_plan::GainPlan,
+    gain_plan::se_mix_gain,
     interval::ProgramRange,
     se::{continuous_fade_frames, resampled_length, resampled_offset, GainDb, SePlacement},
     time::{ProgramFrame, SampleRate},
@@ -21,7 +21,7 @@ impl<'a> ResolvedLayer<'a> {
         cue: &Cue,
         duration: ResolvedDuration,
         rate: SampleRate,
-        gain_plan: Option<&GainPlan>,
+        common_gain: GainDb,
     ) -> Result<Self> {
         if !(0..input.source.len()).contains(&input.semantic_offset)
             || input.layer_offset < 0
@@ -32,9 +32,7 @@ impl<'a> ResolvedLayer<'a> {
         let source_rate = input.source.clock().rate();
         let head_offset = resampled_offset(input.semantic_offset, source_rate, rate)?;
         let period = resampled_length(input.source.len(), source_rate, rate)?;
-        let gain = gain_plan.map_or(Ok(GainDb::unity()), |gain| {
-            gain.se_gain(cue.word_gain.db(), input.gain.db())
-        })?;
+        let gain = se_mix_gain(common_gain.db(), cue.word_gain.db(), input.gain.db())?;
         let fades = match duration {
             ResolvedDuration::Once => [0, 0],
             ResolvedDuration::Until { .. } => cue

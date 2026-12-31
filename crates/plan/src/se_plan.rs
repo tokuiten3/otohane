@@ -3,11 +3,9 @@ mod planning;
 mod resources;
 mod timing;
 
-use planning::plan_spacing;
+pub use planning::plan;
 
 use crate::{
-    decisions::Id,
-    gain_plan::GainPlan,
     interval::AssetRange,
     se::{GainDb, Pan, SeAsset, SePlacement, SePlacementId},
     snapshot::ContentHash,
@@ -61,7 +59,6 @@ pub enum Duration {
 pub struct Cue {
     pub physical: BTreeMap<String, String>,
     pub id: String,
-    pub track_id: Id,
     pub anchor: Anchor,
     pub duration: Duration,
     pub layers: Vec<Layer>,
@@ -71,36 +68,9 @@ pub struct Cue {
     pub continuous_fades: [Option<i64>; 2],
 }
 #[derive(Debug, Clone, Copy)]
-pub enum NextVoice {
-    Start(SourceFrame),
-    Point(SourceFrame),
-}
-impl NextVoice {
-    fn resolve(self, ir: &TimelineIr) -> Result<ProgramFrame> {
-        let point = match self {
-            Self::Start(point) => {
-                if !ir
-                    .items()
-                    .iter()
-                    .filter_map(|item| item.voice())
-                    .any(|voice| voice.source().start() == point)
-                {
-                    return Err(Error::Invalid(
-                        "next voice start is not a retained clip boundary",
-                    ));
-                }
-                point
-            }
-            Self::Point(point) => point,
-        };
-        Anchor::Point(point).resolve(ir)
-    }
-}
-#[derive(Debug, Clone, Copy)]
 pub struct Spacing {
-    pub next_voice: NextVoice,
+    pub next_voice: SourceFrame,
     pub minimum_gap: i64,
-    pub insertion_at: Option<ProgramFrame>,
 }
 #[derive(Debug, Clone, Copy)]
 pub struct CueTiming {
@@ -110,12 +80,6 @@ pub struct CueTiming {
     pub tail_after_se: i64,
 }
 
-#[derive(Debug, Clone)]
-pub struct ExistingPlacement {
-    pub cue_id: String,
-    pub content_hash: Option<ContentHash>,
-    pub allow_nonverbal_overlap: bool,
-}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Overlap {
     pub single_cue: String,
@@ -126,7 +90,6 @@ pub struct Overlap {
 pub enum OverlapBasis {
     StreamConflict { resources: Vec<String> },
     SameAsset,
-    Undetermined { reason: &'static str },
 }
 #[derive(Debug, Clone)]
 pub struct SePlan {
@@ -143,7 +106,6 @@ pub struct SpacingReview {
 #[derive(Clone, Copy)]
 struct ResolvedSpacing {
     next: i64,
-    insertion_at: Option<ProgramFrame>,
     minimum_gap: i64,
 }
 
@@ -189,92 +151,8 @@ struct Resolved<'a> {
     program_end: i64,
 }
 
-pub fn plan(
-    ir: &TimelineIr,
-    track_id: &Id,
-    cues: &[Cue],
-    existing_metadata: &BTreeMap<SePlacementId, ExistingPlacement>,
-    gain_plan: &GainPlan,
-) -> Result<SePlan> {
-    plan_with_timing(
-        ir,
-        track_id,
-        cues,
-        existing_metadata,
-        gain_plan,
-        &BTreeMap::new(),
-    )
-}
-
-pub fn plan_with_timing(
-    ir: &TimelineIr,
-    track_id: &Id,
-    cues: &[Cue],
-    existing_metadata: &BTreeMap<SePlacementId, ExistingPlacement>,
-    gain_plan: &GainPlan,
-    timing: &BTreeMap<String, CueTiming>,
-) -> Result<SePlan> {
-    plan_with_checked_spacing(
-        ir,
-        track_id,
-        cues,
-        existing_metadata,
-        gain_plan,
-        timing,
-        |_| Ok(true),
-    )
-}
-
-/// Checks whether new silence can be inserted at the proposed program frame.
-/// The predicate also covers boundaries between contiguous retained clips.
-pub fn plan_with_checked_spacing(
-    ir: &TimelineIr,
-    track_id: &Id,
-    cues: &[Cue],
-    existing_metadata: &BTreeMap<SePlacementId, ExistingPlacement>,
-    gain_plan: &GainPlan,
-    timing: &BTreeMap<String, CueTiming>,
-    can_insert: impl Fn(ProgramFrame) -> Result<bool>,
-) -> Result<SePlan> {
-    if !gain_plan
-        .tracks
-        .iter()
-        .any(|track| &track.track_id == track_id)
-    {
-        return Err(Error::Invalid("SE track is absent from gain plan"));
-    }
-    plan_spacing(
-        ir,
-        track_id,
-        cues,
-        existing_metadata,
-        Some(gain_plan),
-        timing,
-        can_insert,
-    )
-}
-
-pub fn plan_timing_only(
-    ir: &TimelineIr,
-    track_id: &Id,
-    cues: &[Cue],
-    timing: &BTreeMap<String, CueTiming>,
-    can_insert: impl Fn(ProgramFrame) -> Result<bool>,
-) -> Result<SePlan> {
-    plan_spacing(
-        ir,
-        track_id,
-        cues,
-        &BTreeMap::new(),
-        None,
-        timing,
-        can_insert,
-    )
-}
 struct Placed<'a> {
     placement: &'a SePlacement,
-    cue_id: &'a str,
+    cue: &'a Cue,
     content_hash: Option<ContentHash>,
-    allow_nonverbal_overlap: bool,
-    existing: bool,
 }

@@ -197,11 +197,6 @@ impl SePlacement {
     pub fn program(&self) -> ProgramRange {
         self.program
     }
-    pub(crate) fn set_gain(&mut self, gain: GainDb) -> Result<()> {
-        check_placement_gain(gain)?;
-        self.gain = gain;
-        Ok(())
-    }
     pub fn playback(&self) -> Playback {
         self.playback
     }

@@ -808,25 +808,12 @@ impl TimelineIr {
         }
         Ok(boundaries)
     }
-    pub fn with_se_gains(
-        mut self,
-        gains: &std::collections::BTreeMap<crate::se::SePlacementId, GainDb>,
-    ) -> Result<Self> {
-        for placement in &mut self.se {
-            placement.set_gain(
-                *gains
-                    .get(placement.id())
-                    .ok_or(Error::Invalid("missing placement gain"))?,
-            )?;
-        }
-        Ok(self)
-    }
     pub fn with_added_se(&self, placements: Vec<SePlacement>) -> Result<Self> {
         let mut se = self.se.clone();
         se.extend(placements);
         Self::new(self.clock, self.item_requests(), self.seam_requests(), se)
     }
-    pub(crate) fn is_item_boundary(&self, point: i64) -> bool {
+    pub fn is_item_boundary(&self, point: i64) -> bool {
         point == 0
             || self
                 .items

@@ -66,7 +66,10 @@ fn producer_to_gain_consumers_and_unmeasured() {
             .collect::<Vec<_>>(),
         vec![(1.0, 4.0), (-1.0, 2.0)]
     );
-    assert_eq!(plan.se_gain(-1.25, 0.0).unwrap().db(), 1.8);
+    assert_eq!(
+        se_mix_gain(plan.common_gain.db(), -1.25, 0.0).unwrap().db(),
+        1.8
+    );
     let material = support::material(input[0].0.bundle().clone());
     let clip = ClipRequest::new(
         "consumer",
@@ -87,7 +90,7 @@ fn producer_to_gain_consumers_and_unmeasured() {
         asset,
         AssetRange::from_values(asset_clock, 0, 20).unwrap(),
         ProgramFrame::new(program_clock, 0).unwrap(),
-        plan.se_gain(-1.25, 0.0).unwrap(),
+        se_mix_gain(plan.common_gain.db(), -1.25, 0.0).unwrap(),
         Pan::center(),
     )
     .unwrap();
@@ -124,13 +127,21 @@ fn half_up_clamp_and_limits() {
         panic!()
     };
     assert_eq!(p.common_gain.db(), 0.0);
-    assert_eq!(p.se_gain(-0.15, 0.0).unwrap().db(), -0.2);
+    assert_eq!(
+        se_mix_gain(p.common_gain.db(), -0.15, 0.0).unwrap().db(),
+        -0.2
+    );
     let input_tenth = [producer("A", Some(-20.0), -1.1)];
     let GainOutcome::Ready(p_tenth) = test_plan(&request(&input_tenth)).unwrap() else {
         panic!()
     };
     assert_eq!(p_tenth.common_gain.db(), 0.1);
-    assert_eq!(p_tenth.se_gain(-0.15, 0.0).unwrap().db(), -0.1);
+    assert_eq!(
+        se_mix_gain(p_tenth.common_gain.db(), -0.15, 0.0)
+            .unwrap()
+            .db(),
+        -0.1
+    );
     let clamped = [producer("A", Some(-20.0), -40.0)];
     let out = test_plan(&request(&clamped)).unwrap();
     assert!(matches!(
