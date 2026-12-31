@@ -6,10 +6,18 @@ use std::{
     io::{Read, Seek},
 };
 
-pub use otohane_foundation::audio::AudioAdapterError;
-fn err(detail: impl Into<String>) -> AudioAdapterError {
-    AudioAdapterError {
-        operation: "decode".into(),
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodeError {
+    pub detail: String,
+}
+impl std::fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "decode: {}", self.detail)
+    }
+}
+impl std::error::Error for DecodeError {}
+fn err(detail: impl Into<String>) -> DecodeError {
+    DecodeError {
         detail: detail.into(),
     }
 }
@@ -65,7 +73,7 @@ fn format_name(table: &[(i32, &'static str)], code: i32) -> Option<&'static str>
 fn resolve_ffmpeg_program_for(
     home: Option<&Path>,
     env_override: Option<std::ffi::OsString>,
-) -> Result<std::ffi::OsString, AudioAdapterError> {
+) -> Result<std::ffi::OsString, DecodeError> {
     if let Some(program) = env_override.filter(|value| !value.is_empty()) {
         return Ok(program);
     }
@@ -79,11 +87,7 @@ fn resolve_ffmpeg_program_for(
     Ok(otohane_foundation::platform::resolve("ffmpeg"))
 }
 
-fn convert(
-    path: &Path,
-    demuxer: &str,
-    major: i32,
-) -> Result<(u32, u32, u64, i32), AudioAdapterError> {
+fn convert(path: &Path, demuxer: &str, major: i32) -> Result<(u32, u32, u64, i32), DecodeError> {
     let temp = tempfile::tempdir().map_err(|e| err(e.to_string()))?;
     let target = temp.path().join("decoded.wav");
     let env_override = std::env::var_os("OTOHANE_FFMPEG");
@@ -139,7 +143,7 @@ fn foreign_format(path: &Path, magic: [u8; 4]) -> Option<(&'static str, i32)> {
         _ => return None,
     })
 }
-pub fn sound_info(path: &Path) -> Result<SoundInfo, AudioAdapterError> {
+pub fn sound_info(path: &Path) -> Result<SoundInfo, DecodeError> {
     let fail = |error: std::io::Error| {
         err(format!(
             "Error opening {}: {error}",
@@ -194,6 +198,14 @@ pub fn sound_info(path: &Path) -> Result<SoundInfo, AudioAdapterError> {
 mod tests {
     use super::*;
     use std::ffi::OsString;
+
+    #[test]
+    fn decode_failures_name_the_operation_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("missing.wav");
+        let error = sound_info(&missing).expect_err("missing source");
+        assert_eq!(error.to_string(), format!("decode: {}", error.detail));
+    }
 
     #[test]
     fn audio_io_ffmpeg_resolution_prefers_env_over_config_over_path() {
