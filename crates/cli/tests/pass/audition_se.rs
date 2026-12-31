@@ -729,3 +729,44 @@ fn generated_take_stays_separate_until_adoption_and_requires_fresh_audition() {
     write_stereo_frames(&take.join("take.wav"), 19200, |_| 123);
     check(2);
 }
+
+#[test]
+fn brief_preserves_inline_and_standalone_event_positions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("otohane.yaml"),"schema: otohane.work.v1\nwork_id: FIXTURE\noutput: edit\ntracks: [Tr1]\nscript: script.yaml\naudio: {edit: voice.wav}\n").unwrap();
+    fs::write(
+        root.join("script.yaml"),
+        r#"schema: otohane.script.v1
+variant: recording
+cast: {a: {}}
+timeline:
+  - {id: b0001, kind: se_event, mode: standalone_gap, se: {id: se0001, label: door, at: start}}
+  - id: b0002
+    kind: utterance
+    speaker: a
+    text: はじめのことばです
+    cues: {q: {codepoint_offset: 1}}
+    se_events:
+      - {id: se0002, label: door, at: "cue:q"}
+      - {id: se0003, label: door, at: end}
+  - {id: b0003, kind: se_event, mode: standalone_gap, se: {id: se0004, label: door, at: end}}
+"#,
+    )
+    .unwrap();
+    let result = unrecorded_command()
+        .current_dir(root)
+        .env("OTOHANE_HOME", root.join(".otohane"))
+        .args(["se", "brief", ".", "--json"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let brief: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let positions: Vec<_> = brief["cues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|cue| cue["script_at"].as_str().unwrap())
+        .collect();
+    assert_eq!(positions, ["start", "cue:q", "end", "end"]);
+}

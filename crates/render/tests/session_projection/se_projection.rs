@@ -569,3 +569,83 @@ fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
         left(6150) / (mono_source[0] * 10_f64.powf(-6.0 / 20.0))
     );
 }
+
+#[test]
+fn offline_effect_projection_expands_panned_loops_and_bounds_the_region_count() {
+    use otohane_plan::se::{GainDb, SePlacement, SePlacementId};
+    use otohane_render::{
+        program::project_speaker_effects, projection::session::SessionProjection,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path();
+    configure(work, "W", "edit: edit.wav", &["tap"]);
+    wave_samples(&work.join("edit.wav"), 48000, 2, 96000, |_, _| 1024);
+    let (tap, asset) = catalog_wave(work, "tap", None, 3, 48000, 1, 4000, |_, _| 4096);
+    let track = prepare(work, &[tap]);
+    let voice = full_voice_ir(track.snapshot.bundle(), 0.0);
+    let project = |crop_end, stop| {
+        let effect = SePlacement::repeat(
+            SePlacementId::new("loop").unwrap(),
+            asset.clone(),
+            AssetRange::from_values(asset.clock(), 100, crop_end).unwrap(),
+            ProgramRange::from_values(voice.clock(), 6000, stop).unwrap(),
+            GainDb::new(-6.).unwrap(),
+            Pan::new(0.5).unwrap(),
+        )
+        .unwrap()
+        .with_linear_fades(96, 48)
+        .unwrap();
+        let ir = voice.clone().with_added_se(vec![effect]).unwrap();
+        let mut p = SessionProjection {
+            sample_rate: 48000,
+            program_frame_count: ir.length().into(),
+            media: vec![],
+            regions: vec![],
+            tracks: vec![],
+            se_media: vec![],
+            se_regions: vec![],
+            se_tracks: vec![],
+            global_output_gain_db: 0.0,
+        };
+        let scratch = tempfile::tempdir().unwrap();
+        project_speaker_effects(
+            &track,
+            &ir,
+            &mut p,
+            scratch.path(),
+            track.snapshot.identity(),
+            ContentHash::from([0; 32]),
+        )?;
+        Ok::<_, std::io::Error>(p)
+    };
+    let p = project(500, 6950).unwrap();
+    assert_eq!(p.se_media.len(), 1);
+    assert_eq!(p.se_media[0].channels, 2);
+    assert!(p.se_media[0].media_id.starts_with("se:tap:pan:"));
+    let spans: Vec<_> = p
+        .se_regions
+        .iter()
+        .map(|r| {
+            (
+                r.region_id.as_str(),
+                r.program_start_frame,
+                r.source_start_frame,
+                r.frame_count,
+                r.fade_in_frames,
+                r.fade_out_frames,
+            )
+        })
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            ("se-region:loop:0", 6000, 100, 400, 96, 0),
+            ("se-region:loop:1", 6400, 100, 400, 0, 0),
+            ("se-region:loop:2", 6800, 100, 150, 0, 48)
+        ]
+    );
+    assert_eq!(
+        project(101, 30000).unwrap_err().to_string(),
+        "SE expansion exceeds the session region limit"
+    );
+}
