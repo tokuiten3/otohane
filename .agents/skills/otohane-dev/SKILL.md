@@ -10,7 +10,7 @@ Use this skill when modifying `otohane` source code, tests, CLI commands, or doc
 ## Workspace layout
 
 - `crates/` contains the Rust workspace members (`cli`, `dsp`, `audio`, `foundation`, `io`, `perception`, `persistence`, `plan`, `provenance`, `render`). Audio commands run purely in Rust with cloud ASR, short-lived CPU ONNX Runtime workers for Beatrice v4 FP32 CTC, embedded `jpreprocess` `naist-jdic`, and embedded default configs under `crates/foundation/resources/`.
-- `scripts/` contains developer checks (`scripts/check`, Python 3.11+ stdlib only), the public hygiene scanner (`scripts/check_public_hygiene.py`), the formal checker (`scripts/formal-check`), the model exporter (`scripts/export_beatrice_onnx.py`), and the SoundCraft test runner (`scripts/run_case.sh`).
+- `scripts/` contains developer checks (`scripts/check`, Python 3.11+ stdlib only), the public hygiene scanner (`scripts/check_public_hygiene.py`), the formal checker (`scripts/formal-check`), the model exporter (`scripts/export_beatrice_onnx.py`), and the SoundCraft test runner (`scripts/soundcraft-tests.sh`).
 - `formal/` holds TLA+ formal specifications checked by `scripts/formal-check`.
 - `skills/otohane/` contains the user-facing skill for operating `otohane`.
 - `.agents/skills/` contains repository-local developer skills (this directory).

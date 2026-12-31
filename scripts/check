@@ -23,7 +23,6 @@ from urllib.parse import unquote
 ROOT = Path(__file__).resolve().parent.parent
 
 CLIPPY_ARGS = ["--all-targets", "--", "-D", "warnings"]
-PYTHON_DIRS = ("tests",)
 SOUNDCRAFT_SENSITIVE_PREFIXES = (
     "crates/dsp/",
     "crates/render/",
@@ -31,13 +30,11 @@ SOUNDCRAFT_SENSITIVE_PREFIXES = (
     "crates/cli/src/pass/build.rs",
     "crates/cli/src/pass/checks.rs",
     "crates/cli/src/pass/script_review.rs",
-    "crates/cli/src/pass/se_program.rs",
-    "crates/cli/src/pass/se_program/",
+    "crates/cli/src/pass/se_program",
     "crates/cli/src/pass/verification.rs",
-    "crates/cli/src/pass/work_gain.rs",
-    "crates/cli/src/pass/work_gain/",
+    "crates/cli/src/pass/work_gain",
 )
-SOUNDCRAFT_RUNNER = "scripts/run_case.sh"
+SOUNDCRAFT_RUNNER = "scripts/soundcraft-tests.sh"
 FORMAL_RUNNER = "scripts/formal-check"
 RUST_TOKEN = re.compile(
     r'//[^\r\n]*|/\*|(?:br|cr|r)(?P<hashes>\#*)"(?s:.*?)"(?P=hashes)'
@@ -65,23 +62,12 @@ AUDIO_EXTENSIONS = {".wav", ".mp3", ".flac", ".m4a", ".aif", ".aiff"}
 
 class Check:
     def __init__(
-        self,
-        name: str,
-        command: Sequence[str],
-        cwd: Path,
-        env: dict[str, str] | None = None,
+        self, name: str, command: Sequence[str], root: Path, env: dict[str, str] | None = None,
     ):
-        self.name, self.command, self.cwd, self.env = name, list(command), cwd, env
-
-    def shown(self, root: Path) -> str:
-        where = os.path.relpath(self.cwd, root)
-        command = " ".join(self.command)
-        return command if where == "." else f"(cd {where} && {command})"
+        self.name, self.command, self.root, self.env = name, command, root, env
 
     def run(self) -> int:
-        return subprocess.run(
-            self.command, cwd=self.cwd, env=self.env, check=False
-        ).returncode
+        return subprocess.run(self.command, cwd=self.root, env=self.env, check=False).returncode
 
 
 class Inspection(Check):
@@ -287,11 +273,9 @@ def _reverse_closure(seeds: set[str], dependents: dict[str, set[str]]) -> set[st
 
 def is_python(root: Path, path: str) -> bool:
     rel = Path(path)
-    if rel.parts[0] != "scripts":
-        return rel.suffix == ".py" and rel.parts[0] in (*PYTHON_DIRS, "crates")
     if rel.suffix == ".py":
         return True
-    if rel.suffix or not (root / rel).is_file():
+    if rel.parts[0] != "scripts" or rel.suffix:
         return False
     with (root / rel).open("rb") as script:
         return bool(
@@ -418,20 +402,19 @@ def embedders(root: Path) -> dict[str, set[str]]:
 
 def repo_hygiene_errors(paths: Iterable[str]) -> list[str]:
     errors: list[str] = []
-    for raw_path in paths:
-        path = raw_path.removeprefix("./")
+    for path in paths:
         if path == "runs" or path.startswith("runs/"):
-            errors.append(f"{raw_path}: runs/ は実走出力の置き場なので Git に入れません")
+            errors.append(f"{path}: runs/ は実走出力の置き場なので Git に入れません")
             continue
         if path.startswith((".claude/skills/", ".cursor/")):
-            errors.append(f"{raw_path}: エージェント固有の設定は Git に入れません")
+            errors.append(f"{path}: エージェント固有の設定は Git に入れません")
             continue
         if Path(path).suffix.lower() in AUDIO_EXTENSIONS and not (
             path.startswith("tests/")
             or re.match(r"^crates/[^/]+/tests/", path)
         ):
             errors.append(
-                f"{raw_path}: 音声ファイルは tests/ または crates/*/tests/ 以外に置けません"
+                f"{path}: 音声ファイルは tests/ または crates/*/tests/ 以外に置けません"
             )
     return errors
 
@@ -510,7 +493,7 @@ def md_link_errors(root: Path, paths: Iterable[str]) -> list[str]:
             raw_target = (found[1] or found[2]).strip()
             target_no_hash, _, raw_anchor = raw_target.partition("#")
             target = target_no_hash.split("?", 1)[0]
-            if target.startswith(("/", "//")) or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
+            if target.startswith("/") or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
                 continue
             target = unquote(target)
             anchor = unquote(raw_anchor).strip().lower()
@@ -589,7 +572,6 @@ def shell_of(root: Path, path: str) -> str | None:
 
 
 def soundcraft_tests(root: Path) -> set[str]:
-    """SoundCraft 実バイナリを要する結合テストのファイルと、その子モジュール・同じ階層の fixtures.rs。"""
     found: set[str] = set()
     for _, source in rust_sources(root, "tests"):
         text = source.read_text(encoding="utf-8", errors="replace")
@@ -612,10 +594,8 @@ def is_soundcraft_sensitive(path: str, tests: set[str]) -> bool:
 
 def find_soundcraft(env: dict[str, str]) -> str | None:
     explicit = env.get("OTOHANE_SOUNDCRAFT_BINARY") or env.get("SOUNDCRAFT_TEST_BINARY")
-    candidates = [Path(explicit)] if explicit else []
-    for path in candidates:
-        if path.is_file() and os.access(path, os.X_OK):
-            return str(path.resolve())
+    if explicit and Path(explicit).is_file() and os.access(explicit, os.X_OK):
+        return str(Path(explicit).resolve())
     binary = shutil.which("soundcraft-cli", path=env.get("PATH", ""))
     return str(Path(binary).resolve()) if binary else None
 
@@ -760,7 +740,7 @@ def select(
             env.pop("SOUNDCRAFT_TEST_BINARY", None)
         else:
             env["SOUNDCRAFT_TEST_BINARY"] = binary
-        checks.append(Check("soundcraft", ["sh", SOUNDCRAFT_RUNNER, "soundcraft-all"], root, env))
+        checks.append(Check("soundcraft", ["sh", SOUNDCRAFT_RUNNER], root, env))
     elif touched:
         sc_tests = soundcraft_tests(root)
         if any(is_soundcraft_sensitive(path, sc_tests) for path in touched):
@@ -771,20 +751,20 @@ def select(
     return checks, notes
 
 
-def run_checks(checks: list[Check], notes: list[str], root: Path, *, dry_run: bool) -> int:
+def run_checks(checks: list[Check], notes: list[str], *, dry_run: bool) -> int:
     print("検査:", ", ".join(c.name for c in checks), flush=True)
     for note in notes:
         print("注意:", note, flush=True)
     if dry_run:
         for check in checks:
-            print(f"  {check.name}: {check.shown(root)}")
+            print(f"  {check.name}: {' '.join(check.command)}")
         return 0
     if any(c.command[0] == "cargo" or c.name == "soundcraft" for c in checks) and not shutil.which("cargo"):
         sys.exit("cargo が PATH にありません。")
 
     failed: list[Check] = []
     for check in checks:
-        print(f"\n== {check.name}: {check.shown(root)}", flush=True)
+        print(f"\n== {check.name}: {' '.join(check.command)}", flush=True)
         started = time.monotonic()
         if check.run():
             failed.append(check)
@@ -795,7 +775,7 @@ def run_checks(checks: list[Check], notes: list[str], root: Path, *, dry_run: bo
         return 0
     print(f"{len(failed)}/{len(checks)} 件の検査が落ちました:")
     for check in failed:
-        print(f"  {check.name}: {check.shown(root)}")
+        print(f"  {check.name}: {' '.join(check.command)}")
     return 1
 
 
@@ -838,7 +818,7 @@ def main(argv: Sequence[str]) -> int:
                 print("変更された path がありません。")
                 return 0
             checks, notes = select(target, run_tests=args.with_tests, soundcraft=args.soundcraft)
-            return run_checks(checks, notes, target.root, dry_run=args.dry_run)
+            return run_checks(checks, notes, dry_run=args.dry_run)
     except subprocess.CalledProcessError as error:
         print(f"検査対象を読み取れません: {error}", file=sys.stderr)
         if error.stderr:

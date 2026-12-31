@@ -161,29 +161,24 @@ class CheckScriptTests(RepoTestCase):
         self.assertIn("scripts/clone.py:2:", output)
         self.assertNotIn("tests/unit/test_link_fixture.py:1:", output)
 
-    def test_soundcraft_all_runs_with_single_thread_and_fails_on_missing_named_tests(self) -> None:
+    def test_soundcraft_runner_uses_one_thread_and_fails_when_a_target_has_no_tests(self) -> None:
         repo = self.repo
-        runner = REPO / "scripts/run_case.sh"
         repo.write_tool(
             "cargo",
             '''case " $* " in
-  *" --list "*)
-    case " $* " in
-      *"::separate_speaker_stems_sum_to_the_voice_bus_with_only_active_regions "*) printf '0 tests, 0 benchmarks\\n' ;;
-      *) printf 'fixture: test\\n' ;;
-    esac ;;
+  *" -p otohane-render --lib -- "*" --list "*) printf '0 tests, 0 benchmarks\\n' ;;
+  *" --list "*) printf 'fixture: test\\n' ;;
   *" --test-threads=1 "*) exit 0 ;;
   *) exit 3 ;;
 esac''',
         )
         result = subprocess.run(
-            ["sh", str(runner), "soundcraft-all"],
+            ["sh", str(REPO / "scripts/soundcraft-tests.sh")],
             env={**repo.env, "SOUNDCRAFT_TEST_BINARY": sys.executable},
             capture_output=True, text=True, check=False,
         )
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("テストが見つかりません:", result.stderr)
-        self.assertIn("separate_speaker_stems_sum_to_the_voice_bus_with_only_active_regions", result.stderr)
+        self.verify(result, 1)
+        self.assertIn("テストが見つかりません: -p otohane-render --lib", result.stderr)
 
     def test_staged_check_enforces_local_public_hygiene_rules(self) -> None:
         repo = self.repo
