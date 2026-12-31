@@ -1,3 +1,4 @@
+use crate::ranges::{merge, subtract};
 use serde::Serialize;
 
 pub const LINE_GAP_NO_VOICE_SECONDS: f64 = 12.0;
@@ -5,39 +6,6 @@ pub const LINE_GAP_KEEP_AFTER_SECONDS: f64 = 0.9;
 pub const LINE_GAP_KEEP_BEFORE_SECONDS: f64 = 1.6;
 pub const LINE_GAP_CUT_SNAP_SECONDS: f64 = 0.5;
 pub const LINE_GAP_MIX_WINDOW_SECONDS: f64 = 0.02;
-
-fn merge(mut v: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
-    v.retain(|s| s.1 > s.0);
-    v.sort();
-    let mut out: Vec<(i64, i64)> = Vec::new();
-    for (a, b) in v {
-        match out.last_mut() {
-            Some(last) if a <= last.1 => last.1 = last.1.max(b),
-            _ => out.push((a, b)),
-        }
-    }
-    out
-}
-
-fn minus(a: &[(i64, i64)], b: &[(i64, i64)]) -> Vec<(i64, i64)> {
-    let mut out = Vec::new();
-    for &(start, end) in a {
-        let mut at = start;
-        for &(lo, hi) in b {
-            if hi <= at || lo >= end {
-                continue;
-            }
-            if lo > at {
-                out.push((at, lo));
-            }
-            at = at.max(hi);
-        }
-        if at < end {
-            out.push((at, end));
-        }
-    }
-    out
-}
 
 fn longest(v: &[(i64, i64)]) -> (i64, i64) {
     v.iter()
@@ -117,9 +85,9 @@ pub fn gap_run(
             .flat_map(|&(a, b)| to_program(a.max(gap.0), b.min(gap.1)))
             .collect(),
     );
-    let free = minus(&program, &voiced);
+    let free = subtract(&program, &voiced);
     let no_voice = longest(&free);
-    let silent = longest(&minus(&[no_voice], &merge(se.to_vec())));
+    let silent = longest(&subtract(&[no_voice], &merge(se.to_vec())));
     GapRun {
         program,
         no_voice,
@@ -150,7 +118,7 @@ pub fn shorten_proposal(
             .1
             .checked_sub(r(LINE_GAP_KEEP_BEFORE_SECONDS))?,
     );
-    let (a, b) = longest(&minus(&[(a, b)], &merge(protect.to_vec())));
+    let (a, b) = longest(&subtract(&[(a, b)], &merge(protect.to_vec())));
     if b <= a {
         return None;
     }

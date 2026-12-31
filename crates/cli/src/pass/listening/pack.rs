@@ -25,8 +25,8 @@ use super::{
     facts::{self, FactClass, FactKey},
     hash_audio_range, inventory,
     log_check::MediaSpec,
-    merge_ranges, movie, published_voice_spans, set_once, set_switch, subtract, write_audio_ranges,
-    Frames, VoiceSpan,
+    movie, published_voice_spans, set_once, set_switch, subtract, write_audio_ranges, Frames,
+    VoiceSpan,
 };
 use crate::pass::{
     build_report,

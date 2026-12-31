@@ -193,7 +193,7 @@ fn diff_ranges(
             .into_iter()
             .map(|at| [(at - margin).max(0), (at + margin).min(cur_total)]),
     );
-    Ok(merge_ranges(changed))
+    Ok(otohane_dsp::ranges::merge(changed))
 }
 
 fn compare_joins(
@@ -452,7 +452,7 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
                             ]
                         })
                         .collect();
-                    for [a, b] in merge_ranges(expanded) {
+                    for [a, b] in otohane_dsp::ranges::merge(expanded) {
                         ranges.extend(split_with_overlap(a, b, section_frames, overlap_frames));
                     }
                 }

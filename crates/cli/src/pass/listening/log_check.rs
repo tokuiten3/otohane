@@ -8,7 +8,6 @@ use std::{
 use serde::Serialize;
 
 use super::{
-    merge_ranges,
     rollout::{read_rollout, HeardAudio, Rejection, Rollout, RolloutAudio, SourceMedia, Window},
     waveform::{compare, decode_chunk, WaveformMatch},
 };
@@ -147,7 +146,7 @@ fn ns(seconds: f64) -> i64 {
 
 fn coverage(media: &MediaSpec, heard: &[(f64, f64)]) -> MediaCoverage {
     let total = ns(media.duration_seconds);
-    let merged = merge_ranges(
+    let merged = otohane_dsp::ranges::merge(
         heard
             .iter()
             .map(|&(start, end)| [ns(start), ns(end).min(total)])

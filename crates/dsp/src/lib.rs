@@ -10,6 +10,7 @@ pub mod marker;
 pub mod ncc;
 pub mod numeric;
 pub mod onset;
+pub mod ranges;
 pub mod resample;
 pub mod seam_level;
 pub mod silence;

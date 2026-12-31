@@ -13,7 +13,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{destinations::resolve_path_lexically, read};
-use crate::util::{invalid, merge_intervals};
+use crate::util::invalid;
 
 pub(crate) mod attest;
 pub(crate) mod facts;
@@ -72,33 +72,9 @@ pub(super) fn scratch_file() -> io::Result<fs::File> {
     tempfile::tempfile_in(private_temp_root()?)
 }
 
-pub(super) fn merge_ranges(ranges: Vec<Frames>) -> Vec<Frames> {
-    merge_intervals(
-        ranges
-            .into_iter()
-            .filter(|[start, end]| start < end)
-            .collect(),
-    )
-}
-
-pub(super) fn subtract(target: Vec<Frames>, covered: Vec<Frames>) -> Vec<Frames> {
-    let covered = merge_ranges(covered);
-    let mut missing = Vec::new();
-    for [mut start, end] in merge_ranges(target) {
-        for &[from, to] in &covered {
-            if to <= start || from >= end {
-                continue;
-            }
-            if from > start {
-                missing.push([start, from]);
-            }
-            start = to;
-        }
-        if start < end {
-            missing.push([start, end]);
-        }
-    }
-    missing
+fn subtract(target: Vec<Frames>, covered: Vec<Frames>) -> Vec<Frames> {
+    use otohane_dsp::ranges;
+    ranges::subtract(&ranges::merge(target), &ranges::merge(covered))
 }
 
 pub(super) fn write_audio_ranges(
