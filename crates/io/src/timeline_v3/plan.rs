@@ -115,27 +115,6 @@ impl Timeline {
         script: &Script,
         inputs: &BTreeMap<String, LaneInput<'_>>,
         rate: u32,
-    ) -> io::Result<Self> {
-        Self::plan_with_spacing(script, inputs, rate, &BTreeMap::new())
-    }
-    pub fn plan_with_spacing(
-        script: &Script,
-        inputs: &BTreeMap<String, LaneInput<'_>>,
-        rate: u32,
-        spacing: &BTreeMap<String, [i64; 2]>,
-    ) -> io::Result<Self> {
-        Self::plan_with_spacing_and_fade(
-            script,
-            inputs,
-            rate,
-            spacing,
-            &otohane_plan::timeline::Cal10FadeConfig::default(),
-        )
-    }
-    pub fn plan_with_spacing_and_fade(
-        script: &Script,
-        inputs: &BTreeMap<String, LaneInput<'_>>,
-        rate: u32,
         spacing: &BTreeMap<String, [i64; 2]>,
         fade: &otohane_plan::timeline::Cal10FadeConfig,
     ) -> io::Result<Self> {
@@ -719,7 +698,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn plan_with_spacing_and_fade_applies_custom_edge_and_overlap_fades() {
+    fn plan_applies_custom_edge_and_overlap_fades() {
         let dir = tempfile::tempdir().expect("tempdir");
         let script_path = dir.path().join("script.yaml");
         let doc = json!({
@@ -819,22 +798,22 @@ mod tests {
             })
             .collect();
 
-        let default_tl = Timeline::plan_with_spacing(&script, &inputs, rate, &BTreeMap::new())
-            .expect("default plan");
+        let default_tl = Timeline::plan(
+            &script,
+            &inputs,
+            rate,
+            &BTreeMap::new(),
+            &Default::default(),
+        )
+        .expect("default plan");
         let custom_fade = Cal10FadeConfig {
             cut_in_ms: 20.0,
             cut_out_ms: 30.0,
             sounding_crossfade_ms: 15.0,
             ..Cal10FadeConfig::default()
         };
-        let custom_tl = Timeline::plan_with_spacing_and_fade(
-            &script,
-            &inputs,
-            rate,
-            &BTreeMap::new(),
-            &custom_fade,
-        )
-        .expect("custom plan");
+        let custom_tl = Timeline::plan(&script, &inputs, rate, &BTreeMap::new(), &custom_fade)
+            .expect("custom plan");
 
         assert_eq!(default_tl.lanes["a"].clips[0].fade_in, 2_304);
         assert_eq!(default_tl.lanes["a"].clips[0].fade_out, 3_264);

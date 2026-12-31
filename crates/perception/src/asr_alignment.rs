@@ -122,28 +122,6 @@ pub struct Morpheme {
     pub phones: Vec<String>,
 }
 
-pub fn validate_morphemes(text: &str, items: &[Morpheme]) -> Result<()> {
-    let chars: Vec<_> = text.chars().collect();
-    if chars.is_empty() || chars.len() > 5000 {
-        return Err(Error::value("invalid G2P text length"));
-    }
-    let mut previous = 0;
-    for item in items {
-        if item.start < previous
-            || item.start >= item.end
-            || item.end > chars.len()
-            || !item
-                .text
-                .chars()
-                .eq(chars[item.start..item.end].iter().copied())
-        {
-            return Err(Error::runtime("invalid G2P morpheme"));
-        }
-        previous = item.end;
-    }
-    Ok(())
-}
-
 pub fn split_transcript_windows(raw: &RawTranscript) -> Result<Vec<AsrUnit>> {
     let mut out = Vec::new();
     for window in &raw.windows {

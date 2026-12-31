@@ -300,7 +300,16 @@ mod tests {
     fn source_ranges_and_labels() {
         for text in ["ｶﾞｯﾂ", "１２３人", "きゃあっ", "日本語です", "㍿"] {
             let words = morphemes(text).unwrap();
-            crate::asr_alignment::validate_morphemes(text, &words).unwrap();
+            let chars: Vec<_> = text.chars().collect();
+            let mut previous = 0;
+            for word in &words {
+                assert!(word.start >= previous && word.start < word.end);
+                assert!(word
+                    .text
+                    .chars()
+                    .eq(chars[word.start..word.end].iter().copied()));
+                previous = word.end;
+            }
             assert!(!words.is_empty());
         }
     }

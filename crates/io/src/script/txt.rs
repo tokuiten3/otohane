@@ -114,11 +114,6 @@ impl ScriptInspectDocument {
     }
 }
 
-pub fn parse_japanese_binaural(input: &str) -> Option<InspectBinaural> {
-    let (binaural, rest) = parse_japanese_binaural_prefix(input)?;
-    rest.is_empty().then_some(binaural)
-}
-
 pub fn parse_japanese_binaural_prefix(input: &str) -> Option<(InspectBinaural, &str)> {
     let after_open = input.strip_prefix('【')?;
     let (inner, rest) = after_open.split_once('】')?;
@@ -2715,15 +2710,18 @@ mod tests {
             ("【正面・近・重複可】", 0, 0.3, "normal", true),
         ];
         for (raw, angle, distance_m, voice, overlap_ok) in cases {
-            let parsed = parse_japanese_binaural(raw);
+            let parsed = parse_japanese_binaural_prefix(raw);
             assert_eq!(
                 parsed,
-                Some(InspectBinaural {
-                    angle,
-                    distance_m,
-                    voice: voice.to_owned(),
-                    overlap_ok,
-                }),
+                Some((
+                    InspectBinaural {
+                        angle,
+                        distance_m,
+                        voice: voice.to_owned(),
+                        overlap_ok,
+                    },
+                    ""
+                )),
                 "case {raw}"
             );
         }
@@ -2735,7 +2733,7 @@ mod tests {
             "【正面】",
         ] {
             assert!(
-                parse_japanese_binaural(invalid_tag).is_none(),
+                parse_japanese_binaural_prefix(invalid_tag).is_none(),
                 "expected None for {invalid_tag}"
             );
         }

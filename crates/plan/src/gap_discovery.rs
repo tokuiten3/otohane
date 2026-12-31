@@ -91,10 +91,6 @@ pub struct GapReason {
 pub enum AdditionalEvidenceKind {
     IndependentNonPerformance,
     ConflictingAlignment,
-    AsrAndEnvelopeOnly,
-    MarkerOnly,
-    Unmeasured,
-    ProtectedVoice,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,16 +203,7 @@ pub fn build(
             ));
         }
     }
-    let mut independent_by_start: Vec<_> = additional
-        .iter()
-        .filter(|evidence| {
-            matches!(
-                evidence.kind,
-                AdditionalEvidenceKind::IndependentNonPerformance
-                    | AdditionalEvidenceKind::ConflictingAlignment
-            )
-        })
-        .collect();
+    let mut independent_by_start: Vec<_> = additional.iter().collect();
     independent_by_start.sort_by_key(|evidence| evidence.range.start().value());
 
     let asr_coverage = evidence_coverage(asr, clock)?;

@@ -300,13 +300,7 @@ impl Runner<'_> {
                 nondialogue_crossfade_ms: fade.nondialogue_crossfade_ms,
                 sounding_crossfade_ms: fade.sounding_crossfade_ms,
             };
-            let timeline = Timeline::plan_with_spacing_and_fade(
-                &script,
-                &inputs,
-                rate.hz(),
-                &spacing,
-                &fade_cfg,
-            )?;
+            let timeline = Timeline::plan(&script, &inputs, rate.hz(), &spacing, &fade_cfg)?;
             for (speaker, lane) in &timeline.lanes {
                 for clips in lane.utterances() {
                     let first = &clips[0];

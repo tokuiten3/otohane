@@ -506,7 +506,14 @@ fn unison_heads_share_program_frames_and_overlapping_source_probes_return_both_l
             input("B", ["b0004", "b0007"], [[2, 15], [15, 30]]),
         ),
     ]);
-    let t = Timeline::plan(&script, &inputs, 48000).unwrap();
+    let t = Timeline::plan(
+        &script,
+        &inputs,
+        48000,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(t.lanes["A"].clips[0].program, [0, 15]);
     assert_eq!(t.lanes["B"].clips[0].program, [2, 17]);
     assert_eq!(t.lanes["A"].clips[1].program, [17, 32]);
@@ -524,7 +531,14 @@ fn unison_heads_share_program_frames_and_overlapping_source_probes_return_both_l
         .unwrap()
         .speech
         .insert("b0007".into(), vec![[17, 30]]);
-    let shifted = Timeline::plan(&script, &inputs, 48000).unwrap();
+    let shifted = Timeline::plan(
+        &script,
+        &inputs,
+        48000,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(shifted.lanes["A"].clips[1].program, [19, 34]);
     assert_eq!(shifted.lanes["B"].clips[1].program, [17, 32]);
 
@@ -547,7 +561,14 @@ fn unison_heads_share_program_frames_and_overlapping_source_probes_return_both_l
         spans(&[]),
     ]);
     lane.speech.remove("b0007");
-    let both = Timeline::plan(&script, &inputs, 48000).unwrap();
+    let both = Timeline::plan(
+        &script,
+        &inputs,
+        48000,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
     let b = &both.lanes["B"].clips;
     assert_eq!(b[0].program[0] + 2, 4);
     assert_eq!(b[1].program[0] + 3, both.lanes["A"].clips[1].program[0]);
@@ -564,7 +585,14 @@ fn unison_heads_share_program_frames_and_overlapping_source_probes_return_both_l
         {"kind":"parallel_group","id":"b0005","lead":{"id":"b0006","speaker":"A","text":"う"},
         "concurrent":[{"id":"b0007","speaker":"B","text":"え","role":"peer","anchor":"start","offset_ms":-1}]}]}).to_string()).unwrap();
     let regular = Script::load(&path).unwrap();
-    let placed = Timeline::plan(&regular, &inputs, 48000).unwrap();
+    let placed = Timeline::plan(
+        &regular,
+        &inputs,
+        48000,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
     let (a, b) = (&placed.lanes["A"].clips, &placed.lanes["B"].clips);
     assert_eq!(b[0].program[0] + 1 - a[0].program[1], 48);
     assert_eq!(b[1].program[0], b[0].program[1]);
@@ -632,7 +660,13 @@ fn speaker_spacing_and_parallel_edit_controls_apply_on_the_program_clock() {
                 )
             })
             .collect();
-        Timeline::plan(&script, &inputs, 48000)
+        Timeline::plan(
+            &script,
+            &inputs,
+            48000,
+            &Default::default(),
+            &Default::default(),
+        )
     };
     let a = json!({"id":"b0001","kind":"utterance","speaker":"a","text":"あ","se_events":[{"id":"se0002","label":"chime","at":"end"}]});
     let b = json!({"id":"b0003","kind":"utterance","speaker":"b","text":"い"});
@@ -762,11 +796,12 @@ fn speaker_spacing_and_parallel_edit_controls_apply_on_the_program_clock() {
                 )
             })
             .collect();
-        Timeline::plan_with_spacing(
+        Timeline::plan(
             &seam_script,
             &inputs,
             48000,
             &BTreeMap::from([("se0001".to_owned(), [0, 21600])]),
+            &Default::default(),
         )
     };
     assert!(make_seam(true)
@@ -838,11 +873,12 @@ fn speaker_spacing_and_parallel_edit_controls_apply_on_the_program_clock() {
             )
         })
         .collect();
-    let blocked = Timeline::plan_with_spacing(
+    let blocked = Timeline::plan(
         &blocked_script,
         &blocked_inputs,
         48000,
         &BTreeMap::from([("se0001".to_owned(), [0, 100])]),
+        &Default::default(),
     )
     .unwrap_err();
     assert!(

@@ -350,26 +350,6 @@ fn prepare_with_timeout(
 }
 
 #[cfg(any(unix, windows))]
-pub fn quiet_windows(samples: &[f32]) -> Result<Vec<(usize, usize)>> {
-    if samples.is_empty() || samples.iter().any(|x| !x.is_finite()) {
-        return Err(Error::value(
-            "prepared audio must be nonempty finite mono PCM",
-        ));
-    }
-    let n = samples.len();
-    if n <= 24 * RATE {
-        return Ok(vec![(0, n)]);
-    }
-    let db: Vec<_> = samples
-        .as_chunks::<WIN>()
-        .0
-        .iter()
-        .map(frame_level)
-        .collect();
-    Ok(windows_from_levels(n, &db))
-}
-
-#[cfg(any(unix, windows))]
 fn frame_level(samples: &[f32; WIN]) -> f64 {
     let squared = samples.map(|sample| sample * sample);
     let rms = (sum32(&squared) / WIN as f32).sqrt().max(1e-10f32);
@@ -410,6 +390,24 @@ fn windows_from_levels(n: usize, db: &[f64]) -> Vec<(usize, usize)> {
 #[cfg(unix)]
 mod tests {
     use super::*;
+    fn quiet_windows(samples: &[f32]) -> Result<Vec<(usize, usize)>> {
+        if samples.is_empty() || samples.iter().any(|x| !x.is_finite()) {
+            return Err(Error::value(
+                "prepared audio must be nonempty finite mono PCM",
+            ));
+        }
+        let n = samples.len();
+        if n <= 24 * RATE {
+            return Ok(vec![(0, n)]);
+        }
+        let db: Vec<_> = samples
+            .as_chunks::<WIN>()
+            .0
+            .iter()
+            .map(frame_level)
+            .collect();
+        Ok(windows_from_levels(n, &db))
+    }
     fn write_wav_s16(path: &Path, rate: u32, frames: &[i16]) {
         let mut bytes = Vec::new();
         let data = (frames.len() * 2) as u32;

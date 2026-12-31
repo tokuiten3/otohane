@@ -39,7 +39,6 @@ fn public_machine_observations_bind_local_and_replay() {
     );
     let text = transcript(fixture_asr);
     let words = otohane_perception::g2p::morphemes(&text).unwrap();
-    otohane_perception::asr_alignment::validate_morphemes(&text, &words).unwrap();
     assert!(words.iter().any(|w| !w.phones.is_empty()));
 }
 

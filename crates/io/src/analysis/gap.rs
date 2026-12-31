@@ -110,7 +110,6 @@ pub fn from_observations(
                 let kind = match item.kind {
                     AdditionalEvidenceKind::IndependentNonPerformance => "non_performance",
                     AdditionalEvidenceKind::ConflictingAlignment => "conflicting_alignment",
-                    _ => return None,
                 };
                 let (origin, cache_key) = match item.origin {
                     ObservationOrigin::Live => (Origin::Live, None),
