@@ -190,6 +190,15 @@ fn write_resolved_labels_yaml(
             &'a std::collections::BTreeMap<String, otohane_io::se::library::ResolvedSeLabelEntry>,
     }
 
+    let replace = check_output(path, force)?;
+    let doc = ResolvedLabelsDoc {
+        schema: SE_LABELS_SCHEMA_VERSION,
+        labels,
+    };
+    publish_labels(path, &doc, replace)
+}
+
+fn check_output(path: &Path, force: bool) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             if meta.file_type().is_symlink() {
@@ -204,28 +213,25 @@ fn write_resolved_labels_yaml(
                     path.display()
                 )));
             }
+            Ok(true)
         }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
     }
+}
 
+fn publish_labels(path: &Path, doc: &impl serde::Serialize, replace: bool) -> io::Result<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
 
-    let doc = ResolvedLabelsDoc {
-        schema: SE_LABELS_SCHEMA_VERSION,
-        labels,
-    };
-    let content = otohane_io::yaml::format_yaml(&doc)?;
-    match fs::symlink_metadata(path) {
-        Ok(_) => replace_file(path, parent, |file| file.write_all(content.as_bytes())),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            publish_file(path, |file| file.write_all(content.as_bytes()))
-        }
-        Err(err) => Err(err),
+    let content = otohane_io::yaml::format_yaml(doc)?;
+    if replace {
+        replace_file(path, parent, |file| file.write_all(content.as_bytes()))
+    } else {
+        publish_file(path, |file| file.write_all(content.as_bytes()))
     }
 }
 
@@ -547,6 +553,35 @@ tracks:
                 Some("0o77")
             );
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Verify that output checks reject dangling symlinks"
+    )]
+    fn resolve_refuses_dangling_output_symlinks_even_with_force() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("labels.yaml");
+        std::os::unix::fs::symlink("missing", &path).unwrap();
+        for force in [false, true] {
+            assert_eq!(
+                check_output(&path, force).unwrap_err().to_string(),
+                format!("symlink is not allowed: {}", path.display())
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_preserves_output_created_after_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("labels.yaml");
+        let replace = check_output(&path, false).unwrap();
+        fs::write(&path, "concurrent output").unwrap();
+        let result = publish_labels(&path, &"replacement", replace);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "concurrent output");
+        result.unwrap_err();
     }
 
     #[test]

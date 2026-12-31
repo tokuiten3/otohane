@@ -236,7 +236,7 @@ pub(super) fn resolve_v1_se_libraries(root: &Path, raw: &RawWorkV1) -> io::Resul
     let Ok(labels_path) = input(root, labels_rel, None) else {
         return Ok(Vec::new());
     };
-    let referenced_assets = crate::se::referenced_asset_ids(&labels_path);
+    let referenced_assets = crate::se::Labels::referenced_asset_ids_in(&labels_path);
     if referenced_assets.is_empty() {
         return Ok(Vec::new());
     }

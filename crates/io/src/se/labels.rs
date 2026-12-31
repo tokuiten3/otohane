@@ -300,34 +300,36 @@ fn envelope_schema(document: &serde_yaml::Mapping) -> Option<&str> {
     document.get("schema")?.as_str()
 }
 
-pub(crate) fn referenced_asset_ids(labels_path: &Path) -> BTreeSet<String> {
-    use serde_yaml::{Mapping, Value};
-    let document = open_source(labels_path)
-        .and_then(io::read_to_string)
-        .ok()
-        .and_then(|text| serde_yaml::from_str::<Value>(strip_bom(&text)).ok());
-    let Some(root) = document.as_ref().and_then(Value::as_mapping) else {
-        return BTreeSet::new();
-    };
-    let labels = match envelope_schema(root) {
-        Some(_) => root.get("labels").and_then(Value::as_mapping),
-        None => Some(root),
-    };
-    let mut ids = BTreeSet::new();
-    for label in labels.into_iter().flat_map(Mapping::values) {
-        let patterns = label.get("patterns").and_then(Value::as_sequence);
-        let layers = patterns
-            .into_iter()
-            .flatten()
-            .filter_map(|pattern| pattern.get("layers")?.as_sequence())
-            .flatten();
-        ids.extend(
-            std::iter::once(label)
-                .chain(layers)
-                .filter_map(|source| Some(source.get("asset")?.as_str()?.to_owned())),
-        );
+impl Labels {
+    pub fn referenced_asset_ids_in(labels_path: &Path) -> BTreeSet<String> {
+        use serde_yaml::{Mapping, Value};
+        let document = open_source(labels_path)
+            .and_then(io::read_to_string)
+            .ok()
+            .and_then(|text| serde_yaml::from_str::<Value>(strip_bom(&text)).ok());
+        let Some(root) = document.as_ref().and_then(Value::as_mapping) else {
+            return BTreeSet::new();
+        };
+        let labels = match envelope_schema(root) {
+            Some(_) => root.get("labels").and_then(Value::as_mapping),
+            None => Some(root),
+        };
+        let mut ids = BTreeSet::new();
+        for label in labels.into_iter().flat_map(Mapping::values) {
+            let patterns = label.get("patterns").and_then(Value::as_sequence);
+            let layers = patterns
+                .into_iter()
+                .flatten()
+                .filter_map(|pattern| pattern.get("layers")?.as_sequence())
+                .flatten();
+            ids.extend(
+                std::iter::once(label)
+                    .chain(layers)
+                    .filter_map(|source| Some(source.get("asset")?.as_str()?.to_owned())),
+            );
+        }
+        ids
     }
-    ids
 }
 
 pub(super) fn parse_extended_labels(text: &str) -> io::Result<BTreeMap<String, ParsedBinding>> {
@@ -1017,7 +1019,7 @@ mod tests {
     fn referenced_asset_ids_reads_both_document_levels() {
         let dir = tempfile::tempdir().expect("tempdir");
         let labels_path = dir.path().join("se_labels.yaml");
-        assert!(referenced_asset_ids(&labels_path).is_empty());
+        assert!(Labels::referenced_asset_ids_in(&labels_path).is_empty());
         for (document, expected) in [
             ("labels:\n  asset: bell\ndoor:\n  asset: oak\n", &["bell", "oak"][..]),
             (
@@ -1028,7 +1030,7 @@ mod tests {
             ("[unclosed", &[]),
         ] {
             fs::write(&labels_path, document).expect("write labels");
-            let ids = referenced_asset_ids(&labels_path);
+            let ids = Labels::referenced_asset_ids_in(&labels_path);
             assert_eq!(ids.iter().collect::<Vec<_>>(), expected, "{document:?}");
         }
     }

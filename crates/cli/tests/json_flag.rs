@@ -66,12 +66,11 @@ fn config_validate_requires_json() {
 }
 
 #[test]
-fn asr_pack_tolerates_an_inline_json_word_on_mp4() {
+fn asr_pack_rejects_an_inline_json_word_on_mp4() {
     let dir = tempfile::tempdir().unwrap();
     let pack = ["pack", "asr", "missing", "--track", "Tr1"];
     let usage = run(dir.path(), &[&pack[..], &["--mp4=x"]].concat());
-    let accepted = run(dir.path(), &[&pack[..], &["--mp4=--json"]].concat());
+    let rejected = run(dir.path(), &[&pack[..], &["--mp4=--json"]].concat());
     assert!(usage.2.contains("pack asr"), "{}", usage.2);
-    assert_eq!(accepted, run(dir.path(), &[&pack[..], &["--mp4"]].concat()));
-    assert_ne!(accepted, usage);
+    assert_eq!(rejected, usage);
 }

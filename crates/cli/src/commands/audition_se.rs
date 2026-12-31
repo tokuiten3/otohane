@@ -454,55 +454,6 @@ fn reject_protected(path: &Path, protected: &[PathBuf]) -> io::Result<()> {
     Ok(())
 }
 
-fn referenced_label_asset_ids(labels_path: &Path) -> BTreeSet<String> {
-    let mut ids = BTreeSet::new();
-    let Ok(mut file) = otohane_io::filesystem::open_source(labels_path) else {
-        return ids;
-    };
-    let mut text = String::new();
-    if io::Read::read_to_string(&mut file, &mut text).is_err() {
-        return ids;
-    }
-    let Ok(value) = otohane_io::yaml::parse_yaml_to_json(&text) else {
-        return ids;
-    };
-    let Some(root_map) = value.as_object() else {
-        return ids;
-    };
-    let entries = root_map
-        .get("labels")
-        .and_then(Value::as_object)
-        .unwrap_or(root_map);
-    for entry in entries.values() {
-        let Some(map) = entry.as_object() else {
-            continue;
-        };
-        if let Some(id) = map.get("asset").and_then(Value::as_str) {
-            ids.insert(id.to_owned());
-        }
-        if let Some(patterns) = map.get("patterns").and_then(Value::as_array) {
-            for pattern in patterns {
-                if let Some(layers) = pattern
-                    .as_object()
-                    .and_then(|m| m.get("layers"))
-                    .and_then(Value::as_array)
-                {
-                    for layer in layers {
-                        if let Some(id) = layer
-                            .as_object()
-                            .and_then(|m| m.get("asset"))
-                            .and_then(Value::as_str)
-                        {
-                            ids.insert(id.to_owned());
-                        }
-                    }
-                }
-            }
-        }
-    }
-    ids
-}
-
 fn resolve_audition_libraries(
     explicit_libraries: &[PathBuf],
     labels_path: &Path,
@@ -511,7 +462,7 @@ fn resolve_audition_libraries(
     if !explicit_libraries.is_empty() {
         return LoadedSeLibrary::load_all(explicit_libraries);
     }
-    let referenced_assets = referenced_label_asset_ids(labels_path);
+    let referenced_assets = Labels::referenced_asset_ids_in(labels_path);
     if referenced_assets.is_empty() {
         return Ok(Vec::new());
     }
@@ -945,6 +896,26 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn audition_scans_level_one_label_named_labels() {
+        assert_references("labels: {asset: bell}\ndoor: {asset: oak}");
+    }
+
+    #[test]
+    fn audition_scans_assets_despite_nonfinite_gain() {
+        assert_references("chime: {asset: bell, gain_db: .nan}\ndoor: {asset: oak}");
+    }
+
+    fn assert_references(yaml: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("se_labels.yaml");
+        fs::write(&path, yaml).unwrap();
+        assert_eq!(
+            Labels::referenced_asset_ids_in(&path),
+            BTreeSet::from(["bell".into(), "oak".into()])
+        );
     }
 
     #[test]

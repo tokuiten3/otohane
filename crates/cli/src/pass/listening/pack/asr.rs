@@ -133,13 +133,12 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
         let slot = match flag {
             "--track" => &mut track,
             "--audio" => &mut audio,
-            "--mp4" if !mp4 => {
+            "--mp4" if !mp4 && !cursor.has_inline_value() => {
                 mp4 = true;
                 continue;
             }
             "--speaker" => &mut speaker,
             "--out" => &mut out,
-            "--json" => continue,
             _ => return Err(invalid(HELP)),
         };
         if slot

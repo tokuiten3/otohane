@@ -306,22 +306,20 @@ impl Arguments {
             draft: false,
             final_asr: false,
         };
-        let mut inline_json = false;
         while let Some(flag) = args.next() {
             let slot = match (flag, command) {
-                ("--json", _) if !inline_json => {
-                    inline_json = true;
-                    continue;
-                }
                 ("--draft", Build) if !options.draft => {
+                    reject_switch_value(&args)?;
                     options.draft = true;
                     continue;
                 }
                 ("--final-asr", Build | Check | Status | Excerpt) if !options.final_asr => {
+                    reject_switch_value(&args)?;
                     options.final_asr = true;
                     continue;
                 }
                 ("--require-se-audition", Check) if !options.require_se_audition => {
+                    reject_switch_value(&args)?;
                     options.require_se_audition = true;
                     continue;
                 }
@@ -354,6 +352,9 @@ impl Arguments {
                     continue;
                 }
                 ("--mint", Probe) if options.mint.is_none() => {
+                    if args.peek().is_some_and(|value| value.starts_with("--")) {
+                        reject_switch_value(&args)?;
+                    }
                     options.mint = Some(if args.peek().is_some_and(|s| !s.starts_with("--")) {
                         Some(frame_range(flag, args.next())?)
                     } else {
@@ -438,6 +439,14 @@ impl Arguments {
     }
 }
 
+fn reject_switch_value(args: &ArgCursor<'_>) -> io::Result<()> {
+    if args.has_inline_value() {
+        let value = args.peek().unwrap_or_default();
+        return Err(invalid(format!("未対応の引数 {value}\n{HELP}")));
+    }
+    Ok(())
+}
+
 fn parse_jobs(value: Option<&str>) -> io::Result<NonZeroUsize> {
     value
         .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
@@ -481,11 +490,31 @@ mod tests {
     }
 
     #[test]
-    fn a_switch_tolerates_one_inline_json_word() {
-        let build = "build work --edit edit.json --map map.json";
-        assert!(parse(&format!("{build} --draft=--json")).unwrap().draft);
-        for rejected in ["--draft=x", "--draft=--json --final-asr=--json"] {
-            assert!(parse(&format!("{build} {rejected}")).is_err());
+    fn switches_reject_inline_json() {
+        for command in [
+            "build W --edit E --map M --draft",
+            "status W --final-asr",
+            "check W --require-se-audition",
+            "probe W --from build --build-report R --track T --range 0:1 --mint",
+        ] {
+            let error = parse(&format!("{command}=--json")).err().unwrap();
+            assert_eq!(
+                error.to_string(),
+                format!("未対応の引数 --json\n{}", super::HELP)
+            );
+        }
+    }
+
+    #[test]
+    fn switches_reject_inline_switches() {
+        for word in ["x", "--final-asr", "--track=T"] {
+            let error = parse(&format!("build W --edit E --map M --draft={word}"))
+                .err()
+                .unwrap();
+            assert_eq!(
+                error.to_string(),
+                format!("未対応の引数 {word}\n{}", super::HELP)
+            );
         }
     }
 

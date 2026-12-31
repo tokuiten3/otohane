@@ -5,7 +5,6 @@ mod paths;
 mod recipe;
 mod time;
 pub use cache::SePreparationCache;
-pub(crate) use labels::referenced_asset_ids;
 pub use labels::CatalogEntry;
 pub(crate) use labels::{build_settings_hash, hash_analysis_labels};
 pub use time::seconds_to_frame;

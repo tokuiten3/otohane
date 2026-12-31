@@ -10,6 +10,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - Offline WAV inspection, comparison, trimming and loop checks, per-cue SE briefs, isolated draft imports and agent instructions for optional Sound generation.
 
+### Fixed
+
+- `se audition` now finds library assets when a label is named `labels` or a gain is non-finite.
+- `se resolve` no longer overwrites a file created concurrently after the output check.
+- Reject inline switch values such as `--draft=--final-asr` and `--mp4=--json` instead of interpreting them as additional flags.
+
 ## [0.2.0] - 2026-12-27
 
 ### Added
