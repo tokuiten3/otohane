@@ -176,7 +176,7 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
         _ => return Err(invalid(HELP)),
     };
     let source = source.as_path();
-    let encoder = super::super::ffmpeg()?;
+    let encoder = movie::ffmpeg()?;
     let info = sound_info(source).map_err(invalid)?;
     let prepared = prepare_observation_input(
         source,
@@ -212,7 +212,7 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
         }
         if mp4 {
             let path = out.join(movie);
-            let seconds = super::super::check_duration(
+            let seconds = movie::check_duration(
                 &encoder,
                 &path,
                 prepared.input.preparation.samples_16k.div_ceil(16000),
@@ -228,7 +228,11 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
             otohane_io::filesystem::clone_or_copy(&prepared.wav_path, &wav)?;
             if mp4 {
                 let path = stage.join(movie);
-                delivery(&mut pack, &path, encode_wav_mp4(&encoder, &wav, &path)?)?;
+                delivery(
+                    &mut pack,
+                    &path,
+                    movie::encode_wav_mp4(&encoder, &wav, &path)?,
+                )?;
             }
             fs::write(stage.join("response.template.json"), template)?;
             fs::write(stage.join("pack.json"), serde_json::to_vec_pretty(&pack)?)

@@ -9,12 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    attest::{MixAttestation, MixSectionStatus, MIX_ATTESTATION_SCHEMA},
-    enum_value, normalized_hash,
     pack::{load_sealed_mix, MixPack, SealedMix, MIX_PACK_SCHEMA},
-    publish_json_exclusive, published_voice_spans, receipt, reject_input_output_collision,
+    publish_json_exclusive, published_voice_spans, reject_input_output_collision,
     se_reconcile::{self, ReviewFindingId, SeFindingReconciliation},
-    subtract, Frames,
+    set_once, subtract, Frames,
 };
 use crate::commands::cli_args::ArgCursor;
 use crate::pass::{build_report, read};
@@ -42,33 +40,11 @@ complete が false なら終了コード 2 を返します。--out は新しい�
 
 const CONSENSUS_TOLERANCE_SEC: f64 = 1.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Category {
-    Cut,
-    Gap,
-    Click,
-    Retake,
-    Noise,
-    Se,
-    Level,
-    Missing,
-    Other,
-}
+mod findings;
+mod post_mix_asr;
 
-impl Category {
-    fn preference(self) -> bool {
-        matches!(self, Self::Gap | Self::Level)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Severity {
-    High,
-    Mid,
-    Low,
-}
+use findings::{Category, ParsedFile, ParsedFinding, Severity};
+use post_mix_asr::PostMixAsrReport;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -125,223 +101,6 @@ struct ReconciledFinding {
     se_reconciliation: Option<SeFindingReconciliation>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum PostMixAsrState {
-    Measured,
-    PartialCoverage,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-struct PostMixAsrReport {
-    state: PostMixAsrState,
-    sha256: String,
-    segment_count: usize,
-    complete: bool,
-    uncovered_ranges: Vec<Frames>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PackAsrResponse {
-    schema: String,
-    pack_sha256: String,
-    source_sha256: String,
-    prepared_pcm_sha256: String,
-    windows: Vec<PackAsrWindow>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PackAsrWindow {
-    #[serde(rename = "window")]
-    _window: usize,
-    start_sample: u64,
-    end_sample: u64,
-    #[serde(rename = "start_ms")]
-    _start_ms: Option<Value>,
-    #[serde(rename = "end_ms")]
-    _end_ms: Option<Value>,
-    text: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PostMixTranscript {
-    schema: Option<String>,
-    mix_sha256: String,
-    build_id: Option<String>,
-    timeline_sha256: Option<String>,
-    sample_rate: Option<u32>,
-    coverage: Option<Vec<Frames>>,
-    unplaced_ranges: Option<Vec<Frames>>,
-    segments: Vec<PostMixSegment>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PostMixSegment {
-    #[serde(rename = "text")]
-    _text: String,
-    range: Option<Frames>,
-    #[serde(alias = "start")]
-    program_start_frames: Option<i64>,
-    #[serde(alias = "end")]
-    program_end_frames: Option<i64>,
-    #[serde(alias = "start_ms")]
-    program_start_ms: Option<f64>,
-    #[serde(alias = "end_ms")]
-    program_end_ms: Option<f64>,
-    #[serde(rename = "position_verified")]
-    _position_verified: Option<bool>,
-}
-
-impl PostMixSegment {
-    fn validate(&self, rate: u32, length: i64) -> io::Result<()> {
-        let range = match (
-            self.range,
-            (self.program_start_frames, self.program_end_frames),
-            (self.program_start_ms, self.program_end_ms),
-        ) {
-            (None, (None, None), (None, None)) => return Ok(()),
-            (Some(range), (None, None), (None, None)) => range,
-            (None, (Some(start), Some(end)), (None, None)) => [start, end],
-            (None, (None, None), (Some(start), Some(end))) => {
-                let scale = f64::from(rate) / 1000.0;
-                if !(0.0 <= start && start < end && end.is_finite() && end * scale <= length as f64)
-                {
-                    return Err(invalid("完成音 ASR のミリ秒範囲が mix.wav の範囲外です"));
-                }
-                [(start * scale).floor() as i64, (end * scale).ceil() as i64]
-            }
-            _ => return Err(invalid("完成音 ASR の発話ごとに 1 種類の範囲が必要です")),
-        };
-        check_asr_range(range, length)
-    }
-}
-
-fn check_asr_range([start, end]: Frames, length: i64) -> io::Result<()> {
-    if 0 <= start && start < end && end <= length {
-        Ok(())
-    } else {
-        Err(invalid("完成音 ASR のフレーム範囲が mix.wav の範囲外です"))
-    }
-}
-
-fn sample_16k_to_frame(sample: u64, rate: u32) -> io::Result<i64> {
-    let numerator = u128::from(sample)
-        .checked_mul(u128::from(rate))
-        .ok_or_else(|| invalid("post-mix ASR window overflow"))?;
-    i64::try_from((numerator + 8_000) / 16_000)
-        .map_err(|_| invalid("post-mix ASR frame count overflow"))
-}
-
-fn evaluate_post_mix_asr(
-    bytes: &[u8],
-    mix: &SealedMix,
-    info: AudioInfo,
-) -> io::Result<PostMixAsrReport> {
-    let sha256 = sha256_hex(bytes);
-    let doc = otohane_persistence::strict_json_loads(bytes).map_err(invalid)?;
-    let total_frames =
-        i64::try_from(info.frames).map_err(|_| invalid("mix frame count overflow"))?;
-    let rate = info.sample_rate;
-    let mix_sha256 = mix.mix_sha.to_hex();
-    let (covered, segment_count) = if doc.get("schema").and_then(Value::as_str)
-        == Some(otohane_perception::cloud_asr::EXTERNAL_RESPONSE_SCHEMA)
-    {
-        let response: PackAsrResponse = serde_json::from_value(doc).map_err(invalid)?;
-        if response.schema != otohane_perception::cloud_asr::EXTERNAL_RESPONSE_SCHEMA
-            || normalized_hash(&response.source_sha256)? != mix_sha256
-        {
-            return Err(invalid(
-                "完成音 ASR が指定の build / mix.wav に束縛されていません",
-            ));
-        }
-        normalized_hash(&response.pack_sha256)?;
-        normalized_hash(&response.prepared_pcm_sha256)?;
-        let expected_floor = (u128::from(info.frames) * 16_000) / u128::from(rate);
-        let expected_ceil = (u128::from(info.frames) * 16_000).div_ceil(u128::from(rate));
-        let mut covered = Vec::new();
-        let mut segments = 0usize;
-        for window in &response.windows {
-            if window.start_sample >= window.end_sample {
-                return Err(invalid("完成音 ASR の窓範囲が不正です"));
-            }
-            let start = sample_16k_to_frame(window.start_sample, rate)?;
-            let end = if u128::from(window.end_sample) == expected_floor
-                || u128::from(window.end_sample) == expected_ceil
-            {
-                total_frames
-            } else {
-                sample_16k_to_frame(window.end_sample, rate)?
-            };
-            check_asr_range([start, end], total_frames)?;
-            if window.text.is_some() {
-                covered.push([start, end]);
-                segments += 1;
-            }
-        }
-        (covered, segments)
-    } else {
-        let transcript: PostMixTranscript = serde_json::from_value(doc).map_err(invalid)?;
-        if let Some(schema) = transcript.schema.as_deref() {
-            if !matches!(
-                schema,
-                "otohane.verify.post-mix-asr.v1"
-                    | "otohane.v2-recorded-asr.v1"
-                    | "otohane.post-mix-asr.v1"
-            ) {
-                return Err(invalid("完成音 ASR の schema が不正です"));
-            }
-        }
-        if normalized_hash(&transcript.mix_sha256)? != mix_sha256
-            || transcript
-                .build_id
-                .as_deref()
-                .is_some_and(|id| id != mix.build_id)
-            || transcript
-                .timeline_sha256
-                .as_deref()
-                .is_some_and(|sha| *sha != mix.receipt.timeline_sha256)
-            || transcript.sample_rate.is_some_and(|sr| sr != rate)
-        {
-            return Err(invalid(
-                "完成音 ASR が指定の build / mix.wav に束縛されていません",
-            ));
-        }
-        for &range in transcript
-            .coverage
-            .iter()
-            .chain(&transcript.unplaced_ranges)
-            .flatten()
-        {
-            check_asr_range(range, total_frames)?;
-        }
-        for segment in &transcript.segments {
-            segment.validate(rate, total_frames)?;
-        }
-        (
-            transcript.coverage.unwrap_or_default(),
-            transcript.segments.len(),
-        )
-    };
-    let uncovered_ranges = subtract(vec![[0, total_frames]], covered);
-    let complete = uncovered_ranges.is_empty();
-    let state = if complete {
-        PostMixAsrState::Measured
-    } else {
-        PostMixAsrState::PartialCoverage
-    };
-    Ok(PostMixAsrReport {
-        state,
-        sha256,
-        segment_count,
-        complete,
-        uncovered_ranges,
-    })
-}
-
 #[derive(Serialize)]
 struct ReconcileReport {
     schema: &'static str,
@@ -369,60 +128,6 @@ struct IncompleteSection {
     section_id: String,
 }
 
-struct Independence {
-    evidence: BTreeSet<String>,
-    models: BTreeSet<String>,
-    covered: Vec<Frames>,
-    sections: BTreeMap<String, Frames>,
-}
-
-#[derive(Default)]
-struct ParsedFile {
-    pack_sha256: Option<String>,
-    independent: Option<Independence>,
-    unknown_sections: Vec<String>,
-    findings: Vec<ParsedFinding>,
-}
-
-impl ParsedFile {
-    fn claims(&self) -> io::Result<String> {
-        let mut findings: Vec<_> = self
-            .findings
-            .iter()
-            .map(|finding| {
-                let tenths = |time: Option<f64>| time.map(|time| (time * 10.0).round() as i64);
-                let detail: Vec<_> = finding.detail.split_whitespace().collect();
-                let section = finding.section.as_ref();
-                (
-                    section.map(|section| &section.id),
-                    tenths(finding.program_seconds),
-                    tenths(section.and_then(|section| section.seconds)),
-                    finding.category,
-                    finding.severity,
-                    detail.concat(),
-                )
-            })
-            .collect();
-        findings.sort();
-        let bytes = serde_json::to_vec(&(findings, &self.unknown_sections)).map_err(invalid)?;
-        Ok(sha256_hex(bytes))
-    }
-
-    fn keys(&self, claims: &str) -> BTreeSet<String> {
-        let kind = if self.independent.is_some() {
-            "answer"
-        } else {
-            "reference"
-        };
-        let mut keys: BTreeSet<_> = (!self.findings.is_empty())
-            .then(|| format!("{kind}:{claims}"))
-            .into_iter()
-            .collect();
-        keys.extend(self.independent.iter().flat_map(|i| &i.evidence).cloned());
-        keys
-    }
-}
-
 fn group_listeners(keys: &[BTreeSet<String>]) -> Vec<usize> {
     let mut groups: Vec<usize> = (0..keys.len()).collect();
     for later in 0..keys.len() {
@@ -439,233 +144,6 @@ fn group_listeners(keys: &[BTreeSet<String>]) -> Vec<usize> {
         }
     }
     groups
-}
-
-struct SectionRef {
-    id: String,
-    seconds: Option<f64>,
-}
-
-struct ParsedFinding {
-    source_id: String,
-    model: Option<String>,
-    section: Option<SectionRef>,
-    program_seconds: Option<f64>,
-    category: Category,
-    severity: Severity,
-    detail: String,
-}
-
-fn parse_time_deciseconds(text: &str) -> Option<u64> {
-    let (minutes, second_fraction) = text.split_once(':')?;
-    let (seconds, fraction) = second_fraction.split_once('.')?;
-    if seconds.len() != 2
-        || fraction.len() != 1
-        || !text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || matches!(b, b':' | b'.'))
-    {
-        return None;
-    }
-    let seconds: u64 = seconds.parse().ok()?;
-    if seconds >= 60 {
-        return None;
-    }
-    let minutes: u64 = minutes.parse().ok()?;
-    minutes
-        .checked_mul(600)?
-        .checked_add(seconds * 10 + fraction.parse::<u64>().ok()?)
-}
-
-fn required<'a>(item: &'a Value, key: &str) -> io::Result<&'a str> {
-    item.get(key)
-        .and_then(Value::as_str)
-        .filter(|text| !text.trim().is_empty())
-        .ok_or_else(|| invalid(format!("finding missing {key}")))
-}
-
-fn labels(category: &str, severity: &str) -> io::Result<(Category, Severity)> {
-    Ok((
-        enum_value(category)
-            .ok_or_else(|| invalid(format!("unknown finding category {category}")))?,
-        enum_value(severity)
-            .ok_or_else(|| invalid(format!("unknown finding severity {severity}")))?,
-    ))
-}
-
-fn parse_attestation(
-    doc: Value,
-    source_id: &str,
-    path: &Path,
-    build: &Build<'_>,
-) -> io::Result<ParsedFile> {
-    let att: MixAttestation = serde_json::from_value(doc).map_err(invalid)?;
-    if att.build_id != build.mix.build_id
-        || att.mix_sha256 != build.mix.mix_sha.to_hex()
-        || build
-            .pack_sha256
-            .as_ref()
-            .is_some_and(|sha| *sha != att.pack_sha256)
-    {
-        return Err(invalid(format!(
-            "mix attestation {} belongs to another build or pack",
-            path.display()
-        )));
-    }
-    let mut file = ParsedFile {
-        pack_sha256: Some(att.pack_sha256.clone()),
-        ..ParsedFile::default()
-    };
-    if att.authority.is_independent() {
-        let proof = receipt::verify_mix(&receipt::root_for(path), &att, &build.mix.path)?;
-        let heard = att
-            .sections
-            .iter()
-            .filter(|section| section.status != MixSectionStatus::Unknown);
-        file.independent = Some(Independence {
-            covered: heard
-                .filter_map(|section| proof.sections.get(&section.section_id).copied())
-                .collect(),
-            evidence: proof.listeners,
-            models: proof.models,
-            sections: proof.sections,
-        });
-    }
-    for section in &att.sections {
-        match section.status {
-            MixSectionStatus::Unknown => file.unknown_sections.push(section.section_id.clone()),
-            MixSectionStatus::Pass if !section.findings.is_empty() => {
-                return Err(invalid(format!(
-                    "section {} is pass but has findings",
-                    section.section_id
-                )));
-            }
-            _ => {}
-        }
-    }
-    let model = (!att.models.is_empty()).then(|| att.models.join("+"));
-    for f in att.findings {
-        let (category, severity) = labels(&f.category, &f.severity)?;
-        file.findings.push(ParsedFinding {
-            source_id: source_id.into(),
-            model: model.clone(),
-            section: Some(SectionRef {
-                id: f.section_id,
-                seconds: Some(f.section_time_seconds),
-            }),
-            program_seconds: Some(f.program_time_seconds),
-            category,
-            severity,
-            detail: f.detail,
-        });
-    }
-    Ok(file)
-}
-
-fn parse_findings_file(path: &Path, build: &Build<'_>) -> io::Result<ParsedFile> {
-    let bytes = read(path)?;
-    let source_id = sha256_hex(&bytes);
-    let mut file = ParsedFile::default();
-    if let Ok(doc) = serde_json::from_slice::<Value>(&bytes) {
-        if doc.get("schema").and_then(Value::as_str) == Some(MIX_ATTESTATION_SCHEMA) {
-            return parse_attestation(doc, &source_id, path, build);
-        }
-        let Some(items) = doc.get("findings").and_then(Value::as_array) else {
-            return Err(invalid(
-                "findings JSON must be otohane.mix-attestation.v1 or contain a findings array",
-            ));
-        };
-        for (key, expected) in [
-            ("build_id", Some(build.mix.build_id.clone())),
-            ("mix_sha256", Some(build.mix.mix_sha.to_hex())),
-            ("pack_sha256", build.pack_sha256.clone()),
-        ] {
-            let claimed = doc.get(key).and_then(Value::as_str);
-            if claimed.is_some() && expected.is_some() && claimed != expected.as_deref() {
-                return Err(invalid(format!(
-                    "findings {} have another {key}",
-                    path.display()
-                )));
-            }
-        }
-        let seconds = |item: &Value, key: &str| item.get(key).and_then(Value::as_f64);
-        let default_model = doc.get("model").and_then(Value::as_str);
-        for item in items {
-            let (category, severity) =
-                labels(required(item, "category")?, required(item, "severity")?)?;
-            let local = seconds(item, "section_time_seconds")
-                .or_else(|| seconds(item, "time_seconds"))
-                .or_else(|| seconds(item, "time_deciseconds").map(|time| time / 10.0));
-            let section = item
-                .get("section_id")
-                .and_then(Value::as_str)
-                .map(|id| SectionRef {
-                    id: id.to_owned(),
-                    seconds: local,
-                });
-            let model = item
-                .get("model")
-                .and_then(Value::as_str)
-                .or(default_model)
-                .map(str::to_owned);
-            file.findings.push(ParsedFinding {
-                source_id: source_id.clone(),
-                model,
-                program_seconds: seconds(item, "program_time_seconds")
-                    .or(local.filter(|_| section.is_none())),
-                section,
-                category,
-                severity,
-                detail: required(item, "detail")?.to_owned(),
-            });
-        }
-        return Ok(file);
-    }
-
-    let text = std::str::from_utf8(&bytes).map_err(|_| invalid("findings must be UTF-8"))?;
-    for (index, line) in text.lines().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let (part, deciseconds, category, severity, detail) =
-            parse_text_line(line).ok_or_else(|| {
-                invalid(format!(
-                    "findings {} line {} is not `partN | M:SS.d | category | severity | detail`",
-                    path.display(),
-                    index + 1
-                ))
-            })?;
-        file.findings.push(ParsedFinding {
-            source_id: source_id.clone(),
-            model: None,
-            section: Some(SectionRef {
-                id: format!("part{part}"),
-                seconds: Some(deciseconds as f64 / 10.0),
-            }),
-            program_seconds: None,
-            category,
-            severity,
-            detail: detail.to_owned(),
-        });
-    }
-    if file.findings.is_empty() {
-        return Err(invalid(format!(
-            "findings {} has no finding",
-            path.display()
-        )));
-    }
-    Ok(file)
-}
-
-fn parse_text_line(line: &str) -> Option<(usize, u64, Category, Severity, &str)> {
-    let mut fields = line.splitn(5, '|').map(str::trim);
-    Some((
-        fields.next()?.strip_prefix("part")?.parse().ok()?,
-        parse_time_deciseconds(fields.next()?)?,
-        enum_value(fields.next()?)?,
-        enum_value(fields.next()?)?,
-        fields.next().filter(|detail| !detail.is_empty())?,
-    ))
 }
 
 struct Build<'a> {
@@ -852,95 +330,187 @@ fn mechanical_ranges(receipt: &build_report::BuildReceipt) -> Vec<(u64, u64)> {
     ranges
 }
 
+struct Args {
+    build_report_path: PathBuf,
+    findings_paths: Vec<PathBuf>,
+    pack_dir: Option<PathBuf>,
+    post_mix_asr_path: Option<PathBuf>,
+    out_path: Option<PathBuf>,
+    part_offsets: BTreeMap<usize, f64>,
+}
+
+impl Args {
+    fn parse(args: &[String]) -> io::Result<Self> {
+        let mut cursor = ArgCursor::new(args);
+        let mut build_report_path: Option<PathBuf> = None;
+        let mut findings_paths: Vec<PathBuf> = Vec::new();
+        let mut pack_dir: Option<PathBuf> = None;
+        let mut post_mix_asr_path: Option<PathBuf> = None;
+        let mut out_path: Option<PathBuf> = None;
+        let mut part_offsets: BTreeMap<usize, f64> = BTreeMap::new();
+
+        while let Some(flag) = cursor.next() {
+            match flag {
+                "--build-report" | "--mix-report" => set_once(
+                    &mut build_report_path,
+                    "--build-report",
+                    HELP,
+                    &mut cursor,
+                    |raw| Ok(PathBuf::from(raw)),
+                )?,
+                "--findings" => {
+                    findings_paths
+                        .push(PathBuf::from(cursor.value().ok_or_else(|| invalid(HELP))?));
+                }
+                "--pack" => set_once(&mut pack_dir, flag, HELP, &mut cursor, |raw| {
+                    Ok(PathBuf::from(raw))
+                })?,
+                "--post-mix-asr" => {
+                    set_once(&mut post_mix_asr_path, flag, HELP, &mut cursor, |raw| {
+                        Ok(PathBuf::from(raw))
+                    })?
+                }
+                "--out" => set_once(&mut out_path, flag, HELP, &mut cursor, |raw| {
+                    Ok(PathBuf::from(raw))
+                })?,
+                "--part-offset" => {
+                    let (part, seconds) = cursor
+                        .value()
+                        .and_then(|raw| raw.split_once('='))
+                        .and_then(|(part, raw)| {
+                            Some((part.parse::<usize>().ok()?, raw.parse::<f64>().ok()?))
+                        })
+                        .filter(|(part, seconds)| {
+                            *part > 0 && seconds.is_finite() && *seconds >= 0.0
+                        })
+                        .ok_or_else(|| invalid("--part-offset must be N=SECONDS"))?;
+                    if part_offsets.insert(part, seconds).is_some() {
+                        return Err(invalid("duplicate --part-offset"));
+                    }
+                }
+                other => return Err(invalid(format!("unsupported argument {other}\n{HELP}"))),
+            }
+        }
+
+        let build_report_path = build_report_path.ok_or_else(|| invalid(HELP))?;
+        if findings_paths.is_empty() {
+            return Err(invalid(HELP));
+        }
+
+        Ok(Self {
+            build_report_path,
+            findings_paths,
+            pack_dir,
+            post_mix_asr_path,
+            out_path,
+            part_offsets,
+        })
+    }
+
+    fn reject_collisions(&self, mix: &SealedMix) -> io::Result<()> {
+        let Self {
+            build_report_path,
+            findings_paths,
+            pack_dir,
+            post_mix_asr_path,
+            out_path,
+            ..
+        } = self;
+        if let Some(out) = out_path.as_deref() {
+            let mut inputs: Vec<(&str, &Path)> = vec![
+                ("--build-report", build_report_path.as_path()),
+                ("sealed build directory", mix.dir.as_path()),
+                ("mix audio", mix.path.as_path()),
+            ];
+            if let Some(report_dir) = mix.path.parent() {
+                inputs.push(("sealed report directory", report_dir));
+            }
+            if let Some(parent) = build_report_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+            {
+                inputs.push(("--build-report directory", parent));
+            }
+            for path in findings_paths {
+                inputs.push(("--findings", path.as_path()));
+            }
+            if let Some(dir) = pack_dir.as_deref() {
+                inputs.push(("--pack", dir));
+            }
+            if let Some(asr) = post_mix_asr_path.as_deref() {
+                inputs.push(("--post-mix-asr", asr));
+            }
+            reject_input_output_collision(out, &inputs)?;
+        }
+
+        Ok(())
+    }
+}
+
+fn load_pack(dir: &Path, mix: &SealedMix, info: AudioInfo) -> io::Result<(String, MixPack)> {
+    let raw = read(&dir.join("pack.json"))?;
+    let pack: MixPack = serde_json::from_slice(&raw).map_err(invalid)?;
+    if pack.schema != MIX_PACK_SCHEMA
+        || pack.mix_sha256 != mix.mix_sha.to_hex()
+        || pack.build_id != mix.build_id
+        || (pack.sample_rate, pack.channels, pack.program_frames)
+            != (info.sample_rate, info.channels, info.frames as i64)
+    {
+        return Err(invalid("pack does not match the sealed build mix"));
+    }
+    Ok((sha256_hex(&raw), pack))
+}
+
+fn bucket(item: &ParsedFinding, matching_runs: usize, mechanical_overlap: bool) -> TriageBucket {
+    if !item.category.preference() || item.severity == Severity::High || mechanical_overlap {
+        TriageBucket::MechanicalCheckRequired
+    } else if matching_runs >= 2 {
+        TriageBucket::SubjectiveConsensus
+    } else {
+        TriageBucket::AwaitingConsensus
+    }
+}
+
+fn timeline_hits(
+    frame: Option<u64>,
+    rate: u32,
+    voice_spans: &[super::VoiceSpan],
+) -> Vec<TimelineHit> {
+    frame
+        .map(|f| {
+            let fi = f as i64;
+            let radius = i64::from(rate) / 2;
+            voice_spans
+                .iter()
+                .filter(|s| fi + radius >= s.program[0] && fi - radius < s.program[1])
+                .map(|s| {
+                    let clamped = fi.clamp(s.program[0], s.program[1].saturating_sub(1));
+                    TimelineHit {
+                        speaker: s.speaker.clone(),
+                        segment_id: s.segment_id.clone(),
+                        utterance_id: s.utterance_id.clone(),
+                        program_range: s.program,
+                        source_range: s.source,
+                        source_frame: s.source[0] + (clamped - s.program[0]),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub(crate) fn run(args: &[String]) -> io::Result<Value> {
-    let mut cursor = ArgCursor::new(args);
-    let mut build_report_path: Option<PathBuf> = None;
-    let mut findings_paths: Vec<PathBuf> = Vec::new();
-    let mut pack_dir: Option<PathBuf> = None;
-    let mut post_mix_asr_path: Option<PathBuf> = None;
-    let mut out_path: Option<PathBuf> = None;
-    let mut part_offsets: BTreeMap<usize, f64> = BTreeMap::new();
-
-    while let Some(flag) = cursor.next() {
-        match flag {
-            "--build-report" | "--mix-report" => {
-                if build_report_path.is_some() {
-                    return Err(invalid("duplicate --build-report"));
-                }
-                build_report_path =
-                    Some(PathBuf::from(cursor.value().ok_or_else(|| invalid(HELP))?));
-            }
-            "--findings" => {
-                findings_paths.push(PathBuf::from(cursor.value().ok_or_else(|| invalid(HELP))?));
-            }
-            "--pack" => {
-                if pack_dir.is_some() {
-                    return Err(invalid("duplicate --pack"));
-                }
-                pack_dir = Some(PathBuf::from(cursor.value().ok_or_else(|| invalid(HELP))?));
-            }
-            "--post-mix-asr" => {
-                if post_mix_asr_path.is_some() {
-                    return Err(invalid("duplicate --post-mix-asr"));
-                }
-                post_mix_asr_path =
-                    Some(PathBuf::from(cursor.value().ok_or_else(|| invalid(HELP))?));
-            }
-            "--out" => {
-                if out_path.is_some() {
-                    return Err(invalid("duplicate --out"));
-                }
-                out_path = Some(PathBuf::from(cursor.value().ok_or_else(|| invalid(HELP))?));
-            }
-            "--part-offset" => {
-                let (part, seconds) = cursor
-                    .value()
-                    .and_then(|raw| raw.split_once('='))
-                    .and_then(|(part, raw)| {
-                        Some((part.parse::<usize>().ok()?, raw.parse::<f64>().ok()?))
-                    })
-                    .filter(|(part, seconds)| *part > 0 && seconds.is_finite() && *seconds >= 0.0)
-                    .ok_or_else(|| invalid("--part-offset must be N=SECONDS"))?;
-                if part_offsets.insert(part, seconds).is_some() {
-                    return Err(invalid("duplicate --part-offset"));
-                }
-            }
-            other => return Err(invalid(format!("unsupported argument {other}\n{HELP}"))),
-        }
-    }
-
-    let build_report_path = build_report_path.ok_or_else(|| invalid(HELP))?;
-    if findings_paths.is_empty() {
-        return Err(invalid(HELP));
-    }
-
-    let mix = load_sealed_mix(&build_report_path)?;
-    if let Some(out) = out_path.as_deref() {
-        let mut inputs: Vec<(&str, &Path)> = vec![
-            ("--build-report", build_report_path.as_path()),
-            ("sealed build directory", mix.dir.as_path()),
-            ("mix audio", mix.path.as_path()),
-        ];
-        if let Some(report_dir) = mix.path.parent() {
-            inputs.push(("sealed report directory", report_dir));
-        }
-        if let Some(parent) = build_report_path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-        {
-            inputs.push(("--build-report directory", parent));
-        }
-        for path in &findings_paths {
-            inputs.push(("--findings", path.as_path()));
-        }
-        if let Some(dir) = pack_dir.as_deref() {
-            inputs.push(("--pack", dir));
-        }
-        if let Some(asr) = post_mix_asr_path.as_deref() {
-            inputs.push(("--post-mix-asr", asr));
-        }
-        reject_input_output_collision(out, &inputs)?;
-    }
+    let args = Args::parse(args)?;
+    let mix = load_sealed_mix(&args.build_report_path)?;
+    args.reject_collisions(&mix)?;
+    let Args {
+        findings_paths,
+        pack_dir,
+        post_mix_asr_path,
+        out_path,
+        part_offsets,
+        ..
+    } = args;
     let info = with_verified_audio(&mix.path, mix.mix_sha, |reader| Ok(reader.info()))?;
     let (se_placements, se_reconciliation_error) =
         match se_reconcile::load_placements(&mix.dir, &mix.receipt, info.frames) {
@@ -952,19 +522,7 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
 
     let pack = pack_dir
         .as_deref()
-        .map(|dir| {
-            let raw = read(&dir.join("pack.json"))?;
-            let pack: MixPack = serde_json::from_slice(&raw).map_err(invalid)?;
-            if pack.schema != MIX_PACK_SCHEMA
-                || pack.mix_sha256 != mix.mix_sha.to_hex()
-                || pack.build_id != mix.build_id
-                || (pack.sample_rate, pack.channels, pack.program_frames)
-                    != (info.sample_rate, info.channels, info.frames as i64)
-            {
-                return Err(invalid("pack does not match the sealed build mix"));
-            }
-            Ok((sha256_hex(&raw), pack))
-        })
+        .map(|dir| load_pack(dir, &mix, info))
         .transpose()?;
     let rate = info.sample_rate;
     let rate_f = f64::from(rate);
@@ -981,7 +539,7 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
 
     let files = findings_paths
         .iter()
-        .map(|path| parse_findings_file(path, &build))
+        .map(|path| findings::parse(path, &build))
         .collect::<io::Result<Vec<_>>>()?;
     let mut verified_pack_sections: BTreeMap<String, BTreeMap<String, Frames>> = BTreeMap::new();
     for file in &files {
@@ -1061,7 +619,7 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
     let votes = tally_votes(&resolved);
     let post_mix_asr = post_mix_asr_path
         .as_deref()
-        .map(|path| evaluate_post_mix_asr(&read(path)?, &mix, info))
+        .map(|path| post_mix_asr::evaluate(&read(path)?, &mix, info))
         .transpose()?;
     let target = match &pack {
         Some((_, pack)) => pack
@@ -1097,39 +655,9 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
             && mech_ranges
                 .iter()
                 .any(|&(start, end)| (start..=end).contains(&ds));
-        let bucket =
-            if !item.category.preference() || item.severity == Severity::High || mechanical_overlap
-            {
-                TriageBucket::MechanicalCheckRequired
-            } else if models.is_some() && matching_runs >= 2 {
-                TriageBucket::SubjectiveConsensus
-            } else {
-                TriageBucket::AwaitingConsensus
-            };
-
+        let bucket = bucket(&item, matching_runs, mechanical_overlap);
         let finding_id = ReviewFindingId::new(&item.source_id, ordinal as u32);
-        let timeline_hits: Vec<TimelineHit> = frame
-            .map(|f| {
-                let fi = f as i64;
-                let radius = i64::from(rate) / 2;
-                voice_spans
-                    .iter()
-                    .filter(|s| fi + radius >= s.program[0] && fi - radius < s.program[1])
-                    .map(|s| {
-                        let clamped = fi.clamp(s.program[0], s.program[1].saturating_sub(1));
-                        TimelineHit {
-                            speaker: s.speaker.clone(),
-                            segment_id: s.segment_id.clone(),
-                            utterance_id: s.utterance_id.clone(),
-                            program_range: s.program,
-                            source_range: s.source,
-                            source_frame: s.source[0] + (clamped - s.program[0]),
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
+        let timeline_hits = timeline_hits(frame, rate, &voice_spans);
         let se_reconciliation = if matches!(item.category, Category::Se | Category::Missing) {
             se_placements
                 .as_ref()
@@ -1184,8 +712,8 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    use super::findings::SectionRef;
     use super::*;
-    use otohane_plan::snapshot::ContentHash;
 
     fn finding(section: &str, seconds: f64) -> ParsedFinding {
         ParsedFinding {
@@ -1291,156 +819,19 @@ mod tests {
     }
 
     #[test]
-    fn post_mix_asr_accepts_pack_asr_and_transcript_formats_and_detects_gaps() {
-        let mix = SealedMix {
-            path: PathBuf::new(),
-            dir: PathBuf::new(),
-            build_id: "bb".repeat(32),
-            mix_sha: ContentHash::from([0xaa; 32]),
-            receipt: super::super::test_support::receipt(&"cc".repeat(32)),
-        };
-        let mix_sha = mix.mix_sha.to_hex();
-        let info = AudioInfo {
-            frames: 96_000,
-            sample_rate: 48_000,
-            channels: 2,
-            format: 3,
-        };
-        let pack_sha = "dd".repeat(32);
-        let pcm_sha = "ee".repeat(32);
 
-        let full_pack_asr = serde_json::to_vec(&serde_json::json!({
-            "schema": otohane_perception::cloud_asr::EXTERNAL_RESPONSE_SCHEMA,
-            "pack_sha256": pack_sha,
-            "source_sha256": mix_sha,
-            "prepared_pcm_sha256": pcm_sha,
-            "windows": [
-                {"window": 0, "start_sample": 0, "end_sample": 16_000, "start_ms": 0, "end_ms": 1000, "text": "はじめ"},
-                {"window": 1, "start_sample": 16_000, "end_sample": 32_000, "start_ms": 1000, "end_ms": 2000, "text": ""}
-            ]
-        }))
-        .expect("serialize full_pack_asr");
-        let full =
-            evaluate_post_mix_asr(&full_pack_asr, &mix, info).expect("evaluate full_pack_asr");
-        assert_eq!(full.state, PostMixAsrState::Measured);
-        assert!(full.complete);
-        assert!(full.uncovered_ranges.is_empty());
-        assert_eq!(full.segment_count, 2);
-
-        let partial_pack_asr = serde_json::to_vec(&serde_json::json!({
-            "schema": otohane_perception::cloud_asr::EXTERNAL_RESPONSE_SCHEMA,
-            "pack_sha256": pack_sha,
-            "source_sha256": mix_sha,
-            "prepared_pcm_sha256": pcm_sha,
-            "windows": [
-                {"window": 0, "start_sample": 0, "end_sample": 16_000, "start_ms": 0, "end_ms": 1000, "text": "はじめ"},
-                {"window": 1, "start_sample": 16_000, "end_sample": 32_000, "start_ms": 1000, "end_ms": 2000, "text": null}
-            ]
-        }))
-        .expect("serialize partial_pack_asr");
-        let partial = evaluate_post_mix_asr(&partial_pack_asr, &mix, info)
-            .expect("evaluate partial_pack_asr");
-        assert_eq!(partial.state, PostMixAsrState::PartialCoverage);
-        assert!(!partial.complete);
-        assert_eq!(partial.uncovered_ranges, vec![[48_000, 96_000]]);
-        assert_eq!(partial.segment_count, 1);
-
-        let full_transcript = serde_json::to_vec(&serde_json::json!({
-            "mix_sha256": mix_sha,
-            "coverage": [[0, 48_000], [48_000, 96_000]],
-            "segments": [{"text": "はじめ", "range": [0, 48_000]}]
-        }))
-        .expect("serialize full_transcript");
-        let report =
-            evaluate_post_mix_asr(&full_transcript, &mix, info).expect("evaluate full_transcript");
-        assert_eq!(report.state, PostMixAsrState::Measured);
-        assert!(report.complete);
-        assert!(report.uncovered_ranges.is_empty());
-
-        let gapped_transcript = serde_json::to_vec(&serde_json::json!({
-            "mix_sha256": mix_sha,
-            "coverage": [[0, 30_000], [60_000, 96_000]],
-            "segments": [{"text": "はじめ", "range": [0, 30_000]}]
-        }))
-        .expect("serialize gapped_transcript");
-        let gapped = evaluate_post_mix_asr(&gapped_transcript, &mix, info)
-            .expect("evaluate gapped_transcript");
-        assert_eq!(gapped.state, PostMixAsrState::PartialCoverage);
-        assert!(!gapped.complete);
-        assert_eq!(gapped.uncovered_ranges, vec![[30_000, 60_000]]);
-
-        let wrong_sha = serde_json::to_vec(&serde_json::json!({
-            "mix_sha256": "ff".repeat(32),
-            "coverage": [[0, 96_000]],
-            "segments": []
-        }))
-        .expect("serialize wrong_sha");
-        assert!(evaluate_post_mix_asr(&wrong_sha, &mix, info).is_err());
-
-        let out_of_bounds = serde_json::to_vec(&serde_json::json!({
-            "mix_sha256": mix_sha,
-            "coverage": [[0, 100_000]],
-            "segments": []
-        }))
-        .expect("serialize out_of_bounds");
-        assert!(evaluate_post_mix_asr(&out_of_bounds, &mix, info).is_err());
-    }
-
-    #[test]
     fn reconcile_run_gates_complete_on_post_mix_asr_coverage() {
         let root = tempfile::tempdir().expect("tempdir");
         let build_id = "aa".repeat(32);
         let build_dir = root.path().join(&build_id);
-        std::fs::create_dir(&build_dir).expect("create build_dir");
-        let mix_path = build_dir.join("mix.wav");
-        let frames = 48_000i64;
-        let mut wav = otohane_audio::output::wav::float_wave_header(2, 48_000, frames)
-            .expect("float_wave_header");
-        wav.resize(wav.len() + (frames as usize) * 2 * 4, 0);
-        std::fs::write(&mix_path, wav).expect("write mix.wav");
-        let mix_sha = otohane_io::snapshot::hash_path(&mix_path)
-            .expect("hash mix.wav")
+        let report_path = super::super::test_support::sealed_build(
+            &build_dir,
+            &build_id,
+            &serde_json::json!({"schema":"otohane.timeline.v2","program_frames":48000,"items":[],"seams":[],"se":[]}),
+        );
+        let mix_sha = otohane_io::snapshot::hash_path(&build_dir.join("mix.wav"))
+            .unwrap()
             .to_hex();
-
-        let timeline_bytes = serde_json::to_vec(&serde_json::json!({
-            "schema": "otohane.timeline.v2",
-            "program_frames": frames,
-            "items": [],
-            "seams": [],
-            "se": []
-        }))
-        .expect("serialize timeline");
-        let timeline_sha = sha256_hex(&timeline_bytes);
-        std::fs::write(build_dir.join("timeline.json"), timeline_bytes).expect("write timeline");
-
-        let placements_bytes = serde_json::to_vec(&serde_json::json!({
-            "schema": "otohane.se-placements.v2",
-            "timeline_sha256": timeline_sha,
-            "placements": []
-        }))
-        .expect("serialize placements");
-        std::fs::write(build_dir.join("se-placements.json"), placements_bytes)
-            .expect("write placements");
-
-        let receipt = serde_json::json!({
-            "build_id": build_id,
-            "snapshot_sha256": "11".repeat(32),
-            "analysis_id": "22".repeat(32),
-            "decisions_sha256": "33".repeat(32),
-            "timeline_sha256": timeline_sha,
-            "status": "complete",
-            "gain": {"median_lufs": -23.0, "common_gain_db": 0.0, "tracks": {}},
-            "reasons": [],
-            "checks": {},
-            "output_wav_sha256": {"mix": mix_sha}
-        });
-        let report_bytes = serde_json::to_vec_pretty(&receipt).expect("serialize receipt");
-        let report_sha = sha256_hex(&report_bytes);
-        let report_path = build_dir.join("build-report.json");
-        std::fs::write(&report_path, &report_bytes).expect("write report");
-        std::fs::write(build_dir.join("build-report.sha256"), &report_sha)
-            .expect("write report sha");
-
         let pack_dir = root.path().join("mix-pack");
         super::super::pack::run(&[
             "mix".into(),

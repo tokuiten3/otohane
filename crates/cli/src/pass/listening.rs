@@ -1,11 +1,8 @@
 use std::{
     collections::BTreeMap,
-    ffi::OsString,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::atomic::AtomicBool,
-    time::Duration,
 };
 
 use otohane_audio::output::wav::float_wave_header;
@@ -21,6 +18,7 @@ use crate::util::{invalid, merge_intervals};
 pub(crate) mod attest;
 pub(crate) mod facts;
 mod log_check;
+mod movie;
 pub(crate) mod pack;
 mod receipt;
 pub(crate) mod reconcile;
@@ -28,136 +26,46 @@ mod rollout;
 mod se_reconcile;
 mod waveform;
 
-pub(crate) type Frames = [i64; 2];
+fn set_once<'a, T>(
+    slot: &mut Option<T>,
+    flag: &str,
+    help: &str,
+    cursor: &mut crate::commands::cli_args::ArgCursor<'a>,
+    parse: impl FnOnce(&'a str) -> io::Result<T>,
+) -> io::Result<()> {
+    if slot.is_some() {
+        return Err(invalid(format!("duplicate {flag}")));
+    }
+    *slot = Some(parse(cursor.value().ok_or_else(|| invalid(help))?)?);
+    Ok(())
+}
 
-const FFPROBE_TIMEOUT: Duration = Duration::from_secs(60);
-const FFMPEG_MP4_TIMEOUT: Duration = Duration::from_secs(900);
+fn set_switch(slot: &mut bool, flag: &str) -> io::Result<()> {
+    if *slot {
+        return Err(invalid(format!("duplicate {flag}")));
+    }
+    *slot = true;
+    Ok(())
+}
+
+pub(crate) type Frames = [i64; 2];
 
 pub(super) fn enum_value<'a, T: Deserialize<'a>>(text: &'a str) -> Option<T> {
     T::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(text)).ok()
 }
 
-pub(super) fn scratch_dir() -> io::Result<tempfile::TempDir> {
+fn private_temp_root() -> io::Result<PathBuf> {
     let root = otohane_foundation::tempspace::resolve_temp_root()?;
     otohane_foundation::platform::create_private_dir_all(&root)?;
-    tempfile::tempdir_in(&root)
+    Ok(root)
+}
+
+pub(super) fn scratch_dir() -> io::Result<tempfile::TempDir> {
+    tempfile::tempdir_in(private_temp_root()?)
 }
 
 pub(super) fn scratch_file() -> io::Result<fs::File> {
-    let root = otohane_foundation::tempspace::resolve_temp_root()?;
-    otohane_foundation::platform::create_private_dir_all(&root)?;
-    tempfile::tempfile_in(&root)
-}
-
-pub(super) fn ffmpeg() -> io::Result<PathBuf> {
-    otohane_perception::setup::local_ffmpeg().map_err(invalid)
-}
-
-fn ffprobe(encoder: &Path) -> io::Result<PathBuf> {
-    let sibling = encoder.with_file_name(otohane_foundation::platform::program("ffprobe"));
-    if sibling.is_file() && otohane_perception::setup::require_executable(&sibling).is_ok() {
-        return Ok(sibling);
-    }
-    if let Some(found) = otohane_foundation::platform::search("ffprobe") {
-        if otohane_perception::setup::require_executable(&found).is_ok() {
-            return Ok(found);
-        }
-    }
-    Err(io::Error::new(
-        io::ErrorKind::NotFound,
-        "cannot find `ffprobe`; install ffmpeg/ffprobe or set OTOHANE_FFMPEG",
-    ))
-}
-
-fn probe_duration(encoder: &Path, media: &Path) -> io::Result<f64> {
-    let program = ffprobe(encoder)?;
-    let scratch = scratch_dir()?;
-    let out_file = scratch.path().join("duration.txt");
-    let mut source = OsString::from("file:");
-    source.push(media);
-    let spec = otohane_perception::stage::StageCommand {
-        program: program.into_os_string(),
-        args: vec![
-            OsString::from("-v"),
-            OsString::from("error"),
-            OsString::from("-protocol_whitelist"),
-            OsString::from("file"),
-            OsString::from("-show_entries"),
-            OsString::from("format=duration"),
-            OsString::from("-of"),
-            OsString::from("default=noprint_wrappers=1:nokey=1"),
-            source,
-        ],
-        environment: otohane_perception::stage::media_environment(scratch.path()),
-        stdout: Some(out_file.clone()),
-    };
-    otohane_perception::stage::run("ffprobe", &spec, FFPROBE_TIMEOUT, &AtomicBool::new(false))
-        .map_err(|error| invalid(format!("ffprobe failed: {error}")))?;
-    let bytes = read(&out_file)?;
-    String::from_utf8_lossy(&bytes)
-        .trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|value| value.is_finite() && *value > 0.0)
-        .ok_or_else(|| invalid("ffprobe could not measure the encoded movie"))
-}
-
-// Video-indexed listeners drop audio past the last whole second, so the picture always covers it.
-pub(super) fn encode_wav_mp4(encoder: &Path, wav: &Path, mp4: &Path) -> io::Result<f64> {
-    let info = AudioReader::open(wav)?.info();
-    let seconds = info.frames.div_ceil(u64::from(info.sample_rate));
-    let scratch = scratch_dir()?;
-    let mut source = OsString::from("file:");
-    source.push(wav);
-    let spec = otohane_perception::stage::StageCommand {
-        program: encoder.as_os_str().to_os_string(),
-        args: vec![
-            OsString::from("-nostdin"),
-            OsString::from("-v"),
-            OsString::from("error"),
-            OsString::from("-y"),
-            OsString::from("-f"),
-            OsString::from("lavfi"),
-            OsString::from("-i"),
-            OsString::from(format!("color=black:s=320x180:r=1:d={seconds}")),
-            OsString::from("-protocol_whitelist"),
-            OsString::from("file"),
-            OsString::from("-i"),
-            source,
-            OsString::from("-map"),
-            OsString::from("0:v"),
-            OsString::from("-map"),
-            OsString::from("1:a"),
-            OsString::from("-c:v"),
-            OsString::from("libx264"),
-            OsString::from("-pix_fmt"),
-            OsString::from("yuv420p"),
-            OsString::from("-c:a"),
-            OsString::from("aac"),
-            OsString::from("-b:a"),
-            OsString::from("320k"),
-            mp4.as_os_str().to_os_string(),
-        ],
-        environment: otohane_perception::stage::media_environment(scratch.path()),
-        stdout: None,
-    };
-    otohane_perception::stage::run(
-        "encode_mp4",
-        &spec,
-        FFMPEG_MP4_TIMEOUT,
-        &AtomicBool::new(false),
-    )
-    .map_err(|error| invalid(format!("ffmpeg mp4 encoding failed: {error}")))?;
-    check_duration(encoder, mp4, seconds)
-}
-fn check_duration(encoder: &Path, mp4: &Path, seconds: u64) -> io::Result<f64> {
-    let measured = probe_duration(encoder, mp4)?;
-    if (measured - seconds as f64).abs() > 0.1 {
-        return Err(invalid(format!(
-            "encoded movie lasts {measured}s instead of {seconds}s"
-        )));
-    }
-    Ok(measured)
+    tempfile::tempfile_in(private_temp_root()?)
 }
 
 pub(super) fn merge_ranges(ranges: Vec<Frames>) -> Vec<Frames> {
@@ -375,6 +283,45 @@ pub(super) fn publish_json_exclusive<T: serde::Serialize>(
 #[cfg(test)]
 mod test_support {
     use crate::pass::build_report::BuildReceipt;
+    use serde_json::Value;
+    use std::path::{Path, PathBuf};
+
+    pub(super) fn sealed_build(dir: &Path, build_id: &str, timeline: &Value) -> PathBuf {
+        use crate::util::sha256_hex;
+        use otohane_io::snapshot::hash_path;
+        use serde_json::json;
+        use std::fs;
+        fs::create_dir_all(dir).expect("create build dir");
+        let mix_path = dir.join("mix.wav");
+        let frames = timeline["program_frames"].as_i64().unwrap_or(48_000);
+        let mut wav = otohane_audio::output::wav::float_wave_header(2, 48_000, frames)
+            .expect("float_wave_header");
+        wav.resize(wav.len() + (frames as usize) * 2 * 4, 0);
+        fs::write(&mix_path, wav).expect("write mix.wav");
+        let mix_sha = hash_path(&mix_path).expect("hash mix").to_hex();
+        let timeline_bytes = serde_json::to_vec(timeline).expect("serialize timeline");
+        let timeline_sha = sha256_hex(&timeline_bytes);
+        fs::write(dir.join("timeline.json"), timeline_bytes).expect("write timeline");
+        fs::write(dir.join("se-placements.json"),serde_json::to_vec(&json!({"schema":"otohane.se-placements.v2","timeline_sha256":timeline_sha,"placements":[]})).unwrap()).unwrap();
+        let receipt = json!({
+            "build_id": build_id,
+            "snapshot_sha256": "11".repeat(32),
+            "analysis_id": "22".repeat(32),
+            "decisions_sha256": "33".repeat(32),
+            "timeline_sha256": timeline_sha,
+            "status": "complete",
+            "gain": {"median_lufs": -23.0, "common_gain_db": 0.0, "tracks": {}},
+            "reasons": [],
+            "checks": {},
+            "output_wav_sha256": {"mix": mix_sha}
+        });
+        let report_bytes = serde_json::to_vec_pretty(&receipt).expect("serialize receipt");
+        let report_sha = sha256_hex(&report_bytes);
+        let report_path = dir.join("build-report.json");
+        fs::write(&report_path, &report_bytes).expect("write report");
+        fs::write(dir.join("build-report.sha256"), &report_sha).expect("write report sha");
+        report_path
+    }
 
     pub(super) fn receipt(timeline: &str) -> BuildReceipt {
         serde_json::from_value(serde_json::json!({

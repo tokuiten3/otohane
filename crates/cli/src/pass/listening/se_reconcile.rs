@@ -502,8 +502,24 @@ mod tests {
 
     #[test]
     fn radii_are_two_seconds() {
-        assert_eq!(radius_frames(48_000), 96_000);
-        assert_eq!(radius_frames(44_100), 88_200);
+        for rate in [48_000, 44_100] {
+            let radius = u64::from(rate) * 2;
+            let placements = [placement(
+                "se:near:0",
+                radius + 1,
+                radius + 2,
+                SeMeasurementState::SignalObserved,
+            )];
+            assert_eq!(
+                reconcile(id(1), Some(1), rate, &placements)
+                    .candidates
+                    .len(),
+                1
+            );
+            assert!(reconcile(id(1), Some(0), rate, &placements)
+                .candidates
+                .is_empty());
+        }
     }
 
     #[test]

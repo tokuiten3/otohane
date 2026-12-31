@@ -914,6 +914,32 @@ fn attest_mix(request: &Request) -> io::Result<Value> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn reports_from_the_same_antigravity_session_are_not_independent() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["first", "second"].map(|name| {
+            let path = dir.path().join(name);
+            fs::write(
+                &path,
+                json!({"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","content":name,
+                "media":[{"uri":"/brain/11111111-2222-3333-4444-555555555555/media.wav"}]})
+                .to_string(),
+            )
+            .unwrap();
+            path
+        });
+        let error = verify_logs(&paths, &[], LOG_VERIFIED_NCC_MIN).unwrap_err();
+        assert_eq!(error.to_string(), "the same --log was supplied twice");
+    }
+
+    #[test]
+    fn mixed_rollout_formats_are_refused() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), b"\n{}\n{\"step_index\":0}\n").unwrap();
+        let error = verify_log(file.path(), &[], LOG_VERIFIED_NCC_MIN).unwrap_err();
+        assert_eq!(error.to_string(), "mixed log formats");
+    }
+
     fn words(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
     }
