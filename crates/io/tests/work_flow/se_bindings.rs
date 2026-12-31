@@ -253,6 +253,14 @@ fn continuous_cue_errors_identify_the_script_lines() {
             "\n[SE: wave、以降]",
             "line 2, \"wave\": continuous SE has no matching stop",
         ),
+        (
+            "[SE#r: 雨、以降]\n前[SE#a: 風]と[SE#b: 波]後\n[SE#r: 停止]",
+            "line 2, \"a\": continuous SE has no matching stop",
+        ),
+        (
+            "[SE: 雨、以降]空[SE#w: 風]（",
+            "line 1, \"w\": continuous SE has no matching stop",
+        ),
     ] {
         fs::write(&path, text).unwrap();
         assert!(Script::load(&path)

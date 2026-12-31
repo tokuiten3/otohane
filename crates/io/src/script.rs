@@ -642,7 +642,10 @@ impl Script {
                 }
             }
         }
-        if let Some((label, (first, _, _))) = active.iter().min_by_key(|(_, (n, _, _))| *n) {
+        if let Some((label, (first, _, _))) = active
+            .iter()
+            .min_by_key(|(stream, (n, _, _))| (*n, *stream))
+        {
             return Err(invalid(format!(
                 "line {first}, {label:?}: continuous SE has no matching stop"
             )));
