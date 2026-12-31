@@ -11,6 +11,7 @@ use otohane_plan::{
         RequestedFade, SeamRequest, SilentGap, TimelineIr, TransitionRequest,
     },
 };
+use sha2::{Digest, Sha256};
 use std::{fs, path::Path, sync::Arc};
 const OUTPUT_RATE: u32 = 48_000;
 pub fn hash(n: u8) -> ContentHash {
@@ -155,13 +156,49 @@ pub fn measured_value<T>(result: &otohane_plan::measurement::MeasurementResult<T
     }
 }
 
-use otohane_render::physical_qc::{IdentifiedPcm, PcmEncoding, RenderedPcm};
-pub fn pcm(samples: &[f64], encoding: PcmEncoding) -> IdentifiedPcm<'_> {
-    IdentifiedPcm::new(RenderedPcm {
-        sample_rate: 48_000,
-        channels: 2,
-        encoding,
-        samples,
-    })
-    .unwrap()
+use otohane_render::physical_qc::{RenderedMix, VoiceWav};
+
+pub struct Scanned<T> {
+    wav: T,
+    _directory: tempfile::TempDir,
+}
+
+impl<T> std::ops::Deref for Scanned<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.wav
+    }
+}
+
+fn scanned<T>(
+    samples: &[f64],
+    rate: i32,
+    scan: impl FnOnce(&Path, ContentHash) -> std::io::Result<T>,
+) -> Scanned<T> {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("bus.wav");
+    let samples: Vec<_> = samples
+        .iter()
+        .map(|sample| ((sample * 8_388_608.0).round() as i32) << 8)
+        .collect();
+    otohane_audio::media::wave::write_pcm24(&path, &samples, rate, 2).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let digest = ContentHash::from(<[u8; 32]>::from(Sha256::digest(bytes)));
+    Scanned {
+        wav: scan(&path, digest).unwrap(),
+        _directory: directory,
+    }
+}
+
+pub fn voice_wav(samples: &[f64]) -> Scanned<VoiceWav> {
+    scanned(samples, 48_000, VoiceWav::scan)
+}
+
+pub fn mix_wav(samples: &[f64]) -> Scanned<RenderedMix> {
+    scanned(samples, 48_000, RenderedMix::scan)
+}
+
+pub fn mix_wav_at(samples: &[f64], rate: i32) -> Scanned<RenderedMix> {
+    scanned(samples, rate, RenderedMix::scan)
 }

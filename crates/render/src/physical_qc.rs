@@ -21,22 +21,14 @@ const NEGATIVE_PCM24_LIMIT: f64 = -1.0;
 const PEAK_MERGE_FRAMES: i64 = OUTPUT_RATE as i64 / 10;
 const TRUE_PEAK_LIMIT_LINEAR: f64 = 1.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PcmEncoding {
-    Pcm24,
-    Float,
-}
-
-pub struct RenderedPcm<'a> {
-    pub sample_rate: u32,
-    pub channels: usize,
-    pub encoding: PcmEncoding,
-    pub samples: &'a [f64],
-}
-
 use otohane_dsp::loudness::{BlockLoudness, LoudnessMeter};
-use otohane_io::audio::Pcm24File;
-use std::{io, ops::Range, path::Path, sync::Arc};
+use otohane_io::audio::{AudioInfo, Pcm24File};
+use std::{
+    io,
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 #[derive(Default)]
 struct Peaks {
@@ -76,154 +68,133 @@ impl Peaks {
     }
 }
 
-#[test]
-fn true_peak_boundaries_and_clipping_match_whole_fir() {
-    let mut data = vec![0.; 2 * 104];
-    for i in [0, 30, 31, 32, 33, 63, 64, 95, 96, 103] {
-        data[2 * i] = POSITIVE_PCM24_LIMIT;
-        data[2 * i + 1] = NEGATIVE_PCM24_LIMIT;
-    }
-    let mut events = Vec::new();
-    let expected =
-        otohane_dsp::true_peak::true_peak_8x_with(&data, 2, TRUE_PEAK_LIMIT_LINEAR, |t, ch, v| {
-            add_peak(&mut events, t.div_euclid(8), ch, v)
-        })
-        .unwrap();
-    let mut measured = Peaks::default();
-    for (i, part) in data.chunks(64).enumerate() {
-        measured
-            .consume(i * 32, part, i * 64 + part.len() == data.len())
-            .unwrap();
-    }
-    assert_eq!(events, measured.events);
-    assert_eq!(expected, measured.linear);
-    assert_eq!(measured.samples, 20);
-    assert_eq!(measured.clipped.len(), 1);
-}
-
-pub struct IdentifiedPcm<'a> {
-    pub(crate) sample_rate: u32,
-    pub(crate) channels: usize,
-    encoding: PcmEncoding,
-    samples: Samples<'a>,
+pub struct IdentifiedPcm {
+    file: Arc<Pcm24File>,
     sha256: ContentHash,
-    peaks: Option<Peaks>,
+}
+
+pub struct RenderedMix {
+    pub pcm: IdentifiedPcm,
+    peaks: Peaks,
+}
+
+pub struct VoiceWav {
+    pub pcm: IdentifiedPcm,
     pub(crate) loudness: Option<BlockLoudness>,
+    pub(crate) path: PathBuf,
+    pub(crate) wav_sha256: ContentHash,
 }
 
-enum Samples<'a> {
-    Slice(&'a [f64]),
-    File(Arc<Pcm24File>),
+impl RenderedMix {
+    pub fn scan(path: &Path, wav_sha256: ContentHash) -> io::Result<Self> {
+        let mut peaks = Peaks::default();
+        let pcm = IdentifiedPcm::scan(path, wav_sha256, |info, start, data| {
+            peaks.consume(start, data, (start + data.len() / 2) as u64 == info.frames)
+        })?;
+        Ok(Self { pcm, peaks })
+    }
 }
 
-pub(crate) type VoiceFrames<'a> = &'a IdentifiedPcm<'a>;
-
-pub(crate) fn voice_frames<'a>(pcm: VoiceFrames<'a>, ir: &TimelineIr) -> Option<VoiceFrames<'a>> {
-    (pcm.sample_rate == OUTPUT_RATE && pcm.valid(ir) && pcm.channels == OUTPUT_CHANNELS)
-        .then_some(pcm)
-}
-
-impl<'a> IdentifiedPcm<'a> {
-    pub fn new(pcm: RenderedPcm<'a>) -> Result<Self> {
-        let mut hash = pcm_hash(pcm.sample_rate, pcm.channels, pcm.encoding);
-        update_f64_samples(&mut hash, pcm.samples);
+impl VoiceWav {
+    pub fn scan(path: &Path, wav_sha256: ContentHash) -> io::Result<Self> {
+        let mut meter = None;
+        let pcm = IdentifiedPcm::scan(path, wav_sha256, |_, _, data| {
+            let meter = match &mut meter {
+                Some(meter) => meter,
+                None => meter
+                    .insert(LoudnessMeter::new(&[1., 1.], OUTPUT_RATE).map_err(io::Error::other)?),
+            };
+            meter.consume(data).map_err(io::Error::other)
+        })?;
         Ok(Self {
-            sample_rate: pcm.sample_rate,
-            channels: pcm.channels,
-            encoding: pcm.encoding,
-            samples: Samples::Slice(pcm.samples),
-            sha256: ContentHash::from(<[u8; 32]>::from(hash.finalize())),
-            peaks: None,
-            loudness: None,
+            pcm,
+            loudness: meter.and_then(|m| m.finish().ok()),
+            path: path.to_owned(),
+            wav_sha256,
         })
     }
+}
 
-    pub(crate) fn file(&self) -> Option<&Arc<Pcm24File>> {
-        match &self.samples {
-            Samples::File(f) => Some(f),
-            Samples::Slice(_) => None,
-        }
+#[derive(Clone, Copy)]
+pub(crate) struct StereoVoice<'a>(&'a IdentifiedPcm);
+
+impl StereoVoice<'_> {
+    pub(crate) fn len(self) -> usize {
+        self.0.len()
     }
 
-    pub(crate) fn scan(path: &Path, expected: ContentHash, mix: bool) -> io::Result<Self> {
+    pub(crate) fn stereo(self, range: Range<usize>) -> Result<Vec<[f64; 2]>> {
+        Ok(self.0.read(range)?.as_chunks::<2>().0.to_vec())
+    }
+
+    pub(crate) fn mono(self, range: Range<usize>) -> Result<Vec<f64>> {
+        Ok(self
+            .0
+            .read(range)?
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[left, right]| (left + right) / 2.0)
+            .collect())
+    }
+}
+
+impl IdentifiedPcm {
+    fn scan(
+        path: &Path,
+        expected: ContentHash,
+        mut consume_stereo: impl FnMut(AudioInfo, usize, &[f64]) -> io::Result<()>,
+    ) -> io::Result<Self> {
         let mut hash = None;
-        let mut peaks = mix.then(Peaks::default);
-        let mut meter = None;
         let file = Pcm24File::scan(path, expected, |info, start, data| {
-            let h = hash.get_or_insert_with(|| {
-                pcm_hash(info.sample_rate, info.channels as usize, PcmEncoding::Pcm24)
-            });
+            let h = hash.get_or_insert_with(|| pcm_hash(info.sample_rate, info.channels as usize));
             update_f64_samples(h, data);
             if info.channels == 2 && info.sample_rate == OUTPUT_RATE {
-                if let Some(p) = &mut peaks {
-                    p.consume(start, data, (start + data.len() / 2) as u64 == info.frames)?;
-                } else {
-                    if meter.is_none() {
-                        meter = Some(
-                            LoudnessMeter::new(&[1., 1.], OUTPUT_RATE).map_err(io::Error::other)?,
-                        );
-                    }
-                    if let Some(m) = &mut meter {
-                        m.consume(data).map_err(io::Error::other)?;
-                    }
-                }
+                consume_stereo(info, start, data)?;
             }
             Ok(())
         })?;
-        let sample_rate = file.info.sample_rate;
-        let channels = file.info.channels as usize;
-        let encoding = PcmEncoding::Pcm24;
-        let hash = hash.unwrap_or_else(|| pcm_hash(sample_rate, channels, encoding));
+        let hash =
+            hash.unwrap_or_else(|| pcm_hash(file.info.sample_rate, file.info.channels as usize));
         Ok(Self {
-            sample_rate,
-            channels,
-            encoding,
-            samples: Samples::File(Arc::new(file)),
+            file: Arc::new(file),
             sha256: ContentHash::from(<[u8; 32]>::from(hash.finalize())),
-            peaks,
-            loudness: meter.and_then(|m| m.finish().ok()),
         })
     }
 
-    pub(crate) fn valid(&self, ir: &TimelineIr) -> bool {
-        self.sample_rate == ir.clock().rate().hz()
-            && self.frames() == usize::try_from(ir.length()).ok()
-            && self.channels != 0
-            && self.slice().iter().all(|v| v.is_finite())
+    pub(crate) fn file(&self) -> &Arc<Pcm24File> {
+        &self.file
     }
 
-    fn slice(&self) -> &[f64] {
-        match self.samples {
-            Samples::Slice(s) => s,
-            Samples::File(_) => &[],
-        }
+    pub(crate) fn sample_rate(&self) -> u32 {
+        self.file.info.sample_rate
     }
 
-    fn frames(&self) -> Option<usize> {
-        match &self.samples {
-            Samples::File(f) => usize::try_from(f.info.frames).ok(),
-            Samples::Slice(s) => (self.channels != 0 && s.len().is_multiple_of(self.channels))
-                .then(|| s.len() / self.channels),
-        }
+    pub(crate) fn channels(&self) -> usize {
+        self.file.info.channels as usize
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.frames().unwrap_or_default()
+        usize::try_from(self.file.info.frames).unwrap_or_default()
+    }
+
+    pub(crate) fn valid(&self, ir: &TimelineIr) -> bool {
+        self.sample_rate() == ir.clock().rate().hz()
+            && usize::try_from(ir.length()).ok() == Some(self.len())
+    }
+
+    fn matches_output(&self, ir: &TimelineIr) -> bool {
+        self.sample_rate() == OUTPUT_RATE && self.channels() == OUTPUT_CHANNELS && self.valid(ir)
+    }
+
+    pub(crate) fn stereo_voice(&self, ir: &TimelineIr) -> Option<StereoVoice<'_>> {
+        self.matches_output(ir).then_some(StereoVoice(self))
     }
 
     pub(crate) fn read(&self, range: Range<usize>) -> Result<Vec<f64>> {
-        match &self.samples {
-            Samples::File(f) => f
-                .read(range)
-                .map_err(|_| otohane_plan::Error::Invalid("verified PCM range read failed")),
-            Samples::Slice(s) => {
-                Ok(s[range.start * self.channels..range.end * self.channels].to_vec())
-            }
-        }
-    }
-
-    pub(crate) fn stereo(&self, range: Range<usize>) -> Result<Vec<[f64; 2]>> {
-        Ok(self.read(range)?.as_chunks::<2>().0.to_vec())
+        self.file
+            .read(range)
+            .map_err(|_| otohane_plan::Error::Invalid("verified PCM range read failed"))
     }
 
     pub fn sha256(&self) -> ContentHash {
@@ -252,10 +223,7 @@ pub enum PhysicalMetric {
     Geometry {
         sample_rate: u32,
         channels: usize,
-        encoding: PcmEncoding,
-        frames: Option<usize>,
-        nonfinite_samples: usize,
-        invalid_pcm24_samples: usize,
+        frames: usize,
     },
     Saturation {
         samples: usize,
@@ -274,9 +242,11 @@ pub fn check_physical(
     snapshot: &InputSnapshot,
     ir: &TimelineIr,
     ir_hash: ContentHash,
-    mix: &IdentifiedPcm<'_>,
-    voice: &IdentifiedPcm<'_>,
+    mix: &RenderedMix,
+    voice: &IdentifiedPcm,
 ) -> Result<Vec<PhysicalResult>> {
+    let peaks = &mix.peaks;
+    let mix = &mix.pcm;
     let mix_hash = mix.sha256();
     let voice_hash = voice.sha256();
     let method = method_identity("physical-qc")?;
@@ -299,15 +269,15 @@ pub fn check_physical(
     Ok(vec![
         mix_geometry,
         voice_geometry,
-        mix.saturation(mix_valid)?,
-        mix.true_peak(mix_valid)?,
+        mix.saturation(mix_valid.then_some(peaks))?,
+        mix.true_peak(mix_valid.then_some(peaks))?,
     ])
 }
 
 struct BusCheck<'a> {
     target: MeasurementTarget,
     method: &'a MethodIdentity,
-    pcm: &'a IdentifiedPcm<'a>,
+    pcm: &'a IdentifiedPcm,
     name: &'static str,
 }
 
@@ -334,77 +304,30 @@ impl BusCheck<'_> {
     fn geometry(&self, ir: &TimelineIr, final_mix: bool) -> Result<PhysicalResult> {
         let context = self.context("geometry", "CAL-01")?;
         let pcm = self.pcm;
-        let frames = pcm.frames();
-        let mut nonfinite_samples = 0;
-        let mut invalid_pcm24_samples = 0;
-        for &value in pcm.slice() {
-            if !value.is_finite() {
-                nonfinite_samples += 1;
-            } else if pcm.encoding == PcmEncoding::Pcm24
-                && (!(NEGATIVE_PCM24_LIMIT..=POSITIVE_PCM24_LIMIT).contains(&value)
-                    || (value * PCM24_SCALE).fract() != 0.0)
-            {
-                invalid_pcm24_samples += 1;
-            }
-        }
-        let shape_matches = pcm.sample_rate == OUTPUT_RATE
-            && pcm.sample_rate == ir.clock().rate().hz()
-            && pcm.channels == OUTPUT_CHANNELS
-            && frames == usize::try_from(ir.length()).ok()
-            && frames.is_some()
-            && (!final_mix || pcm.encoding == PcmEncoding::Pcm24);
+        let (sample_rate, channels, frames) = (pcm.sample_rate(), pcm.channels(), pcm.len());
         let mut findings = Vec::new();
-        if !shape_matches {
+        if !pcm.matches_output(ir) {
             findings.push(finding(&context, "geometry", Severity::Stop, format!(
-                "expected {} Hz, {} channels, {} frames{}; observed {} Hz, {} channels, {:?} frames, {:?}",
+                "expected {} Hz, {} channels, {} frames{}; observed {sample_rate} Hz, {channels} channels, Some({frames}) frames, Pcm24",
                 OUTPUT_RATE, OUTPUT_CHANNELS, ir.length(),
                 if final_mix { ", PCM24" } else { "" },
-                pcm.sample_rate, pcm.channels, frames, pcm.encoding,
             ))?);
-        }
-        if nonfinite_samples != 0 {
-            findings.push(finding(
-                &context,
-                "nonfinite",
-                Severity::Stop,
-                format!("{} samples are nonfinite", nonfinite_samples),
-            )?);
-        }
-        if invalid_pcm24_samples != 0 {
-            findings.push(finding(
-                &context,
-                "pcm24",
-                Severity::Stop,
-                format!("{invalid_pcm24_samples} PCM24 samples are off the integer grid or outside the signed range"),
-            )?);
         }
         MeasurementResult::new(
             context,
             MeasurementState::Measured(PhysicalMetric::Geometry {
-                sample_rate: pcm.sample_rate,
-                channels: pcm.channels,
-                encoding: pcm.encoding,
+                sample_rate,
+                channels,
                 frames,
-                nonfinite_samples,
-                invalid_pcm24_samples,
             }),
             findings,
         )
     }
 
-    fn saturation(&self, geometry_ok: bool) -> Result<PhysicalResult> {
+    fn saturation(&self, peaks: Option<&Peaks>) -> Result<PhysicalResult> {
         let context = self.context("saturation", "CAL-11")?;
-        if !geometry_ok {
+        let Some(peaks) = peaks else {
             return unavailable(context, "PCM geometry or finiteness check failed");
-        }
-        let mut measured = Peaks::default();
-        let peaks = if let Some(p) = &self.pcm.peaks {
-            p
-        } else {
-            measured
-                .consume(0, self.pcm.slice(), true)
-                .map_err(|_| otohane_plan::Error::Invalid("peak measurement failed"))?;
-            &measured
         };
         let (samples, sample_peak, events) =
             (peaks.samples, peaks.sample_peak, peaks.clipped.clone());
@@ -423,19 +346,10 @@ impl BusCheck<'_> {
         )
     }
 
-    fn true_peak(&self, geometry_ok: bool) -> Result<PhysicalResult> {
+    fn true_peak(&self, peaks: Option<&Peaks>) -> Result<PhysicalResult> {
         let context = self.context("true_peak", "CAL-12")?;
-        if !geometry_ok {
+        let Some(peaks) = peaks else {
             return unavailable(context, "PCM geometry or finiteness check failed");
-        }
-        let mut measured = Peaks::default();
-        let peaks = if let Some(p) = &self.pcm.peaks {
-            p
-        } else {
-            if measured.consume(0, self.pcm.slice(), true).is_err() {
-                return unavailable(context, "true peak measurement failed");
-            }
-            &measured
         };
         let events = peaks.events.clone();
         let peak = peaks.linear;
@@ -561,15 +475,12 @@ pub(crate) fn finding_with_id(
     )
 }
 
-fn pcm_hash(sample_rate: u32, channels: usize, encoding: PcmEncoding) -> Sha256 {
+fn pcm_hash(sample_rate: u32, channels: usize) -> Sha256 {
     let mut hash = Sha256::new();
     hash.update(b"otohane.normalized-pcm.v1\0");
     hash.update(sample_rate.to_le_bytes());
     hash.update((channels as u64).to_le_bytes());
-    hash.update([match encoding {
-        PcmEncoding::Pcm24 => 0,
-        PcmEncoding::Float => 1,
-    }]);
+    hash.update([0]);
     hash
 }
 
@@ -594,4 +505,36 @@ pub(crate) fn method_identity(name: &str) -> Result<MethodIdentity> {
         runtime: VersionedContent::contract("native", &target)?,
         provider: "otohane-render".into(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn true_peak_boundaries_and_clipping_match_whole_fir() {
+        let mut data = vec![0.; 2 * 104];
+        for i in [0, 30, 31, 32, 33, 63, 64, 95, 96, 103] {
+            data[2 * i] = POSITIVE_PCM24_LIMIT;
+            data[2 * i + 1] = NEGATIVE_PCM24_LIMIT;
+        }
+        let mut events = Vec::new();
+        let expected = otohane_dsp::true_peak::true_peak_8x_with(
+            &data,
+            2,
+            TRUE_PEAK_LIMIT_LINEAR,
+            |t, ch, v| add_peak(&mut events, t.div_euclid(8), ch, v),
+        )
+        .unwrap();
+        let mut measured = Peaks::default();
+        for (i, part) in data.chunks(64).enumerate() {
+            measured
+                .consume(i * 32, part, i * 64 + part.len() == data.len())
+                .unwrap();
+        }
+        assert_eq!(events, measured.events);
+        assert_eq!(expected, measured.linear);
+        assert_eq!(measured.samples, 20);
+        assert_eq!(measured.clipped.len(), 1);
+    }
 }

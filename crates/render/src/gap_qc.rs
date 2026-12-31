@@ -19,7 +19,7 @@ use serde::Serialize;
 
 use crate::{
     dialogue_qc::DialogueEvidence,
-    physical_qc::{finding_with_id, method_identity, voice_frames, IdentifiedPcm, OUTPUT_RATE},
+    physical_qc::{finding_with_id, method_identity, IdentifiedPcm, StereoVoice, OUTPUT_RATE},
 };
 
 const RATE: usize = OUTPUT_RATE as usize;
@@ -39,8 +39,6 @@ const NOISE_ABOVE_FLOOR_DB: f64 = 10.0;
 const LISTEN_GAIN_DB: f64 = 12.0;
 const MIN_TAIL: usize = RATE / 2;
 const TAIL_FLOOR_DB: f64 = -50.0;
-
-use crate::physical_qc::VoiceFrames;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
@@ -86,11 +84,11 @@ pub(crate) fn check_voice_gaps(
     snapshot: &InputSnapshot,
     ir: &TimelineIr,
     ir_hash: ContentHash,
-    voice: &IdentifiedPcm<'_>,
+    voice: &IdentifiedPcm,
     ledger: Option<&EditLedgerV3>,
     dialogue: Option<&DialogueEvidence<'_>>,
 ) -> Result<Vec<MeasurementResult<VoiceGapMetric>>> {
-    let Some(pcm) = voice_frames(voice, ir) else {
+    let Some(pcm) = voice.stereo_voice(ir) else {
         return Ok(vec![]);
     };
     let method = method_identity("voice-seam-gap")?;
@@ -200,7 +198,7 @@ fn peak_rms(pcm: &[[f64; 2]], window: usize) -> (usize, f64) {
 
 fn protected_short_fade(
     ir: &TimelineIr,
-    pcm: VoiceFrames<'_>,
+    pcm: StereoVoice<'_>,
     seam: Seam,
 ) -> Result<Option<VoiceGapMetric>> {
     if seam.choice.and_then(|c| c.fallback) != Some(FadeFallback::ProtectedAudio) {
@@ -245,7 +243,7 @@ fn protected_short_fade(
 
 fn adjacent_quiet<'a>(
     mut items: impl Iterator<Item = &'a TimelineItem>,
-    pcm: VoiceFrames<'_>,
+    pcm: StereoVoice<'_>,
     backwards: bool,
 ) -> Result<usize> {
     let Some(item) = items.next() else {
@@ -300,7 +298,7 @@ fn contiguous_voice(left: &VoiceClip, right: &VoiceClip) -> bool {
     left.source().end() == right.source().start() && left.gain() == right.gain()
 }
 
-fn digital_zero_holes(ir: &TimelineIr, pcm: VoiceFrames<'_>) -> Result<Vec<Range<usize>>> {
+fn digital_zero_holes(ir: &TimelineIr, pcm: StereoVoice<'_>) -> Result<Vec<Range<usize>>> {
     let mut clips = ir
         .items()
         .iter()
@@ -368,7 +366,7 @@ fn digital_zero_holes(ir: &TimelineIr, pcm: VoiceFrames<'_>) -> Result<Vec<Range
 
 fn silent_after_retake(
     report: &GapMeasurements<'_>,
-    pcm: VoiceFrames<'_>,
+    pcm: StereoVoice<'_>,
     ledger: &EditLedgerV3,
 ) -> Result<Vec<MeasurementResult<VoiceGapMetric>>> {
     let segments = ledger.segments();
@@ -447,7 +445,7 @@ fn silent_after_retake(
     Ok(results)
 }
 
-fn silent_use_levels(pcm: VoiceFrames<'_>, ranges: &[Range<usize>]) -> Result<Option<(f64, f64)>> {
+fn silent_use_levels(pcm: StereoVoice<'_>, ranges: &[Range<usize>]) -> Result<Option<(f64, f64)>> {
     let frames: usize = ranges.iter().map(Range::len).sum();
     if frames == 0 {
         return Ok(None);
@@ -465,7 +463,7 @@ fn silent_use_levels(pcm: VoiceFrames<'_>, ranges: &[Range<usize>]) -> Result<Op
 
 fn intra_take_pause_noise(
     report: &GapMeasurements<'_>,
-    pcm: VoiceFrames<'_>,
+    pcm: StereoVoice<'_>,
     dialogue: &DialogueEvidence<'_>,
 ) -> Result<Vec<MeasurementResult<VoiceGapMetric>>> {
     let speech = if dialogue.pairs.is_empty() {
@@ -552,7 +550,7 @@ fn intra_take_pause_noise(
 
 fn tail_noise_floor(
     report: &GapMeasurements<'_>,
-    pcm: VoiceFrames<'_>,
+    pcm: StereoVoice<'_>,
     dialogue: &DialogueEvidence<'_>,
 ) -> Result<Option<MeasurementResult<VoiceGapMetric>>> {
     let Some(clip) = report.ir.items().iter().rev().find_map(TimelineItem::voice) else {
@@ -620,7 +618,7 @@ fn tail_noise_floor(
         .map(Some)
 }
 
-fn speech_level(pcm: VoiceFrames<'_>, end: usize) -> Result<f64> {
+fn speech_level(pcm: StereoVoice<'_>, end: usize) -> Result<f64> {
     let mut levels = Vec::new();
     for start in (0..end).step_by(PAGE) {
         let data = pcm.stereo(start..(start + PAGE).min(end))?;
@@ -645,7 +643,7 @@ struct RangeLevels {
     floor: f64,
 }
 
-fn range_levels(pcm: VoiceFrames<'_>, range: Range<usize>) -> Result<RangeLevels> {
+fn range_levels(pcm: StereoVoice<'_>, range: Range<usize>) -> Result<RangeLevels> {
     let window = ACTIVE_WINDOW.min(range.len());
     let mut ring = vec![0.; window];
     let mut energy = 0.;

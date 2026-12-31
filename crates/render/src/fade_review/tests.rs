@@ -1,8 +1,8 @@
 use super::*;
-use crate::types::qc_support::{hash, measured_value, pcm, ramp, snapshot, timeline};
+use crate::types::qc_support::{hash, measured_value, ramp, snapshot, timeline, voice_wav};
 use crate::{
     gap_qc::check_voice_gaps,
-    physical_qc::{finding_with_id, PcmEncoding, OUTPUT_RATE},
+    physical_qc::{finding_with_id, OUTPUT_RATE},
     seam_qc::check_fade_choices,
 };
 use otohane_plan::{
@@ -27,9 +27,9 @@ fn case(gap: i64, frames: i64, fallback: FadeFallback, active: bool) -> Case {
     if active {
         samples[center - QUIET_WINDOW..center].fill([0.03, -0.03]);
     }
-    let voice = pcm(samples.as_flattened(), PcmEncoding::Pcm24);
-    let fades = check_fade_choices(&snapshot, &ir, hash(8), &voice).unwrap();
-    let gaps = check_voice_gaps(&snapshot, &ir, hash(8), &voice, None, None).unwrap();
+    let voice = voice_wav(samples.as_flattened());
+    let fades = check_fade_choices(&snapshot, &ir, hash(8), &voice.pcm).unwrap();
+    let gaps = check_voice_gaps(&snapshot, &ir, hash(8), &voice.pcm, None, None).unwrap();
     Case {
         snapshot,
         ir,

@@ -15,7 +15,7 @@ use otohane_plan::{
 
 use crate::build_cache::{sha256_json, BuildCache, CacheKind};
 use crate::physical_qc::{
-    finding, method_identity, voice_frames, IdentifiedPcm, OUTPUT_CHANNELS, OUTPUT_RATE,
+    finding, method_identity, IdentifiedPcm, StereoVoice, OUTPUT_CHANNELS, OUTPUT_RATE,
 };
 use crate::types::RenderMeasurement;
 
@@ -49,12 +49,12 @@ pub fn check_voice_seams_with_identity(
     snapshot: &InputSnapshot,
     ir: &TimelineIr,
     ir_hash: ContentHash,
-    voice: &IdentifiedPcm<'_>,
+    voice: &IdentifiedPcm,
     voice_identity_sha256: Option<&str>,
 ) -> Result<Vec<MeasurementResult<SeamStep>>> {
     let hash = voice.sha256();
     let method = method_identity("voice-seam-level")?;
-    let pcm = voice_frames(voice, ir);
+    let pcm = voice.stereo_voice(ir);
     let positions = crate::types::voice_joins_across_silence(ir)
         .filter(|(_, left, right)| {
             left.material().bundle().edit().id() != right.material().bundle().edit().id()
@@ -164,29 +164,19 @@ pub fn check_voice_seams_with_identity(
     Ok(out)
 }
 
-fn measure_at(pcm: &IdentifiedPcm<'_>, frame: usize) -> Result<Option<SeamLevels>> {
+fn measure_at(pcm: StereoVoice<'_>, frame: usize) -> Result<Option<SeamLevels>> {
     let span = (f64::from(OUTPUT_RATE) * SEAM_FLOOR_SECONDS).round() as usize;
     let start = frame.saturating_sub(span);
-    let data = pcm.stereo(start..frame.saturating_add(span).min(pcm.len()))?;
+    let data = pcm.mono(start..frame.saturating_add(span).min(pcm.len()))?;
     let (before, after) = data.split_at(frame - start);
-    let mono = |samples: &[[f64; OUTPUT_CHANNELS]]| {
-        samples
-            .iter()
-            .map(|[left, right]| (left + right) / 2.0)
-            .collect::<Vec<_>>()
-    };
-    Ok(seam_level::measure(
-        &mono(before),
-        &mono(after),
-        f64::from(OUTPUT_RATE),
-    ))
+    Ok(seam_level::measure(before, after, f64::from(OUTPUT_RATE)))
 }
 
 pub fn check_fade_choices(
     snapshot: &InputSnapshot,
     ir: &TimelineIr,
     ir_hash: ContentHash,
-    voice: &IdentifiedPcm<'_>,
+    voice: &IdentifiedPcm,
 ) -> Result<Vec<MeasurementResult<FadeChoice>>> {
     let reviewed = ir
         .seams()

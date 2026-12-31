@@ -25,7 +25,7 @@ use crate::{
     gap_qc,
     join_qc::{self, JoinAttenuation},
     onset_qc::{self, OnsetDiagnostic},
-    physical_qc::{self, IdentifiedPcm, PhysicalResult},
+    physical_qc::{self, IdentifiedPcm, PhysicalResult, RenderedMix, VoiceWav},
     program::{self, SePlacementMetric, SeRenderReport},
     seam_qc::{self, SeamStep},
     voice_identity, voice_lanes,
@@ -182,7 +182,7 @@ pub fn render_with_work_and_qc_with_runtime(
                         &render_root,
                         soundcraft_binary,
                         inputs.dialogue,
-                        (Some((&voice, voice_sha256)), local_voice_diff_lu),
+                        (Some(&voice), local_voice_diff_lu),
                     )
                 })
             });
@@ -192,7 +192,6 @@ pub fn render_with_work_and_qc_with_runtime(
                 timeline_sha256,
                 mix,
                 &voice,
-                (&voice_path, voice_sha256),
                 sources,
                 script,
                 &inputs,
@@ -233,7 +232,7 @@ pub fn measure_published(
     let sources = measurement_sources(snapshot, &lanes)?;
     let (mix_pcm, voice_pcm) = read_output_pcm(mix, voice)?;
     measure_outputs(
-        snapshot, ir, ir_sha256, mix_pcm, &voice_pcm, voice, sources, script, &inputs, None,
+        snapshot, ir, ir_sha256, mix_pcm, &voice_pcm, sources, script, &inputs, None,
     )
 }
 
@@ -263,15 +262,15 @@ fn measurement_sources<'a>(
 fn read_output_pcm(
     mix: (&Path, ContentHash),
     voice: (&Path, ContentHash),
-) -> io::Result<(IdentifiedPcm<'static>, IdentifiedPcm<'static>)> {
+) -> io::Result<(RenderedMix, VoiceWav)> {
     thread::scope(|scope| {
         let voice_read = scope.spawn(|| {
             let _timer = build_timing::start(TimingStage::ReadVerifiedPcm24Voice);
-            IdentifiedPcm::scan(voice.0, voice.1, false)
+            VoiceWav::scan(voice.0, voice.1)
         });
         let mix = {
             let _timer = build_timing::start(TimingStage::ReadVerifiedPcm24Mix);
-            IdentifiedPcm::scan(mix.0, mix.1, true)?
+            RenderedMix::scan(mix.0, mix.1)?
         };
         Ok((
             mix,
@@ -290,15 +289,15 @@ fn measure_outputs(
     snapshot: &InputSnapshot,
     ir: &TimelineIr,
     ir_sha256: ContentHash,
-    mix: IdentifiedPcm<'static>,
-    voice: &IdentifiedPcm<'_>,
-    voice_wav: (&Path, ContentHash),
+    mix: RenderedMix,
+    voice_wav: &VoiceWav,
     sources: MeasurementSources<'_>,
     script: Option<cutcheck::script::ScriptMatchInputs<'_>>,
     inputs: &VoiceQcInputs<'_>,
     runtime: Option<&VoiceBuildRuntime>,
 ) -> io::Result<VoiceMeasurements> {
     let dialogue = inputs.dialogue;
+    let voice = &voice_wav.pcm;
 
     thread::scope(|scope| {
         let physical = scope.spawn(move || {
@@ -341,9 +340,9 @@ fn measure_outputs(
         });
         let cuts = {
             let script_audio = cutcheck::script::ScriptMatchAudio {
-                voice: voice_wav.0,
-                voice_wav_sha256: voice_wav.1,
-                voice_rate: voice.sample_rate,
+                voice: &voice_wav.path,
+                voice_wav_sha256: voice_wav.wav_sha256,
+                voice_rate: voice.sample_rate(),
                 voice_frames: voice.len(),
             };
             measure_cuts(
@@ -395,7 +394,7 @@ fn measure_cuts(
     ir: &TimelineIr,
     ir_sha256: ContentHash,
     sources: MeasurementSources<'_>,
-    voice: &IdentifiedPcm<'_>,
+    voice: &IdentifiedPcm,
     script: Option<cutcheck::script::ScriptMatchInputs<'_>>,
     script_audio: cutcheck::script::ScriptMatchAudio<'_>,
     runtime: Option<&VoiceBuildRuntime>,

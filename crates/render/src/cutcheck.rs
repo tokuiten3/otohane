@@ -18,7 +18,7 @@ use otohane_render::{
     AlignmentMetrics,
 };
 
-use crate::physical_qc::{finding, method_identity, IdentifiedPcm, OUTPUT_CHANNELS, OUTPUT_RATE};
+use crate::physical_qc::{finding, method_identity, IdentifiedPcm, StereoVoice, OUTPUT_RATE};
 
 pub mod ctc_boundary;
 #[cfg(test)]
@@ -28,21 +28,20 @@ pub mod script_review;
 #[cfg(test)]
 mod tests;
 
-pub(crate) struct CutPlan<'ir, 'voice, 'samples> {
+pub(crate) struct CutPlan<'ir, 'voice> {
     ir: &'ir TimelineIr,
     context: MeasurementContext,
-    voice: &'voice IdentifiedPcm<'samples>,
+    voice: Option<StereoVoice<'voice>>,
     source: &'ir AudioIdentity,
-    geometry_ok: bool,
 }
 
-impl CutPlan<'_, '_, '_> {
+impl CutPlan<'_, '_> {
     pub(crate) fn needs_source(&self) -> bool {
-        self.geometry_ok
+        self.voice.is_some()
     }
 
     pub(crate) fn verify_source_geometry(&self, reader: &AudioReader) -> io::Result<()> {
-        if !self.geometry_ok {
+        if self.voice.is_none() {
             return Err(io::Error::other(
                 "voice or source geometry differs from the timeline",
             ));
@@ -61,22 +60,20 @@ impl CutPlan<'_, '_, '_> {
     }
 
     pub(crate) fn measure(&self, reader: &mut AudioReader) -> io::Result<AlignmentMetrics> {
+        let Some(pcm) = self.voice else {
+            return self.no_source();
+        };
         self.verify_source_geometry(reader)?;
         let info = reader.info();
         let mut source = Reduced::new(info.frames as usize, |range, mono| {
             read_source(reader, info.channels as usize, range, mono)
         });
-        let mut voice = Reduced::new(self.voice.len(), |range, mono| {
-            let data = self.voice.read(range).map_err(io::Error::other)?;
-            mono.extend(
-                data.as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(crate::postreview::cut_defects::downmix),
-            );
+        let mut voice = Reduced::new(pcm.len(), |range, mono| {
+            let data = pcm.stereo(range).map_err(io::Error::other)?;
+            mono.extend(data.iter().map(crate::postreview::cut_defects::downmix));
             Ok(())
         });
-        let result = measure_cut_defects(&mut voice, &mut source, self.voice, self.ir);
+        let result = measure_cut_defects(&mut voice, &mut source, pcm, self.ir);
         crate::build_timing::record_elapsed(
             crate::build_timing::TimingStage::CutcheckSourceResample,
             source.elapsed.as_nanos() as u64,
@@ -162,13 +159,13 @@ impl CutPlan<'_, '_, '_> {
     }
 }
 
-pub(crate) fn plan_cut_defects<'ir, 'voice, 'samples>(
+pub(crate) fn plan_cut_defects<'ir, 'voice>(
     snapshot: &'ir InputSnapshot,
     ir: &'ir TimelineIr,
     timeline_sha256: ContentHash,
-    voice: &'voice IdentifiedPcm<'samples>,
+    voice: &'voice IdentifiedPcm,
     source: &'ir AudioIdentity,
-) -> Result<CutPlan<'ir, 'voice, 'samples>> {
+) -> Result<CutPlan<'ir, 'voice>> {
     let pcm_id = voice.sha256();
 
     let method = method_identity("source-aligned-cutcheck")?;
@@ -180,16 +177,14 @@ pub(crate) fn plan_cut_defects<'ir, 'voice, 'samples>(
         method,
         BTreeMap::from([("contract".into(), "CAL-15/CAL-16/CAL-17".into())]),
     )?;
-    let geometry_ok = voice.channels == OUTPUT_CHANNELS
-        && voice.sample_rate == OUTPUT_RATE
-        && voice.valid(ir)
-        && crate::types::render_source_matches(snapshot, source);
+    let voice = voice
+        .stereo_voice(ir)
+        .filter(|_| crate::types::render_source_matches(snapshot, source));
     Ok(CutPlan {
         ir,
         context,
         voice,
         source,
-        geometry_ok,
     })
 }
 

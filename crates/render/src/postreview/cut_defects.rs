@@ -677,7 +677,7 @@ fn rendered_click_measurement(
 pub(crate) fn measure_cut_defects(
     rendered_8k: &mut impl Signal,
     source_8k: &mut impl Signal,
-    rendered: &crate::physical_qc::IdentifiedPcm<'_>,
+    rendered: crate::physical_qc::StereoVoice<'_>,
     ir: &TimelineIr,
 ) -> Result<AlignmentMetrics> {
     if rendered.len() < 24_000
@@ -705,7 +705,7 @@ fn seam_matches_offsets(ir: &TimelineIr, seam: Seam, offsets: [isize; 2]) -> boo
 }
 
 fn click_at(
-    rendered: &crate::physical_qc::IdentifiedPcm<'_>,
+    rendered: crate::physical_qc::StereoVoice<'_>,
     t: usize,
     left: usize,
     right: usize,
@@ -734,7 +734,7 @@ fn click_at(
 }
 
 fn aligned_cut_metrics(
-    rendered: &crate::physical_qc::IdentifiedPcm<'_>,
+    rendered: crate::physical_qc::StereoVoice<'_>,
     f: &mut impl Signal,
     r: &mut impl Signal,
     al: &[AlignmentWindow],

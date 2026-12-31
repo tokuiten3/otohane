@@ -10,7 +10,7 @@ use otohane_plan::{
 };
 use otohane_render::{
     cutcheck::script_review::{ScriptReview, CHECK_ID as SCRIPT_REVIEW_CHECK},
-    physical_qc::{PcmEncoding, PeakEvent, PhysicalMetric},
+    physical_qc::{PeakEvent, PhysicalMetric},
     voice_build::VoiceMeasurements,
 };
 
@@ -202,20 +202,14 @@ fn physical_value(metric: &PhysicalMetric) -> Value {
         PhysicalMetric::Geometry {
             sample_rate,
             channels,
-            encoding,
             frames,
-            nonfinite_samples,
-            invalid_pcm24_samples,
         } => json!({
             "sample_rate": sample_rate,
             "channels": channels,
-            "encoding": match encoding {
-                PcmEncoding::Pcm24 => "pcm24",
-                PcmEncoding::Float => "float",
-            },
+            "encoding": "pcm24",
             "frames": frames,
-            "nonfinite_samples": nonfinite_samples,
-            "invalid_pcm24_samples": invalid_pcm24_samples,
+            "nonfinite_samples": 0,
+            "invalid_pcm24_samples": 0,
         }),
         PhysicalMetric::Saturation {
             samples,

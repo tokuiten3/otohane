@@ -8,10 +8,8 @@ use otohane_plan::{
     time::Clock,
     timeline::{GapPurpose, ItemRequest, SilentGap, TimelineIr},
 };
-use otohane_render::physical_qc::{
-    check_physical, IdentifiedPcm, PcmEncoding, PhysicalMetric, PhysicalResult, RenderedPcm,
-};
-use qc_support::{hash, material, measured_value, pcm, snapshot, voice};
+use otohane_render::physical_qc::{check_physical, PhysicalMetric, PhysicalResult};
+use qc_support::{hash, material, measured_value, mix_wav, mix_wav_at, snapshot, voice, voice_wav};
 
 const RETAINED: i64 = 4800;
 const GAP: i64 = 2432;
@@ -52,14 +50,7 @@ fn measure(
     mix: &[f64],
     voice: &[f64],
 ) -> Vec<PhysicalResult> {
-    check_physical(
-        snapshot,
-        ir,
-        hash(6),
-        &pcm(mix, PcmEncoding::Pcm24),
-        &pcm(voice, PcmEncoding::Float),
-    )
-    .unwrap()
+    check_physical(snapshot, ir, hash(6), &mix_wav(mix), &voice_wav(voice).pcm).unwrap()
 }
 
 fn result<'a>(results: &'a [PhysicalResult], key: &str) -> &'a PhysicalResult {
@@ -135,66 +126,31 @@ fn pcm24_endpoints_and_inter_sample_peak_stop_independently() {
 }
 
 #[test]
-fn malformed_pcm_blocks_geometry_and_required_unmeasured_checks() {
+fn wrong_geometry_blocks_geometry_and_required_unmeasured_checks() {
     let (snapshot, ir) = fixture();
-    let mut samples = vec![0.125; FRAMES * 2];
-    let malformed = IdentifiedPcm::new(RenderedPcm {
-        sample_rate: 44_100,
-        channels: 2,
-        encoding: PcmEncoding::Pcm24,
-        samples: &samples[..samples.len() - 1],
-    })
-    .unwrap();
+    let samples = vec![0.125; FRAMES * 2];
     let wrong_geometry = check_physical(
         &snapshot,
         &ir,
         hash(6),
-        &malformed,
-        &pcm(&samples, PcmEncoding::Float),
+        &mix_wav_at(&samples[..samples.len() - 2], 44_100),
+        &voice_wav(&samples).pcm,
     )
     .unwrap();
-    assert!(result(&wrong_geometry, "mix.geometry").blocks_completion());
+    let geometry = result(&wrong_geometry, "mix.geometry");
+    assert!(geometry.blocks_completion());
+    assert_eq!(
+        geometry.findings()[0].reason(),
+        "expected 48000 Hz, 2 channels, 7232 frames, PCM24; observed 44100 Hz, 2 channels, Some(7231) frames, Pcm24"
+    );
+    assert!(!result(&wrong_geometry, "voice.geometry").blocks_completion());
     let dependent = result(&wrong_geometry, "mix.true_peak");
     assert!(matches!(
         dependent.state(),
         MeasurementState::Unmeasured { .. }
     ));
     assert!(dependent.blocks_completion());
-
-    samples[0] = f64::NAN;
-    let nonfinite = measure(&snapshot, &ir, &samples, &samples);
-    let voice_geometry = result(&nonfinite, "voice.geometry");
-    assert!(voice_geometry.blocks_completion());
-    assert!(matches!(
-        voice_geometry.state(),
-        MeasurementState::Measured(PhysicalMetric::Geometry {
-            nonfinite_samples: 1,
-            ..
-        })
-    ));
-    println!("CAL-01: wrong geometry and nonfinite PCM stopped with required dependent checks unmeasured");
-}
-
-#[test]
-fn pcm24_encoding_requires_exact_in_range_samples() {
-    let (snapshot, ir) = fixture();
-    let mut samples = vec![0.125; FRAMES * 2];
-    samples[0] = 0.1;
-    samples[1] = 1.0;
-    let checks = measure(&snapshot, &ir, &samples, &samples);
-    let geometry = result(&checks, "mix.geometry");
-    assert!(geometry.blocks_completion());
-    assert!(matches!(
-        geometry.state(),
-        MeasurementState::Measured(PhysicalMetric::Geometry {
-            invalid_pcm24_samples: 2,
-            nonfinite_samples: 0,
-            ..
-        })
-    ));
-    assert!(geometry.findings()[0].reason().contains("integer grid"));
-    assert!(!result(&checks, "voice.geometry").blocks_completion());
-    println!("CAL-01: off-grid 0.1 and out-of-range 1.0 rejected as PCM24");
+    println!("CAL-01: wrong geometry stopped with required dependent checks unmeasured");
 }
 
 #[test]
@@ -296,7 +252,7 @@ fn seam_step_compares_rounded_level_and_floor_differences() {
                 &snapshot,
                 &ir,
                 hash(6),
-                &pcm(&samples, PcmEncoding::Float),
+                &voice_wav(&samples).pcm,
                 None,
             )
             .unwrap();

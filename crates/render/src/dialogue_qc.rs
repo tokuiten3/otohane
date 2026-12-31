@@ -78,7 +78,7 @@ pub(crate) fn unmeasured_dialogue_gap(
     snapshot: &InputSnapshot,
     ir: &TimelineIr,
     ir_sha256: ContentHash,
-    voice: &IdentifiedPcm<'_>,
+    voice: &IdentifiedPcm,
 ) -> io::Result<MeasurementResult<DialogueGapMetric>> {
     let context = crate::types::required_context(
         MISSING_EVIDENCE_CHECK,
@@ -112,7 +112,7 @@ pub fn check_dialogue_gaps(
     snapshot: &InputSnapshot,
     ir: &TimelineIr,
     ir_sha256: ContentHash,
-    voice: &IdentifiedPcm<'_>,
+    voice: &IdentifiedPcm,
     evidence: &DialogueEvidence<'_>,
 ) -> io::Result<Vec<MeasurementResult<DialogueGapMetric>>> {
     let clock = snapshot.bundle().clock();
@@ -319,11 +319,11 @@ pub fn check_dialogue_gaps(
 }
 
 fn voice_levels(
-    voice: &IdentifiedPcm<'_>,
+    voice: &IdentifiedPcm,
     ir: &TimelineIr,
     window: usize,
 ) -> io::Result<Option<Vec<Option<f64>>>> {
-    let channels = voice.channels;
+    let channels = voice.channels();
     if !voice.valid(ir) {
         return Ok(None);
     }

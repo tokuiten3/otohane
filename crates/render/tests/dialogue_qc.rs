@@ -10,10 +10,7 @@ use otohane_plan::{
     time::Clock,
     timeline::TimelineIr,
 };
-use otohane_render::{
-    dialogue_qc::{check_dialogue_gaps, DialogueEvidence, DialoguePair},
-    physical_qc::PcmEncoding,
-};
+use otohane_render::dialogue_qc::{check_dialogue_gaps, DialogueEvidence, DialoguePair};
 use qc_support::{material, snapshot, voice};
 
 #[test]
@@ -54,7 +51,7 @@ fn twelve_second_gap_uses_vocal_coverage_and_real_quiet_windows() {
     for frame in [345_600, 537_600] {
         samples[(frame * 2)..((frame + 960) * 2)].fill(0.0);
     }
-    let voice = qc_support::pcm(&samples, PcmEncoding::Float);
+    let voice = qc_support::voice_wav(&samples);
     let range = |start, end| SourceRange::from_values(source, start, end).unwrap();
     let coverage = DisjointSpans::new(source, vec![bundle.extent()]).unwrap();
     let breath = DisjointSpans::new(source, vec![range(9 * RATE, 9 * RATE + 960)]).unwrap();
@@ -72,7 +69,7 @@ fn twelve_second_gap_uses_vocal_coverage_and_real_quiet_windows() {
                 &snapshot,
                 &ir,
                 hash,
-                &voice,
+                &voice.pcm,
                 &DialogueEvidence {
                     snapshot_sha256: hash,
                     pairs: pairs.to_vec(),

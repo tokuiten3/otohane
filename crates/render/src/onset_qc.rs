@@ -141,7 +141,7 @@ pub(crate) fn plan_source_onsets<'a>(
     snapshot: &'a InputSnapshot,
     ir: &'a TimelineIr,
     ir_sha256: ContentHash,
-    voice: &IdentifiedPcm<'_>,
+    voice: &IdentifiedPcm,
     audio: &'a AudioIdentity,
 ) -> Result<OnsetPlan<'a>> {
     let cuts = crate::types::voice_joins_across_silence(ir)
@@ -157,7 +157,7 @@ pub(crate) fn plan_source_onsets<'a>(
     let hash = voice.sha256();
 
     let geometry_matches =
-        snapshot.audio(AudioRole::Edit) == Some(audio) && voice.sample_rate == rate;
+        snapshot.audio(AudioRole::Edit) == Some(audio) && voice.sample_rate() == rate;
     let identity_error = if ir.items().iter().all(|item| item.voice().is_none()) {
         None
     } else if audio.role() != AudioRole::Edit {

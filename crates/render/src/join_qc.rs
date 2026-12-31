@@ -13,7 +13,7 @@ use otohane_plan::{
     Result,
 };
 
-use crate::physical_qc::{method_identity, IdentifiedPcm, OUTPUT_RATE};
+use crate::physical_qc::{method_identity, IdentifiedPcm, StereoVoice, OUTPUT_RATE};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct JoinAttenuation {
@@ -38,17 +38,17 @@ pub(crate) struct JoinPlan<'a> {
     report: RenderMeasurement<'a>,
     audio: &'a AudioIdentity,
     joins: Vec<Join>,
-    mono: Option<crate::physical_qc::VoiceFrames<'a>>,
+    voice: Option<StereoVoice<'a>>,
     floor: Option<f64>,
 }
 
 impl JoinPlan<'_> {
     pub(crate) fn needs_source(&self) -> bool {
-        !self.joins.is_empty() && self.mono.is_some()
+        !self.joins.is_empty() && self.voice.is_some()
     }
 
     pub(crate) fn measure(&self, reader: &mut AudioReader) -> Vec<JoinMeasurement> {
-        let Some(mono) = &self.mono else {
+        let Some(voice) = self.voice else {
             return self.no_source();
         };
         if reader.info().sample_rate != OUTPUT_RATE
@@ -69,7 +69,7 @@ impl JoinPlan<'_> {
             .iter()
             .map(|join| JoinMeasurement {
                 index: join.index,
-                state: measure_join(join, mono, self.floor, reader),
+                state: measure_join(join, voice, self.floor, reader),
             })
             .collect()
     }
@@ -118,7 +118,7 @@ pub(crate) fn plan_join_attenuation<'a>(
     snapshot: &'a InputSnapshot,
     ir: &'a TimelineIr,
     ir_sha256: ContentHash,
-    voice: &'a IdentifiedPcm<'a>,
+    voice: &'a IdentifiedPcm,
     audio: &'a AudioIdentity,
 ) -> Result<JoinPlan<'a>> {
     let joins: Vec<_> = ir
@@ -160,15 +160,15 @@ pub(crate) fn plan_join_attenuation<'a>(
     let method = method_identity("join-attenuation")?;
     let hash = voice.sha256();
 
-    let mono = (!joins.is_empty() && crate::types::render_source_matches(snapshot, audio))
-        .then(|| crate::physical_qc::voice_frames(voice, ir))
+    let stereo = (!joins.is_empty() && crate::types::render_source_matches(snapshot, audio))
+        .then(|| voice.stereo_voice(ir))
         .flatten();
     let mut levels = Vec::new();
-    if let Some(pcm) = mono {
+    if let Some(pcm) = stereo {
         let window = (f64::from(OUTPUT_RATE) * SEAM_FLOOR_WINDOW_SECONDS).round() as usize;
         let step = window * 128;
         for start in (0..pcm.len()).step_by(step) {
-            let data = read_voice(pcm, start..(start + step).min(pcm.len()))?;
+            let data = pcm.mono(start..(start + step).min(pcm.len()))?;
             levels.extend(window_levels(&data, window).map_err(otohane_plan::Error::Invalid)?);
         }
     }
@@ -177,24 +177,14 @@ pub(crate) fn plan_join_attenuation<'a>(
         report: RenderMeasurement::new(snapshot, ir, ir_sha256, hash, method)?,
         audio,
         joins,
-        mono,
+        voice: stereo,
         floor,
     })
 }
 
-fn read_voice(voice: &IdentifiedPcm<'_>, range: std::ops::Range<usize>) -> Result<Vec<f64>> {
-    Ok(voice
-        .read(range)?
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|[l, r]| (l + r) / 2.)
-        .collect())
-}
-
 fn measure_join(
     join: &Join,
-    voice: &IdentifiedPcm<'_>,
+    voice: StereoVoice<'_>,
     floor: Option<f64>,
     source: &mut AudioReader,
 ) -> MeasurementState<JoinAttenuation> {
@@ -229,7 +219,7 @@ fn measure_join(
         (join.zone.0 - begin) as usize,
         (join.zone.1 - begin) as usize,
     );
-    let Ok(data) = read_voice(voice, begin as usize..end as usize) else {
+    let Ok(data) = voice.mono(begin as usize..end as usize) else {
         return unmeasured("CAL-21 voice read failed");
     };
     let attenuation = join_attenuation(&data, &reference, at, zone, rate, floor);

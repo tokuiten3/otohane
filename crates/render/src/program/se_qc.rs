@@ -243,10 +243,7 @@ pub fn archive_se_levels(
     soundcraft: &Path,
     binary: &Path,
     dialogue: Option<&DialogueEvidence<'_>>,
-    (voice, limit): (
-        Option<(&crate::physical_qc::IdentifiedPcm<'_>, ContentHash)>,
-        Option<f64>,
-    ),
+    (voice, limit): (Option<&crate::physical_qc::VoiceWav>, Option<f64>),
 ) -> io::Result<Vec<MeasurementResult<SePlacementMetric>>> {
     if ir.se().is_empty() {
         return Ok(vec![]);
@@ -373,7 +370,7 @@ fn measure(
     soundcraft: &Path,
     media: &[MediaRecord],
     dialogue: Option<&DialogueEvidence<'_>>,
-    verified_voice: Option<(&crate::physical_qc::IdentifiedPcm<'_>, ContentHash)>,
+    verified_voice: Option<&crate::physical_qc::VoiceWav>,
     limit: Option<f64>,
     isolate: impl Fn(&SePlacement, [i64; 2]) -> io::Result<(Bus, IsolatedPcm)>,
 ) -> io::Result<Vec<MeasurementResult<SePlacementMetric>>> {
@@ -398,14 +395,12 @@ fn measure(
         )
         .map_err(|error| format!("{name} PCM could not be verified ({:?})", error.kind()))
     };
-    let voice_bus = if let Some((wave, hash)) = verified_voice {
-        if ContentHash::parse_hex(&inputs.voice.wav_sha256).map_err(invalid)? != hash {
+    let voice_bus = if let Some(wave) = verified_voice {
+        if ContentHash::parse_hex(&inputs.voice.wav_sha256).map_err(invalid)? != wave.wav_sha256 {
             return Err(invalid("verified voice PCM belongs to another render"));
         }
         Bus::from_pcm(
-            wave.file()
-                .ok_or_else(|| invalid("missing voice file"))?
-                .clone(),
+            wave.pcm.file().clone(),
             wave.loudness
                 .clone()
                 .ok_or_else(|| invalid("missing voice loudness"))?,
