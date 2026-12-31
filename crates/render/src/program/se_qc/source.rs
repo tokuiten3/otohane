@@ -205,10 +205,10 @@ fn measure_source(
             .or_insert_with(|| RmsPowers::from_samples(&crop, channels));
     }
     let mostly_silent = check_slice(reader, slice, source_powers)?;
-    let origin = if windows.event {
+    let origin = if windows.is_event() {
         end - WINDOW
     } else {
-        windows.first[0].min(start / HOP * HOP)
+        windows.start().min(start / HOP * HOP)
     };
     let meter = |meter: &mut LoudnessMeter<'_>| {
         let prefix = vec![0.0; (start - origin) as usize * channels];
@@ -218,7 +218,7 @@ fn measure_source(
             let samples = segment.frames as usize * channels;
             meter.consume(&crop[offset..offset + samples])?;
         }
-        let tail = ((windows.first[1] + windows.hops * HOP) - end).max(0);
+        let tail = (windows.end() - end).max(0);
         meter.consume(&vec![0.0; tail as usize * channels])
     };
     let mut loudness = LoudnessMeter::new(&WEIGHTS[..channels], OUTPUT_RATE).map_err(invalid)?;
@@ -227,7 +227,7 @@ fn measure_source(
     let windows = windows
         .iter()
         .map(|span| {
-            let energy = if windows.event {
+            let energy = if windows.is_event() {
                 blocks[0].weighted_energy * WINDOW as f64 / length as f64
             } else {
                 blocks

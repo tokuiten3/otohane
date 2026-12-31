@@ -106,13 +106,14 @@ fn soundcraft_se_gain_only_rebuild_reuses_voice_and_matches_cold_build() {
     let measure = |ir: &TimelineIr, name: &str| {
         let built = render(ir, name);
         let levels = archive_se_levels(
-            &track.snapshot,
-            ir,
+            super::fixtures::se_levels(
+                &super::fixtures::se_binding(&track, ir),
+                &work.join(name).join("soundcraft"),
+                Some(&dialogue),
+            ),
             &built.soundcraft,
-            &work.join(name).join("soundcraft"),
             &binary,
-            Some(&dialogue),
-            (None, None),
+            None,
         )
         .unwrap();
         (built, levels)
@@ -176,13 +177,11 @@ fn soundcraft_se_gain_only_rebuild_reuses_voice_and_matches_cold_build() {
     );
     let sc = work.join("warm-final/soundcraft");
     let recheck = || {
-        otohane_render::program::check_archived_se_levels(
-            &track.snapshot,
-            &final_ir,
+        otohane_render::program::check_archived_se_levels(super::fixtures::se_levels(
+            &super::fixtures::se_binding(&track, &final_ir),
             &sc,
             Some(&dialogue),
-            None,
-        )
+        ))
         .unwrap()
     };
     assert_eq!(warm_levels, recheck());

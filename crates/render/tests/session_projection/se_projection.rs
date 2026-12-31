@@ -357,31 +357,36 @@ fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
         nonlexical: &DisjointSpans::empty(source_clock),
     };
     let results = archive_se_levels(
-        &track.snapshot,
-        &qc_ir,
+        super::fixtures::se_levels(
+            &super::fixtures::se_binding(&track, &qc_ir),
+            &soundcraft,
+            Some(&dialogue),
+        ),
         &qc_render.soundcraft,
-        &soundcraft,
         &binary,
-        Some(&dialogue),
-        (None, None),
+        None,
     )
     .unwrap();
-    let archived =
-        check_archived_se_levels(&track.snapshot, &qc_ir, &soundcraft, Some(&dialogue), None)
-            .unwrap();
+    let archived = check_archived_se_levels(super::fixtures::se_levels(
+        &super::fixtures::se_binding(&track, &qc_ir),
+        &soundcraft,
+        Some(&dialogue),
+    ))
+    .unwrap();
     assert_eq!(results, archived);
     let delta = -3.5;
     let quieter_ir = make_qc_ir(delta);
     let quieter_output = work.join("placement-qc-quieter");
     let quieter = render(&track, &quieter_ir, work, &binary, &quieter_output).unwrap();
     let quieter_results = archive_se_levels(
-        &track.snapshot,
-        &quieter_ir,
+        super::fixtures::se_levels(
+            &super::fixtures::se_binding(&track, &quieter_ir),
+            &quieter_output.join("soundcraft"),
+            Some(&dialogue),
+        ),
         &quieter.soundcraft,
-        &quieter_output.join("soundcraft"),
         &binary,
-        Some(&dialogue),
-        (None, None),
+        None,
     )
     .unwrap();
     for (base, quieter) in results.iter().zip(&quieter_results) {
@@ -481,13 +486,14 @@ fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
     assert!(!short_event.blocks_completion());
     let assess = |binary: &Path| {
         archive_se_levels(
-            &track.snapshot,
-            &qc_ir,
+            super::fixtures::se_levels(
+                &super::fixtures::se_binding(&track, &qc_ir),
+                &soundcraft,
+                None,
+            ),
             &qc_render.soundcraft,
-            &soundcraft,
             binary,
             None,
-            (None, None),
         )
         .unwrap()
     };

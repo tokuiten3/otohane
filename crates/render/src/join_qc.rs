@@ -1,4 +1,4 @@
-use crate::types::RenderMeasurement;
+use crate::measurement::RenderMeasurement;
 use std::io;
 
 use otohane_dsp::{
@@ -11,12 +11,12 @@ use otohane_dsp::{
 use otohane_io::audio::AudioReader;
 use otohane_plan::{
     measurement::{FiniteValue, MeasurementResult, MeasurementState},
-    snapshot::{AudioIdentity, ContentHash, InputSnapshot},
-    timeline::{SeamTransition, TimelineIr},
+    snapshot::AudioIdentity,
+    timeline::SeamTransition,
     Result,
 };
 
-use crate::physical_qc::{method_identity, IdentifiedPcm, StereoVoice, OUTPUT_RATE};
+use crate::physical_qc::{method_identity, StereoVoice, OUTPUT_RATE};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct JoinAttenuation {
@@ -104,12 +104,13 @@ impl JoinPlan<'_> {
 }
 
 pub(crate) fn plan_join_attenuation<'a>(
-    snapshot: &'a InputSnapshot,
-    ir: &'a TimelineIr,
-    ir_sha256: ContentHash,
-    voice: &'a IdentifiedPcm,
+    rendered: crate::RenderedVoice<'a>,
+
     audio: &'a AudioIdentity,
 ) -> Result<JoinPlan<'a>> {
+    let ir = rendered.binding.ir();
+    let voice = rendered.pcm;
+    let snapshot = rendered.binding.snapshot();
     let joins: Vec<_> = ir
         .seams()
         .iter()
@@ -147,9 +148,8 @@ pub(crate) fn plan_join_attenuation<'a>(
         })
         .collect();
     let method = method_identity("join-attenuation")?;
-    let hash = voice.sha256();
 
-    let stereo = (!joins.is_empty() && crate::types::render_source_matches(snapshot, audio))
+    let stereo = (!joins.is_empty() && crate::measurement::render_source_matches(snapshot, audio))
         .then(|| voice.stereo_voice(ir))
         .flatten();
     let mut levels = Vec::new();
@@ -163,7 +163,7 @@ pub(crate) fn plan_join_attenuation<'a>(
     }
     let floor = quantile(&mut levels, SEAM_FLOOR_QUANTILE);
     Ok(JoinPlan {
-        report: RenderMeasurement::new(snapshot, ir, ir_sha256, hash, method)?,
+        report: rendered.report(method),
         audio,
         joins,
         voice: stereo,

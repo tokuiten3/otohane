@@ -1,6 +1,6 @@
 use crate::{
+    measurement::required_context,
     physical_qc::{finding, method_identity},
-    types::required_context,
 };
 use otohane_plan::{
     decisions::Severity,

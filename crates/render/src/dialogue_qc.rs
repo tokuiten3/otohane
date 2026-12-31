@@ -11,12 +11,9 @@ use otohane_dsp::dialogue_gap::{
 use otohane_plan::{
     decisions::{Id, Severity},
     interval::{DisjointSpans, SourceRange},
-    measurement::{
-        MeasurementContext, MeasurementContextInput, MeasurementResult, MeasurementState,
-        MeasurementTarget, RenderScope,
-    },
+    measurement::{MeasurementResult, MeasurementState, RenderScope},
     se::Playback,
-    snapshot::{ContentHash, InputSnapshot},
+    snapshot::ContentHash,
     time::Source,
     timeline::TimelineIr,
 };
@@ -70,15 +67,11 @@ pub struct DialogueGapMetric {
 pub const DIALOGUE_GAP_CHECK: &str = "voice.dialogue-gap";
 
 pub(crate) fn unmeasured_dialogue_gap(
-    snapshot: &InputSnapshot,
-    ir: &TimelineIr,
-    ir_sha256: ContentHash,
-    voice: &IdentifiedPcm,
+    rendered: crate::RenderedVoice<'_>,
 ) -> io::Result<MeasurementResult<DialogueGapMetric>> {
-    let context = crate::types::required_context(
+    let context = crate::measurement::required_context(
         DIALOGUE_GAP_CHECK,
-        MeasurementTarget::rendered(snapshot, ir, ir_sha256, voice.sha256(), RenderScope::Voice)
-            .map_err(invalid)?,
+        rendered.target().map_err(invalid)?,
         meter()?,
         BTreeMap::from([("contract".into(), "CAL-07/CAL-08".into())]),
     )
@@ -104,12 +97,13 @@ fn clips_in_program(clips: &[ClipSpan], start: i64, end: i64) -> &[ClipSpan] {
 }
 
 pub fn check_dialogue_gaps(
-    snapshot: &InputSnapshot,
-    ir: &TimelineIr,
-    ir_sha256: ContentHash,
-    voice: &IdentifiedPcm,
+    rendered: crate::RenderedVoice<'_>,
+
     evidence: &DialogueEvidence<'_>,
 ) -> io::Result<Vec<MeasurementResult<DialogueGapMetric>>> {
+    let ir = rendered.binding.ir();
+    let voice = rendered.pcm;
+    let snapshot = rendered.binding.snapshot();
     let clock = snapshot.bundle().clock();
     let extent = snapshot.bundle().extent();
     let observed = [
@@ -136,10 +130,7 @@ pub fn check_dialogue_gaps(
         return Ok(Vec::new());
     }
 
-    let target =
-        MeasurementTarget::rendered(snapshot, ir, ir_sha256, voice.sha256(), RenderScope::Voice)
-            .map_err(invalid)?;
-    let meter = meter()?;
+    let report = rendered.report(meter()?);
     let clips: Vec<_> = ir
         .items()
         .iter()
@@ -165,7 +156,7 @@ pub fn check_dialogue_gaps(
         .map(|span| (span.start().value(), span.end().value()))
         .collect();
     let mut protection =
-        crate::types::retained_program_spans(ir, evidence.nonlexical).map_err(invalid)?;
+        crate::measurement::retained_program_spans(ir, evidence.nonlexical).map_err(invalid)?;
     protection.extend(
         ir.se()
             .iter()
@@ -191,20 +182,20 @@ pub fn check_dialogue_gaps(
             }
             let gap = (pair.previous.end().value(), pair.next.start().value());
             let key = pair.key();
-            let context = MeasurementContext::new(MeasurementContextInput {
-                id: pair.measurement_id(),
-                check_id: DIALOGUE_GAP_CHECK.into(),
-                target: target.clone(),
-                method: meter.clone(),
-                required: true,
-                conditions: BTreeMap::from([
-                    ("contract".into(), "CAL-07/CAL-08".into()),
-                    ("source_gap".into(), format!("{}..{}", gap.0, gap.1)),
-                    ("previous_line".into(), pair.previous_id.as_str().into()),
-                    ("next_line".into(), pair.next_id.as_str().into()),
-                ]),
-            })
-            .map_err(invalid)?;
+            let context = report
+                .context(
+                    RenderScope::Voice,
+                    pair.measurement_id(),
+                    DIALOGUE_GAP_CHECK,
+                    true,
+                    [
+                        ("contract", "CAL-07/CAL-08"),
+                        ("source_gap", &format!("{}..{}", gap.0, gap.1)),
+                        ("previous_line", pair.previous_id.as_str()),
+                        ("next_line", pair.next_id.as_str()),
+                    ],
+                )
+                .map_err(invalid)?;
             let previous = ir.map_source_end(pair.previous.end()).map_err(invalid)?;
             let next = ir.map_source_point(pair.next.start()).map_err(invalid)?;
             let pair_clips: Vec<_> = match (previous, next) {

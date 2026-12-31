@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     gap_qc::{check_voice_gaps, protected_fade_reviews, VoiceGapMetric},
-    types::qc_support::{hash, measured_value, ramp, snapshot, timeline, voice_wav},
+    qc_support::{hash, measured_value, ramp, snapshot, timeline, voice_wav},
 };
 use otohane_plan::timeline::FadeFallback;
 
@@ -22,9 +22,12 @@ fn case(gap: i64, frames: i64, fallback: FadeFallback, active: bool) -> Case {
         samples[center - QUIET_WINDOW..center].fill([0.03, -0.03]);
     }
     let voice = voice_wav(samples.as_flattened());
-    let gaps = check_voice_gaps(&snapshot, &ir, hash(8), &voice.pcm, None, None).unwrap();
-    let check =
-        |covers: &_| check_fade_choices(&snapshot, &ir, hash(8), &voice.pcm, covers).unwrap();
+    let rendered = crate::RenderedVoice {
+        binding: &otohane_plan::measurement::RenderBinding::new(&snapshot, &ir, hash(8)).unwrap(),
+        pcm: &voice.pcm,
+    };
+    let gaps = check_voice_gaps(rendered, None, None).unwrap();
+    let check = |covers: &_| check_fade_choices(rendered, covers).unwrap();
     let uncovered = check(&BTreeMap::new());
     let fades = check(&protected_fade_reviews(&gaps));
     Case {

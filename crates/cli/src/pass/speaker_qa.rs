@@ -231,10 +231,10 @@ pub(crate) fn measure(input: LaneQa<'_>) -> io::Result<(LaneMeasurement, Vec<Out
     let stem = &render.wavs[&format!("voice_{speaker}")];
     let wav = |key: &str| ContentHash::parse_hex(&render.wavs[key].wav_sha256).map_err(invalid);
     let sha = ContentHash::parse_hex(&render.ir_sha256).map_err(invalid)?;
+    let binding = otohane_plan::measurement::RenderBinding::new(&track.snapshot, &ir, sha)
+        .map_err(invalid)?;
     let qc = measure_published(
-        &track.snapshot,
-        &ir,
-        sha,
+        &binding,
         work,
         (&root.join("mix.wav"), wav("mix")?),
         (

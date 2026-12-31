@@ -191,7 +191,7 @@ impl RetainedMeasurer<'_> {
         let target =
             MeasurementTarget::rendered(snapshot, ir, ir_sha, *pcm_sha, RenderScope::Voice)
                 .map_err(invalid)?;
-        let context = crate::types::required_context(
+        let context = crate::measurement::required_context(
             "voice.integrated-retained",
             target,
             method.clone(),

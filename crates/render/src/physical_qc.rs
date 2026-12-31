@@ -7,7 +7,7 @@ use otohane_plan::{
         MeasurementState, MeasurementTarget, RenderScope,
     },
     observation::{MethodIdentity, MethodIdentityInput},
-    snapshot::{ContentHash, InputSnapshot, VersionedContent},
+    snapshot::{ContentHash, VersionedContent},
     timeline::TimelineIr,
     Result,
 };
@@ -239,18 +239,18 @@ pub enum PhysicalMetric {
 pub type PhysicalResult = MeasurementResult<PhysicalMetric>;
 
 pub fn check_physical(
-    snapshot: &InputSnapshot,
-    ir: &TimelineIr,
-    ir_hash: ContentHash,
+    rendered: crate::RenderedVoice<'_>,
     mix: &RenderedMix,
-    voice: &IdentifiedPcm,
 ) -> Result<Vec<PhysicalResult>> {
+    let ir = rendered.binding.ir();
+    let voice = rendered.pcm;
+
     let peaks = &mix.peaks;
     let mix = &mix.pcm;
     let mix_hash = mix.sha256();
     let voice_hash = voice.sha256();
     let method = method_identity("physical-qc")?;
-    let binding = otohane_plan::measurement::RenderBinding::new(snapshot, ir, ir_hash)?;
+    let binding = rendered.binding;
     let mix = BusCheck {
         target: binding.target(mix_hash, RenderScope::Mix)?,
         method: &method,
@@ -298,7 +298,12 @@ impl BusCheck<'_> {
                 ),
             ]);
         }
-        crate::types::required_context(id, self.target.clone(), self.method.clone(), conditions)
+        crate::measurement::required_context(
+            id,
+            self.target.clone(),
+            self.method.clone(),
+            conditions,
+        )
     }
 
     fn geometry(&self, ir: &TimelineIr, final_mix: bool) -> Result<PhysicalResult> {

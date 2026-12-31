@@ -8,16 +8,12 @@ use otohane_dsp::seam_level::{
 use otohane_plan::{
     decisions::Severity,
     measurement::{Finding, FiniteValue, MeasurementResult, MeasurementState, RenderScope},
-    snapshot::{ContentHash, InputSnapshot},
-    timeline::{FadeChoice, TimelineIr},
+    timeline::FadeChoice,
     Result,
 };
 
 use crate::build_cache::{sha256_json, BuildCache, CacheKind};
-use crate::physical_qc::{
-    finding, method_identity, IdentifiedPcm, StereoVoice, OUTPUT_CHANNELS, OUTPUT_RATE,
-};
-use crate::types::RenderMeasurement;
+use crate::physical_qc::{finding, method_identity, StereoVoice, OUTPUT_CHANNELS, OUTPUT_RATE};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,16 +32,17 @@ pub struct SeamStep {
 }
 
 pub fn check_voice_seams(
-    snapshot: &InputSnapshot,
-    ir: &TimelineIr,
-    ir_hash: ContentHash,
-    voice: &IdentifiedPcm,
+    rendered: crate::RenderedVoice<'_>,
+
     voice_identity_sha256: &str,
 ) -> Result<Vec<MeasurementResult<SeamStep>>> {
+    let ir = rendered.binding.ir();
+    let voice = rendered.pcm;
+
     let hash = voice.sha256();
     let method = method_identity("voice-seam-level")?;
     let pcm = voice.stereo_voice(ir);
-    let positions = crate::types::voice_joins_across_silence(ir)
+    let positions = crate::measurement::voice_joins_across_silence(ir)
         .filter(|(_, left, right)| {
             left.material().bundle().edit().id() != right.material().bundle().edit().id()
                 || left.source().end() != right.source().start()
@@ -69,7 +66,7 @@ pub fn check_voice_seams(
         .flat_map(|hit| hit.value)
         .map(|m| ((m.seam, m.program_frame), m.levels))
         .collect();
-    let report = RenderMeasurement::new(snapshot, ir, ir_hash, hash, method)?;
+    let report = rendered.report(method);
     let mut fresh = Vec::new();
     let mut out = Vec::new();
     for (seam, frame) in positions {
@@ -161,12 +158,12 @@ pub const COVERED_BY: &str = "review_covered_by";
 pub const COVERED_BY_FINGERPRINT: &str = "review_covered_by_fingerprint";
 
 pub(crate) fn check_fade_choices(
-    snapshot: &InputSnapshot,
-    ir: &TimelineIr,
-    ir_hash: ContentHash,
-    voice: &IdentifiedPcm,
+    rendered: crate::RenderedVoice<'_>,
+
     covers: &BTreeMap<usize, &Finding>,
 ) -> Result<Vec<MeasurementResult<FadeChoice>>> {
+    let ir = rendered.binding.ir();
+
     let reviewed = ir
         .seams()
         .iter()
@@ -179,9 +176,8 @@ pub(crate) fn check_fade_choices(
     if reviewed.is_empty() {
         return Ok(vec![]);
     }
-    let hash = voice.sha256();
     let method = method_identity("fade-choice-review")?;
-    let report = RenderMeasurement::new(snapshot, ir, ir_hash, hash, method)?;
+    let report = rendered.report(method);
     reviewed
         .into_iter()
         .map(|(seam, choice)| {

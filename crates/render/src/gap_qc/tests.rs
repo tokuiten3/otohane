@@ -1,7 +1,7 @@
 use super::*;
 
 use crate::physical_qc::VoiceWav;
-use crate::types::qc_support::{voice_wav, Scanned};
+use crate::qc_support::{voice_wav, Scanned};
 
 fn identified(pcm: &[[f64; 2]]) -> Scanned<VoiceWav> {
     voice_wav(pcm.as_flattened())
@@ -15,7 +15,7 @@ fn pause_levels(pcm: &[[f64; 2]], ir: &TimelineIr) -> (usize, f64, f64) {
     let stats = range_levels(stereo(&identified(pcm), ir), 0..pcm.len()).unwrap();
     (stats.offset, stats.peak, stats.floor)
 }
-use crate::types::qc_support::{gap_timeline, ramp, timeline};
+use crate::qc_support::{gap_timeline, ramp, timeline};
 #[test]
 fn protected_short_fade_uses_active_pcm_or_a_long_gap() {
     let ir = timeline(

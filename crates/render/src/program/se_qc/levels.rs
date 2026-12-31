@@ -9,7 +9,6 @@ const QUIET_ALONE_SHORT_LU: f64 = -44.0;
 const SOURCE_ACTIVITY_LU: f64 = QUIET_ALONE_MEDIAN_LU;
 const LONG_BURIED_FRAMES: i64 = OUTPUT_RATE as i64;
 pub(super) const ACTIVE_FLOOR_LUFS: f64 = -65.0;
-pub(super) const MAX_LOCAL_VOICE_DIFF_LU: f64 = 6.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -56,23 +55,11 @@ pub(super) struct Assessment {
     pub findings: Vec<(&'static str, String)>,
 }
 
-impl Assessment {
-    pub fn add_local_voice(&mut self, local: Option<f64>, windows: &[Window], limit: f64) {
-        self.metric.local_voice_lufs = local;
-        if let Some(voice) = local.filter(|_| self.metric.digital_zero != Some(true)) {
-            let energies = windows.iter().filter_map(|window| window.rendered);
-            let difference = active_lufs(energies).map(|se| se - voice);
-            self.metric.local_voice_diff_lu = difference;
-            if let Some(lu) = difference.filter(|&lu| lu > limit) {
-                self.findings.push((
-                    "se_too_loud_for_local_voice",
-                    format!("近傍の有音声（{voice:.1} LUFS）より SE が {lu:.1} LU 大きいです"),
-                ));
-            }
-        }
-    }
+pub(super) struct VoiceLevels {
+    pub reference: Option<f64>,
+    pub local: Option<f64>,
+    pub limit_lu: f64,
 }
-
 pub(super) struct Window {
     pub span: [i64; 2],
     pub source: f64,
@@ -107,11 +94,17 @@ pub(super) fn voice_reference(blocks: &[LoudnessBlock]) -> Option<f64> {
 pub(super) fn assess(
     windows: &[Window],
     span: [i64; 2],
-    voice_reference: Option<f64>,
+    voice: VoiceLevels,
     digital_zero: Option<bool>,
-    repeat: bool,
+    playback: otohane_plan::se::Playback,
     event: bool,
 ) -> Assessment {
+    let VoiceLevels {
+        reference: voice_reference,
+        local,
+        limit_lu: limit,
+    } = voice;
+    let repeat = playback == otohane_plan::se::Playback::Repeat;
     let activity_gate_lufs = voice_reference.map(|voice| {
         voice
             + if event {
@@ -208,83 +201,99 @@ pub(super) fn assess(
             "配置に帰属する測定窓に相対ゲート以上の SE がありません"
         };
         findings.push(("se_silent", reason.into()));
-        return Assessment { metric, findings };
-    }
-    let short = with.len() < MIN_MEDIAN_WINDOWS && active_without < MIN_MEDIAN_WINDOWS;
-    metric.with_voice = ratio(
-        with.len(),
-        short,
-        || {
-            10.0 * (with.iter().map(|(se, _)| se).sum::<f64>()
-                / with.iter().map(|(_, voice)| voice).sum::<f64>())
-            .log10()
-        },
-        || {
-            median(
-                with.iter()
-                    .map(|(se, voice)| energy_to_lufs(*se) - energy_to_lufs(*voice))
-                    .collect(),
-            )
-        },
-    );
-    metric.without_voice = voice_reference.and_then(|voice| {
-        let count = without.len();
-        ratio(
-            count,
-            true,
-            || finite_lufs(without.iter().sum::<f64>() / count as f64, voice) - voice,
+    } else {
+        let short = with.len() < MIN_MEDIAN_WINDOWS && active_without < MIN_MEDIAN_WINDOWS;
+        metric.with_voice = ratio(
+            with.len(),
+            short,
+            || {
+                10.0 * (with.iter().map(|(se, _)| se).sum::<f64>()
+                    / with.iter().map(|(_, voice)| voice).sum::<f64>())
+                .log10()
+            },
             || {
                 median(
-                    without
-                        .iter()
-                        .copied()
-                        .map(|power| finite_lufs(power, voice))
+                    with.iter()
+                        .map(|(se, voice)| energy_to_lufs(*se) - energy_to_lufs(*voice))
                         .collect(),
-                ) - voice
+                )
             },
-        )
-    });
-    let continuity_buried = repeat
-        && (longest >= LONG_BURIED_FRAMES
-            || (assessed_expected >= MIN_MEDIAN_WINDOWS && buried >= assessed_expected - buried));
-    if continuity_buried {
-        findings.push((
+        );
+        metric.without_voice = voice_reference.and_then(|voice| {
+            let count = without.len();
+            ratio(
+                count,
+                true,
+                || finite_lufs(without.iter().sum::<f64>() / count as f64, voice) - voice,
+                || {
+                    median(
+                        without
+                            .iter()
+                            .copied()
+                            .map(|power| finite_lufs(power, voice))
+                            .collect(),
+                    ) - voice
+                },
+            )
+        });
+        let continuity_buried = repeat
+            && (longest >= LONG_BURIED_FRAMES
+                || (assessed_expected >= MIN_MEDIAN_WINDOWS
+                    && buried >= assessed_expected - buried));
+        if continuity_buried {
+            findings.push((
             "se_buried",
             format!(
                 "原素材が有音の測定窓 {assessed_expected} 個のうち {buried} 個で SE が相対ゲート未満です（最長 {:.1} 秒）",
                 longest as f64 / f64::from(OUTPUT_RATE)
             ),
         ));
-    }
-    if let Some(value) = &metric.with_voice {
-        let (min, max) = match value.basis {
-            RatioBasis::Median => (-32.0, 2.0),
-            RatioBasis::ShortEnergy => (-49.0, 6.0),
-        };
-        if value.lu > max {
-            findings.push((
-                "se_masks_voice",
-                format!("同時刻の声より SE が {:.1} LU 大きいです", value.lu),
-            ));
-        } else if value.lu < min && !continuity_buried && (repeat || with.len() >= active_without) {
-            findings.push((
-                "se_buried",
-                format!("同時刻の声より SE が {:.1} LU 小さいです", -value.lu),
-            ));
+        }
+        if let Some(value) = &metric.with_voice {
+            let (min, max) = match value.basis {
+                RatioBasis::Median => (-32.0, 2.0),
+                RatioBasis::ShortEnergy => (-49.0, 6.0),
+            };
+            if value.lu > max {
+                findings.push((
+                    "se_masks_voice",
+                    format!("同時刻の声より SE が {:.1} LU 大きいです", value.lu),
+                ));
+            } else if value.lu < min
+                && !continuity_buried
+                && (repeat || with.len() >= active_without)
+            {
+                findings.push((
+                    "se_buried",
+                    format!("同時刻の声より SE が {:.1} LU 小さいです", -value.lu),
+                ));
+            }
+        }
+        if let Some(value) = &metric.without_voice {
+            let threshold = match value.basis {
+                RatioBasis::Median => QUIET_ALONE_MEDIAN_LU,
+                RatioBasis::ShortEnergy => QUIET_ALONE_SHORT_LU,
+            };
+            if value.lu < threshold {
+                findings.push((
+                    "se_quiet_alone",
+                    format!(
+                        "声の基準ラウドネスより SE が {:.1} LU 小さいです",
+                        -value.lu
+                    ),
+                ));
+            }
         }
     }
-    if let Some(value) = &metric.without_voice {
-        let threshold = match value.basis {
-            RatioBasis::Median => QUIET_ALONE_MEDIAN_LU,
-            RatioBasis::ShortEnergy => QUIET_ALONE_SHORT_LU,
-        };
-        if value.lu < threshold {
+    metric.local_voice_lufs = local;
+    if let Some(voice) = local.filter(|_| metric.digital_zero != Some(true)) {
+        let energies = windows.iter().filter_map(|window| window.rendered);
+        let difference = active_lufs(energies).map(|se| se - voice);
+        metric.local_voice_diff_lu = difference;
+        if let Some(lu) = difference.filter(|&lu| lu > limit) {
             findings.push((
-                "se_quiet_alone",
-                format!(
-                    "声の基準ラウドネスより SE が {:.1} LU 小さいです",
-                    -value.lu
-                ),
+                "se_too_loud_for_local_voice",
+                format!("近傍の有音声（{voice:.1} LUFS）より SE が {lu:.1} LU 大きいです"),
             ));
         }
     }
@@ -351,15 +360,18 @@ mod tests {
             (-38.0, None, false),
         ] {
             let observations = windows(8, se, None);
-            let mut assessment = assess(
+            let assessment = assess(
                 &observations,
                 [0, 11 * HOP],
-                Some(-24.0),
+                VoiceLevels {
+                    reference: Some(-24.0),
+                    local,
+                    limit_lu: otohane_foundation::config::QcParams::default().local_voice_diff_lu,
+                },
                 Some(false),
-                false,
+                otohane_plan::se::Playback::Once,
                 false,
             );
-            assessment.add_local_voice(local, &observations, MAX_LOCAL_VOICE_DIFF_LU);
             assert_eq!(assessment.metric.local_voice_lufs, local);
             assert_eq!(
                 assessment.metric.local_voice_diff_lu,
@@ -375,15 +387,18 @@ mod tests {
                 expected
             );
             assert!(assessment.metric.with_voice.is_none());
-            let mut custom = assess(
+            let custom = assess(
                 &observations,
                 [0, 11 * HOP],
-                Some(-24.),
+                VoiceLevels {
+                    reference: Some(-24.),
+                    local,
+                    limit_lu: 18.0,
+                },
                 Some(false),
-                false,
+                otohane_plan::se::Playback::Once,
                 false,
             );
-            custom.add_local_voice(local, &observations, 18.);
             assert!(!custom
                 .findings
                 .iter()
@@ -404,9 +419,13 @@ mod tests {
             let res = assess(
                 &observations,
                 [0, 10 * HOP],
-                Some(-36.0),
+                VoiceLevels {
+                    reference: Some(-36.0),
+                    local: None,
+                    limit_lu: otohane_foundation::config::QcParams::default().local_voice_diff_lu,
+                },
                 Some(false),
-                false,
+                otohane_plan::se::Playback::Once,
                 false,
             );
             assert_eq!(res.metric.with_voice.unwrap().basis, basis);
@@ -440,9 +459,13 @@ mod tests {
             let res = assess(
                 &observations,
                 [0, 34 * HOP],
-                reference,
+                VoiceLevels {
+                    reference,
+                    local: None,
+                    limit_lu: otohane_foundation::config::QcParams::default().local_voice_diff_lu,
+                },
                 Some(false),
-                true,
+                otohane_plan::se::Playback::Repeat,
                 false,
             );
             assert_eq!(res.metric.active_windows, 5);
@@ -469,9 +492,13 @@ mod tests {
             assess(
                 observations,
                 [0, 30 * HOP],
-                Some(-39.0),
+                VoiceLevels {
+                    reference: Some(-39.0),
+                    local: None,
+                    limit_lu: otohane_foundation::config::QcParams::default().local_voice_diff_lu,
+                },
                 Some(false),
-                false,
+                otohane_plan::se::Playback::Once,
                 false,
             )
         };

@@ -202,3 +202,26 @@ pub(super) fn timeline_ir(
         .collect();
     TimelineIr::new(Clock::new(2, clock.rate()).unwrap(), clips, seams, vec![]).unwrap()
 }
+
+pub(super) fn se_binding<'a>(
+    track: &'a otohane_io::work::PreparedTrack,
+    ir: &'a otohane_plan::timeline::TimelineIr,
+) -> otohane_plan::measurement::RenderBinding<'a> {
+    let sha = otohane_io::timeline::encode(&track.snapshot, ir)
+        .unwrap()
+        .sha256;
+    otohane_plan::measurement::RenderBinding::new(&track.snapshot, ir, sha).unwrap()
+}
+
+pub(super) fn se_levels<'a>(
+    binding: &'a otohane_plan::measurement::RenderBinding<'a>,
+    soundcraft: &'a Path,
+    dialogue: Option<&'a otohane_render::dialogue_qc::DialogueEvidence<'a>>,
+) -> otohane_render::program::SeLevelInputs<'a> {
+    otohane_render::program::SeLevelInputs {
+        binding,
+        soundcraft,
+        dialogue,
+        local_voice_diff_lu: otohane_foundation::config::QcParams::default().local_voice_diff_lu,
+    }
+}

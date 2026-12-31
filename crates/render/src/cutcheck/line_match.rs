@@ -221,12 +221,11 @@ pub(crate) fn match_segments(
     let all: usize = rows.iter().map(|(r, _)| r.nkana).sum();
     let stats = LineStatistics {
         n_lines: rows.len(),
-        char_match_final: crate::numeric::python_float_sum(
+        char_match_final: python_float_sum(
             rows.iter().map(|(r, _)| r.final_score * r.nkana as f64),
         ) / all as f64,
-        char_match_raw: crate::numeric::python_float_sum(
-            rows.iter().map(|(r, _)| r.raw_score * r.nkana as f64),
-        ) / all as f64,
+        char_match_raw: python_float_sum(rows.iter().map(|(r, _)| r.raw_score * r.nkana as f64))
+            / all as f64,
         n_low_final: rows
             .iter()
             .filter(|(r, _)| r.nkana >= 6 && r.final_score < 0.5)
@@ -275,6 +274,29 @@ pub fn add_m1_source_coverage(items: &mut [LineItem], segments: Option<&[SourceS
         item.raw_used_by_final_frac = Some(segments.and_then(|segments| {
             covered(segments, interval.map(|x| x[0]), interval.map(|x| x[1]))
         }));
+    }
+}
+
+fn python_float_sum(values: impl IntoIterator<Item = f64>) -> f64 {
+    let mut sum = 0.0_f64;
+    let mut compensation = 0.0_f64;
+    for (index, x) in values.into_iter().enumerate() {
+        if index == 0 {
+            sum = 0.0 + x;
+            continue;
+        }
+        let total = sum + x;
+        compensation += if sum.abs() >= x.abs() {
+            (sum - total) + x
+        } else {
+            (x - total) + sum
+        };
+        sum = total;
+    }
+    if compensation != 0.0 && compensation.is_finite() {
+        sum + compensation
+    } else {
+        sum
     }
 }
 

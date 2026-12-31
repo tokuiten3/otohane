@@ -37,14 +37,18 @@ pub struct MeasurementTarget {
 }
 
 pub struct RenderBinding<'a> {
-    snapshot_id: ContentHash,
+    snapshot: &'a InputSnapshot,
     ir: &'a TimelineIr,
     ir_hash: ContentHash,
     placements: BTreeSet<&'a str>,
 }
 
 impl<'a> RenderBinding<'a> {
-    pub fn new(snapshot: &InputSnapshot, ir: &'a TimelineIr, ir_hash: ContentHash) -> Result<Self> {
+    pub fn new(
+        snapshot: &'a InputSnapshot,
+        ir: &'a TimelineIr,
+        ir_hash: ContentHash,
+    ) -> Result<Self> {
         if ir
             .items()
             .iter()
@@ -56,7 +60,7 @@ impl<'a> RenderBinding<'a> {
             ));
         }
         Ok(Self {
-            snapshot_id: snapshot.identity(),
+            snapshot,
             ir,
             ir_hash,
             placements: ir
@@ -65,6 +69,16 @@ impl<'a> RenderBinding<'a> {
                 .map(|placement| placement.id().as_str())
                 .collect(),
         })
+    }
+
+    pub fn snapshot(&self) -> &'a InputSnapshot {
+        self.snapshot
+    }
+    pub fn ir(&self) -> &'a TimelineIr {
+        self.ir
+    }
+    pub fn ir_hash(&self) -> ContentHash {
+        self.ir_hash
     }
 
     pub fn target(&self, pcm: ContentHash, scope: RenderScope) -> Result<MeasurementTarget> {
@@ -78,7 +92,7 @@ impl<'a> RenderBinding<'a> {
             _ => {}
         }
         Ok(MeasurementTarget {
-            snapshot_id: self.snapshot_id,
+            snapshot_id: self.snapshot.identity(),
             scope,
             ir_hash: self.ir_hash,
             pcm_hash: pcm,

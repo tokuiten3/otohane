@@ -1,4 +1,4 @@
-use crate::types::qc_support::write_pcm16;
+use crate::qc_support::write_pcm16;
 
 use otohane_io::{
     audio::{with_verified_audio, AudioReader},

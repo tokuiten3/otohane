@@ -9,7 +9,6 @@ use otohane_plan::{
     edit_v3::{DropReasonV3, EditLedgerV3, SegmentKindV3},
     interval::{ProgramRange, SourceRange},
     measurement::{Finding, MeasurementResult, MeasurementState, RenderScope},
-    snapshot::{ContentHash, InputSnapshot},
     timeline::{
         FadeFallback, GapPurpose, Seam, SeamTransition, TimelineIr, TimelineItem, VoiceClip,
     },
@@ -19,7 +18,7 @@ use serde::Serialize;
 
 use crate::{
     dialogue_qc::DialogueEvidence,
-    physical_qc::{finding_with_id, method_identity, IdentifiedPcm, StereoVoice, OUTPUT_RATE},
+    physical_qc::{finding_with_id, method_identity, StereoVoice, OUTPUT_RATE},
 };
 
 const RATE: usize = OUTPUT_RATE as usize;
@@ -83,18 +82,19 @@ pub enum VoiceGapMetric {
 pub const PROTECTED_FADE_CHECK: &str = "voice.seam.protected_short_fade";
 
 pub(crate) fn check_voice_gaps(
-    snapshot: &InputSnapshot,
-    ir: &TimelineIr,
-    ir_hash: ContentHash,
-    voice: &IdentifiedPcm,
+    rendered: crate::RenderedVoice<'_>,
+
     ledger: Option<&EditLedgerV3>,
     dialogue: Option<&DialogueEvidence<'_>>,
 ) -> Result<Vec<MeasurementResult<VoiceGapMetric>>> {
+    let ir = rendered.binding.ir();
+    let voice = rendered.pcm;
+
     let Some(pcm) = voice.stereo_voice(ir) else {
         return Ok(vec![]);
     };
     let method = method_identity("voice-seam-gap")?;
-    let report = GapMeasurements::new(snapshot, ir, ir_hash, voice.sha256(), method)?;
+    let report = rendered.report(method);
     let mut results = Vec::new();
     for &seam in ir.seams() {
         if let Some(value) = protected_short_fade(ir, pcm, seam)? {
@@ -149,7 +149,7 @@ pub(crate) fn protected_fade_reviews(
         .collect()
 }
 
-type GapMeasurements<'a> = crate::types::RenderMeasurement<'a>;
+type GapMeasurements<'a> = crate::measurement::RenderMeasurement<'a>;
 
 impl GapMeasurements<'_> {
     fn review(

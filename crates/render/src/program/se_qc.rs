@@ -1,17 +1,8 @@
-use std::{
-    cell::{OnceCell, RefCell},
-    collections::BTreeMap,
-    fs, io,
-    path::Path,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, io, path::Path, sync::Arc};
 
-use crate::soundcraft::{
-    render::{IsolatedSeRenderer, ProjectionRender, WavReadback},
-    session::MediaRecord,
-};
+use crate::soundcraft::{render::WavReadback, session::MediaRecord};
 use otohane_dsp::loudness::{measure_blocks, BlockLoudness, LoudnessBlock};
-use otohane_io::{audio::Pcm24File, timeline};
+use otohane_io::audio::Pcm24File;
 use otohane_plan::{
     decisions::{Id, Severity},
     measurement::{
@@ -19,12 +10,10 @@ use otohane_plan::{
         RenderBinding, RenderScope,
     },
     observation::MethodIdentity,
-    se::{Playback, SePlacement},
-    snapshot::{ContentHash, InputSnapshot},
-    timeline::TimelineIr,
+    se::SePlacement,
+    snapshot::ContentHash,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::{invalid, region_id};
 use crate::build_timing::{self, TimingStage};
@@ -140,9 +129,6 @@ impl Bus {
     }
 }
 
-const RECEIPT: &str = "se-qc.json";
-const STEMS: &str = "se-stems";
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProgramPcm {
@@ -158,222 +144,33 @@ struct ProgramPcm {
     isolated_receipts: Option<BTreeMap<String, ContentHash>>,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct IsolatedReceipt {
-    placement_id: String,
-    program_session_sha256: String,
-    origin_frame: i64,
-    end_frame: i64,
-    region_ids: Vec<String>,
-    renderer_binary_sha256: String,
-    isolated_session_sha256: ContentHash,
-    wav: WavReadback,
+mod archive;
+pub use archive::{archive_se_levels, check_archived_se_levels};
+
+#[derive(Clone, Copy)]
+pub struct SeLevelInputs<'a> {
+    pub binding: &'a RenderBinding<'a>,
+    pub soundcraft: &'a Path,
+    pub dialogue: Option<&'a DialogueEvidence<'a>>,
+    pub local_voice_diff_lu: f64,
 }
 
-impl IsolatedReceipt {
-    fn matches(
-        &self,
-        placement: &SePlacement,
-        inputs: &ProgramPcm,
-        origin: i64,
-        stop: i64,
-        regions: &[String],
-    ) -> bool {
-        self.placement_id == placement.id().as_str()
-            && self.program_session_sha256 == inputs.session_sha256
-            && self.renderer_binary_sha256 == inputs.renderer_sha256
-            && self.origin_frame == origin
-            && self.end_frame == stop
-            && self.region_ids == regions
-    }
-}
-
-#[derive(Deserialize)]
-struct MediaManifest {
-    snapshot_sha256: String,
-    ir_sha256: String,
-    session_sha256: String,
-    media: Vec<MediaRecord>,
-}
-
-impl ProgramPcm {
-    fn from_render(rendered: &ProjectionRender) -> io::Result<Self> {
-        let wav = |name: &str| {
-            rendered
-                .wavs
-                .get(name)
-                .cloned()
-                .ok_or_else(|| invalid(format!("missing {name} WAV readback")))
-        };
-        Ok(Self {
-            snapshot_sha256: rendered.snapshot_sha256.clone(),
-            timeline_sha256: rendered.ir_sha256.clone(),
-            session_sha256: rendered.session_sha256.clone(),
-            renderer_sha256: rendered.soundcraft.binary_sha256.clone(),
-            voice: wav("voice")?,
-            se: wav("se")?,
-            isolate_partial_overlap: true,
-            isolated_receipts: None,
-        })
-    }
-
-    fn conditions(&self) -> BTreeMap<String, String> {
-        BTreeMap::from([
-            (
-                "contract".into(),
-                "CAL-22/CAL-23/CAL-24/CAL-25/CAL-26".into(),
-            ),
-            (
-                "windows".into(),
-                "400 ms / 100 ms; overlap at least half; K weighted; exact event fallback".into(),
-            ),
-            ("voice_pcm_sha256".into(), self.voice.pcm_sha256.clone()),
-            (
-                "pcm_identity".into(),
-                "SoundCraft packed PCM24 readback".into(),
-            ),
-        ])
-    }
-}
-
-pub fn archive_se_levels(
-    snapshot: &InputSnapshot,
-    ir: &TimelineIr,
-    rendered: &ProjectionRender,
-    soundcraft: &Path,
-    binary: &Path,
-    dialogue: Option<&DialogueEvidence<'_>>,
-    (voice, limit): (Option<&crate::physical_qc::VoiceWav>, Option<f64>),
-) -> io::Result<Vec<MeasurementResult<SePlacementMetric>>> {
-    if ir.se().is_empty() {
-        return Ok(vec![]);
-    }
-    let mut inputs = ProgramPcm::from_render(rendered)?;
-    let isolated = OnceCell::new();
-    let receipts = RefCell::new(BTreeMap::new());
-    let measured = measure(
-        snapshot,
-        ir,
-        &inputs,
-        soundcraft,
-        &rendered.media,
-        dialogue,
-        voice,
-        limit,
-        |placement, span| {
-            let renderer = isolated
-                .get_or_init(|| {
-                    IsolatedSeRenderer::open_for_projection(binary, soundcraft, rendered)
-                })
-                .as_ref()
-                .map_err(invalid)?;
-            let (bus, proof, hash) =
-                isolate(renderer, placement, span, ir.length(), soundcraft, &inputs)?;
-            receipts
-                .borrow_mut()
-                .insert(placement.id().as_str().to_owned(), hash);
-            Ok((bus, proof))
-        },
-    )?;
-    inputs.isolated_receipts = Some(receipts.into_inner());
-    fs::write(
-        soundcraft.join(RECEIPT),
-        serde_json::to_vec_pretty(&inputs).map_err(invalid)?,
-    )?;
-    Ok(measured)
-}
-
-pub fn check_archived_se_levels(
-    snapshot: &InputSnapshot,
-    ir: &TimelineIr,
-    soundcraft: &Path,
-    dialogue: Option<&DialogueEvidence<'_>>,
-    limit: Option<f64>,
-) -> io::Result<Vec<MeasurementResult<SePlacementMetric>>> {
-    if ir.se().is_empty() {
-        return Ok(vec![]);
-    }
-    let inputs: ProgramPcm =
-        serde_json::from_slice(&fs::read(soundcraft.join(RECEIPT))?).map_err(invalid)?;
-    let manifest: MediaManifest =
-        serde_json::from_slice(&fs::read(soundcraft.join("render-manifest.json"))?)
-            .map_err(invalid)?;
-    if manifest.snapshot_sha256 != inputs.snapshot_sha256
-        || manifest.ir_sha256 != inputs.timeline_sha256
-        || manifest.session_sha256 != inputs.session_sha256
-    {
-        return Err(invalid("SE source manifest refers to a different program"));
-    }
-    let session_matches = OnceCell::new();
-    measure(
-        snapshot,
-        ir,
-        &inputs,
-        soundcraft,
-        &manifest.media,
-        dialogue,
-        None,
-        limit,
-        |placement, span| {
-            let receipts = inputs.isolated_receipts.as_ref().ok_or_else(|| {
-                invalid("legacy SE stem receipt does not identify its placement or session")
-            })?;
-            let expected = receipts
-                .get(placement.id().as_str())
-                .ok_or_else(|| invalid("no bound SE stem receipt for this placement"))?;
-            let session = session_matches.get_or_init(|| {
-                crate::soundcraft::session::file_sha256(&soundcraft.join("session/program.scraft"))
-            });
-            if session.as_ref().ok() != Some(&inputs.session_sha256) {
-                return Err(invalid(
-                    "archived SE program session differs from the receipt",
-                ));
-            }
-            let path = stem_base(soundcraft, placement);
-            let bytes = fs::read(path.with_extension("json"))?;
-            if ContentHash::of(&bytes) != *expected {
-                return Err(invalid(
-                    "archived SE stem receipt hash differs from the program receipt",
-                ));
-            }
-            let receipt: IsolatedReceipt = serde_json::from_slice(&bytes).map_err(invalid)?;
-            let (origin, stop, regions) = isolated_scope(placement, span, ir.length())?;
-            if !receipt.matches(placement, &inputs, origin, stop, &regions) {
-                return Err(invalid(
-                    "archived SE stem identifies a different placement or session",
-                ));
-            }
-            let bus = Bus::read(
-                &path.with_extension("wav"),
-                &receipt.wav,
-                stop - origin,
-                origin,
-            )?;
-            Ok((
-                bus,
-                isolated_proof(origin, receipt.region_ids, &receipt.wav),
-            ))
-        },
-    )
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "SE measurements use separate program, source media and isolated-bus evidence"
-)]
 fn measure(
-    snapshot: &InputSnapshot,
-    ir: &TimelineIr,
+    qc: SeLevelInputs<'_>,
     inputs: &ProgramPcm,
-    soundcraft: &Path,
     media: &[MediaRecord],
-    dialogue: Option<&DialogueEvidence<'_>>,
     verified_voice: Option<&crate::physical_qc::VoiceWav>,
-    limit: Option<f64>,
     isolate: impl Fn(&SePlacement, [i64; 2]) -> io::Result<(Bus, IsolatedPcm)>,
 ) -> io::Result<Vec<MeasurementResult<SePlacementMetric>>> {
-    let timeline = timeline::encode(snapshot, ir)?.sha256;
+    let SeLevelInputs {
+        binding,
+        soundcraft,
+        dialogue,
+        local_voice_diff_lu: limit,
+    } = qc;
+    let ir = binding.ir();
+    let snapshot = binding.snapshot();
+    let timeline = binding.ir_hash();
     if inputs.snapshot_sha256 != snapshot.identity().to_hex()
         || inputs.timeline_sha256 != timeline.to_hex()
         || ir.clock().rate().hz() != OUTPUT_RATE
@@ -381,9 +178,8 @@ fn measure(
         return Err(invalid("SE measurements refer to a different program"));
     }
     let meter = method_identity("se-placement-level").map_err(invalid)?;
-    let binding = RenderBinding::new(snapshot, ir, timeline).map_err(invalid)?;
     let make_context = |pcm, conditions, placement: &SePlacement| {
-        context(&binding, pcm, &meter, conditions, placement)
+        context(binding, pcm, &meter, conditions, placement)
     };
     let read = |name: &str, wave: &WavReadback| {
         Bus::read(
@@ -440,155 +236,195 @@ fn measure(
         .unzip();
     starts.sort_unstable();
     ends.sort_unstable();
-    let clear = |[start, end]: [i64; 2], own: [i64; 2]| {
-        let overlaps = starts.partition_point(|&s| s < end) - ends.partition_point(|&e| e <= start);
-        overlaps == usize::from(own[0] < end && start < own[1])
-    };
     let sources = source::measure_sources(placements, ir.length(), media, soundcraft);
     let transitions = voice.silent_transitions(placements);
+
+    let measurement = Measurement {
+        binding,
+        inputs,
+        meter,
+        se,
+        voice,
+        starts,
+        ends,
+        has_dialogue: dialogue.is_some(),
+        limit,
+    };
     placements
         .iter()
         .zip(sources)
         .zip(transitions)
         .map(|((placement, source), transitions)| {
-            let placement_id = placement.id().as_str();
-            let span = range(placement);
-            let source::PlacementSource {
-                medium,
-                windows,
-                levels: source_levels,
-            } = source;
-            let event = windows.event;
-            let mixed_windows = windows.iter().filter(|&window| clear(window, span)).count();
-            let excluded = windows.iter().count() - mixed_windows;
-            let isolated = (excluded > 0 && (inputs.isolate_partial_overlap || mixed_windows == 0))
-                .then(|| isolate(placement, span));
-            let mut conditions = inputs.conditions();
-            conditions.insert("mixed_windows".into(), mixed_windows.to_string());
-            conditions.insert("windows_excluded_by_overlap".into(), excluded.to_string());
-            if let Some(source) = medium {
-                conditions.insert("source_wav_sha256".into(), source.content_sha256.clone());
-            }
-            conditions.insert(
-                "voice_activity".into(),
-                if dialogue.is_some() {
-                    "retained speech and relative floor"
-                } else {
-                    "retained voice and relative acoustic gate"
-                }
-                .into(),
-            );
-            if let Some(Ok((bus, audit))) = &isolated {
-                conditions.insert("isolated_wav_sha256".into(), audit.wav_sha256.clone());
-                conditions.insert("isolated_origin_frame".into(), bus.origin.to_string());
-            }
-            let pcm = isolated
-                .as_ref()
-                .and_then(|result| result.as_ref().ok())
-                .map_or(se.pcm_sha256, |(bus, _)| bus.pcm_sha256);
-            let context = make_context(pcm, conditions, placement)?;
-            let (bus, proof) = match isolated {
-                Some(Ok((ref bus, ref audit))) => (bus, Some(audit.clone())),
-                Some(Err(error)) => {
-                    return unmeasured(
-                        context,
-                        format!("配置別 SE PCM の測定に失敗しました ({error})"),
-                    );
-                }
-                None => (&se, None),
-            };
-            let zero = (proof.is_some() || clear(span, span))
-                .then(|| bus.samples.silent(bus.range(span)))
-                .transpose()?;
-            let source = match source_levels {
-                Ok(source) => source,
-                Err(error) => {
-                    return unmeasured(context, format!("SE 原素材の測定に失敗しました ({error})"));
-                }
-            };
-            let at = |bus: &Bus, window| {
-                if event {
-                    bus.event(window)
-                } else {
-                    bus.block_at(window)
-                        .copied()
-                        .ok_or_else(|| invalid("SE or voice measurement window is missing"))
-                }
-            };
-            let observations = source
-                .windows
-                .into_iter()
-                .map(
-                    |source::SourceWindow {
-                         span: window,
-                         energy,
-                     }| {
-                        let rendered = (proof.is_some() || clear(window, span))
-                            .then(|| at(bus, window).map(|block| block.weighted_energy))
-                            .transpose()?;
-                        Ok(levels::Window {
-                            span: window,
-                            source: energy,
-                            rendered,
-                            speech: voice.at(window, event)?,
-                        })
-                    },
-                )
-                .collect::<io::Result<Vec<_>>>();
-            let observations = match observations {
-                Ok(observations) => observations,
-                Err(error) => return unmeasured(context, error.to_string()),
-            };
-            let mut policy = levels::assess(
-                &observations,
-                span,
-                voice.reference_lufs,
-                zero,
-                placement.playback() == Playback::Repeat,
-                event,
-            );
-            policy.add_local_voice(
-                voice.local_lufs(span),
-                &observations,
-                limit.unwrap_or(levels::MAX_LOCAL_VOICE_DIFF_LU),
-            );
-            if let Some(reason) = source.mostly_silent {
-                policy.findings.push(("se_slice_mostly_silent", reason));
-            }
-            if !transitions.is_empty() {
-                policy.findings.push((
-                    SE_TRANSITION_IN_SILENCE,
-                    format!(
-                        "最寄りの声から 0.8 秒を超える継続 SE の境界（{}）",
-                        transitions.join("、")
-                    ),
-                ));
-            }
-            let findings = policy
-                .findings
-                .into_iter()
-                .map(|(kind, reason)| {
-                    finding(
-                        &context,
-                        &format!("{placement_id}.{kind}"),
-                        Severity::Review,
-                        reason,
-                    )
-                    .map_err(invalid)
-                })
-                .collect::<io::Result<_>>()?;
-            let state = MeasurementState::Measured(SePlacementMetric {
-                program_frames: span,
-                mixed_windows,
-                windows_excluded_by_overlap: excluded,
-                isolated: proof,
-                levels: policy.metric,
-            });
-            MeasurementResult::new(context, state, findings).map_err(invalid)
+            measurement.measure_placement(placement, source, transitions, &isolate)
         })
         .collect()
 }
 
+struct Measurement<'a> {
+    binding: &'a RenderBinding<'a>,
+    inputs: &'a ProgramPcm,
+    meter: MethodIdentity,
+    se: Bus,
+    voice: voice::VoiceActivity,
+    starts: Vec<i64>,
+    ends: Vec<i64>,
+    has_dialogue: bool,
+    limit: f64,
+}
+impl Measurement<'_> {
+    fn clear(&self, [start, end]: [i64; 2], own: [i64; 2]) -> bool {
+        let overlaps =
+            self.starts.partition_point(|&s| s < end) - self.ends.partition_point(|&e| e <= start);
+        overlaps == usize::from(own[0] < end && start < own[1])
+    }
+    fn measure_placement(
+        &self,
+        placement: &SePlacement,
+        source: source::PlacementSource<'_>,
+        transitions: Vec<String>,
+        isolate: &impl Fn(&SePlacement, [i64; 2]) -> io::Result<(Bus, IsolatedPcm)>,
+    ) -> io::Result<MeasurementResult<SePlacementMetric>> {
+        let inputs = self.inputs;
+        let voice = &self.voice;
+        let limit = self.limit;
+        let placement_id = placement.id().as_str();
+        let span = range(placement);
+        let source::PlacementSource {
+            medium,
+            windows,
+            levels: source_levels,
+        } = source;
+        let event = windows.is_event();
+        let mixed_windows = windows
+            .iter()
+            .filter(|&window| self.clear(window, span))
+            .count();
+        let excluded = windows.iter().count() - mixed_windows;
+        let isolated = (excluded > 0 && (inputs.isolate_partial_overlap || mixed_windows == 0))
+            .then(|| isolate(placement, span));
+        let mut conditions = inputs.conditions();
+        conditions.insert("mixed_windows".into(), mixed_windows.to_string());
+        conditions.insert("windows_excluded_by_overlap".into(), excluded.to_string());
+        if let Some(source) = medium {
+            conditions.insert("source_wav_sha256".into(), source.content_sha256.clone());
+        }
+        conditions.insert(
+            "voice_activity".into(),
+            if self.has_dialogue {
+                "retained speech and relative floor"
+            } else {
+                "retained voice and relative acoustic gate"
+            }
+            .into(),
+        );
+        if let Some(Ok((bus, audit))) = &isolated {
+            conditions.insert("isolated_wav_sha256".into(), audit.wav_sha256.clone());
+            conditions.insert("isolated_origin_frame".into(), bus.origin.to_string());
+        }
+        let pcm = isolated
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .map_or(self.se.pcm_sha256, |(bus, _)| bus.pcm_sha256);
+        let context = context(self.binding, pcm, &self.meter, conditions, placement)?;
+        let (bus, proof) = match isolated {
+            Some(Ok((ref bus, ref audit))) => (bus, Some(audit.clone())),
+            Some(Err(error)) => {
+                return unmeasured(
+                    context,
+                    format!("配置別 SE PCM の測定に失敗しました ({error})"),
+                );
+            }
+            None => (&self.se, None),
+        };
+        let zero = (proof.is_some() || self.clear(span, span))
+            .then(|| bus.samples.silent(bus.range(span)))
+            .transpose()?;
+        let source = match source_levels {
+            Ok(source) => source,
+            Err(error) => {
+                return unmeasured(context, format!("SE 原素材の測定に失敗しました ({error})"));
+            }
+        };
+        let at = |bus: &Bus, window| {
+            if event {
+                bus.event(window)
+            } else {
+                bus.block_at(window)
+                    .copied()
+                    .ok_or_else(|| invalid("SE or voice measurement window is missing"))
+            }
+        };
+        let observations = source
+            .windows
+            .into_iter()
+            .map(
+                |source::SourceWindow {
+                     span: window,
+                     energy,
+                 }| {
+                    let rendered = (proof.is_some() || self.clear(window, span))
+                        .then(|| at(bus, window).map(|block| block.weighted_energy))
+                        .transpose()?;
+                    Ok(levels::Window {
+                        span: window,
+                        source: energy,
+                        rendered,
+                        speech: voice.at(window, event)?,
+                    })
+                },
+            )
+            .collect::<io::Result<Vec<_>>>();
+        let observations = match observations {
+            Ok(observations) => observations,
+            Err(error) => return unmeasured(context, error.to_string()),
+        };
+        let mut policy = levels::assess(
+            &observations,
+            span,
+            levels::VoiceLevels {
+                reference: voice.reference_lufs,
+                local: voice.local_lufs(span),
+                limit_lu: limit,
+            },
+            zero,
+            placement.playback(),
+            event,
+        );
+        if let Some(reason) = source.mostly_silent {
+            policy.findings.push(("se_slice_mostly_silent", reason));
+        }
+        if !transitions.is_empty() {
+            policy.findings.push((
+                SE_TRANSITION_IN_SILENCE,
+                format!(
+                    "最寄りの声から 0.8 秒を超える継続 SE の境界（{}）",
+                    transitions.join("、")
+                ),
+            ));
+        }
+        let findings = policy
+            .findings
+            .into_iter()
+            .map(|(kind, reason)| {
+                finding(
+                    &context,
+                    &format!("{placement_id}.{kind}"),
+                    Severity::Review,
+                    reason,
+                )
+                .map_err(invalid)
+            })
+            .collect::<io::Result<_>>()?;
+        let state = MeasurementState::Measured(SePlacementMetric {
+            program_frames: span,
+            mixed_windows,
+            windows_excluded_by_overlap: excluded,
+            isolated: proof,
+            levels: policy.metric,
+        });
+        MeasurementResult::new(context, state, findings).map_err(invalid)
+    }
+}
 fn context(
     binding: &RenderBinding<'_>,
     pcm: ContentHash,
@@ -620,84 +456,6 @@ fn unmeasured(
         .map_err(invalid)
 }
 
-fn isolated_scope(
-    placement: &SePlacement,
-    [start, end]: [i64; 2],
-    frames: i64,
-) -> io::Result<(i64, i64, Vec<String>)> {
-    let origin = start.saturating_sub(WINDOW).max(0) / HOP * HOP;
-    let stop = (end.saturating_add(WINDOW + HOP - 1) / HOP * HOP).min(frames);
-    let count = placement.segment_count();
-    if usize::try_from(count).map_err(invalid)? > super::MAX_SESSION_REGIONS {
-        return Err(invalid("SE expansion exceeds the session region limit"));
-    }
-    let regions = (0..count)
-        .map(|iteration| region_id(placement.id().as_str(), iteration))
-        .collect();
-    Ok((origin, stop, regions))
-}
-
-fn stem_base(root: &Path, placement: &SePlacement) -> std::path::PathBuf {
-    let id = Sha256::digest(placement.id().as_str().as_bytes());
-    root.join(STEMS).join(format!("{id:x}"))
-}
-
-fn isolated_proof(origin: i64, regions: Vec<String>, wave: &WavReadback) -> IsolatedPcm {
-    IsolatedPcm {
-        origin_frame: origin,
-        region_ids: regions,
-        wav_sha256: wave.wav_sha256.clone(),
-    }
-}
-
-fn isolate(
-    renderer: &IsolatedSeRenderer,
-    placement: &SePlacement,
-    span: [i64; 2],
-    frames: i64,
-    soundcraft: &Path,
-    inputs: &ProgramPcm,
-) -> io::Result<(Bus, IsolatedPcm, ContentHash)> {
-    let (origin, stop, regions) = isolated_scope(placement, span, frames)?;
-    let scratch = tempfile::Builder::new()
-        .prefix(".otohane-se-qc-")
-        .tempdir_in(
-            soundcraft
-                .parent()
-                .ok_or_else(|| invalid("missing SoundCraft parent"))?,
-        )?;
-    let output = scratch.path().join("se.wav");
-    let stem = renderer
-        .render(&regions, origin..stop, &output)
-        .map_err(invalid)?;
-
-    let dest = stem_base(soundcraft, placement);
-    fs::create_dir_all(soundcraft.join(STEMS))?;
-    let receipt = IsolatedReceipt {
-        placement_id: placement.id().as_str().to_owned(),
-        program_session_sha256: inputs.session_sha256.clone(),
-        origin_frame: origin,
-        end_frame: stop,
-        region_ids: regions,
-        renderer_binary_sha256: inputs.renderer_sha256.clone(),
-        isolated_session_sha256: ContentHash::parse_hex(&stem.session_sha256).map_err(invalid)?,
-        wav: stem.wav,
-    };
-    let bytes = serde_json::to_vec_pretty(&receipt).map_err(invalid)?;
-    fs::rename(&output, dest.with_extension("wav"))?;
-    let bus = build_timing::measure(TimingStage::IsolatedSeLoudness, || {
-        Bus::read(
-            &dest.with_extension("wav"),
-            &receipt.wav,
-            stop - origin,
-            origin,
-        )
-    })?;
-    fs::write(dest.with_extension("json"), &bytes)?;
-    let proof = isolated_proof(origin, receipt.region_ids, &receipt.wav);
-    Ok((bus, proof, ContentHash::of(&bytes)))
-}
-
 fn range(placement: &SePlacement) -> [i64; 2] {
     [
         placement.program().start().value(),
@@ -706,33 +464,43 @@ fn range(placement: &SePlacement) -> [i64; 2] {
 }
 
 #[derive(Clone, Copy)]
-struct MeasurementWindows {
-    first: [i64; 2],
-    hops: i64,
-    event: bool,
+enum MeasurementWindows {
+    Event([i64; 2]),
+    Rolling { first: i64, hops: i64 },
 }
-
 impl MeasurementWindows {
     fn new([start, end]: [i64; 2], frames: i64) -> Self {
         let first = (start - WINDOW / 2 + HOP - 1).max(0) / HOP * HOP;
         let last = (end - WINDOW / 2).min(frames - WINDOW);
         if end - start < WINDOW / 2 || first > last {
-            Self {
-                first: [start, end],
-                hops: 0,
-                event: true,
-            }
+            Self::Event([start, end])
         } else {
-            Self {
-                first: [first, first + WINDOW],
+            Self::Rolling {
+                first,
                 hops: (last - first) / HOP,
-                event: false,
             }
         }
     }
-
+    fn is_event(self) -> bool {
+        matches!(self, Self::Event(_))
+    }
+    fn start(self) -> i64 {
+        match self {
+            Self::Event([start, _]) => start,
+            Self::Rolling { first, .. } => first,
+        }
+    }
+    fn end(self) -> i64 {
+        match self {
+            Self::Event([_, end]) => end,
+            Self::Rolling { first, hops } => first + WINDOW + hops * HOP,
+        }
+    }
     fn iter(self) -> impl Iterator<Item = [i64; 2]> {
-        let [start, end] = self.first;
-        (0..=self.hops).map(move |hop| [start + hop * HOP, end + hop * HOP])
+        let (start, end, hops) = match self {
+            Self::Event([start, end]) => (start, end, 0),
+            Self::Rolling { first, hops } => (first, first + WINDOW, hops),
+        };
+        (0..=hops).map(move |hop| [start + hop * HOP, end + hop * HOP])
     }
 }

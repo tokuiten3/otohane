@@ -532,10 +532,10 @@ fn remeasured_checks_match(
     let mix = path.join(publication::wav_path("mix"));
     let voice = path.join(publication::wav_path("voice"));
     let sha = |bus: &str| ContentHash::parse_hex(&report.output_wav_sha256[bus]).or_invalid();
+    let binding = otohane_plan::measurement::RenderBinding::new(snapshot, ir, context.timeline)
+        .map_err(invalid)?;
     let mut measured = measure_published(
-        snapshot,
-        ir,
-        context.timeline,
+        &binding,
         work,
         (&mix, sha("mix")?),
         (&voice, sha("voice")?),
@@ -546,14 +546,12 @@ fn remeasured_checks_match(
         },
     )
     .map_err(VoicePassError::Publication)?;
-    let local_voice_diff_lu = Some(work.resolved_settings.qc.local_voice_diff_lu);
-    measured.se_levels = check_archived_se_levels(
-        snapshot,
-        ir,
-        &path.join("soundcraft"),
-        dialogue.as_ref(),
-        local_voice_diff_lu,
-    )
+    measured.se_levels = check_archived_se_levels(otohane_render::program::SeLevelInputs {
+        binding: &binding,
+        soundcraft: &path.join("soundcraft"),
+        dialogue: dialogue.as_ref(),
+        local_voice_diff_lu: work.resolved_settings.qc.local_voice_diff_lu,
+    })
     .map_err(VoicePassError::Publication)?;
     let reviews = super::checks::review_edit(
         track,

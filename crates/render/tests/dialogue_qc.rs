@@ -66,10 +66,11 @@ fn twelve_second_gap_uses_vocal_coverage_and_real_quiet_windows() {
     let check =
         |pairs: &[DialoguePair], coverage: &DisjointSpans<_>, nonlexical: &DisjointSpans<_>| {
             check_dialogue_gaps(
-                &snapshot,
-                &ir,
-                hash,
-                &voice.pcm,
+                otohane_render::RenderedVoice {
+                    binding: &otohane_plan::measurement::RenderBinding::new(&snapshot, &ir, hash)
+                        .unwrap(),
+                    pcm: &voice.pcm,
+                },
                 &DialogueEvidence {
                     snapshot_sha256: hash,
                     pairs: pairs.to_vec(),

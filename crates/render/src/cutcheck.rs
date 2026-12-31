@@ -11,13 +11,13 @@ use crate::{
 use otohane_io::audio::AudioReader;
 use otohane_plan::{
     decisions::Severity,
-    measurement::{MeasurementContext, MeasurementResult, MeasurementTarget, RenderScope},
-    snapshot::{AudioIdentity, ContentHash, InputSnapshot},
+    measurement::{MeasurementContext, MeasurementResult},
+    snapshot::AudioIdentity,
     timeline::TimelineIr,
     Result,
 };
 
-use crate::physical_qc::{finding, method_identity, IdentifiedPcm, StereoVoice, OUTPUT_RATE};
+use crate::physical_qc::{finding, method_identity, StereoVoice, OUTPUT_RATE};
 
 pub(crate) mod alignment;
 pub mod ctc_boundary;
@@ -29,10 +29,10 @@ mod tests;
 
 use alignment::{downmix, edited_seams, join_contains_click, measure_cut_defects, seam_bounds};
 
-pub(crate) struct CutPlan<'ir, 'voice> {
+pub(crate) struct CutPlan<'ir> {
     ir: &'ir TimelineIr,
     context: MeasurementContext,
-    voice: Option<StereoVoice<'voice>>,
+    voice: Option<StereoVoice<'ir>>,
     source: &'ir AudioIdentity,
     cache: Option<BuildCache>,
     cache_key: String,
@@ -43,7 +43,7 @@ pub const ALIGNMENT_CHECK: &str = "voice.cutcheck.alignment";
 const CACHE_SCHEMA: &str = "otohane.voice-cutcheck-measurements.v1";
 const GEOMETRY_MISMATCH: &str = "voice or source geometry differs from the timeline";
 
-impl CutPlan<'_, '_> {
+impl CutPlan<'_> {
     pub(crate) fn needs_source(&self) -> bool {
         self.voice.is_some()
     }
@@ -115,7 +115,7 @@ impl CutPlan<'_, '_> {
                 &[],
             );
         }
-        crate::types::bind_measurement(
+        crate::measurement::bind_measurement(
             self.context.clone(),
             measured.map_err(|e| format!("cutcheck source alignment: {e}")),
             |context, measurement| {
@@ -175,21 +175,20 @@ impl CutPlan<'_, '_> {
     }
 }
 
-pub(crate) fn plan_cut_defects<'ir, 'voice>(
-    snapshot: &'ir InputSnapshot,
-    ir: &'ir TimelineIr,
-    timeline_sha256: ContentHash,
-    voice: &'voice IdentifiedPcm,
+pub(crate) fn plan_cut_defects<'ir>(
+    rendered: crate::RenderedVoice<'ir>,
+
     source: &'ir AudioIdentity,
     voice_identity_sha256: &str,
-) -> io::Result<CutPlan<'ir, 'voice>> {
+) -> io::Result<CutPlan<'ir>> {
+    let ir = rendered.binding.ir();
+    let voice = rendered.pcm;
+    let snapshot = rendered.binding.snapshot();
     let pcm_id = voice.sha256();
 
     let method = method_identity("source-aligned-cutcheck").map_err(invalid)?;
-    let target =
-        MeasurementTarget::rendered(snapshot, ir, timeline_sha256, pcm_id, RenderScope::Voice)
-            .map_err(invalid)?;
-    let context = crate::types::required_context(
+    let target = rendered.target().map_err(invalid)?;
+    let context = crate::measurement::required_context(
         ALIGNMENT_CHECK,
         target,
         method,
@@ -198,7 +197,7 @@ pub(crate) fn plan_cut_defects<'ir, 'voice>(
     .map_err(invalid)?;
     let voice = voice
         .stereo_voice(ir)
-        .filter(|_| crate::types::render_source_matches(snapshot, source));
+        .filter(|_| crate::measurement::render_source_matches(snapshot, source));
     let cache_key = sha256_json(&serde_json::json!({
         "schema":CACHE_SCHEMA,
         "voice_pcm_sha256":pcm_id.to_hex(),

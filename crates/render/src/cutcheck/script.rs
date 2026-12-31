@@ -222,7 +222,7 @@ pub(crate) fn check_script_match(
         }
     };
     let context = context(true, conditions)?;
-    crate::types::bind_measurement(context, measured, |context, result| {
+    crate::measurement::bind_measurement(context, measured, |context, result| {
         let line_finding = |item: &LineItem| {
             let coverage = item.raw_used_by_final_frac.flatten();
             let kept = coverage.is_some_and(|c| c >= M1_SOURCE_KEPT_FRACTION);

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
+    measurement::required_context,
     qc_support::{hash, snapshot, timeline},
-    types::required_context,
 };
 use otohane_io::analysis::SourceAsrSegment;
 use otohane_plan::measurement::MeasurementTarget;

@@ -50,7 +50,14 @@ fn measure(
     mix: &[f64],
     voice: &[f64],
 ) -> Vec<PhysicalResult> {
-    check_physical(snapshot, ir, hash(6), &mix_wav(mix), &voice_wav(voice).pcm).unwrap()
+    check_physical(
+        otohane_render::RenderedVoice {
+            binding: &otohane_plan::measurement::RenderBinding::new(snapshot, ir, hash(6)).unwrap(),
+            pcm: &voice_wav(voice).pcm,
+        },
+        &mix_wav(mix),
+    )
+    .unwrap()
 }
 
 fn result<'a>(results: &'a [PhysicalResult], key: &str) -> &'a PhysicalResult {
@@ -130,11 +137,12 @@ fn wrong_geometry_blocks_geometry_and_required_unmeasured_checks() {
     let (snapshot, ir) = fixture();
     let samples = vec![0.125; FRAMES * 2];
     let wrong_geometry = check_physical(
-        &snapshot,
-        &ir,
-        hash(6),
+        otohane_render::RenderedVoice {
+            binding: &otohane_plan::measurement::RenderBinding::new(&snapshot, &ir, hash(6))
+                .unwrap(),
+            pcm: &voice_wav(&samples).pcm,
+        },
         &mix_wav_at(&samples[..samples.len() - 2], 44_100),
-        &voice_wav(&samples).pcm,
     )
     .unwrap();
     let geometry = result(&wrong_geometry, "mix.geometry");
@@ -249,10 +257,15 @@ fn seam_step_compares_rounded_level_and_floor_differences() {
                 samples[2 * boundary..].fill(0.001 * multiplier);
             }
             let results = check_voice_seams(
-                &snapshot,
-                &ir,
-                hash(6),
-                &voice_wav(&samples).pcm,
+                otohane_render::RenderedVoice {
+                    binding: &otohane_plan::measurement::RenderBinding::new(
+                        &snapshot,
+                        &ir,
+                        hash(6),
+                    )
+                    .unwrap(),
+                    pcm: &voice_wav(&samples).pcm,
+                },
                 &hash(6).to_hex(),
             )
             .unwrap();

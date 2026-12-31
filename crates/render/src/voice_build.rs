@@ -25,7 +25,7 @@ use crate::{
     gap_qc, invalid,
     join_qc::{self, JoinAttenuation},
     onset_qc::{self, OnsetDiagnostic},
-    physical_qc::{self, IdentifiedPcm, PhysicalResult, RenderedMix, VoiceWav},
+    physical_qc::{self, PhysicalResult, RenderedMix, VoiceWav},
     program::{self, SePlacementMetric, SeRenderReport},
     seam_qc::{self, SeamStep},
     voice_identity, voice_lanes,
@@ -131,6 +131,8 @@ pub fn render_and_measure(
         )));
     }
     let timeline_sha256 = timeline.sha256;
+    let binding = otohane_plan::measurement::RenderBinding::new(snapshot, ir, timeline_sha256)
+        .map_err(|e| VoiceBuildError::NotRun(invalid(e)))?;
     let voice_settings_sha256 = voice_input_sha256
         .map(str::to_owned)
         .unwrap_or_else(|| snapshot.identity().to_hex());
@@ -169,25 +171,25 @@ pub fn render_and_measure(
         let (mix_path, mix_sha256) = wav("mix")?;
         let (voice_path, voice_sha256) = wav("voice")?;
         let (mix, voice) = read_output_pcm((&mix_path, mix_sha256), (&voice_path, voice_sha256))?;
-        let local_voice_diff_lu = Some(work.resolved_settings.qc.local_voice_diff_lu);
+        let local_voice_diff_lu = work.resolved_settings.qc.local_voice_diff_lu;
         let qc = thread::scope(|scope| {
             let se_levels = scope.spawn(|| {
                 build_timing::measure(TimingStage::SeLevelQc, || {
                     program::archive_se_levels(
-                        snapshot,
-                        ir,
+                        program::SeLevelInputs {
+                            binding: &binding,
+                            soundcraft: &render_root,
+                            dialogue: inputs.dialogue,
+                            local_voice_diff_lu,
+                        },
                         &soundcraft,
-                        &render_root,
                         soundcraft_binary,
-                        inputs.dialogue,
-                        (Some(&voice), local_voice_diff_lu),
+                        Some(&voice),
                     )
                 })
             });
             let mut qc = measure_outputs(
-                snapshot,
-                ir,
-                timeline_sha256,
+                &binding,
                 mix,
                 &voice,
                 sources,
@@ -221,33 +223,26 @@ fn publish_render<T>(output: &Path, write: impl FnOnce(&Path) -> io::Result<T>) 
     rendered.ok_or_else(|| crate::invalid("missing published render"))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Published measurement accepts separate snapshot, timeline, artifacts and QC evidence"
-)]
 pub fn measure_published(
-    snapshot: &InputSnapshot,
-    ir: &TimelineIr,
-    ir_sha256: ContentHash,
+    binding: &otohane_plan::measurement::RenderBinding<'_>,
     work: &Work,
     mix: (&Path, ContentHash),
     voice: (&Path, ContentHash),
     script: Option<cutcheck::script::ScriptMatchInputs<'_>>,
     inputs: VoiceQcInputs<'_>,
 ) -> io::Result<VoiceMeasurements> {
+    let snapshot = binding.snapshot();
     let lanes = voice_lanes::voice_lanes_for_work(snapshot, work)?;
     let sources = measurement_sources(snapshot, &lanes)?;
     let (mix_pcm, voice_pcm) = read_output_pcm(mix, voice)?;
     measure_outputs(
-        snapshot,
-        ir,
-        ir_sha256,
+        binding,
         mix_pcm,
         &voice_pcm,
         sources,
         script,
         &inputs,
-        &ir_sha256.to_hex(),
+        &binding.ir_hash().to_hex(),
     )
 }
 
@@ -296,14 +291,8 @@ fn read_output_pcm(
     })
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Measurements share the same verified outputs and independently selected evidence"
-)]
 fn measure_outputs(
-    snapshot: &InputSnapshot,
-    ir: &TimelineIr,
-    ir_sha256: ContentHash,
+    binding: &otohane_plan::measurement::RenderBinding<'_>,
     mix: RenderedMix,
     voice_wav: &VoiceWav,
     sources: MeasurementSources<'_>,
@@ -313,17 +302,21 @@ fn measure_outputs(
 ) -> io::Result<VoiceMeasurements> {
     let dialogue = inputs.dialogue;
     let voice = &voice_wav.pcm;
+    let rendered = crate::RenderedVoice {
+        binding,
+        pcm: voice,
+    };
 
     thread::scope(|scope| {
         let physical = scope.spawn(move || {
             build_timing::measure(TimingStage::PhysicalQc, || {
-                physical_qc::check_physical(snapshot, ir, ir_sha256, &mix, voice)
+                physical_qc::check_physical(rendered, &mix)
             })
             .map_err(invalid)
         });
         let seams = scope.spawn(|| {
             let seams = build_timing::measure(TimingStage::SeamQc, || {
-                seam_qc::check_voice_seams(snapshot, ir, ir_sha256, voice, voice_identity)
+                seam_qc::check_voice_seams(rendered, voice_identity)
             })
             .map_err(invalid)?;
             Ok::<_, io::Error>(seams)
@@ -331,14 +324,12 @@ fn measure_outputs(
         let gaps = scope.spawn(|| {
             let dialogue_gaps = match dialogue {
                 Some(evidence) => build_timing::measure(TimingStage::DialogueQc, || {
-                    dialogue_qc::check_dialogue_gaps(snapshot, ir, ir_sha256, voice, evidence)
+                    dialogue_qc::check_dialogue_gaps(rendered, evidence)
                 })?,
-                None => vec![dialogue_qc::unmeasured_dialogue_gap(
-                    snapshot, ir, ir_sha256, voice,
-                )?],
+                None => vec![dialogue_qc::unmeasured_dialogue_gap(rendered)?],
             };
             let seam_gaps = build_timing::measure(TimingStage::GapQc, || {
-                gap_qc::check_voice_gaps(snapshot, ir, ir_sha256, voice, inputs.ledger, dialogue)
+                gap_qc::check_voice_gaps(rendered, inputs.ledger, dialogue)
             })
             .map_err(invalid)?;
             Ok::<_, io::Error>((dialogue_gaps, seam_gaps))
@@ -350,16 +341,7 @@ fn measure_outputs(
                 voice_rate: voice.sample_rate(),
                 voice_frames: voice.len(),
             };
-            measure_cuts(
-                snapshot,
-                ir,
-                ir_sha256,
-                sources,
-                voice,
-                script,
-                script_audio,
-                voice_identity,
-            )
+            measure_cuts(rendered, sources, script, script_audio, voice_identity)
         };
 
         let physical = physical.join().expect("physical QC panicked")?;
@@ -368,7 +350,7 @@ fn measure_outputs(
         let (dialogue_gaps, seam_gaps) = gaps.join().expect("gap QC panicked")?;
         let fade_choices = build_timing::measure(TimingStage::SeamQc, || {
             let covers = gap_qc::protected_fade_reviews(&seam_gaps);
-            seam_qc::check_fade_choices(snapshot, ir, ir_sha256, voice, &covers)
+            seam_qc::check_fade_choices(rendered, &covers)
         })
         .map_err(invalid)?;
         Ok(VoiceMeasurements {
@@ -393,28 +375,19 @@ type CutMeasurements = (
     MeasurementResult<cutcheck::script::ScriptMatch>,
 );
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Cut measurements reuse separate timeline, source and optional recognition evidence"
-)]
 fn measure_cuts(
-    snapshot: &InputSnapshot,
-    ir: &TimelineIr,
-    ir_sha256: ContentHash,
+    rendered: crate::RenderedVoice<'_>,
     sources: MeasurementSources<'_>,
-    voice: &IdentifiedPcm,
     script: Option<cutcheck::script::ScriptMatchInputs<'_>>,
     script_audio: cutcheck::script::ScriptMatchAudio<'_>,
     voice_identity: &str,
 ) -> io::Result<CutMeasurements> {
+    let snapshot = rendered.binding.snapshot();
+    let ir = rendered.binding.ir();
     let (audio, source_path) = (sources.voice.audio, sources.voice.path.as_path());
-    let join_plan =
-        join_qc::plan_join_attenuation(snapshot, ir, ir_sha256, voice, audio).map_err(invalid)?;
-    let onset_plan =
-        onset_qc::plan_source_onsets(snapshot, ir, ir_sha256, voice, sources.edit.audio)
-            .map_err(invalid)?;
-    let cut_plan =
-        cutcheck::plan_cut_defects(snapshot, ir, ir_sha256, voice, audio, voice_identity)?;
+    let join_plan = join_qc::plan_join_attenuation(rendered, audio).map_err(invalid)?;
+    let onset_plan = onset_qc::plan_source_onsets(rendered, sources.edit.audio).map_err(invalid)?;
+    let cut_plan = cutcheck::plan_cut_defects(rendered, audio, voice_identity)?;
     let shared_source = std::ptr::eq(sources.edit, sources.voice);
     let (join_states, shared_onsets, cut_measured) = if join_plan.needs_source()
         || (shared_source && onset_plan.needs_source())

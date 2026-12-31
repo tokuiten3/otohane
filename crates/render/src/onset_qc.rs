@@ -1,4 +1,4 @@
-use crate::types::RenderMeasurement;
+use crate::measurement::RenderMeasurement;
 use std::io;
 
 use otohane_dsp::onset::{source_onset, SourceOnset};
@@ -6,14 +6,13 @@ use otohane_io::audio::AudioReader;
 use otohane_plan::{
     decisions::Severity,
     measurement::{FiniteValue, MeasurementResult, MeasurementState},
-    snapshot::{AudioIdentity, AudioRole, ContentHash, InputSnapshot},
-    timeline::TimelineIr,
+    snapshot::{AudioIdentity, AudioRole},
     Result,
 };
 
 use crate::{
     join_qc::read_mono,
-    physical_qc::{finding, method_identity, IdentifiedPcm},
+    physical_qc::{finding, method_identity},
 };
 
 type OnsetOutcome = std::result::Result<Option<SourceOnset>, io::Error>;
@@ -132,13 +131,14 @@ impl OnsetPlan<'_> {
 }
 
 pub(crate) fn plan_source_onsets<'a>(
-    snapshot: &'a InputSnapshot,
-    ir: &'a TimelineIr,
-    ir_sha256: ContentHash,
-    voice: &IdentifiedPcm,
+    rendered: crate::RenderedVoice<'a>,
+
     audio: &'a AudioIdentity,
 ) -> Result<OnsetPlan<'a>> {
-    let cuts = crate::types::voice_joins_across_silence(ir)
+    let ir = rendered.binding.ir();
+    let voice = rendered.pcm;
+    let snapshot = rendered.binding.snapshot();
+    let cuts = crate::measurement::voice_joins_across_silence(ir)
         .filter(|(_, left, right)| left.source().end() != right.source().start())
         .map(|(seam, _, right)| OnsetCut {
             seam,
@@ -148,7 +148,6 @@ pub(crate) fn plan_source_onsets<'a>(
         .collect();
     let rate = ir.clock().rate().hz();
     let method = method_identity("source-onset")?;
-    let hash = voice.sha256();
 
     let geometry_matches =
         snapshot.audio(AudioRole::Edit) == Some(audio) && voice.sample_rate() == rate;
@@ -162,7 +161,7 @@ pub(crate) fn plan_source_onsets<'a>(
         None
     };
     Ok(OnsetPlan {
-        report: RenderMeasurement::new(snapshot, ir, ir_sha256, hash, method)?,
+        report: rendered.report(method),
         audio,
         cuts,
         rate,

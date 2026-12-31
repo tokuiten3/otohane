@@ -96,7 +96,7 @@ pub fn measurement(
             "script check requires a rendered voice target",
         ));
     }
-    let context = crate::types::required_context(
+    let context = crate::measurement::required_context(
         CHECK_ID,
         target.clone(),
         method_identity("script-check")?,
@@ -128,7 +128,7 @@ pub fn measurement(
     let measured = reviews.ok_or_else(|| {
         "解析に原音の ASR 観測がありません。analyze を再実行してください".to_owned()
     });
-    crate::types::bind_measurement(context, measured, |context, reviews| {
+    crate::measurement::bind_measurement(context, measured, |context, reviews| {
         reviews
             .iter()
             .map(|review| {
@@ -146,7 +146,7 @@ pub fn measurement(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::qc_support::{hash, material, measured_value, snapshot, voice};
+    use crate::qc_support::{hash, material, measured_value, snapshot, voice};
     use otohane_plan::{interval::DisjointSpans, snapshot::InputSnapshot, time::Clock};
 
     fn timeline(snapshot: &InputSnapshot) -> TimelineIr {

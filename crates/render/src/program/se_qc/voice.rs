@@ -48,7 +48,8 @@ impl VoiceActivity {
             {
                 return Err(invalid("SE speech evidence belongs to a different source"));
             }
-            speech = crate::types::retained_program_spans(ir, evidence.vocal).map_err(invalid)?;
+            speech =
+                crate::measurement::retained_program_spans(ir, evidence.vocal).map_err(invalid)?;
         }
         let short_program = bus
             .level
@@ -82,7 +83,7 @@ impl VoiceActivity {
         let mut short = BTreeMap::new();
         for placement in ir.se() {
             let span = range(placement);
-            if MeasurementWindows::new(span, ir.length()).event {
+            if MeasurementWindows::new(span, ir.length()).is_event() {
                 short.insert(span, bus.event(span)?);
             }
         }
@@ -96,7 +97,7 @@ impl VoiceActivity {
                 .union(evidence.nonlexical)
                 .and_then(|spans| spans.union(&uncovered))
                 .map_err(invalid)?;
-            crate::types::retained_program_spans(ir, &candidates).map_err(invalid)?
+            crate::measurement::retained_program_spans(ir, &candidates).map_err(invalid)?
         } else {
             retained
         };

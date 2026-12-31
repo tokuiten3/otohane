@@ -103,17 +103,22 @@ fn rendered_se_qc_detects_local_oversize_silent_crops_and_quiet_switches() {
         let sc = output.join("soundcraft");
         let rendered = render(&track, &ir, work, &binary, &output).unwrap();
         let results = archive_se_levels(
-            &track.snapshot,
-            &ir,
+            super::fixtures::se_levels(
+                &super::fixtures::se_binding(&track, &ir),
+                &sc,
+                Some(&dialogue),
+            ),
             &rendered.soundcraft,
-            &sc,
             &binary,
-            Some(&dialogue),
-            (None, None),
+            None,
         )
         .unwrap();
-        let readback =
-            check_archived_se_levels(&track.snapshot, &ir, &sc, Some(&dialogue), None).unwrap();
+        let readback = check_archived_se_levels(super::fixtures::se_levels(
+            &super::fixtures::se_binding(&track, &ir),
+            &sc,
+            Some(&dialogue),
+        ))
+        .unwrap();
         assert_eq!(results, readback);
         results
     };
