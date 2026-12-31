@@ -1,14 +1,17 @@
-use super::{hash_analysis_config_for_track, SeLabelGainError, SeLabelGainErrorKind, Track, Work};
+use super::{
+    hash_analysis_config_for_track, SeLabelGainError, SeLabelGainErrorKind, Track, Work, WorkMode,
+};
 use crate::{
     invalid,
     observation_cache::ObservationCache,
-    script::BlockKind,
-    se::{library::LoadedSeLibrary, SePreparationCache},
+    script::{BlockKind, CueMode, Script},
+    se::{library::LoadedSeLibrary, Binding, CatalogEntry, Labels, Material, SePreparationCache},
     snapshot::VerifiedAudioRegistry,
 };
-use otohane_foundation::config::ContinuousSeOnset;
+use otohane_foundation::config::{CastMember, ContinuousSeOnset};
 use otohane_plan::{
-    se::{GainDb, SePlacementId},
+    edit::TrackDecisions,
+    se::{GainDb, Pan, SePlacementId},
     snapshot::ContentHash,
 };
 use serde_json::Value;
@@ -18,33 +21,6 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-
-fn validate_label_override_usage(
-    track_name: &str,
-    labels_in_overrides: &BTreeSet<String>,
-    labels: Option<&crate::se::Labels>,
-    used_labels: &BTreeSet<String>,
-) -> io::Result<()> {
-    for label in labels_in_overrides {
-        let known = labels.is_some_and(|labels| labels.bindings.contains_key(label));
-        let kind = if !known {
-            Some(SeLabelGainErrorKind::UnknownLabel)
-        } else if !used_labels.contains(label) {
-            Some(SeLabelGainErrorKind::UnusedLabel)
-        } else {
-            None
-        };
-        if let Some(kind) = kind {
-            return Err(SeLabelGainError {
-                track: track_name.to_owned(),
-                label: label.clone(),
-                kind,
-            }
-            .into_io_error());
-        }
-    }
-    Ok(())
-}
 
 fn hash_se_catalog(
     catalog: Option<&Path>,
@@ -84,83 +60,48 @@ fn array_items<'a>(node: &'a Value, key: &str) -> impl Iterator<Item = &'a Value
     node[key].as_array().into_iter().flatten()
 }
 
+fn se_event_nodes(block: &Value) -> impl Iterator<Item = &Value> {
+    block
+        .get("se")
+        .into_iter()
+        .chain(array_items(block, "se_events"))
+        .chain(array_items(block, "lines").flat_map(|line| array_items(line, "se_events")))
+}
+
 fn collect_anchor_to_cue_ids(
     script_path: &Path,
-    cast: Option<&BTreeMap<String, otohane_foundation::config::CastMember>>,
-    script: &crate::script::Script,
+    cast: Option<&BTreeMap<String, CastMember>>,
+    script: &Script,
 ) -> io::Result<BTreeMap<String, String>> {
-    let mut map = BTreeMap::new();
-    let inspect = crate::script::Script::inspect(script_path, cast)?;
-    let script_lines = script.lines.iter().filter(|line| {
-        matches!(
-            line.kind,
-            crate::script::LineKind::Se {
-                mode: crate::script::CueMode::OneShot | crate::script::CueMode::Start,
-                ..
-            }
-        )
-    });
-    let inspected_events = inspect
+    let inspect = Script::inspect(script_path, cast)?;
+    let starts = inspect
         .timeline
         .iter()
-        .flat_map(|node| {
-            let line_events = array_items(node, "lines").flat_map(|l| array_items(l, "se_events"));
-            node.get("se")
-                .into_iter()
-                .chain(array_items(node, "se_events"))
-                .chain(line_events)
-        })
+        .flat_map(se_event_nodes)
         .filter(|event| matches!(event["action"].as_str(), Some("once" | "stream_start")));
-    for (event, script_line) in inspected_events.zip(script_lines) {
-        if let Some(anchor_id) = event["anchor_id"].as_str() {
-            map.insert(anchor_id.to_owned(), script_line.id.clone());
+    let mut map = BTreeMap::new();
+    for (event, (line, ..)) in starts.zip(script.se_starts()) {
+        if let Some(anchor) = event["anchor_id"].as_str() {
+            map.insert(anchor.to_owned(), line.id.clone());
         }
         if let Some(id) = event["id"].as_str() {
-            map.entry(id.to_owned())
-                .or_insert_with(|| script_line.id.clone());
+            map.entry(id.to_owned()).or_insert_with(|| line.id.clone());
         }
     }
     Ok(map)
 }
 
-struct ResolvedDecisionSeOverrides {
-    cue_gains: BTreeMap<String, GainDb>,
-    override_labels: BTreeSet<String>,
-    cue_pans: BTreeMap<String, otohane_plan::se::Pan>,
-    label_pans: BTreeMap<String, otohane_plan::se::Pan>,
-}
-
-fn resolve_cue_pans(
-    script: &crate::script::Script,
-    resolved: &ResolvedDecisionSeOverrides,
-) -> BTreeMap<String, otohane_plan::se::Pan> {
-    let mut pans = resolved.cue_pans.clone();
-    for line in &script.lines {
-        if let crate::script::LineKind::Se {
-            label,
-            mode: crate::script::CueMode::OneShot | crate::script::CueMode::Start,
-            ..
-        } = &line.kind
-        {
-            if let Some(&pan) = resolved.label_pans.get(label) {
-                pans.entry(line.id.clone()).or_insert(pan);
-            }
-        }
-    }
-    pans
-}
-
 fn verify_recording_dialogue_fingerprint(
     track: &Track,
-    cast: Option<&BTreeMap<String, otohane_foundation::config::CastMember>>,
-    decisions: Option<&otohane_plan::edit::TrackDecisions>,
+    cast: Option<&BTreeMap<String, CastMember>>,
+    decisions: Option<&TrackDecisions>,
 ) -> io::Result<()> {
     let Some(expected) =
         decisions.and_then(|d| d.script_bindings.recording_dialogue_sha256.as_deref())
     else {
         return Ok(());
     };
-    let inspected = crate::script::Script::inspect(&track.script, cast)?;
+    let inspected = Script::inspect(&track.script, cast)?;
     let actual = crate::script::txt::dialogue_fingerprint(&inspected);
     if actual != expected {
         return Err(invalid(format!(
@@ -171,165 +112,250 @@ fn verify_recording_dialogue_fingerprint(
     Ok(())
 }
 
-fn apply_decision_se_overrides(
-    track: &Track,
-    cast: Option<&BTreeMap<String, otohane_foundation::config::CastMember>>,
-    script: &crate::script::Script,
-    decisions: Option<&otohane_plan::edit::TrackDecisions>,
-    se_gain_adjustments: &mut BTreeMap<SePlacementId, GainDb>,
-    se_label_gain_adjustments: &mut BTreeMap<String, GainDb>,
-) -> io::Result<ResolvedDecisionSeOverrides> {
-    let mut resolved = ResolvedDecisionSeOverrides {
-        cue_gains: BTreeMap::new(),
-        override_labels: se_label_gain_adjustments.keys().cloned().collect(),
-        cue_pans: BTreeMap::new(),
-        label_pans: BTreeMap::new(),
-    };
-    let Some(decisions) = decisions else {
-        return Ok(resolved);
-    };
-    if decisions.se_overrides.is_empty() {
-        return Ok(resolved);
-    }
-    let anchor_map = collect_anchor_to_cue_ids(&track.script, cast, script)?;
-    let cue_ids: BTreeSet<&str> = script
-        .lines
-        .iter()
-        .filter(|line| {
-            matches!(
-                line.kind,
-                crate::script::LineKind::Se {
-                    mode: crate::script::CueMode::OneShot | crate::script::CueMode::Start,
-                    ..
+#[derive(Default)]
+struct SeOverrides {
+    placement_gains: BTreeMap<SePlacementId, GainDb>,
+    cue_gains: BTreeMap<String, GainDb>,
+    label_gains: BTreeMap<String, GainDb>,
+    cue_pans: BTreeMap<String, Pan>,
+    label_pans: BTreeMap<String, Pan>,
+    labels: BTreeSet<String>,
+}
+
+impl SeOverrides {
+    fn resolve(
+        track: &Track,
+        cast: Option<&BTreeMap<String, CastMember>>,
+        script: &Script,
+        decisions: Option<&TrackDecisions>,
+    ) -> io::Result<Self> {
+        let mut resolved = Self::default();
+        let Some(decisions) = decisions.filter(|decisions| !decisions.se_overrides.is_empty())
+        else {
+            return Ok(resolved);
+        };
+        let anchor_map = collect_anchor_to_cue_ids(&track.script, cast, script)?;
+        let cue_ids: BTreeSet<&str> = script
+            .se_starts()
+            .map(|(line, ..)| line.id.as_str())
+            .collect();
+        let mut placement_cues = BTreeSet::new();
+        let mut cues = BTreeSet::new();
+        for (key, item) in &decisions.se_overrides {
+            let (gain, pan) = super::override_levels(&track.name, key, item)?;
+            if let Some((cue, _)) = SePlacementId::cue_and_layer(key) {
+                if !cue_ids.contains(cue) {
+                    return Err(invalid(format!(
+                        "SE gain adjustment names an unknown placement: {key}"
+                    )));
                 }
-            )
-        })
-        .map(|line| line.id.as_str())
-        .collect();
-    let mut seen_placements: BTreeSet<String> = BTreeSet::new();
-    let mut seen_cues: BTreeSet<String> = BTreeSet::new();
-    let mut seen_labels: BTreeSet<String> = BTreeSet::new();
-    let mut placement_cues: BTreeSet<String> = BTreeSet::new();
-    for (key, item) in &decisions.se_overrides {
-        let gain = item
-            .gain_db
-            .map(|db| {
-                GainDb::new(crate::settings_hash::normalize_zero(db)).map_err(|error| {
-                    invalid(format!(
-                        "track {}: se_overrides.{key} gain: {error}",
-                        track.name
-                    ))
+                placement_cues.insert(cue.to_owned());
+                if let Some(gain) = gain {
+                    resolved
+                        .placement_gains
+                        .insert(SePlacementId::new(key.clone()).map_err(invalid)?, gain);
+                }
+                resolved.set_cue_pan(track, cue, pan)?;
+                continue;
+            }
+            let cue = item
+                .anchor_id
+                .as_deref()
+                .and_then(|anchor| anchor_map.get(anchor))
+                .or_else(|| anchor_map.get(key))
+                .or_else(|| {
+                    decisions
+                        .script_bindings
+                        .se_ids
+                        .get(key)
+                        .filter(|mapped| cue_ids.contains(mapped.as_str()))
                 })
-            })
-            .transpose()?;
-        let pan = item
-            .pan
-            .map(|value| {
-                otohane_plan::se::Pan::new(crate::settings_hash::normalize_zero(value)).map_err(
-                    |error| {
-                        invalid(format!(
-                            "track {}: se_overrides.{key} pan: {error}",
-                            track.name
-                        ))
-                    },
-                )
-            })
-            .transpose()?;
-        if let Some((cue, _)) = SePlacementId::cue_and_layer(key) {
-            if !cue_ids.contains(cue) {
-                return Err(invalid(format!(
-                    "SE gain adjustment names an unknown placement: {key}"
-                )));
-            }
-            if !seen_placements.insert(key.clone()) {
-                return Err(invalid(format!(
-                    "track {}: duplicate se_overrides target placement: {key}",
-                    track.name
-                )));
-            }
-            placement_cues.insert(cue.to_owned());
-            if let Some(gain) = gain {
-                se_gain_adjustments.insert(SePlacementId::new(key.clone()).map_err(invalid)?, gain);
-            }
-            if let Some(pan) = pan {
-                if resolved.cue_pans.insert(cue.to_owned(), pan).is_some() {
+                .or_else(|| cue_ids.contains(key.as_str()).then_some(key));
+            if let Some(cue) = cue {
+                if !cues.insert(cue.clone()) {
                     return Err(invalid(format!(
-                        "track {}: conflicting pan overrides for SE cue: {cue}",
+                        "track {}: duplicate se_overrides target cue: {cue}",
                         track.name
                     )));
                 }
-            }
-            continue;
-        }
-        let resolved_cue = item
-            .anchor_id
-            .as_deref()
-            .and_then(|anchor| anchor_map.get(anchor))
-            .or_else(|| anchor_map.get(key))
-            .or_else(|| {
-                decisions
-                    .script_bindings
-                    .se_ids
-                    .get(key)
-                    .filter(|mapped| cue_ids.contains(mapped.as_str()))
-            })
-            .cloned()
-            .or_else(|| cue_ids.contains(key.as_str()).then(|| key.clone()));
-        if let Some(cue_id) = resolved_cue {
-            if !seen_cues.insert(cue_id.clone()) {
-                return Err(invalid(format!(
-                    "track {}: duplicate se_overrides target cue: {cue_id}",
-                    track.name
-                )));
-            }
-            if let Some(gain) = gain {
-                resolved.cue_gains.insert(cue_id.clone(), gain);
-            }
-            if let Some(pan) = pan {
-                if resolved.cue_pans.insert(cue_id.clone(), pan).is_some() {
+                if let Some(gain) = gain {
+                    resolved.cue_gains.insert(cue.clone(), gain);
+                }
+                resolved.set_cue_pan(track, cue, pan)?;
+            } else if item.anchor_id.is_none() {
+                let label = crate::se::label(&item.label);
+                if label.is_empty() {
                     return Err(invalid(format!(
-                        "track {}: conflicting pan overrides for SE cue: {cue_id}",
+                        "track {}: se_overrides.{key} has an empty SE label",
                         track.name
                     )));
                 }
-            }
-        } else if item.anchor_id.is_none() {
-            let norm_label = crate::se::label(&item.label);
-            if norm_label.is_empty() {
+                if !resolved.labels.insert(label.clone()) {
+                    return Err(invalid(format!(
+                        "track {}: duplicate se_overrides target label: {label:?}",
+                        track.name
+                    )));
+                }
+                if let Some(gain) = gain {
+                    resolved.label_gains.insert(label.clone(), gain);
+                }
+                if let Some(pan) = pan {
+                    resolved.label_pans.insert(label, pan);
+                }
+            } else {
                 return Err(invalid(format!(
-                    "track {}: se_overrides.{key} has an empty SE label",
+                    "track {}: se_overrides.{key} names an unknown placement or anchor",
                     track.name
                 )));
             }
-            if !seen_labels.insert(norm_label.clone()) {
-                return Err(invalid(format!(
-                    "track {}: duplicate se_overrides target label: {norm_label:?}",
-                    track.name
-                )));
-            }
-            resolved.override_labels.insert(norm_label.clone());
-            if let Some(gain) = gain {
-                se_label_gain_adjustments.insert(norm_label.clone(), gain);
-            }
-            if let Some(pan) = pan {
-                resolved.label_pans.insert(norm_label, pan);
-            }
-        } else {
-            return Err(invalid(format!(
-                "track {}: se_overrides.{key} names an unknown placement or anchor",
-                track.name
-            )));
         }
-    }
-    for cue in &seen_cues {
-        if placement_cues.contains(cue) {
+        if let Some(cue) = cues.intersection(&placement_cues).next() {
             return Err(invalid(format!(
                 "track {}: se_overrides mixes placement and cue-level overrides for cue {cue}",
                 track.name
             )));
         }
+        Ok(resolved)
     }
-    Ok(resolved)
+
+    fn set_cue_pan(&mut self, track: &Track, cue: &str, pan: Option<Pan>) -> io::Result<()> {
+        if let Some(pan) = pan {
+            if self.cue_pans.insert(cue.to_owned(), pan).is_some() {
+                return Err(invalid(format!(
+                    "track {}: conflicting pan overrides for SE cue: {cue}",
+                    track.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn pans(&self, script: &Script) -> BTreeMap<String, Pan> {
+        let mut pans = self.cue_pans.clone();
+        for (line, label, _) in script.se_starts() {
+            if let Some(&pan) = self.label_pans.get(label) {
+                pans.entry(line.id.clone()).or_insert(pan);
+            }
+        }
+        pans
+    }
+}
+
+fn check_voice_lanes(track: &Track, script: &Script) -> io::Result<()> {
+    if !track.voices.is_empty() {
+        let expected = script.speakers()?;
+        if track.voices.keys().ne(expected.iter()) {
+            return Err(invalid(format!(
+                "track {}: script speakers {expected:?} differ from voice bindings {:?}",
+                track.name,
+                track.voices.keys()
+            )));
+        }
+        if track.speaker.is_none() && track.voices.len() > 1 {
+            return Err(invalid(
+                "multiple voice bindings require per-speaker timeline preparation",
+            ));
+        }
+    }
+    if track.speaker.is_none()
+        && script.compiled.as_ref().is_some_and(|doc| {
+            doc.input_blocks().any(|(kind, _)| {
+                matches!(
+                    kind,
+                    BlockKind::ParallelGroup | BlockKind::Unison | BlockKind::BedStart
+                )
+            })
+        })
+    {
+        return Err(invalid(
+            "parallel, unison and bed rendering requires per-speaker voice lanes",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct BoundCues<'a> {
+    labels: BTreeSet<String>,
+    bindings: BTreeMap<String, &'a Binding>,
+}
+
+fn bind_se_cues<'a>(
+    track: &Track,
+    script: &Script,
+    labels: Option<&'a Labels>,
+    overrides: &SeOverrides,
+    context: &PreparationContext,
+) -> io::Result<BoundCues<'a>> {
+    let override_error = |label: &str, kind| {
+        SeLabelGainError {
+            track: track.name.clone(),
+            label: label.to_owned(),
+            kind,
+        }
+        .into_io_error()
+    };
+    let mut checked_loops = BTreeSet::new();
+    let mut bound = BoundCues::default();
+    for (line, label, mode) in script.se_starts() {
+        let binding = labels
+            .and_then(|labels| labels.bindings.get(label))
+            .ok_or_else(|| {
+                if overrides.labels.contains(label) {
+                    override_error(label, SeLabelGainErrorKind::UnknownLabel)
+                } else {
+                    invalid(format!(
+                        "line {}: unbound required SE: {label}",
+                        line.line_number
+                    ))
+                }
+            })?;
+        bound.labels.insert(label.to_owned());
+        bound.bindings.insert(line.id.clone(), binding);
+        if *mode == CueMode::Start {
+            let Material::Asset(layer) = &binding.material else {
+                return Err(invalid(format!(
+                    "line {}, {label:?}: continuous SE cannot use one-shot patterns",
+                    line.line_number
+                )));
+            };
+            if checked_loops.insert((&layer.asset.id, layer.start, layer.end)) {
+                context.se.inspect_loop(layer).map_err(|e| {
+                    invalid(format!("行 {} 継続SE「{label}」: {e}", line.line_number))
+                })?;
+            }
+        }
+    }
+    if let Some(label) = overrides.labels.difference(&bound.labels).next() {
+        let known = labels.is_some_and(|labels| labels.bindings.contains_key(label));
+        return Err(override_error(
+            label,
+            if known {
+                SeLabelGainErrorKind::UnusedLabel
+            } else {
+                SeLabelGainErrorKind::UnknownLabel
+            },
+        ));
+    }
+    Ok(bound)
+}
+
+fn check_reusable_input(
+    role: &str,
+    current: io::Result<Option<ContentHash>>,
+    prepared: Option<ContentHash>,
+) -> io::Result<()> {
+    let current = current.map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            invalid(format!("prepared {role} disappeared"))
+        } else {
+            error
+        }
+    })?;
+    if current != prepared {
+        return Err(invalid(format!("prepared {role} changed")));
+    }
+    Ok(())
 }
 
 pub struct PreparationContext {
@@ -351,11 +377,7 @@ impl PreparationContext {
         &self.observation_cache
     }
 
-    pub fn load_catalog(
-        &self,
-        path: &Path,
-        labels: &Path,
-    ) -> io::Result<Arc<Vec<crate::se::CatalogEntry>>> {
+    pub fn load_catalog(&self, path: &Path, labels: &Path) -> io::Result<Arc<Vec<CatalogEntry>>> {
         self.se.catalog(path, labels)
     }
 
@@ -384,7 +406,7 @@ impl PreparationContext {
 
     pub fn verify_se_assets(&self, prepared: &PreparedTrack) -> io::Result<()> {
         let mut seen = BTreeSet::new();
-        for asset in prepared.labels.iter().flat_map(crate::se::Labels::assets) {
+        for asset in prepared.labels.iter().flat_map(Labels::assets) {
             if seen.insert((&asset.path, &asset.sha256)) {
                 self.audio_files.verify(&asset.path, asset.sha256)?;
             }
@@ -396,7 +418,7 @@ impl PreparationContext {
 pub struct PrepareOptions<'a> {
     pub clock_id: u64,
     pub catalog_path: Option<PathBuf>,
-    pub catalog: &'a [crate::se::CatalogEntry],
+    pub catalog: &'a [CatalogEntry],
     pub sync_profile: Option<otohane_dsp::synchronization::SyncProfile>,
 }
 pub struct PreparedTrack {
@@ -404,12 +426,12 @@ pub struct PreparedTrack {
     pub edit_audio: PathBuf,
     pub snapshot: otohane_plan::snapshot::InputSnapshot,
     pub processed_sync: Option<crate::snapshot::ProcessedSyncEvidence>,
-    pub script: crate::script::Script,
-    pub labels: Option<crate::se::Labels>,
+    pub script: Script,
+    pub labels: Option<Labels>,
     pub continuous_se_onset: ContinuousSeOnset,
     pub se_gain_adjustments: BTreeMap<SePlacementId, GainDb>,
     pub se_label_gain_adjustments: BTreeMap<String, GainDb>,
-    pub se_pan_adjustments: BTreeMap<String, otohane_plan::se::Pan>,
+    pub se_pan_adjustments: BTreeMap<String, Pan>,
     pub build_settings_sha256: ContentHash,
     #[doc(hidden)]
     pub config_file_sha256: ContentHash,
@@ -422,7 +444,6 @@ impl PreparedTrack {
         catalog: Option<&Path>,
     ) -> io::Result<()> {
         use crate::snapshot::hash_path;
-        use otohane_plan::snapshot::ContentHash;
 
         let binding = self.snapshot.source_binding();
         if binding.work_id().as_str() != work.work_id {
@@ -440,61 +461,30 @@ impl PreparedTrack {
             return Err(invalid("prepared profile identity changed"));
         }
 
-        let verify = |role: &str,
-                      path: Option<&Path>,
-                      expected: Option<ContentHash>,
-                      allow_missing: bool,
-                      hash: fn(&Path) -> io::Result<ContentHash>| {
-            let actual = match path.map(hash).transpose() {
-                Ok(hash) => hash,
-                Err(error) if error.kind() == io::ErrorKind::NotFound && allow_missing => None,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    return Err(invalid(format!("prepared {role} disappeared")));
-                }
-                Err(error) => return Err(error),
-            };
-            if actual != expected {
-                return Err(invalid(format!("prepared {role} changed")));
-            }
-            Ok(())
-        };
-        let actual_config = match hash_analysis_config_for_track(&work.config, &track.name) {
-            Ok(hash) => hash,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(invalid("prepared work config disappeared"));
-            }
-            Err(error) => return Err(error),
-        };
-        if actual_config != self.snapshot.config() {
-            return Err(invalid("prepared work config changed"));
-        }
-        verify(
+        check_reusable_input(
+            "work config",
+            hash_analysis_config_for_track(&work.config, &track.name).map(Some),
+            Some(self.snapshot.config()),
+        )?;
+        check_reusable_input(
             "script",
-            Some(&track.script),
+            hash_path(&track.script).map(Some),
             Some(self.snapshot.script()),
-            false,
-            hash_path,
         )?;
-        verify(
+        check_reusable_input(
             "SE labels",
-            work.se_labels.as_deref(),
+            work.se_labels
+                .as_deref()
+                .map(crate::se::hash_analysis_labels)
+                .transpose(),
             self.snapshot.se_labels(),
-            false,
-            crate::se::hash_analysis_labels,
         )?;
-        let actual_catalog = match LoadedSeLibrary::load_all(&work.se_libraries)
-            .and_then(|libraries| hash_se_catalog(catalog, &libraries))
-        {
-            Ok(hash) => hash,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(invalid("prepared SE catalog disappeared"));
-            }
-            Err(error) => return Err(error),
-        };
-        if actual_catalog != self.snapshot.se_catalog() {
-            return Err(invalid("prepared SE catalog changed"));
-        }
-        Ok(())
+        check_reusable_input(
+            "SE catalog",
+            LoadedSeLibrary::load_all(&work.se_libraries)
+                .and_then(|libraries| hash_se_catalog(catalog, &libraries)),
+            self.snapshot.se_catalog(),
+        )
     }
 
     pub fn load_build_work(&self, root: &Path) -> io::Result<Work> {
@@ -517,14 +507,9 @@ impl Work {
         options: PrepareOptions<'_>,
         context: &PreparationContext,
     ) -> io::Result<PreparedTrack> {
-        let track_name = &track.name;
-        use crate::{
-            script::{CueMode, LineKind, Script},
-            se::{Labels, Material},
-            snapshot::{
-                load_snapshot, source_media_id, AudioInput, LoadedSnapshot, ProcessedInput,
-                ProfileInput, SnapshotInput,
-            },
+        use crate::snapshot::{
+            load_snapshot, source_media_id, AudioInput, LoadedSnapshot, ProcessedInput,
+            ProfileInput, SnapshotInput,
         };
         let item = |role: &str, path: &PathBuf| AudioInput {
             id: source_media_id(&track.project_id, role),
@@ -548,146 +533,24 @@ impl Work {
             (None, None) => None,
         };
         let cast = self.cast();
-        let mut script = if !matches!(self.mode, super::WorkMode::Edit(_)) {
-            Script::load_without_se(&track.script)?
-        } else {
+        let editing = matches!(self.mode, WorkMode::Edit(_));
+        let mut script = if editing {
             Script::load_with_cast(&track.script, cast)?
+        } else {
+            Script::load_without_se(&track.script)?
         };
-        if !track.voices.is_empty() {
-            let expected = script.speakers()?;
-            if track.voices.keys().ne(expected.iter()) {
-                return Err(invalid(format!("track {track_name}: script speakers {expected:?} differ from voice bindings {:?}", track.voices.keys())));
-            }
-            if track.speaker.is_none() && track.voices.len() > 1 {
-                return Err(invalid(
-                    "multiple voice bindings require per-speaker timeline preparation",
-                ));
-            }
-        }
-        if track.speaker.is_none()
-            && script.compiled.as_ref().is_some_and(|doc| {
-                doc.input_blocks().any(|(kind, _)| {
-                    matches!(
-                        kind,
-                        BlockKind::ParallelGroup | BlockKind::Unison | BlockKind::BedStart
-                    )
-                })
-            })
-        {
-            return Err(invalid(
-                "parallel, unison and bed rendering requires per-speaker voice lanes",
-            ));
-        }
+        check_voice_lanes(track, &script)?;
         let track_decisions = super::load_track_decisions(&self.work_root, &track.name)?;
         verify_recording_dialogue_fingerprint(track, cast, track_decisions.as_ref())?;
-        let mut se_gain_adjustments = track.se_gain_adjustments.clone();
-        let mut se_label_gain_adjustments = track.se_label_gain_adjustments.clone();
-        let decision_overrides = if matches!(self.mode, super::WorkMode::Edit(_)) {
-            apply_decision_se_overrides(
-                track,
-                cast,
-                &script,
-                track_decisions.as_ref(),
-                &mut se_gain_adjustments,
-                &mut se_label_gain_adjustments,
-            )?
+        let mut overrides = if editing {
+            SeOverrides::resolve(track, cast, &script, track_decisions.as_ref())?
         } else {
-            ResolvedDecisionSeOverrides {
-                cue_gains: BTreeMap::new(),
-                override_labels: se_label_gain_adjustments.keys().cloned().collect(),
-                cue_pans: BTreeMap::new(),
-                label_pans: BTreeMap::new(),
-            }
+            SeOverrides::default()
         };
-        for placement in se_gain_adjustments.keys() {
-            let cue = SePlacementId::cue_and_layer(placement.as_str()).map(|(cue, _)| cue);
-            if !script.lines.iter().any(|line| {
-                Some(line.id.as_str()) == cue
-                    && matches!(
-                        line.kind,
-                        LineKind::Se {
-                            mode: CueMode::Start | CueMode::OneShot,
-                            ..
-                        }
-                    )
-            }) {
-                return Err(invalid(format!(
-                    "SE gain adjustment names an unknown placement: {}",
-                    placement.as_str()
-                )));
-            }
-        }
-        let loaded_libraries = LoadedSeLibrary::load_all(&self.se_libraries)?;
-        let library_entries =
-            crate::se::library::collect_library_catalog_entries(&loaded_libraries)?;
-        let mut entries: Vec<crate::se::CatalogEntry> = options.catalog.to_vec();
-        let mut seen_entries: BTreeSet<String> = entries.iter().map(|e| e.id.clone()).collect();
-        for entry in library_entries {
-            if seen_entries.insert(entry.id.clone()) {
-                entries.push(entry);
-            }
-        }
-        let mut labels = self
-            .se_labels
-            .as_deref()
-            .map(|path| {
-                Labels::load_in_work_with_cache(path, &self.work_root, &entries, &context.se)
-            })
-            .transpose()?
-            .map(|labels| (*labels).clone());
-        if let Some(labels) = &mut labels {
-            labels.apply_library_gain_references(&loaded_libraries)?;
-        }
-        let catalog_hash = hash_se_catalog(options.catalog_path.as_deref(), &loaded_libraries)?;
-        let mut checked_loops = std::collections::BTreeSet::new();
-        let mut used_labels = BTreeSet::new();
-        let mut cue_labels: BTreeMap<String, String> = BTreeMap::new();
-        for line in &script.lines {
-            if let LineKind::Se { label, mode, .. } = &line.kind {
-                if *mode == CueMode::Stop {
-                    continue;
-                }
-                let binding = labels
-                    .as_ref()
-                    .and_then(|labels| labels.bindings.get(label))
-                    .ok_or_else(|| {
-                        if decision_overrides.override_labels.contains(label) {
-                            SeLabelGainError {
-                                track: track.name.clone(),
-                                label: label.clone(),
-                                kind: SeLabelGainErrorKind::UnknownLabel,
-                            }
-                            .into_io_error()
-                        } else {
-                            invalid(format!(
-                                "line {}: unbound required SE: {label}",
-                                line.line_number
-                            ))
-                        }
-                    })?;
-                used_labels.insert(label.clone());
-                cue_labels.insert(line.id.clone(), label.clone());
-                if *mode == CueMode::Start {
-                    let Material::Asset(layer) = &binding.material else {
-                        return Err(invalid(format!(
-                            "line {}, {label:?}: continuous SE cannot use one-shot patterns",
-                            line.line_number
-                        )));
-                    };
-                    if checked_loops.insert((&layer.asset.id, layer.start, layer.end)) {
-                        context.se.inspect_loop(layer).map_err(|e| {
-                            invalid(format!("行 {} 継続SE「{label}」: {e}", line.line_number))
-                        })?;
-                    }
-                }
-            }
-        }
-        validate_label_override_usage(
-            &track.name,
-            &decision_overrides.override_labels,
-            labels.as_ref(),
-            &used_labels,
-        )?;
+        let libraries = LoadedSeLibrary::load_all(&self.se_libraries)?;
+        let labels = self.load_se_labels(&libraries, options.catalog, context)?;
+        let catalog_hash = hash_se_catalog(options.catalog_path.as_deref(), &libraries)?;
+        let cues = bind_se_cues(track, &script, labels.as_ref(), &overrides, context)?;
         let bound_assets: BTreeMap<_, _> = labels
             .iter()
             .flat_map(Labels::assets)
@@ -739,16 +602,14 @@ impl Work {
             &context.observation_cache,
         )?;
         let rate = snapshot.bundle().clock().rate();
-        for (cue_id, &gain) in &decision_overrides.cue_gains {
-            let count = match (cue_labels.get(cue_id), labels.as_ref()) {
-                (Some(label_name), Some(labels)) => match labels.bindings.get(label_name) {
-                    Some(binding) => binding.fitted_layers(rate, cue_id)?.len(),
-                    None => 1,
-                },
-                _ => 1,
+        for (cue_id, &binding) in &cues.bindings {
+            let Some(&gain) = overrides.cue_gains.get(cue_id) else {
+                continue;
             };
-            for layer_index in 0..count {
-                se_gain_adjustments.insert(SePlacementId::for_layer(cue_id, layer_index), gain);
+            for layer_index in 0..binding.fitted_layers(rate, cue_id)?.len() {
+                overrides
+                    .placement_gains
+                    .insert(SePlacementId::for_layer(cue_id, layer_index), gain);
             }
         }
         let expected_track_config = self.analysis_config_for_track(&track.name)?;
@@ -761,9 +622,9 @@ impl Work {
                 return Err(invalid("SE asset changed during loading"));
             }
         }
-        let se_pan_adjustments = resolve_cue_pans(&script, &decision_overrides);
+        let se_pan_adjustments = overrides.pans(&script);
         let build_settings_sha256 =
-            self.build_settings_for_track(&track.name, labels.as_ref(), &used_labels)?;
+            self.build_settings_for_track(&track.name, labels.as_ref(), &cues.labels)?;
         if let Some(speaker) = &track.speaker {
             script.retain_voice(speaker)?;
         }
@@ -775,35 +636,48 @@ impl Work {
             script,
             labels,
             continuous_se_onset: self.continuous_se_onset,
-            se_gain_adjustments,
-            se_label_gain_adjustments,
+            se_gain_adjustments: overrides.placement_gains,
+            se_label_gain_adjustments: overrides.label_gains,
             se_pan_adjustments,
             build_settings_sha256,
             config_file_sha256: self.config_file_sha256,
         })
     }
 
+    fn load_se_labels(
+        &self,
+        libraries: &[LoadedSeLibrary],
+        catalog: &[CatalogEntry],
+        context: &PreparationContext,
+    ) -> io::Result<Option<Labels>> {
+        let library_entries = crate::se::library::collect_library_catalog_entries(libraries)?;
+        let mut entries = catalog.to_vec();
+        let mut seen: BTreeSet<String> = entries.iter().map(|entry| entry.id.clone()).collect();
+        for entry in library_entries {
+            if seen.insert(entry.id.clone()) {
+                entries.push(entry);
+            }
+        }
+        let Some(path) = &self.se_labels else {
+            return Ok(None);
+        };
+        let mut labels =
+            (*Labels::load_in_work_with_cache(path, &self.work_root, &entries, &context.se)?)
+                .clone();
+        labels.apply_library_gain_references(libraries)?;
+        Ok(Some(labels))
+    }
+
     pub fn se_pan_adjustments(
         &self,
         track: &Track,
-        script: &crate::script::Script,
-    ) -> io::Result<BTreeMap<String, otohane_plan::se::Pan>> {
-        if !matches!(self.mode, super::WorkMode::Edit(_)) {
+        script: &Script,
+    ) -> io::Result<BTreeMap<String, Pan>> {
+        if !matches!(self.mode, WorkMode::Edit(_)) {
             return Ok(BTreeMap::new());
         }
-        let cast = self.cast();
-        let track_decisions = super::load_track_decisions(&self.work_root, &track.name)?;
-        let mut gains = BTreeMap::new();
-        let mut label_gains = BTreeMap::new();
-        let resolved = apply_decision_se_overrides(
-            track,
-            cast,
-            script,
-            track_decisions.as_ref(),
-            &mut gains,
-            &mut label_gains,
-        )?;
-        Ok(resolve_cue_pans(script, &resolved))
+        let decisions = super::load_track_decisions(&self.work_root, &track.name)?;
+        Ok(SeOverrides::resolve(track, self.cast(), script, decisions.as_ref())?.pans(script))
     }
 }
 
@@ -811,7 +685,7 @@ impl Work {
 mod prepare_regression_tests {
     use super::*;
     use crate::work::test_support::write_track_decisions;
-    use otohane_plan::edit::{SeOverride, TrackDecisions};
+    use otohane_plan::edit::SeOverride;
 
     fn write_wav(path: &Path, frames: usize) {
         if let Some(parent) = path.parent() {
@@ -1132,17 +1006,16 @@ mod prepare_regression_tests {
                 &PreparationContext::discover(),
             )
             .unwrap();
-        let applied: Vec<_> =
-            crate::script::Script::load_with_cast(&root.join("Tr1.txt"), work.cast())
-                .unwrap()
-                .lines
-                .iter()
-                .filter(|line| matches!(line.kind, crate::script::LineKind::Se { .. }))
-                .map(|line| {
-                    let placement = SePlacementId::new(format!("se:{}:0", line.id)).unwrap();
-                    prepared.se_gain_adjustments[&placement].db()
-                })
-                .collect();
+        let applied: Vec<_> = Script::load_with_cast(&root.join("Tr1.txt"), work.cast())
+            .unwrap()
+            .lines
+            .iter()
+            .filter(|line| matches!(line.kind, crate::script::LineKind::Se { .. }))
+            .map(|line| {
+                let placement = SePlacementId::new(format!("se:{}:0", line.id)).unwrap();
+                prepared.se_gain_adjustments[&placement].db()
+            })
+            .collect();
         assert_eq!(applied, gains.map(|(_, gain)| gain));
         assert_eq!(prepared.se_gain_adjustments.len(), gains.len());
     }
@@ -1273,7 +1146,7 @@ mod prepare_regression_tests {
         )
         .unwrap();
 
-        let inspected = crate::script::Script::inspect(&root.join("Tr1.txt"), None).unwrap();
+        let inspected = Script::inspect(&root.join("Tr1.txt"), None).unwrap();
         let fingerprint = crate::script::txt::dialogue_fingerprint(&inspected);
         let mut decisions = TrackDecisions::default();
         decisions.script_bindings.recording_dialogue_sha256 = Some(fingerprint);
@@ -1293,14 +1166,11 @@ mod prepare_regression_tests {
             )
         };
 
-        // Matching dialogue succeeds.
         assert!(prepare().is_ok());
 
-        // Adding SE cue without changing dialogue still succeeds.
         std::fs::write(root.join("Tr1.txt"), "こんにちは。\n[SE: 音]\nまたね。\n").unwrap();
         assert!(prepare().is_ok());
 
-        // Mutating recorded dialogue text fails with InvalidData.
         std::fs::write(root.join("Tr1.txt"), "こんばんは。\n[SE: 音]\nまたね。\n").unwrap();
         let err = match prepare() {
             Ok(_) => panic!("expected prepare_track to reject mutated dialogue"),

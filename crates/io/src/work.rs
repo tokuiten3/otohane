@@ -14,8 +14,8 @@ use otohane_foundation::config::{
     CastMember, ConfigProvenance, ContinuousSeOnset, ResolvedSettings, StageHashes, STATE_DIR,
 };
 use otohane_plan::{
-    edit::{GainReference, TrackDecisions, DECISIONS_SCHEMA_VERSION},
-    se::{GainDb, Pan, SePlacementId},
+    edit::{GainReference, SeOverride, TrackDecisions, DECISIONS_SCHEMA_VERSION},
+    se::{GainDb, Pan},
     snapshot::ContentHash,
 };
 use serde::{Deserialize, Serialize};
@@ -67,8 +67,6 @@ pub struct Track {
     pub audio: AudioPaths,
     pub voices: BTreeMap<String, AudioPaths>,
     pub speaker: Option<String>,
-    se_gain_adjustments: BTreeMap<SePlacementId, GainDb>,
-    se_label_gain_adjustments: BTreeMap<String, GainDb>,
     pub overlay_gain_db: f64,
 }
 impl Track {
@@ -212,6 +210,25 @@ fn check_non_symlink_dir(path: &Path) -> io::Result<()> {
     }
 }
 
+fn override_levels(
+    track_name: &str,
+    key: &str,
+    item: &SeOverride,
+) -> io::Result<(Option<GainDb>, Option<Pan>)> {
+    use crate::settings_hash::normalize_zero;
+
+    let gain = item
+        .gain_db
+        .map(|db| GainDb::new(normalize_zero(db)))
+        .transpose();
+    let pan = item
+        .pan
+        .map(|pan| Pan::new(normalize_zero(pan)))
+        .transpose();
+    gain.and_then(|gain| Ok((gain, pan?)))
+        .map_err(|error| crate::invalid(format!("track {track_name}: se_overrides.{key}: {error}")))
+}
+
 fn validate_track_decisions(track_name: &str, decisions: &TrackDecisions) -> io::Result<()> {
     if decisions.schema != DECISIONS_SCHEMA_VERSION {
         return Err(crate::invalid(format!(
@@ -228,16 +245,7 @@ fn validate_track_decisions(track_name: &str, decisions: &TrackDecisions) -> io:
                 "track {track_name}: se_overrides.{key} requires a non-empty label"
             )));
         }
-        if let Some(db) = item.gain_db {
-            GainDb::new(crate::settings_hash::normalize_zero(db)).map_err(|error| {
-                crate::invalid(format!("track {track_name}: se_overrides.{key}: {error}"))
-            })?;
-        }
-        if let Some(pan) = item.pan {
-            Pan::new(crate::settings_hash::normalize_zero(pan)).map_err(|error| {
-                crate::invalid(format!("track {track_name}: se_overrides.{key}: {error}"))
-            })?;
-        }
+        override_levels(track_name, key, item)?;
     }
     let mut seen_findings = std::collections::BTreeSet::new();
     for item in &decisions.accepted_findings {

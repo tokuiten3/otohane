@@ -115,6 +115,15 @@ fn is_standalone_se(s: &str) -> bool {
     )
 }
 impl Script {
+    pub(crate) fn se_starts(&self) -> impl Iterator<Item = (&Line, &str, &CueMode)> {
+        self.lines.iter().filter_map(|line| match &line.kind {
+            LineKind::Se { label, mode, .. } if *mode != CueMode::Stop => {
+                Some((line, label.as_str(), mode))
+            }
+            _ => None,
+        })
+    }
+
     pub fn line_ids(&self) -> (Vec<Id>, Vec<Id>) {
         let mut dialogue = Vec::new();
         let mut performance = Vec::new();

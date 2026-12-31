@@ -290,8 +290,6 @@ impl Work {
                 audio,
                 speaker: None,
                 voices,
-                se_gain_adjustments: BTreeMap::new(),
-                se_label_gain_adjustments: BTreeMap::new(),
                 overlay_gain_db: overlay_gain_db
                     .unwrap_or(resolved_settings.editing.voice.overlay_gain_db),
                 name: name.clone(),
