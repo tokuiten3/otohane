@@ -30,19 +30,6 @@ impl CleanHandleEvidence {
     }
 }
 
-pub fn derive_clean_handles_from_ranges(
-    evidence: &CleanHandleEvidence,
-    borrowable: Vec<SourceRange>,
-    base_ir: &TimelineIr,
-) -> Result<DisjointSpans<Source>> {
-    derive_clean_handles_from_ranges_with_fade(
-        evidence,
-        borrowable,
-        base_ir,
-        &Cal10FadeConfig::default(),
-    )
-}
-
 pub fn derive_clean_handles_from_ranges_with_fade(
     evidence: &CleanHandleEvidence,
     borrowable: Vec<SourceRange>,
@@ -110,9 +97,13 @@ mod tests {
         let ir = TimelineIr::new(program, vec![left, right], vec![], vec![]).expect("ir");
         let evidence = CleanHandleEvidence::new(extent, known, empty).expect("evidence");
 
-        let default_handles =
-            derive_clean_handles_from_ranges(&evidence, vec![span(20_000, 35_000)], &ir)
-                .expect("default handles");
+        let default_handles = derive_clean_handles_from_ranges_with_fade(
+            &evidence,
+            vec![span(20_000, 35_000)],
+            &ir,
+            &Cal10FadeConfig::default(),
+        )
+        .expect("default handles");
         let asmr_fade = Cal10FadeConfig {
             nondialogue_crossfade_ms: 200.0,
             ..Cal10FadeConfig::default()
