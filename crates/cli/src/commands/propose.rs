@@ -311,8 +311,8 @@ mod tests {
             speaker: None,
             work: fixture.root.path().to_path_buf(),
             track: "Tr1".into(),
-            analysis: fixture.analysis_dir.clone(),
-            out: maps_dir.clone(),
+            analysis: Some(fixture.analysis_dir.clone()),
+            out: Some(maps_dir.clone()),
         })
         .expect("batch map");
 

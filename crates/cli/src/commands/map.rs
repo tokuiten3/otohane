@@ -329,9 +329,8 @@ pub(super) fn run(args: MapArguments) -> io::Result<Value> {
         .iter()
         .find(|track| track.name == args.track)
         .ok_or_else(|| invalid("指定したトラックが作品にありません"))?;
-    let analysis_arg = (!args.analysis.as_os_str().is_empty()).then_some(args.analysis.as_path());
-    let out_arg = (!args.out.as_os_str().is_empty()).then_some(args.out.as_path());
-    let analysis = fs::canonicalize(paths.resolve_analysis_dir(&track.name, analysis_arg))?;
+    let analysis =
+        fs::canonicalize(paths.resolve_analysis_dir(&track.name, args.analysis.as_deref()))?;
     let cache = ObservationCache::discover();
     let cast = work.cast();
 
@@ -351,7 +350,7 @@ pub(super) fn run(args: MapArguments) -> io::Result<Value> {
             prepared.push((speaker, lane, script, archive));
         }
         let input_refs: Vec<&Path> = input_paths.iter().map(PathBuf::as_path).collect();
-        let out_dir = paths.resolve_map_dir(&track.name, None, out_arg);
+        let out_dir = paths.resolve_map_dir(&track.name, None, args.out.as_deref());
         let out = output_path(&out_dir, &input_refs)?;
         for (speaker, _, _, _) in &prepared {
             crate::pass::destinations::speaker_subdir(&out, speaker)?;
@@ -415,7 +414,7 @@ pub(super) fn run(args: MapArguments) -> io::Result<Value> {
     }
     let archive = Archive::load(&analysis, &work.work_id, track, &script)?;
     let revision = fs::canonicalize(&archive.revision)?;
-    let out_dir = paths.resolve_map_dir(&track.name, args.speaker.as_deref(), out_arg);
+    let out_dir = paths.resolve_map_dir(&track.name, args.speaker.as_deref(), args.out.as_deref());
     let out = output_path(&out_dir, &[analysis.as_path(), revision.as_path()])?;
     let mut manifest = Value::Null;
     publish_directory(&out, |stage| {
@@ -612,8 +611,8 @@ pub(crate) mod regression_tests {
             speaker: None,
             work: fixture.root.path().to_path_buf(),
             track: "Tr1".into(),
-            analysis: PathBuf::new(),
-            out: PathBuf::new(),
+            analysis: None,
+            out: None,
         })
         .expect("map with WorkPaths defaults");
         assert_eq!(report["schema"], serde_json::json!("otohane.map.batch.v1"));
@@ -640,8 +639,8 @@ pub(crate) mod regression_tests {
             speaker: None,
             work: dir.to_path_buf(),
             track: "Tr1".into(),
-            analysis: PathBuf::new(),
-            out: batch_out.clone(),
+            analysis: None,
+            out: Some(batch_out.clone()),
         })
         .expect("batch map u2m txt");
         assert_eq!(report["speakers"], serde_json::json!(["a", "b"]));
@@ -651,8 +650,8 @@ pub(crate) mod regression_tests {
             speaker: Some("a".into()),
             work: dir.to_path_buf(),
             track: "Tr1".into(),
-            analysis: PathBuf::new(),
-            out: single_out.clone(),
+            analysis: None,
+            out: Some(single_out.clone()),
         })
         .expect("single map u2m txt");
         assert_eq!(single["schema"], serde_json::json!(SCHEMA));

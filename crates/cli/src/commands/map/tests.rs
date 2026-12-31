@@ -457,8 +457,8 @@ fn multi_speaker_map_without_speaker_writes_all_lanes_without_escaping() {
         speaker: None,
         work: fixture.root.path().to_path_buf(),
         track: "Tr1".into(),
-        analysis: fixture.analysis_dir.clone(),
-        out: batch_out.clone(),
+        analysis: Some(fixture.analysis_dir.clone()),
+        out: Some(batch_out.clone()),
     })
     .expect("batch map");
     assert_eq!(report["schema"], serde_json::json!("otohane.map.batch.v1"));
@@ -483,8 +483,8 @@ fn multi_speaker_map_without_speaker_writes_all_lanes_without_escaping() {
         speaker: Some("a".into()),
         work: fixture.root.path().to_path_buf(),
         track: "Tr1".into(),
-        analysis: fixture.analysis_dir,
-        out: single_out.clone(),
+        analysis: Some(fixture.analysis_dir),
+        out: Some(single_out.clone()),
     })
     .expect("single map");
     assert_eq!(single["schema"], serde_json::json!(SCHEMA));

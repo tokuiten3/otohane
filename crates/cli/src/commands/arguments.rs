@@ -221,8 +221,8 @@ pub(super) struct MapArguments {
     pub speaker: Option<String>,
     pub work: PathBuf,
     pub track: String,
-    pub analysis: PathBuf,
-    pub out: PathBuf,
+    pub analysis: Option<PathBuf>,
+    pub out: Option<PathBuf>,
 }
 
 fn push_id(ids: &mut Vec<String>, args: &mut ArgCursor<'_>, label: &str) -> io::Result<()> {
@@ -264,8 +264,8 @@ impl MapArguments {
             work: work.into(),
             speaker: speaker.map(str::to_owned),
             track: track.into(),
-            analysis: analysis.map(PathBuf::from).unwrap_or_default(),
-            out: out.map(PathBuf::from).unwrap_or_default(),
+            analysis: analysis.map(PathBuf::from),
+            out: out.map(PathBuf::from),
         })
     }
 }
@@ -627,8 +627,8 @@ mod tests {
         let parsed = super::MapArguments::parse(&words).expect("map defaults");
         assert_eq!(parsed.work, std::path::PathBuf::from("work"));
         assert_eq!(parsed.track, "Tr1");
-        assert!(parsed.analysis.as_os_str().is_empty());
-        assert!(parsed.out.as_os_str().is_empty());
+        assert!(parsed.analysis.is_none());
+        assert!(parsed.out.is_none());
 
         let empty_out: Vec<String> = ["work", "--track", "Tr1", "--out", ""]
             .into_iter()
