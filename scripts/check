@@ -29,6 +29,7 @@ SOUNDCRAFT_SENSITIVE_PREFIXES = (
     "crates/io/src/se",
     "crates/cli/src/pass/build.rs",
     "crates/cli/src/pass/checks.rs",
+    "crates/cli/src/pass/gain_reference.rs",
     "crates/cli/src/pass/script_review.rs",
     "crates/cli/src/pass/se_program",
     "crates/cli/src/pass/verification.rs",

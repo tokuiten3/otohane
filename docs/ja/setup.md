@@ -281,7 +281,7 @@ otohane config validate . --json                # スキーマと設定値の検
 
 - `ledger`：編集台帳（`segments`, `allocations`, 話者別レーン）→ `edit_hash` に帰属。
 - `se_overrides`：個別配置 SE のゲイン・パン上書き（`{id=...}` アンカーまたは安定配置キー＋ラベル・前後文脈指紋）→ `build_hash` のみに帰属。
-- `script_bindings`：`recording_dialogue_sha256`（録音時台詞指紋）と `line_ids` / `se_ids` 再照合表 → `analysis_hash` / `edit_hash` に帰属。
+- `script_bindings`：`recording_dialogue_sha256`（録音時台詞指紋）と `line_ids` / `se_ids` の ID 対応表（`se_ids` は `se_overrides` の対象を解決）→ `analysis_hash` / `edit_hash` に帰属。
 - `accepted_findings` / `heard_lines`：所見受領（`finding_id`, `fingerprint`, `reason`）と聴取帰属 → **`build_hash` には含めない**ため、所見の受領でビルドが再失効する循環が起きません。
 
 `references` および `$OTOHANE_HOME/config.toml` の未使用項目もハッシュ非対象です。

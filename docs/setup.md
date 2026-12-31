@@ -281,7 +281,7 @@ Every preset parameter is wired directly into the engine and verified by output-
 
 - `ledger`: edit ledger (`segments`, `allocations`, speaker lanes) → affects `edit_hash`.
 - `se_overrides`: per-placement SE gain/pan adjustments (keyed by `{id=...}` anchor or stable placement key with label and context fingerprint) → affects `build_hash` only.
-- `script_bindings`: `recording_dialogue_sha256` (recording-time dialogue fingerprint) + `line_ids` / `se_ids` rebinding maps → affects `analysis_hash` / `edit_hash`.
+- `script_bindings`: `recording_dialogue_sha256` (recording-time dialogue fingerprint) + `line_ids` / `se_ids` ID maps (`se_ids` resolves `se_overrides` targets) → affects `analysis_hash` / `edit_hash`.
 - `accepted_findings` / `heard_lines`: review finding acceptances (`finding_id`, `fingerprint`, `reason`) and heard-line attributions → **excluded from `build_hash`** so approving a review finding never invalidates the build.
 
 `references` and unused entries in `$OTOHANE_HOME/config.toml` are also excluded from all stage hashes.

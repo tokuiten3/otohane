@@ -62,7 +62,7 @@ flowchart TD
 設定の解決と識別子には次の規則を適用します。
 
 - 埋め込み既定値（`crates/foundation/resources/vocabulary.toml`）と実効 4 プリセット（`default` / `narration` / `dialogue` / `asmr`）はバイナリから直接読み込み、作品ごとの入力・任意の 1 段外部プロファイル `extends:`（`otohane.profile.v1`）・上書きは `otohane.yaml`（`otohane.work.v1`）と `$OTOHANE_HOME/config.toml`（`otohane.machine.v1`）で解決します。
-- 入力識別子は 4 段階ハッシュ（`analysis_hash` / `edit_hash` / `build_hash` / `qc_hash`）と `decisions/<track>.json`（`otohane.decisions.v1`）の 4 区分へ分離します。`ledger` は `edit_hash`、`se_overrides` は `build_hash`、`script_bindings` は録音時台詞指紋（`analysis_hash`）と ID 再照合（`edit_hash`）に帰属し、`accepted_findings` と `heard_lines` は `build_hash` から除外して所見受領によるビルド失効循環を防ぎます。
+- 入力識別子は 4 段階ハッシュ（`analysis_hash` / `edit_hash` / `build_hash` / `qc_hash`）と `decisions/<track>.json`（`otohane.decisions.v1`）の 4 区分へ分離します。`ledger` は `edit_hash`、`se_overrides` は `build_hash`、`script_bindings` は録音時台詞指紋（`analysis_hash`）と `se_overrides` の対象を解決する ID 対応表（`edit_hash`）に帰属し、`accepted_findings` と `heard_lines` は `build_hash` から除外して所見受領によるビルド失効循環を防ぎます。
 - `editing.voice.target_lufs` 指定時は最初のトラック公開で `<output>/.otohane/gain-reference.json`（`otohane.gain-reference.v1`）を凍結し、後続トラックを N=1 で同一の絶対出力ラウドネス基準（上限 `-1.0 dBFS`）へ独立公開します。ピーク超過時は自動減衰せず `gain_reference_unreachable` で停止します。
 
 ## 1. 区間台帳と確定の抑止
