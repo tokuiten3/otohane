@@ -79,18 +79,7 @@ pub(super) fn check_unbound_readings(
         if takes.windows(2).any(|pair| pair[0].0[1] > pair[1].0[0]) {
             continue;
         }
-        let Some(labels) = local
-            .line_phones
-            .get(&row.line.line_id)
-            .filter(|phones| !phones.is_empty())
-            .map(|phones| phones.iter().map(String::as_str).collect::<Vec<_>>())
-            .or_else(|| {
-                local
-                    .line_romanizations
-                    .get(&row.line.line_id)
-                    .map(|text| crate::pass::dialogue::labels(text))
-            })
-        else {
+        let Some(labels) = local.line_labels(&row.line.line_id) else {
             continue;
         };
         let Some(emissions) = local.emissions.ctc_emissions() else {

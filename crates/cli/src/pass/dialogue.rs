@@ -50,6 +50,25 @@ pub struct RecordedDialogue {
     pub(crate) line_words: BTreeMap<String, Vec<RecordedWord>>,
 }
 
+impl RecordedDialogue {
+    pub(super) fn line_labels(&self, line: &str) -> Option<Vec<&str>> {
+        match self.line_phones.get(line) {
+            Some(phones) if !phones.is_empty() => Some(phones.iter().map(String::as_str).collect()),
+            _ => self.line_romanizations.get(line).map(|text| labels(text)),
+        }
+    }
+
+    pub(super) fn segment_romanization(&self, segment: usize) -> Option<String> {
+        let words = self.segment_words.get(&segment)?;
+        Some(
+            words
+                .iter()
+                .map(|word| word.romanization.as_str())
+                .collect(),
+        )
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RecordedWord {
@@ -114,7 +133,11 @@ fn with_local_input<T>(
             {
                 return Err(invalid("記録済み G2P の台詞IDまたは読みが不正です"));
             }
-            Ok((line.as_str(), exact_line_labels(recorded, line, text)?))
+            check_phones(recorded.line_phones.get(line).map_or(&[], Vec::as_slice))?;
+            Ok((
+                line.as_str(),
+                recorded.line_labels(line).unwrap_or_default(),
+            ))
         })
         .collect::<io::Result<_>>()?;
 
@@ -260,14 +283,7 @@ fn scripted_gap_segments(
 ) -> BTreeSet<usize> {
     let reading = |index| {
         recorded
-            .segment_words
-            .get(&index)
-            .map(|words| {
-                words
-                    .iter()
-                    .map(|word| word.romanization.as_str())
-                    .collect::<String>()
-            })
+            .segment_romanization(index)
             .filter(|reading| !reading.is_empty())
     };
     let mut scripted = BTreeSet::new();
@@ -443,46 +459,27 @@ fn evidence_document(
     })).or_invalid()
 }
 
-fn valid_phone(phone: &str) -> bool {
-    !phone.is_empty() && !phone.chars().any(char::is_whitespace) && phone != "-" && phone != "*"
+fn check_phones(phones: &[String]) -> io::Result<()> {
+    let valid = |phone: &String| {
+        !phone.is_empty() && !phone.contains(char::is_whitespace) && phone != "-" && phone != "*"
+    };
+    if phones.iter().all(valid) {
+        Ok(())
+    } else {
+        Err(invalid("記録済み G2P の音素ラベルが不正です"))
+    }
 }
 
 fn exact_word_labels(word: &RecordedWord) -> io::Result<Vec<&str>> {
     if word.phones.is_empty() {
         return Ok(labels(&word.romanization));
     }
-    if word.phones.iter().any(|phone| !valid_phone(phone)) {
-        return Err(invalid("記録済み G2P の音素ラベルが不正です"));
-    }
+    check_phones(&word.phones)?;
     Ok(word.phones.iter().map(String::as_str).collect())
 }
 
-fn exact_line_labels<'a>(
-    recorded: &'a RecordedDialogue,
-    line: &str,
-    romanization: &'a str,
-) -> io::Result<Vec<&'a str>> {
-    let Some(phones) = recorded
-        .line_phones
-        .get(line)
-        .filter(|phones| !phones.is_empty())
-    else {
-        return Ok(labels(romanization));
-    };
-    if phones.iter().any(|phone| !valid_phone(phone)) {
-        return Err(invalid("記録済み G2P の音素ラベルが不正です"));
-    }
-    Ok(phones.iter().map(String::as_str).collect())
-}
-
-pub(super) fn labels(text: &str) -> Vec<&str> {
-    let mut offsets = text.char_indices().map(|(at, _)| at).peekable();
-    let mut labels = Vec::new();
-    while let Some(start) = offsets.next() {
-        let end = offsets.peek().copied().unwrap_or(text.len());
-        labels.extend(text.get(start..end));
-    }
-    labels
+fn labels(text: &str) -> Vec<&str> {
+    text.split_inclusive(|_: char| true).collect()
 }
 
 #[cfg(test)]

@@ -130,16 +130,7 @@ pub(in crate::pass) fn aligned_positions(
         }
         let after = bound.partition_point(|&other| other < index);
         let next_line = bound.get(after).map(|other| &lines[other]);
-        let romanization = |at: usize| {
-            local
-                .and_then(|local| local.segment_words.get(&at))
-                .map(|words| {
-                    words
-                        .iter()
-                        .map(|word| word.romanization.as_str())
-                        .collect::<String>()
-                })
-        };
+        let romanization = |at: usize| local.and_then(|local| local.segment_romanization(at));
         let next_reading = bound.get(after).map(|&at| {
             romanization(at).unwrap_or_else(|| fold_text(&transcript.segments[at].text))
         });
