@@ -71,7 +71,7 @@ fn excerpt_final_uses_original_script_and_only_the_master() {
     );
     let clip = &report["clips"][0];
     let clip_sha = ContentHash::parse_hex(clip["sha256"].as_str().unwrap()).unwrap();
-    let pcm = otohane_io::audio::read_verified_pcm24(&out.join("speech.wav"), clip_sha).unwrap();
+    let pcm = verified_pcm_with_hash(&out.join("speech.wav"), clip_sha);
     assert_eq!((pcm.info.sample_rate, pcm.info.channels), (RATE, 1));
     assert_eq!(Some(pcm.info.frames), clip["frames"].as_u64());
     assert_eq!(pcm.samples.first(), Some(&0.0));
@@ -519,7 +519,7 @@ fn excerpt_final_keeps_a_short_reply_whole_between_close_lines() {
             .path()
             .join("clips")
             .join(clip["file"].as_str().unwrap());
-        let pcm = otohane_io::audio::read_verified_pcm24(&file, sha).unwrap();
+        let pcm = verified_pcm_with_hash(&file, sha);
         let sample = tone(&ranges);
         for frame in second[0]..second[1] {
             let expected = f64::from(sample(frame)) / 32_768.0;

@@ -36,7 +36,7 @@ fn assert_manifest_records(rendered: &ProgramRender, output: &Path) -> serde_jso
 #[test]
 #[ignore = "requires the real headless SoundCraft CLI"]
 fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
-    use otohane_io::audio::{open_audio, read_verified_pcm24};
+    use otohane_io::audio::{open_audio, Pcm24File};
     use otohane_plan::measurement::MeasurementState;
     use otohane_render::{
         dialogue_qc::DialogueEvidence,
@@ -272,12 +272,13 @@ fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
     let mix = &rendered.soundcraft.wavs["mix"];
     assert_ne!(mix.pcm_sha256, rendered.soundcraft.wavs["voice"].pcm_sha256);
     assert_eq!(se.frame_count, 96_000);
-    let pcm = read_verified_pcm24(
+    let pcm = Pcm24File::open(
         &output.join("soundcraft").join(&se.filename),
         ContentHash::parse_hex(&se.wav_sha256).unwrap(),
     )
     .unwrap();
-    let left = |frame: usize| pcm.samples[frame * 2];
+    let pcm = pcm.read(0..pcm.info.frames as usize).unwrap();
+    let left = |frame: usize| pcm[frame * 2];
     assert_eq!(left(5900), 0.0);
     let read_sample = |path: &Path, offset, pcm: &mut [f64]| {
         let mut reader = open_audio(path).unwrap();
@@ -292,7 +293,7 @@ fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
         "mono center: actual {}, expected {mono_target}",
         left(6150)
     );
-    assert_eq!(left(6150), pcm.samples[6150 * 2 + 1]);
+    assert_eq!(left(6150), pcm[6150 * 2 + 1]);
     let stereo_media = rendered
         .soundcraft
         .media
@@ -305,10 +306,7 @@ fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
         1200 + 100,
         &mut stereo_source,
     );
-    for (actual, original) in pcm.samples[8100 * 2..8100 * 2 + 2]
-        .iter()
-        .zip(stereo_source)
-    {
+    for (actual, original) in pcm[8100 * 2..8100 * 2 + 2].iter().zip(stereo_source) {
         assert!((*actual - original * 10_f64.powf(-24.0 / 20.0)).abs() < 0.000_01);
     }
     assert!(left(6500) > left(6150));

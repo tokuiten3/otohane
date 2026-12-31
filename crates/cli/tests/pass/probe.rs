@@ -1,7 +1,7 @@
 use super::support::*;
 use std::{ffi::OsStr, fs, sync::Arc};
 
-use otohane_io::{audio::read_verified_pcm24, snapshot::hash_path, timeline};
+use otohane_io::{snapshot::hash_path, timeline};
 use otohane_plan::{
     bundle::{Channels, MediaAsset, MediaId, SourceMaterial},
     interval::{AssetRange, DisjointSpans, ProgramRange, SourceRange},
@@ -216,7 +216,7 @@ fn probe_connects_pcm_and_sealed_timeline_in_both_directions() {
         json!([[7, 967], [1927, 2887]])
     );
     let cut = output.join("probe.wav");
-    let pcm = read_verified_pcm24(&cut, hash_path(&cut).unwrap()).unwrap();
+    let pcm = verified_pcm(&cut);
     assert_eq!(pcm.info.frames, 2881);
     for (frame, stereo) in (7..2888).zip(pcm.samples.as_chunks::<2>().0) {
         let left = sample(frame);

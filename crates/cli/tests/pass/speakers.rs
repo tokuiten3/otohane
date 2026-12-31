@@ -313,14 +313,13 @@ fn independent_recordings_overlap_only_inside_the_placed_clips() {
     assert!(a[0] < b[0] && b[0] < a[1] && a[1] < b[1]);
     for (s, range) in [("a", a), ("b", b)] {
         let key = format!("voice_{s}");
-        let wav = otohane_io::audio::read_verified_pcm24(
+        let wav = crate::support::verified_pcm_with_hash(
             &dir.join(format!("soundcraft/{key}.wav")),
             otohane_plan::snapshot::ContentHash::parse_hex(
                 report["output_wav_sha256"][&key].as_str().unwrap(),
             )
             .unwrap(),
-        )
-        .unwrap();
+        );
         let at = |f: i64| &wav.samples[(f * 2) as usize..(f * 2 + 2) as usize];
         assert!((0..range[0])
             .chain(range[1]..timeline.program_frames)

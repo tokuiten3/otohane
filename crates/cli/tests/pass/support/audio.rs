@@ -66,9 +66,25 @@ pub(crate) fn write_frames(
     fs::write(path, wave).unwrap();
 }
 
-pub(crate) fn verified_pcm(path: &Path) -> otohane_io::audio::VerifiedPcm24 {
-    let sha = otohane_io::snapshot::hash_path(path).unwrap();
-    otohane_io::audio::read_verified_pcm24(path, sha).unwrap()
+pub(crate) struct VerifiedPcm24 {
+    pub info: otohane_io::audio::AudioInfo,
+    pub samples: Vec<f64>,
+}
+
+pub(crate) fn verified_pcm(path: &Path) -> VerifiedPcm24 {
+    verified_pcm_with_hash(path, otohane_io::snapshot::hash_path(path).unwrap())
+}
+
+pub(crate) fn verified_pcm_with_hash(
+    path: &Path,
+    sha: otohane_plan::snapshot::ContentHash,
+) -> VerifiedPcm24 {
+    let file = otohane_io::audio::Pcm24File::open(path, sha).unwrap();
+    let samples = file.read(0..file.info.frames as usize).unwrap();
+    VerifiedPcm24 {
+        info: file.info,
+        samples,
+    }
 }
 
 pub(crate) fn set_right_channel(path: &Path, right: impl Fn(usize, i16) -> i16) {

@@ -10,12 +10,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Debug)]
-pub struct VerifiedPcm24 {
-    pub info: AudioInfo,
-    pub samples: Vec<f64>,
-}
-
 #[derive(Debug, Clone)]
 pub struct VerifiedFileStamp {
     path: PathBuf,
@@ -226,20 +220,6 @@ fn decode(bytes: &[u8], samples: &mut [f64]) {
     for (&[a, b, c], sample) in bytes.as_chunks::<3>().0.iter().zip(samples) {
         *sample = f64::from(i32::from_le_bytes([0, a, b, c])) / 2147483648.;
     }
-}
-
-pub fn read_verified_pcm24(path: &Path, expected_wav: ContentHash) -> io::Result<VerifiedPcm24> {
-    with_verified_audio(path, expected_wav, |reader| {
-        let info = reader.info();
-        if !info.is_pcm24() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "expected a PCM24 WAV",
-            ));
-        }
-        let samples = read_all_frames(reader)?;
-        Ok(VerifiedPcm24 { info, samples })
-    })
 }
 
 pub(crate) fn read_all_frames(reader: &mut AudioReader) -> io::Result<Vec<f64>> {

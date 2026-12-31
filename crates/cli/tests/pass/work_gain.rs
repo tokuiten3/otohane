@@ -82,7 +82,7 @@ fn selected_track_build_uses_all_tracks_and_binds_their_edits() {
         .all(|item| item["gain_db"] == expected));
     let wave = path.join("soundcraft/voice.wav");
     let sha = otohane_io::snapshot::hash_path(&wave).unwrap();
-    let pcm = otohane_io::audio::read_verified_pcm24(&wave, sha).unwrap();
+    let pcm = verified_pcm_with_hash(&wave, sha);
     let peak = pcm
         .samples
         .iter()

@@ -20,7 +20,7 @@ fn processed_render_measures_onsets_against_original_edit_audio() {
 }
 
 fn check_prepared_work(processed: bool) {
-    use otohane_io::{audio::read_verified_pcm24, edit_v3::decode_edit_v3};
+    use otohane_io::{audio::Pcm24File, edit_v3::decode_edit_v3};
     use otohane_plan::{
         edit_v3::{plan_voice_v3, ReadyEditLedgerV3, VoicePlanInput},
         measurement::MeasurementState,
@@ -237,8 +237,9 @@ fn check_prepared_work(processed: bool) {
         "CAL-36 source cut {}, audible activity {} frames before cut",
         diagnostic.source_cut_frame, before
     );
-    assert!(read_verified_pcm24(&mix, snapshot.identity())
-        .unwrap_err()
+    assert!(Pcm24File::open(&mix, snapshot.identity())
+        .err()
+        .expect("wrong hash")
         .to_string()
         .contains("recorded SHA-256"));
     println!(

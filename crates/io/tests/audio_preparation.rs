@@ -45,7 +45,7 @@ fn fixture() -> (tempfile::TempDir, Work, PrepareOptions<'static>) {
 
 #[test]
 fn streamed_pcm_matches_decoder_and_rejects_replacement() {
-    use otohane_io::audio::{read_verified_pcm24, Pcm24File};
+    use otohane_io::audio::{with_verified_audio, Pcm24File};
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("bus.wav");
     let old = temp.path().join("old.wav");
@@ -54,20 +54,23 @@ fn streamed_pcm_matches_decoder_and_rejects_replacement() {
     });
     fs::write(&path, &bytes).unwrap();
     let hash = hash_path(&path).unwrap();
-    let decoded = read_verified_pcm24(&path, hash).unwrap();
+    let (reference, decoded) = with_verified_audio(&path, hash, |reader| {
+        let info = reader.info();
+        let mut samples = vec![0.0; info.frames as usize * info.channels as usize];
+        assert_eq!(reader.read_frames(&mut samples)?, info.frames as usize);
+        Ok((info, samples))
+    })
+    .unwrap();
     let mut blocks = 0;
     let file = Pcm24File::scan(&path, hash, |info, start, data| {
-        assert_eq!(info, decoded.info);
-        assert_eq!(data, &decoded.samples[start * 2..start * 2 + data.len()]);
+        assert_eq!(info, reference);
+        assert_eq!(data, &decoded[start * 2..start * 2 + data.len()]);
         blocks += 1;
         Ok(())
     })
     .unwrap();
     assert_eq!(blocks, 2);
-    assert_eq!(
-        file.read(131070..131081).unwrap(),
-        decoded.samples[262140..]
-    );
+    assert_eq!(file.read(131070..131081).unwrap(), decoded[262140..]);
     assert!(file.read(0..131082).is_err());
     assert!(Pcm24File::scan(&path, hash, |_, start, _| {
         if start == 0 {

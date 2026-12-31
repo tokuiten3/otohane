@@ -117,7 +117,7 @@ fn digital_zeros_are_retained_and_build_completes() {
         otohane_io::snapshot::hash_path(&artifact.join("soundcraft/voice.wav")).unwrap(),
         "without SE the published mix must equal the voice bus"
     );
-    let pcm = otohane_io::audio::read_verified_pcm24(&mix, mix_hash).unwrap();
+    let pcm = verified_pcm_with_hash(&mix, mix_hash);
     let stereo = pcm.samples.as_chunks::<2>().0;
     for (start, end) in [(20_017_usize, 48_313_usize), (80_017, 108_313)] {
         assert!(

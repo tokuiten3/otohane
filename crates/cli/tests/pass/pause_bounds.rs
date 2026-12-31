@@ -2,7 +2,7 @@ use std::{fs, path::Path};
 
 use crate::pass::test_support::{write_wave, CueAnchor};
 use otohane_io::{
-    audio::{read_verified_pcm24, VerifiedPcm24},
+    audio::Pcm24File,
     envelope_levels::read_verified_levels_with_window,
     observation_cache::ObservationCache,
     observations::{observe_edit_envelope, pause_quiet_from_levels, pause_window_frames},
@@ -31,14 +31,15 @@ fn tone(frame: i64, amplitude: f32) -> f32 {
 struct RenderedPauses {
     ir: TimelineIr,
     receipt: GainReceipt,
-    mix: VerifiedPcm24,
+    channels: usize,
+    samples: Vec<f64>,
     quiet: DisjointSpans<Source>,
 }
 
 impl RenderedPauses {
     fn peak(&self, start: i64, end: i64) -> f64 {
-        let channels = self.mix.info.channels as usize;
-        self.mix.samples[start as usize * channels..end as usize * channels]
+        let channels = self.channels;
+        self.samples[start as usize * channels..end as usize * channels]
             .iter()
             .map(|sample| sample.abs())
             .fold(0.0, f64::max)
@@ -360,12 +361,13 @@ fn render_pauses(fixture: PauseFixture) -> RenderedPauses {
     .unwrap();
     let mix = rendered.join("soundcraft/mix.wav");
     let hash = ContentHash::parse_hex(&built.soundcraft.wavs["mix"].wav_sha256).unwrap();
-    let mix = read_verified_pcm24(&mix, hash).unwrap();
+    let mix = Pcm24File::open(&mix, hash).unwrap();
     assert_eq!(mix.info.frames as i64, ir.length());
     RenderedPauses {
         ir,
         receipt,
-        mix,
+        channels: mix.info.channels as usize,
+        samples: mix.read(0..mix.info.frames as usize).unwrap(),
         quiet: archive.acoustics.unwrap().quiet,
     }
 }
@@ -474,9 +476,9 @@ fn pause_bounds_fragmented_room_tone_avoids_misfire_borrows_wait_and_trims_exces
     };
     let pause = |left, right| program_at(left).unwrap()..program_at(right).unwrap();
     let assert_room_tone = |paused: std::ops::Range<i64>| {
-        let channels = rendered.mix.info.channels as usize;
+        let channels = rendered.channels;
         let mut silent_frames = 0;
-        for frame in rendered.mix.samples
+        for frame in rendered.samples
             [paused.start as usize * channels..paused.end as usize * channels]
             .chunks_exact(channels)
         {

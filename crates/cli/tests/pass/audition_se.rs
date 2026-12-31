@@ -1,11 +1,7 @@
 use super::support::*;
 use std::{ffi::OsStr, fs, path::Path};
 
-use otohane_io::{
-    audio::{read_verified_pcm24, VerifiedPcm24},
-    se_rate::timeline_rate_media,
-    snapshot::hash_path,
-};
+use otohane_io::{se_rate::timeline_rate_media, snapshot::hash_path};
 use otohane_plan::time::SampleRate;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -108,7 +104,7 @@ fn preview_pcm(root: &Path, audio: &Value) -> VerifiedPcm24 {
     let path = root
         .join("preview")
         .join(audio["provisional_mix"]["wav"].as_str().unwrap());
-    read_verified_pcm24(&path, hash_path(&path).unwrap()).unwrap()
+    verified_pcm(&path)
 }
 
 #[test]
@@ -185,7 +181,7 @@ pattern:
         &root.join("reference"),
     )
     .unwrap();
-    let production = read_verified_pcm24(&full.path, hash_path(&full.path).unwrap()).unwrap();
+    let production = verified_pcm(&full.path);
     let pcm = preview_pcm(root, &pattern["pattern_audio"]);
     assert_eq!((pcm.info.sample_rate, pcm.info.frames), (RATE, 479));
     assert_eq!(pcm.samples, production.samples[481 * 2..960 * 2]);
@@ -285,7 +281,7 @@ pattern:
             );
             let sha = hash_path(&path).unwrap();
             assert_eq!(step["wav_sha256"], sha.to_hex());
-            let pcm = read_verified_pcm24(&path, sha).unwrap();
+            let pcm = verified_pcm_with_hash(&path, sha);
             assert_eq!(
                 (pcm.info.frames, pcm.info.sample_rate, pcm.info.channels),
                 (frames, RATE, 2)
@@ -449,7 +445,7 @@ fn audition_pack_pcm_and_cache_follow_the_current_ranges_and_roles() {
 
     let pcm = |record: &Value| {
         let path = out.join(record["wav"].as_str().unwrap());
-        read_verified_pcm24(&path, hash_path(&path).unwrap()).unwrap()
+        verified_pcm(&path)
     };
     let near = |actual: f64, expected: f64| {
         assert!((actual - expected).abs() < 2e-7, "{actual} != {expected}")

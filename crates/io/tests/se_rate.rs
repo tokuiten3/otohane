@@ -3,7 +3,7 @@
 mod support;
 
 use otohane_io::{
-    audio::read_verified_pcm24,
+    audio::Pcm24File,
     se_rate::{timeline_rate_media, RateConvertedMedia},
     snapshot::hash_path,
 };
@@ -30,8 +30,7 @@ fn src_rejects_nonfinite_source_before_publication() {
     let sha = write_float_wav(&source, &finite);
     let root = temp.path().join("finite");
     let converted = convert(&source, sha, &root).unwrap();
-    let output =
-        read_verified_pcm24(&converted.path, converted.record.output.content_sha256).unwrap();
+    let output = Pcm24File::open(&converted.path, converted.record.output.content_sha256).unwrap();
     assert_eq!(
         (
             output.info.sample_rate,
@@ -44,7 +43,7 @@ fn src_rejects_nonfinite_source_before_publication() {
         2047527, -4023263, 305587, -566220, -1215122, 989062, -117759, -272835, 10344, 263601,
     ];
     assert_eq!(
-        output.samples,
+        output.read(0..output.info.frames as usize).unwrap(),
         BASELINE_CODES.map(|code| f64::from(code) / 8_388_608.0)
     );
     for (name, nonfinite) in [
