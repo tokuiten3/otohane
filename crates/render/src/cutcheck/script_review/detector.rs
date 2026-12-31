@@ -123,7 +123,7 @@ impl<'a> Check<'a> {
         let kept = input
             .utterances
             .iter()
-            .map(|utt| char_positions(utt, utt.kana.len(), clips))
+            .map(|utt| char_positions(utt, clips))
             .collect();
         let line_counts = input.lines.iter().map(|l| kana_counts(&l.kana)).collect();
         Self {
@@ -205,6 +205,172 @@ impl<'a> Check<'a> {
             .min_by_key(|(l, _)| (l.abs_diff(target), *l))
             .map(|(l, _)| l)
     }
+
+    fn bind_lines(&self, order: &[usize], cues: &BTreeSet<usize>) -> Vec<Option<usize>> {
+        let lines = self.input.lines;
+        let mut center = vec![None; self.input.utterances.len()];
+        let mut expected = None;
+        for &u in order.iter().filter(|u| !cues.contains(u)) {
+            let utt = &self.input.utterances[u];
+            let given = utt.line.filter(|&l| {
+                l < lines.len()
+                    && (!utt.lexical
+                        || utt.kana.len() < MIN_KANA
+                        || !anchored_pairs(&lines[l].kana, &utt.kana).is_empty()
+                        || !anchored_pairs(&self.window(l).chars, &utt.kana).is_empty())
+            });
+            center[u] = given.or_else(|| self.best_line(u, expected));
+            expected = center[u].or(expected);
+        }
+        center
+    }
+
+    fn kept_in_program_order(&self) -> Vec<usize> {
+        let utts = self.input.utterances;
+        let mut kept: Vec<_> = (0..utts.len())
+            .filter_map(|u| {
+                let first = self.kept[u].iter().flatten().min()?;
+                Some((*first, utts[u].start, u))
+            })
+            .collect();
+        kept.sort_unstable();
+        let mut processed: Vec<usize> = Vec::new();
+        for (_, _, u) in kept {
+            let utt = &utts[u];
+            let overlaps = processed.iter().any(|&p| {
+                let q = &utts[p];
+                (utt.end.min(q.end) - utt.start.max(q.start)).max(0) * 2
+                    > (utt.end - utt.start).max(1)
+            });
+            if !overlaps {
+                processed.push(u);
+            }
+        }
+        processed
+    }
+
+    fn unbound_review(&self, u: usize, cue: bool) -> Option<ScriptReview> {
+        let utt = &self.input.utterances[u];
+        let reportable = cue || utt.speechlike && utt.kana.len() >= UNBOUND_MIN_KANA;
+        (reportable && self.kept_fraction(u) >= 0.5).then(|| ScriptReview {
+            id: format!("{}.{}.{}", ReviewKind::Unbound.as_str(), utt.start, utt.id),
+            kind: ReviewKind::Unbound,
+            source: [utt.start, utt.end],
+            dialogue: None,
+            utterances: vec![observation(self, u)],
+            resolved_spans: vec![],
+            short_duplicate: None,
+            note: if cue {
+                format!("「{}」はリテイクの申告で、出力に残っています", utt.text)
+            } else {
+                format!("「{}」はどの台本の行にも合いません", utt.text)
+            },
+        })
+    }
+
+    fn repeated_readings(
+        &self,
+        center: &[Option<usize>],
+        processed: &[usize],
+    ) -> BTreeMap<usize, RepeatedReading> {
+        let mut owner = BTreeMap::new();
+        let mut readings: BTreeMap<usize, RepeatedReading> = BTreeMap::new();
+        for &u in processed {
+            let Some(line) = center[u] else { continue };
+            let mask = |at: Option<(usize, usize)>, kana: char| match at {
+                Some(at) if owner.contains_key(&at) => READ_MASK,
+                _ => kana,
+            };
+            let mine = self.kept_kana(u);
+            let own = &self.input.lines[line].kana;
+            let own_full = anchored_pairs(own, &mine);
+            let masked_own: Vec<char> = own
+                .iter()
+                .enumerate()
+                .map(|(p, &kana)| mask(Some((line, p)), kana))
+                .collect();
+            let own_fresh = anchored_pairs(&masked_own, &mine);
+            let repeated: Vec<(usize, usize)> = own_full
+                .iter()
+                .filter_map(|&(p, _)| Some((p, *owner.get(&(line, p))?)))
+                .collect();
+            if own_full.len().saturating_sub(own_fresh.len()) >= MIN_KANA
+                && repeated.len() >= MIN_KANA
+            {
+                let window = self.window(line);
+                let masked: Vec<char> = window
+                    .chars
+                    .iter()
+                    .zip(&window.at)
+                    .map(|(&kana, &at)| mask(at, kana))
+                    .collect();
+                if anchored_pairs(&masked, &mine).len() + MIN_KANA <= own_full.len() {
+                    let reading = readings.entry(line).or_default();
+                    reading
+                        .owners
+                        .extend(repeated.iter().map(|&(_, first)| first));
+                    reading.later.push(u);
+                    reading.kana.extend(repeated.iter().map(|&(p, _)| p));
+                }
+            }
+            for (p, _) in own_full {
+                owner.entry((line, p)).or_insert(u);
+            }
+        }
+        readings
+    }
+
+    fn duplicate_reviews(
+        &self,
+        center: &[Option<usize>],
+        processed: &[usize],
+    ) -> (Vec<ScriptReview>, Vec<Covered>) {
+        let utts = self.input.utterances;
+        let at: BTreeMap<usize, usize> =
+            processed.iter().enumerate().map(|(i, u)| (*u, i)).collect();
+        let in_context = |u: usize, l: usize| -> bool {
+            let i = at[&u];
+            let near =
+                |j: usize| center[processed[j]].is_some_and(|x| x.abs_diff(l) <= CONTEXT_LINES);
+            let before = (0..i).rev().find(|j| center[processed[*j]].is_some());
+            let after = (i + 1..processed.len()).find(|j| center[processed[*j]].is_some());
+            before.is_some_and(near) || after.is_some_and(near)
+        };
+        self.repeated_readings(center, processed)
+            .into_iter()
+            .filter_map(|(l, mut reading)| {
+                reading.later.retain(|&u| in_context(u, l));
+                reading.owners.retain(|&u| in_context(u, l));
+                let first = &utts[*reading.later.first()?];
+                if reading.owners.is_empty() {
+                    return None;
+                }
+                let mut us: Vec<usize> = reading.owners.into_iter().chain(reading.later).collect();
+                us.sort_by_key(|&u| (utts[u].start, u));
+                us.dedup();
+                let line = &self.input.lines[l];
+                let review = ScriptReview {
+                    id: format!("{}.{}", ReviewKind::Duplicate.as_str(), line.id),
+                    kind: ReviewKind::Duplicate,
+                    source: [first.start, first.end],
+                    dialogue: Some(ScriptDialogue {
+                        id: line.id.to_owned(),
+                        text: line.text.to_owned(),
+                    }),
+                    utterances: us.iter().map(|&u| observation(self, u)).collect(),
+                    resolved_spans: vec![],
+                    note: format!("台本の同じ範囲を読む発話が {} つ残っています", us.len()),
+                    short_duplicate: None,
+                };
+                let covered = Covered {
+                    line: l,
+                    kana: reading.kana,
+                    utterances: us.into_iter().collect(),
+                };
+                Some((review, covered))
+            })
+            .unzip()
+    }
 }
 
 fn retake_cues(c: &Check<'_>, order: &[usize]) -> BTreeSet<usize> {
@@ -263,7 +429,8 @@ struct Window {
     at: Vec<Option<(usize, usize)>>,
 }
 
-fn char_positions(u: &Utterance, n: usize, clips: &[Clip]) -> Vec<Option<i64>> {
+fn char_positions(u: &Utterance, clips: &[Clip]) -> Vec<Option<i64>> {
+    let n = u.kana.len();
     let length = (u.end - u.start).max(1) as i128;
     (0..n)
         .map(|i| {
@@ -289,175 +456,28 @@ pub(super) fn check(input: &Input<'_>, ir: &TimelineIr) -> Vec<ScriptReview> {
         .collect();
     let c = Check::new(input, &clips);
     let utts = input.utterances;
-    let n_lines = input.lines.len();
     let mut order: Vec<usize> = (0..utts.len()).collect();
     order.sort_by_key(|&u| (utts[u].start, utts[u].end, u));
-    let mut center: Vec<Option<usize>> = vec![None; utts.len()];
-    let mut expected: Option<usize> = None;
     let cues = retake_cues(&c, &order);
-    for &u in &order {
-        if cues.contains(&u) {
-            continue;
-        }
-        let mapped = match utts[u].line.filter(|l| *l < n_lines) {
-            Some(l)
-                if c.input.utterances[u].lexical
-                    && c.input.utterances[u].kana.len() >= MIN_KANA
-                    && anchored_pairs(&input.lines[l].kana, &c.input.utterances[u].kana)
-                        .is_empty()
-                    && anchored_pairs(&c.window(l).chars, &c.input.utterances[u].kana)
-                        .is_empty() =>
-            {
-                c.best_line(u, expected)
-            }
-            Some(l) => Some(l),
-            None => c.best_line(u, expected),
-        };
-        center[u] = mapped;
-        if mapped.is_some() {
-            expected = mapped;
-        }
-    }
-    let mut kept: Vec<usize> = (0..utts.len())
-        .filter(|&u| c.kept[u].iter().any(Option::is_some))
+    let center = c.bind_lines(&order, &cues);
+    let processed = c.kept_in_program_order();
+    let mut findings: Vec<_> = processed
+        .iter()
+        .filter(|&&u| center[u].is_none())
+        .filter_map(|&u| c.unbound_review(u, cues.contains(&u)))
         .collect();
-    kept.sort_by_key(|&u| {
-        (
-            c.kept[u]
-                .iter()
-                .flatten()
-                .min()
-                .copied()
-                .unwrap_or(i64::MAX),
-            utts[u].start,
-            u,
-        )
-    });
-    let mut owner = BTreeMap::new();
-    let mut processed: Vec<usize> = Vec::new();
-    type DuplicateEvidence = (BTreeSet<usize>, Vec<usize>, BTreeSet<usize>);
-    let mut duplicates: BTreeMap<usize, DuplicateEvidence> = BTreeMap::new();
-    let mut findings = Vec::new();
-    for &u in &kept {
-        let utt = &utts[u];
-        if processed.iter().any(|&p| {
-            let q = &utts[p];
-            (utt.end.min(q.end) - utt.start.max(q.start)).max(0) * 2 > (utt.end - utt.start).max(1)
-        }) {
-            continue;
-        }
-        processed.push(u);
-        let Some(line) = center[u] else {
-            let cue = cues.contains(&u);
-            if c.kept_fraction(u) >= 0.5
-                && (cue || utt.speechlike && c.input.utterances[u].kana.len() >= UNBOUND_MIN_KANA)
-            {
-                findings.push(ScriptReview {
-                    id: format!("{}.{}.{}", ReviewKind::Unbound.as_str(), utt.start, utt.id),
-                    kind: ReviewKind::Unbound,
-                    source: [utt.start, utt.end],
-                    dialogue: None,
-                    utterances: vec![observation(&c, u)],
-                    resolved_spans: vec![],
-                    short_duplicate: None,
-                    note: if cue {
-                        format!("「{}」はリテイクの申告で、出力に残っています", utt.text)
-                    } else {
-                        format!("「{}」はどの台本の行にも合いません", utt.text)
-                    },
-                });
-            }
-            continue;
-        };
-        let w = c.window(line);
-        let mine = c.kept_kana(u);
-        let own = &input.lines[line].kana;
-        let own_full = anchored_pairs(own, &mine);
-        let masked_own: Vec<char> = own
-            .iter()
-            .enumerate()
-            .map(|(p, ch)| {
-                if owner.contains_key(&(line, p)) {
-                    READ_MASK
-                } else {
-                    *ch
-                }
-            })
-            .collect();
-        let own_fresh = anchored_pairs(&masked_own, &mine);
-        let repeated: Vec<usize> = own_full
-            .iter()
-            .map(|(p, _)| *p)
-            .filter(|p| owner.contains_key(&(line, *p)))
-            .collect();
-        if own_full.len().saturating_sub(own_fresh.len()) >= MIN_KANA && repeated.len() >= MIN_KANA
-        {
-            let masked: Vec<char> = w
-                .chars
-                .iter()
-                .zip(&w.at)
-                .map(|(ch, at)| match at {
-                    Some(key) if owner.contains_key(key) => READ_MASK,
-                    _ => *ch,
-                })
-                .collect();
-            if anchored_pairs(&masked, &mine).len() + MIN_KANA <= own_full.len() {
-                let entry = duplicates.entry(line).or_default();
-                entry.0.extend(
-                    repeated
-                        .iter()
-                        .filter_map(|p| owner.get(&(line, *p)))
-                        .copied(),
-                );
-                entry.1.push(u);
-                entry.2.extend(repeated.iter().copied());
-            }
-        }
-        for (p, _) in &own_full {
-            owner.entry((line, *p)).or_insert(u);
-        }
-    }
-    let at: BTreeMap<usize, usize> = processed.iter().enumerate().map(|(i, u)| (*u, i)).collect();
-    let in_context = |u: usize, l: usize| -> bool {
-        let i = at[&u];
-        let near = |j: usize| center[processed[j]].is_some_and(|x| x.abs_diff(l) <= CONTEXT_LINES);
-        let before = (0..i).rev().find(|j| center[processed[*j]].is_some());
-        let after = (i + 1..processed.len()).find(|j| center[processed[*j]].is_some());
-        before.is_some_and(near) || after.is_some_and(near)
-    };
-    let mut covered = Vec::new();
-    for (l, (owners, later, repeated)) in duplicates {
-        let later: Vec<usize> = later.into_iter().filter(|u| in_context(*u, l)).collect();
-        let owners: BTreeSet<usize> = owners.into_iter().filter(|u| in_context(*u, l)).collect();
-        if later.is_empty() || owners.is_empty() {
-            continue;
-        }
-        let first = later[0];
-        let mut us: Vec<usize> = owners.into_iter().chain(later.iter().copied()).collect();
-        us.sort_by_key(|&u| (utts[u].start, u));
-        us.dedup();
-        covered.push(Covered {
-            line: l,
-            kana: repeated,
-            utterances: us.iter().copied().collect(),
-        });
-        findings.push(ScriptReview {
-            id: format!("{}.{}", ReviewKind::Duplicate.as_str(), input.lines[l].id),
-            kind: ReviewKind::Duplicate,
-            source: [utts[first].start, utts[first].end],
-            dialogue: Some(ScriptDialogue {
-                id: input.lines[l].id.to_owned(),
-                text: input.lines[l].text.to_owned(),
-            }),
-            utterances: us.iter().map(|&u| observation(&c, u)).collect(),
-            resolved_spans: vec![],
-            note: format!("台本の同じ範囲を読む発話が {} つ残っています", us.len()),
-            short_duplicate: None,
-        });
-    }
+    let (duplicates, covered) = c.duplicate_reviews(&center, &processed);
+    findings.extend(duplicates);
     findings.extend(short_duplicates(&c, &clips, ir, &center, &covered));
     findings.sort_by(|a, b| (a.source, &a.id).cmp(&(b.source, &b.id)));
     findings
+}
+
+#[derive(Default)]
+struct RepeatedReading {
+    owners: BTreeSet<usize>,
+    later: Vec<usize>,
+    kana: BTreeSet<usize>,
 }
 
 struct Covered {
