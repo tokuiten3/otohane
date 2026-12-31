@@ -7,7 +7,7 @@ use std::{
 
 use otohane_io::{
     build_artifacts::{publish_build, BuildCheckout, BuildId, BuildInputs, BuildPublication},
-    work::{ContinuousSeOnset, PreparationContext, PreparedTrack, Work},
+    work::{ContinuousSeOnset, PauseBoundsConfig, PreparationContext, PreparedTrack, Work},
 };
 use otohane_plan::{
     decisions::Id,
@@ -432,19 +432,10 @@ fn render_voice_pass(
     )
     .map_err(not_run)?;
     let edit_sha256 = edit::identity(&merged_ledger).map_err(not_run)?.to_hex();
-    let pause = match (
-        work.resolved_settings.editing.pause.min_s,
-        work.resolved_settings.editing.pause.max_s,
-    ) {
-        (Some(min_s), Some(max_s)) => Some((min_s, max_s)),
-        _ => work
-            .discontinuous_pause_s
-            .map(|bounds| (bounds.min_s, bounds.max_s)),
-    };
     let labels = track.labels.as_ref().map(|labels| labels.sha256.to_hex());
     let voice_input_sha256 = voice_input_identity_with_fade(
         &edit_sha256,
-        pause,
+        work.pause_bounds(),
         labels.as_deref(),
         work.resolved_settings.editing.fade,
     )
@@ -533,16 +524,16 @@ fn render_voice_pass(
 
 fn voice_input_identity_with_fade(
     edit_sha256: &str,
-    pause: Option<(f64, f64)>,
+    pause: Option<PauseBoundsConfig>,
     labels: Option<&str>,
     fade: otohane_foundation::config::FadeParams,
 ) -> io::Result<String> {
     sha256_json(&serde_json::json!({
         "schema":"otohane.voice-build-inputs.v2",
         "edit_sha256":edit_sha256,
-        "discontinuous_pause_s":pause.map(|(min, max)| serde_json::json!({
-            "min_s_bits":min.to_bits(),
-            "max_s_bits":max.to_bits(),
+        "discontinuous_pause_s":pause.map(|bounds| serde_json::json!({
+            "min_s_bits":bounds.min_s.to_bits(),
+            "max_s_bits":bounds.max_s.to_bits(),
         })),
         "fade_ms_bits":[
             fade.cut_in_ms.to_bits(),
@@ -559,31 +550,33 @@ fn voice_input_identity_with_fade(
 mod tests {
     use super::voice_input_identity_with_fade;
     use otohane_foundation::config::FadeParams;
+    use otohane_io::work::PauseBoundsConfig;
 
     #[test]
     fn voice_input_identity_covers_the_edit_pause_fade_and_labels() {
+        let bounds = |min_s, max_s| Some(PauseBoundsConfig { min_s, max_s });
         let fade = FadeParams::default();
-        let base = voice_input_identity_with_fade("edit-a", Some((0.3, 0.5)), Some("labels"), fade)
+        let base = voice_input_identity_with_fade("edit-a", bounds(0.3, 0.5), Some("labels"), fade)
             .unwrap();
         assert_eq!(
             base,
-            voice_input_identity_with_fade("edit-a", Some((0.3, 0.5)), Some("labels"), fade)
+            voice_input_identity_with_fade("edit-a", bounds(0.3, 0.5), Some("labels"), fade)
                 .unwrap()
         );
         let mut alt_fade = fade;
         alt_fade.cut_in_ms += 1.0;
         for changed in [
-            voice_input_identity_with_fade("edit-b", Some((0.3, 0.5)), Some("labels"), fade)
+            voice_input_identity_with_fade("edit-b", bounds(0.3, 0.5), Some("labels"), fade)
                 .unwrap(),
-            voice_input_identity_with_fade("edit-a", Some((0.3001, 0.5)), Some("labels"), fade)
+            voice_input_identity_with_fade("edit-a", bounds(0.3001, 0.5), Some("labels"), fade)
                 .unwrap(),
-            voice_input_identity_with_fade("edit-a", Some((0.3, 0.5001)), Some("labels"), fade)
+            voice_input_identity_with_fade("edit-a", bounds(0.3, 0.5001), Some("labels"), fade)
                 .unwrap(),
             voice_input_identity_with_fade("edit-a", None, Some("labels"), fade).unwrap(),
-            voice_input_identity_with_fade("edit-a", Some((0.3, 0.5)), Some("other"), fade)
+            voice_input_identity_with_fade("edit-a", bounds(0.3, 0.5), Some("other"), fade)
                 .unwrap(),
-            voice_input_identity_with_fade("edit-a", Some((0.3, 0.5)), None, fade).unwrap(),
-            voice_input_identity_with_fade("edit-a", Some((0.3, 0.5)), Some("labels"), alt_fade)
+            voice_input_identity_with_fade("edit-a", bounds(0.3, 0.5), None, fade).unwrap(),
+            voice_input_identity_with_fade("edit-a", bounds(0.3, 0.5), Some("labels"), alt_fade)
                 .unwrap(),
         ] {
             assert_ne!(base, changed);

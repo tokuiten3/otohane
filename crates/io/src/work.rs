@@ -138,7 +138,6 @@ pub struct Work {
     pub mute: Vec<Role>,
     pub se_labels: Option<PathBuf>,
     pub continuous_se_onset: ContinuousSeOnset,
-    pub discontinuous_pause_s: Option<PauseBoundsConfig>,
     pub(crate) marker_detection: Option<crate::observations::MarkerSettings>,
     pub resolved_settings: ResolvedSettings,
     pub provenance: ConfigProvenance,
@@ -151,6 +150,14 @@ pub struct Work {
 impl Work {
     pub fn work_root(&self) -> &Path {
         &self.work_root
+    }
+
+    pub fn pause_bounds(&self) -> Option<PauseBoundsConfig> {
+        let pause = self.resolved_settings.editing.pause;
+        Some(PauseBoundsConfig {
+            min_s: pause.min_s?,
+            max_s: pause.max_s?,
+        })
     }
 
     pub fn cast(&self) -> Option<&BTreeMap<String, CastMember>> {

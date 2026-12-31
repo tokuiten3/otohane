@@ -181,7 +181,7 @@ fn discontinuous_pause_bounds_are_build_only() {
         |work: &Work| prepare_track(work, "Tr1", prepare_options(work, None, &[])).unwrap();
     set("");
     let unset = Work::load(root).unwrap();
-    assert_eq!(unset.discontinuous_pause_s, None);
+    assert_eq!(unset.pause_bounds(), None);
     let baseline = prepare(&unset);
     let mut previous = baseline.build_settings_sha256;
     for (min_s, max_s) in [(0.0, 0.0), (0.5, 2.0), (0.5, 3.0)] {
@@ -190,7 +190,7 @@ fn discontinuous_pause_bounds_are_build_only() {
         ));
         let work = Work::load(root).unwrap();
         assert_eq!(
-            work.discontinuous_pause_s,
+            work.pause_bounds(),
             Some(PauseBoundsConfig { min_s, max_s })
         );
         let track = prepare(&work);
@@ -200,7 +200,7 @@ fn discontinuous_pause_bounds_are_build_only() {
         previous = track.build_settings_sha256;
     }
     set("editing:\n  pause: {min_s: null, max_s: null}\n");
-    assert_eq!(Work::load(root).unwrap().discontinuous_pause_s, None);
+    assert_eq!(Work::load(root).unwrap().pause_bounds(), None);
     for fields in [
         "min_s: -.inf, max_s: 2",
         "min_s: .nan, max_s: 2",

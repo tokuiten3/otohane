@@ -1,5 +1,4 @@
 use super::{
-    pauses::pause_bounds_from_work,
     timing::{ObservedEditTiming, PauseQuietKey},
     VoicePlanner,
 };
@@ -46,7 +45,7 @@ impl VoicePlanner<'_> {
         plan.update(b"otohane.retained-plan-inputs.v1\0");
         plan.update(self.program_clock.id().to_le_bytes());
         plan.update(self.program_clock.rate().hz().to_le_bytes());
-        if let Some(config) = pause_bounds_from_work(self.work) {
+        if let Some(config) = self.work.pause_bounds() {
             plan.update(config.min_s.to_bits().to_le_bytes());
             plan.update(config.max_s.to_bits().to_le_bytes());
         }

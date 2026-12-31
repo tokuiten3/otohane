@@ -1,5 +1,5 @@
 use super::{
-    pauses::{collect_pause_targets, pause_bounds_from_work, wait_drops},
+    pauses::{collect_pause_targets, wait_drops},
     stopped, PassCache,
 };
 use crate::pass::{
@@ -148,7 +148,7 @@ impl VoicePlanner<'_> {
         let Some(acoustics) = archive
             .acoustics
             .as_ref()
-            .filter(|_| pause_bounds_from_work(self.work).is_some() || !targets.is_empty())
+            .filter(|_| self.work.pause_bounds().is_some() || !targets.is_empty())
         else {
             if !targets.is_empty() {
                 return Err(invalid(

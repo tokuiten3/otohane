@@ -8,18 +8,8 @@ use crate::pass::{
 use crate::util::invalid;
 use otohane_io::{
     script::{CueMode, LineKind},
-    work::{PauseBoundsConfig, PreparedTrack, Work},
+    work::PreparedTrack,
 };
-
-pub(super) fn pause_bounds_from_work(work: &Work) -> Option<PauseBoundsConfig> {
-    match (
-        work.resolved_settings.editing.pause.min_s,
-        work.resolved_settings.editing.pause.max_s,
-    ) {
-        (Some(min_s), Some(max_s)) => Some(PauseBoundsConfig { min_s, max_s }),
-        _ => work.discontinuous_pause_s,
-    }
-}
 use otohane_plan::{
     decisions::{PointEdge, SourcePoint},
     edit_v3::{DropReasonV3, ReadyEditLedgerV3, SegmentKindV3},
@@ -136,7 +126,7 @@ impl VoicePlanner<'_> {
             }
             Ok(count as i64)
         };
-        let bounds = if let Some(config) = pause_bounds_from_work(self.work) {
+        let bounds = if let Some(config) = self.work.pause_bounds() {
             PauseBoundsFrames {
                 min_frames: frames(config.min_s)?,
                 max_frames: frames(config.max_s)?,

@@ -9,7 +9,7 @@ use crate::{
     work::{
         gain_reference_path, load_gain_reference, load_track_decisions,
         paths::{input, output},
-        AudioPaths, PauseBoundsConfig, ReferenceAudio, ReferenceKind, Role, Track, Work, WorkMode,
+        AudioPaths, ReferenceAudio, ReferenceKind, Role, Track, Work, WorkMode,
     },
 };
 use otohane_plan::snapshot::ContentHash;
@@ -362,16 +362,6 @@ impl Work {
             &decisions_by_track,
             gain_ref.as_ref(),
         )?;
-        let discontinuous_pause_s = match (
-            resolved_settings.editing.pause.min_s,
-            resolved_settings.editing.pause.max_s,
-        ) {
-            (Some(min_s), Some(max_s)) => Some(PauseBoundsConfig {
-                min_s: crate::settings_hash::normalize_zero(min_s),
-                max_s: crate::settings_hash::normalize_zero(max_s),
-            }),
-            _ => None,
-        };
         let config_sha256 = stage_hashes.analysis.clone();
         Ok(Self {
             project: project.into(),
@@ -388,7 +378,6 @@ impl Work {
             continuous_se_onset: continuous_onset_from_foundation(
                 resolved_settings.editing.se.continuous_onset,
             ),
-            discontinuous_pause_s,
             marker_detection,
             resolved_settings,
             provenance,
