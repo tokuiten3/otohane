@@ -1,3 +1,4 @@
+use super::super::SoundcraftError;
 use crate::projection::session::SeTrackProjection;
 use crate::projection::session::SessionProjection;
 use crate::projection::session::VoiceMediaReference;
@@ -10,19 +11,15 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-pub fn file_sha256(path: &Path) -> Result<String, String> {
-    file_sha256_typed(path).map_err(|e| e.to_string())
-}
-
-pub(super) fn file_sha256_typed(path: &Path) -> Result<String, super::render::SoundcraftError> {
+pub fn file_sha256(path: &Path) -> Result<String, SoundcraftError> {
     otohane_persistence::sha256_stable_file(path).map_err(|error| match error {
-        otohane_persistence::Error::Io(io) => super::render::SoundcraftError::io_path(io, path),
+        otohane_persistence::Error::Io(io) => SoundcraftError::io_path(io, path),
         other => other.to_string().into(),
     })
 }
 
-pub fn json_bytes(value: &Value) -> Result<Vec<u8>, String> {
-    let mut bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+pub fn json_bytes(value: &Value) -> serde_json::Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec_pretty(value)?;
     bytes.push(b'\n');
     Ok(bytes)
 }
@@ -32,18 +29,18 @@ fn frame(value: i128, name: &str, positive: bool) -> Result<i64, String> {
         .filter(|value| (((positive) as i64)..=(1i64 << 53) - 1).contains(value))
         .ok_or_else(|| format!("{name} must be a bounded integer sample"))
 }
-pub fn gain(value: f64, name: &str, fader: bool) -> Result<f64, String> {
+pub(super) fn gain(value: f64, name: &str, fader: bool) -> Result<f64, String> {
     if !value.is_finite() || value < -144.0 || value > if fader { 12.0 } else { 48.0 } {
         return Err(format!("{name} is outside SoundCraft's supported range"));
     }
     Ok(value)
 }
-pub fn mixer(volume: f64, pan: Vec<f64>, muted: bool) -> Result<Value, String> {
+fn mixer(volume: f64, pan: Vec<f64>, muted: bool) -> Result<Value, String> {
     Ok(
         json!({"volume_db": gain(volume,"track volume",true)?, "pan":pan,"mute":muted,"solo":false,"input":"None","output":"Main","inserts":vec![Value::Null;10],"sends":vec![Value::Null;10],"automation_mode":"Read"}),
     )
 }
-pub fn track(
+fn track(
     identifier: i64,
     name: &str,
     channels: i64,
@@ -142,12 +139,12 @@ pub struct SoundcraftSession {
     pub media: Vec<MediaRecord>,
 }
 
-pub(super) fn verify_soundcraft_session_typed(
+pub(super) fn verify_soundcraft_session(
     session: &SoundcraftSession,
-) -> Result<(), super::render::SoundcraftError> {
+) -> Result<(), SoundcraftError> {
     let bytes = std::fs::read(&session.session_path)
-        .map_err(|e| super::render::SoundcraftError::io_path(e, &session.session_path))?;
-    let document: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        .map_err(|e| SoundcraftError::io_path(e, &session.session_path))?;
+    let document: Value = serde_json::from_slice(&bytes)?;
     if document != session.document {
         return Err("SoundCraft session readback mismatch".into());
     }
@@ -182,14 +179,9 @@ pub(super) fn verify_soundcraft_session_typed(
     Ok(())
 }
 
-pub fn absolute(path: &str) -> Result<PathBuf, String> {
-    absolute_typed(path).map_err(|e| e.to_string())
-}
-pub(super) fn absolute_typed(path: &str) -> Result<PathBuf, super::render::SoundcraftError> {
-    let input = Path::new(path);
-    let expanded = expand_current_user(input)
-        .map_err(|e| super::render::SoundcraftError::io_path(e, input))?;
-    std::fs::canonicalize(expanded).map_err(|e| super::render::SoundcraftError::io_path(e, input))
+pub(super) fn absolute(path: &Path) -> Result<PathBuf, SoundcraftError> {
+    let expanded = expand_current_user(path).map_err(|e| SoundcraftError::io_path(e, path))?;
+    std::fs::canonicalize(expanded).map_err(|e| SoundcraftError::io_path(e, path))
 }
 fn file_format(path: &Path) -> Result<&'static str, String> {
     let info = otohane_audio::media::audio_io::sound_info(path).map_err(|e| e.to_string())?;
@@ -200,9 +192,9 @@ fn file_format(path: &Path) -> Result<&'static str, String> {
         format => Err(format!("unsupported referenced audio format: {format}")),
     }
 }
-fn preflight_media_typed(
+fn preflight_media(
     p: &SessionProjection,
-) -> Result<(Vec<MediaRecord>, Vec<Value>), super::render::SoundcraftError> {
+) -> Result<(Vec<MediaRecord>, Vec<Value>), SoundcraftError> {
     let mut media = Vec::new();
     let mut sources = Vec::new();
     let items = p
@@ -231,14 +223,12 @@ fn preflight_media_typed(
             )
         }));
     for (id, path, expected, frames, channels, rate, source_id) in items {
-        let path = absolute_typed(path)?;
-        let before = otohane_persistence::path_snapshot(&path)
-            .map_err(super::render::SoundcraftError::io)?;
-        let digest = file_sha256_typed(&path)?;
+        let path = absolute(Path::new(path))?;
+        let before = otohane_persistence::path_snapshot(&path)?;
+        let digest = file_sha256(&path)?;
         let info = otohane_audio::media::audio_io::sound_info(&path).map_err(|e| e.detail)?;
         let format = file_format(&path);
-        let after = otohane_persistence::path_snapshot(&path)
-            .map_err(super::render::SoundcraftError::io)?;
+        let after = otohane_persistence::path_snapshot(&path)?;
         if &digest != expected || file_identity(&before) != file_identity(&after) {
             return Err(format!("media SHA or stability mismatch: {id}").into());
         }
@@ -273,7 +263,7 @@ fn preflight_media_typed(
 }
 
 #[derive(Clone)]
-pub struct Region<'a> {
+struct Region<'a> {
     id: &'a str,
     track: &'a str,
     medium: &'a str,
@@ -304,10 +294,10 @@ fn native_region(r: crate::projection::session::ProjectedRegion<'_>) -> Result<R
     })
 }
 
-pub struct BuiltSession {
-    pub document: Value,
-    pub placements: Vec<Placement>,
-    pub media: Vec<MediaRecord>,
+struct BuiltSession {
+    document: Value,
+    placements: Vec<Placement>,
+    media: Vec<MediaRecord>,
 }
 fn select_voice_media<'a>(
     selected: &VoiceMediaReference,
@@ -612,28 +602,26 @@ fn build_soundcraft_session(
 pub(super) fn write_projection_session(
     p: &SessionProjection,
     root: &Path,
-) -> Result<SoundcraftSession, super::render::SoundcraftError> {
+) -> Result<SoundcraftSession, SoundcraftError> {
     validate_gains(p)?;
-    let (media, sources) = preflight_media_typed(p)?;
+    let (media, sources) = preflight_media(p)?;
     let mut built = build_soundcraft_session(p, media, sources)?;
     if let Some(parent) = root.parent() {
-        std::fs::create_dir_all(parent).map_err(super::render::SoundcraftError::io)?;
+        std::fs::create_dir_all(parent)?;
     }
-    std::fs::create_dir(root).map_err(|e| super::render::SoundcraftError::io_path(e, root))?;
+    std::fs::create_dir(root).map_err(|e| SoundcraftError::io_path(e, root))?;
     let result = (|| {
-        std::fs::create_dir(root.join("Audio Files"))
-            .map_err(super::render::SoundcraftError::io)?;
+        std::fs::create_dir(root.join("Audio Files"))?;
         package_se_media(p, root, &mut built)?;
         let path = root.join("program.scraft");
-        std::fs::write(&path, json_bytes(&built.document)?)
-            .map_err(super::render::SoundcraftError::io)?;
+        std::fs::write(&path, json_bytes(&built.document)?)?;
         let s = SoundcraftSession {
             session_path: path,
             document: built.document,
             placements: built.placements,
             media: built.media,
         };
-        verify_soundcraft_session_typed(&s)?;
+        verify_soundcraft_session(&s)?;
         Ok(s)
     })();
     if result.is_err() {
@@ -646,8 +634,7 @@ fn package_se_media(
     projection: &SessionProjection,
     root: &Path,
     built: &mut BuiltSession,
-) -> Result<(), super::render::SoundcraftError> {
-    use super::render::SoundcraftError;
+) -> Result<(), SoundcraftError> {
     use otohane_persistence::{create_immutable_file_from_path, CopyStrategy, COPY_CHUNK_BYTES};
     let se_ids: HashSet<_> = projection
         .se_media
@@ -668,9 +655,7 @@ fn package_se_media(
             .ok_or("SE media path has no extension")?;
         let relative = format!("Audio Files/se-{}.{suffix}", medium.id);
         let destination = root.join(&relative);
-        let size = std::fs::metadata(origin)
-            .map_err(SoundcraftError::io)?
-            .len();
+        let size = std::fs::metadata(origin)?.len();
         create_immutable_file_from_path(
             &destination,
             origin,
@@ -690,7 +675,7 @@ fn package_se_media(
     Ok(())
 }
 
-pub fn edit() -> Value {
+fn edit() -> Value {
     json!({"tool":"Smart","edit_mode":"Slip","selection":{"start":0,"end":0},"selected_tracks":[],"playhead":0,
         "grid":{"Note":{"value":"Sixteenth","dotted":false,"triplet":false}},"nudge":{"Seconds":1.0},"main_counter":"MinSecs","sub_counter":"Samples",
         "zoom":{"samples_per_px":1024.0,"scroll":0,"waveform_zoom":1.0,"presets":[64.0,256.0,1024.0,4096.0,16384.0]},
@@ -700,7 +685,7 @@ pub fn edit() -> Value {
         "midi_merge":false,"record_mode":"normal","loop_record":false,"quickpunch":false,"scrolling":"page","solo_mode":"sip",
         "pre_fader_metering":false,"delay_compensation":true,"keyboard_focus":"commands","timeline_selection":{"start":0,"end":0}})
 }
-pub fn assemble_document(sources: Vec<Value>, tracks: Vec<Value>, next_id: i64) -> Value {
+fn assemble_document(sources: Vec<Value>, tracks: Vec<Value>, next_id: i64) -> Value {
     json!({"format_version":1,"name":"otohane","sample_rate":48000,"bit_depth":"Int24","frame_rate":"Fps30","timecode_start":0,
         "tempo":{"tempos":[{"tick":0,"bpm":120.0}],"meters":[{"tick":0,"numerator":4,"denominator":4}]},"tracks":tracks,"sources":sources,
         "busses":[],"outputs":[{"name":"Out 1-2","first_channel":0,"format":"Stereo"}],"markers":[],"groups":[],"edit":edit(),"next_id":next_id})

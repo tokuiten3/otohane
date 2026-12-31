@@ -1,7 +1,7 @@
 use super::{
     bounce::Bounce,
     session::{self, SoundcraftSession},
-    wav::{restore_verified_wav, verify_soundcraft_wav_typed},
+    wav::{restore_verified_wav, verify_soundcraft_wav},
     SoundcraftError, WavReadback,
 };
 use crate::build_cache::{sha256_json, BuildCache, CacheKind, RenderCacheContext};
@@ -39,7 +39,7 @@ pub(super) fn write_stem(
     document: &Value,
 ) -> Result<PathBuf, SoundcraftError> {
     let path = root.join("session").join(format!("{name}.scraft"));
-    std::fs::write(&path, session::json_bytes(document)?).map_err(SoundcraftError::io)?;
+    std::fs::write(&path, session::json_bytes(document)?)?;
     Ok(path)
 }
 
@@ -68,7 +68,7 @@ fn bounce_cached_voice(
             track["kind"] == "Master" || track["id"].as_i64().is_some_and(|id| tracks.contains(&id))
         });
     }
-    let stem_sha256 = sha256_json(&document).map_err(|e| e.to_string())?;
+    let stem_sha256 = sha256_json(&document)?;
     let media = || {
         session
             .media
@@ -99,12 +99,11 @@ fn bounce_cached_voice(
         "product_code":otohane_foundation::product_code::current(),
         "voice_input_sha256":cache_context.and_then(|context| context.voice_input_sha256.as_deref()),
         "media":media_identity,
-    }))
-    .map_err(|e| e.to_string())?;
+    }))?;
     let kind = CacheKind::VoiceRender;
     if let Ok(hit) = cache.load::<Value>(kind, &key, SCHEMA) {
         if media().all(|m| {
-            session::file_sha256_typed(Path::new(&m.path)).is_ok_and(|sha| sha == m.content_sha256)
+            session::file_sha256(Path::new(&m.path)).is_ok_and(|sha| sha == m.content_sha256)
         }) {
             if let Ok(wave) = restore_verified_wav(cache, &hit, "voice.wav", output, extent) {
                 return Ok(wave);
@@ -113,7 +112,7 @@ fn bounce_cached_voice(
     }
     run()?;
     let wave = build_timing::measure(TimingStage::SoundcraftWavVerify, || {
-        verify_soundcraft_wav_typed(output, extent)
+        verify_soundcraft_wav(output, extent)
     })?;
     let _ = cache.store(
         kind,
@@ -183,7 +182,7 @@ pub(super) fn bounce_components(
                         _ => {
                             run()?;
                             build_timing::measure(TimingStage::SoundcraftWavVerify, || {
-                                verify_soundcraft_wav_typed(&output_path, extent)
+                                verify_soundcraft_wav(&output_path, extent)
                             })
                         }
                     }?;

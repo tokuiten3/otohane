@@ -246,7 +246,9 @@ fn soundcraft_producer_isolates_loop_regions_and_all_fade_segments() {
         .unwrap();
     let reference_pcm = verify_soundcraft_wav(&reference_path, 86400).unwrap();
     assert_eq!(
-        verify_soundcraft_wav(&reference_path, i64::MAX).unwrap_err(),
+        verify_soundcraft_wav(&reference_path, i64::MAX)
+            .unwrap_err()
+            .to_string(),
         "WAV PCM data length mismatch"
     );
     assert_eq!(
@@ -288,5 +290,6 @@ fn soundcraft_producer_isolates_loop_regions_and_all_fade_segments() {
     assert!(renderer
         .render(&regions, 0, 96000, &dir.path().join("wrong-renderer.wav"))
         .unwrap_err()
+        .to_string()
         .contains("renderer changed"));
 }

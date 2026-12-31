@@ -31,10 +31,10 @@ pub(super) fn measure(
         .iter()
         .filter_map(|t| t.speaker.as_deref().map(|s| (t.track_id.as_str(), s)))
         .collect();
-    let read = |name: &str| {
+    let read = |name: &str| -> Result<_, SoundcraftError> {
         let wav = wavs.get(name).ok_or("missing ear QC stem")?;
         let sha = ContentHash::parse_hex(&wav.wav_sha256).map_err(|e| e.to_string())?;
-        Pcm24File::open(&root.join(&wav.filename), sha).map_err(SoundcraftError::io)
+        Ok(Pcm24File::open(&root.join(&wav.filename), sha)?)
     };
     let mut sources = BTreeMap::<&str, Pcm24File>::new();
     let mut seen = std::collections::BTreeSet::new();
@@ -112,16 +112,14 @@ pub(super) fn measure(
                     if a < b {
                         for (sample, add) in overlay[(a - first) * 2..(b - first) * 2]
                             .iter_mut()
-                            .zip(sources[actor].read(a..b).map_err(SoundcraftError::io)?)
+                            .zip(sources[actor].read(a..b)?)
                         {
                             *sample += add;
                         }
                     }
                 }
-                let voice = sources[speaker]
-                    .read(first..last)
-                    .map_err(SoundcraftError::io)?;
-                let se = se.read(first..last).map_err(SoundcraftError::io)?;
+                let voice = sources[speaker].read(first..last)?;
+                let se = se.read(first..last)?;
 
                 for [main, fx, other] in &mut ears {
                     main.consume(&voice)?;

@@ -1,21 +1,30 @@
 use super::SoundcraftError;
 use otohane_foundation::quoted;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-const SESSION_TIMEOUT: Duration = Duration::from_secs(3600);
+const SESSION_TIMEOUT_S: u64 = 3600;
 
-pub fn run_with_timeout(args: &[String], timeout: Duration) -> Result<String, String> {
-    run_with_timeout_typed(args, timeout).map_err(|e| e.to_string())
+fn drain(mut pipe: impl Read + Send + 'static) -> JoinHandle<io::Result<Vec<u8>>> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes).map(|_| bytes)
+    })
 }
-fn run_with_timeout_typed(args: &[String], timeout: Duration) -> Result<String, SoundcraftError> {
-    run_configured(args, timeout, None)
+
+fn text(bytes: Vec<u8>) -> Result<String, SoundcraftError> {
+    Ok(String::from_utf8(bytes)
+        .map_err(|e| e.to_string())?
+        .replace("\r\n", "\n")
+        .replace('\r', "\n"))
 }
+
 pub(super) fn run_configured(
     args: &[String],
-    timeout: Duration,
+    timeout_s: u64,
     cache: Option<(&Path, &str)>,
 ) -> Result<String, SoundcraftError> {
     let (program, rest) = args.split_first().ok_or("empty command")?;
@@ -48,22 +57,17 @@ pub(super) fn run_configured(
     let mut child = command
         .spawn()
         .map_err(|e| SoundcraftError::io_path(e, Path::new(program)))?;
-    let mut stdout = child
+    let stdout = child
         .stdout
         .take()
         .ok_or("missing SoundCraft stdout pipe")?;
-    let mut stderr = child
+    let stderr = child
         .stderr
         .take()
         .ok_or("missing SoundCraft stderr pipe")?;
-    let out = std::thread::spawn(move || {
-        let mut v = Vec::new();
-        stdout.read_to_end(&mut v).map(|_| v)
-    });
-    let err = std::thread::spawn(move || {
-        let mut v = Vec::new();
-        stderr.read_to_end(&mut v).map(|_| v)
-    });
+    let out = drain(stdout);
+    let err = drain(stderr);
+    let timeout = Duration::from_secs(timeout_s);
     let start = Instant::now();
     let status = loop {
         if out.is_finished() && err.is_finished() {
@@ -73,7 +77,7 @@ pub(super) fn run_configured(
                 Err(error) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(SoundcraftError::io(error));
+                    return Err(error.into());
                 }
             }
         }
@@ -98,33 +102,16 @@ pub(super) fn run_configured(
                 .map(|s| quoted(s))
                 .collect::<Vec<_>>()
                 .join(", ");
-            let seconds = if timeout.subsec_nanos() == 0 {
-                timeout.as_secs().to_string()
-            } else {
-                timeout.as_secs_f64().to_string()
-            };
             return Err(
-                format!("Command '[{args_repr}]' timed out after {seconds} seconds").into(),
+                format!("Command '[{args_repr}]' timed out after {timeout_s} seconds").into(),
             );
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    let out = out
-        .join()
-        .map_err(|_| "stdout reader failed")?
-        .map_err(SoundcraftError::io)?;
-    let err = err
-        .join()
-        .map_err(|_| "stderr reader failed")?
-        .map_err(SoundcraftError::io)?;
-    let out = String::from_utf8(out)
-        .map_err(|e| e.to_string())?
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
-    let err = String::from_utf8(err)
-        .map_err(|e| e.to_string())?
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
+    let out = out.join().map_err(|_| "stdout reader failed")??;
+    let err = err.join().map_err(|_| "stderr reader failed")??;
+    let out = text(out)?;
+    let err = text(err)?;
     if !status.success() {
         #[cfg(unix)]
         let code = {
@@ -144,8 +131,9 @@ pub(super) fn run_configured(
     }
     Ok(out)
 }
-pub fn run(args: &[String]) -> Result<String, String> {
-    run_with_timeout(args, SESSION_TIMEOUT)
+
+pub(super) fn run(args: &[String]) -> Result<String, SoundcraftError> {
+    run_configured(args, SESSION_TIMEOUT_S, None)
 }
 
 pub(super) fn run_session(
@@ -162,5 +150,56 @@ pub(super) fn run_session(
     .into_iter()
     .chain(command)
     .collect();
-    run_with_timeout_typed(&args, SESSION_TIMEOUT)
+    run(&args)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn shell(script: &str, timeout_s: u64) -> Result<String, String> {
+        run_configured(
+            &["/bin/sh".into(), "-c".into(), script.into()],
+            timeout_s,
+            None,
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn output_uses_unix_newlines() {
+        assert_eq!(
+            shell("printf 'a\\r\\nb\\rc\\n'; printf ignored >&2", 60).unwrap(),
+            "a\nb\nc\n"
+        );
+    }
+
+    #[test]
+    fn failure_reports_the_status_and_trimmed_stderr() {
+        assert_eq!(
+            shell("printf partial; printf ' no plug-in\\r\\n' >&2; exit 3", 60).unwrap_err(),
+            "SoundCraft command failed (3): no plug-in"
+        );
+        assert_eq!(
+            shell("kill -TERM $$", 60).unwrap_err(),
+            "SoundCraft command failed (-15): "
+        );
+    }
+
+    #[test]
+    fn a_missing_program_is_named() {
+        let error = run(&["/missing/soundcraft".into()]).unwrap_err();
+        assert!(
+            error.to_string().starts_with("/missing/soundcraft: "),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn timeout_stops_the_command_and_quotes_it() {
+        assert_eq!(
+            shell("sleep 30", 1).unwrap_err(),
+            r#"Command '["/bin/sh", "-c", "sleep 30"]' timed out after 1 seconds"#
+        );
+    }
 }

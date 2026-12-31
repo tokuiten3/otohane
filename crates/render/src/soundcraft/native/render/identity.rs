@@ -11,8 +11,7 @@ pub struct BinaryIdentity {
     pub checkout_root: Option<String>,
 }
 
-pub(super) fn binary_identity_typed(binary: &Path) -> Result<BinaryIdentity, SoundcraftError> {
-    let binary = session::absolute_typed(&binary.to_string_lossy())?;
+pub(super) fn binary_identity(binary: &Path) -> Result<BinaryIdentity, SoundcraftError> {
     let binary_name = binary
         .file_name()
         .ok_or("SoundCraft binary path has no file name")?
@@ -20,7 +19,7 @@ pub(super) fn binary_identity_typed(binary: &Path) -> Result<BinaryIdentity, Sou
         .into_owned();
     Ok(BinaryIdentity {
         commit: None,
-        binary_sha256: session::file_sha256_typed(&binary)?,
+        binary_sha256: session::file_sha256(binary)?,
         binary_path: binary_name,
         checkout_dirty: None,
         checkout_root: None,
@@ -36,7 +35,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let binary = dir.path().join("soundcraft");
         std::fs::write(&binary, b"fake-binary").unwrap();
-        let id = binary_identity_typed(&binary).unwrap();
+        let id = binary_identity(&binary).unwrap();
         assert_eq!(id.commit, None);
         assert_eq!(id.checkout_dirty, None);
         assert_eq!(id.checkout_root, None);

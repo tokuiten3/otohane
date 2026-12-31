@@ -32,46 +32,46 @@ fn mute_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
         _ => Err(serde::de::Error::custom("expected a boolean or 0/1")),
     }
 }
-#[derive(Debug, Clone, Deserialize)]
-pub struct InspectionSource {
-    pub id: i64,
-    pub path: String,
-    pub channels: i64,
-    pub frames: i64,
+#[derive(Deserialize)]
+struct InspectionSource {
+    id: i64,
+    path: String,
+    channels: i64,
+    frames: i64,
     #[serde(default)]
-    pub loaded: bool,
+    loaded: bool,
 }
-#[derive(Debug, Clone, Deserialize)]
-pub struct InspectionClip {
-    pub id: i64,
-    pub start: i64,
-    pub length: i64,
-    pub offset: i64,
-    pub source: i64,
-    pub fade_in: i64,
-    pub fade_out: i64,
+#[derive(Deserialize)]
+struct InspectionClip {
+    id: i64,
+    start: i64,
+    length: i64,
+    offset: i64,
+    source: i64,
+    fade_in: i64,
+    fade_out: i64,
     #[serde(deserialize_with = "mute_bool")]
-    pub muted: bool,
+    muted: bool,
     #[serde(deserialize_with = "finite_f64")]
-    pub gain_db: f64,
+    gain_db: f64,
 }
-#[derive(Debug, Clone, Deserialize)]
-pub struct InspectionTrack {
-    pub id: i64,
+#[derive(Deserialize)]
+struct InspectionTrack {
+    id: i64,
     #[serde(deserialize_with = "finite_f64s")]
-    pub pan: Vec<f64>,
+    pan: Vec<f64>,
     #[serde(deserialize_with = "finite_f64")]
-    pub volume_db: f64,
+    volume_db: f64,
     #[serde(deserialize_with = "mute_bool")]
-    pub mute: bool,
-    pub comments: String,
+    mute: bool,
+    comments: String,
     #[serde(default)]
-    pub clips: Vec<InspectionClip>,
+    clips: Vec<InspectionClip>,
 }
-#[derive(Debug, Clone, Deserialize)]
-pub struct EngineInspection {
-    pub sources: Vec<InspectionSource>,
-    pub tracks: Vec<InspectionTrack>,
+#[derive(Deserialize)]
+struct EngineInspection {
+    sources: Vec<InspectionSource>,
+    tracks: Vec<InspectionTrack>,
 }
 fn isclose(a: f64, b: f64, rel: f64, abs: f64) -> bool {
     if a == b {
@@ -82,10 +82,7 @@ fn isclose(a: f64, b: f64, rel: f64, abs: f64) -> bool {
     }
     (a - b).abs() <= abs.max(rel * a.abs().max(b.abs()))
 }
-pub fn inspect(binary: &Path, session: &SoundcraftSession) -> Result<Value, String> {
-    inspect_typed(binary, session).map_err(|e| e.to_string())
-}
-pub(super) fn inspect_typed(
+pub(super) fn inspect(
     binary: &Path,
     session: &SoundcraftSession,
 ) -> Result<Value, SoundcraftError> {
@@ -98,9 +95,8 @@ pub(super) fn inspect_typed(
 }
 
 fn verify_inspection(output: &str, session: &SoundcraftSession) -> Result<Value, SoundcraftError> {
-    let observed: Value = serde_json::from_str(output).map_err(|e| e.to_string())?;
-    let parsed: EngineInspection =
-        serde_json::from_value(observed.clone()).map_err(|e| e.to_string())?;
+    let observed: Value = serde_json::from_str(output)?;
+    let parsed: EngineInspection = serde_json::from_value(observed.clone())?;
     let expected_sources = session.document["sources"]
         .as_array()
         .ok_or("invalid sources")?;
@@ -198,13 +194,13 @@ fn verify_inspection(output: &str, session: &SoundcraftSession) -> Result<Value,
     }
     Ok(observed)
 }
-pub(super) fn check_media_typed(session: &SoundcraftSession) -> Result<(), SoundcraftError> {
+pub(super) fn check_media(session: &SoundcraftSession) -> Result<(), SoundcraftError> {
     let root = session
         .session_path
         .parent()
         .ok_or("SoundCraft session has no parent")?;
     for m in &session.media {
-        if session::file_sha256_typed(&root.join(&m.path))? != m.content_sha256 {
+        if session::file_sha256(&root.join(&m.path))? != m.content_sha256 {
             return Err("referenced media changed during SoundCraft export".into());
         }
     }

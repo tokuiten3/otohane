@@ -1,5 +1,8 @@
 use super::{
-    bounce::Bounce, process::run_configured, run, session, verify_soundcraft_wav_typed,
+    bounce::Bounce,
+    process::{run, run_configured},
+    session,
+    wav::verify_soundcraft_wav,
     SoundcraftError,
 };
 use otohane_audio::{
@@ -95,7 +98,7 @@ fn response(line: &str, command: &str) -> Result<Value> {
 
 fn require_feature(binary: &Path, command: &str, parameter: &str) -> Result<()> {
     let description = run(&[path_str(binary)?.into(), "describe".into(), command.into()])
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).map_err(|e| e.to_string()));
+        .and_then(|raw| Ok(serde_json::from_str::<Value>(&raw)?));
     if description.as_ref().is_ok_and(|doc| {
         doc["id"] == command
             && (parameter.is_empty()
@@ -105,7 +108,7 @@ fn require_feature(binary: &Path, command: &str, parameter: &str) -> Result<()> 
     }) {
         return Ok(());
     }
-    Err(format!("SoundCraft lacks {command} {parameter}. Remove the option or set OTOHANE_SOUNDCRAFT_BINARY to a compatible build. {}",description.err().unwrap_or_default()).into())
+    Err(format!("SoundCraft lacks {command} {parameter}. Remove the option or set OTOHANE_SOUNDCRAFT_BINARY to a compatible build. {}",description.err().map(|e| e.to_string()).unwrap_or_default()).into())
 }
 
 fn verify_bounce(result: &Value, cache: bool, hosted: bool) -> Result<()> {
@@ -427,17 +430,17 @@ impl Job<'_> {
             script.push_str(&format!("file.bounce_mix {params}\n"));
         }
         let file = root.join("commands.txt");
-        fs::write(&file, script).map_err(SoundcraftError::io)?;
+        fs::write(&file, script)?;
         let output = run_configured(
             &[
                 path_str(self.binary)?.into(),
                 "script".into(),
                 path_str(&file)?.into(),
             ],
-            std::time::Duration::from_secs(opts.timeout),
+            opts.timeout,
             opts.cache.as_deref().map(|p| (p, self.epoch.as_str())),
         )?;
-        fs::remove_file(file).map_err(SoundcraftError::io)?;
+        fs::remove_file(file)?;
         let mut lines = output
             .lines()
             .skip_while(|s| !s.starts_with("session.inspect: "));
@@ -475,8 +478,8 @@ impl Job<'_> {
             }
             let (mut wav, lra, correlation) = meters::read(&path, end - from)?;
             if from < start {
-                trim_preroll(&path, end - start, start - from).map_err(SoundcraftError::io)?;
-                wav = verify_soundcraft_wav_typed(&path, end - start)?;
+                trim_preroll(&path, end - start, start - from)?;
+                wav = verify_soundcraft_wav(&path, end - start)?;
             }
             waves[name] = json!({
                 "wav": wav,"insert_cache":result["insert_cache"],"failed_plugins":result["failed_plugins"],"refused_state":result["refused_state"], "meter_range": [from, end], "lufs": result["lufs"],
@@ -538,7 +541,7 @@ pub fn render(
     let mut extra_sources = BTreeMap::new();
     for t in &config.tracks {
         if let Some(source) = &t.source {
-            let src = source.canonicalize().map_err(SoundcraftError::io)?;
+            let src = source.canonicalize()?;
             let info = sound_info(&src).map_err(|e| e.detail)?;
             if (info.samplerate, info.channels, info.frames) != (48000, 2, frames) {
                 return Err("extra tracks require aligned stereo 48k audio".into());
@@ -559,7 +562,7 @@ pub fn render(
     let waves = job.bounce(&path, [start, end], range.is_some())?;
     let mut doc = config.verify(&path)?;
     attach_stems(&mut doc, &inputs, frames)?;
-    fs::write(&path, session::json_bytes(&doc)?).map_err(SoundcraftError::io)?;
+    fs::write(&path, session::json_bytes(&doc)?)?;
     for (src, sha) in &extra_paths {
         if session::file_sha256(src)? != *sha {
             return Err("extra track changed during mix".into());

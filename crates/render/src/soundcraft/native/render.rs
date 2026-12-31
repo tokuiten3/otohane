@@ -10,87 +10,26 @@ mod wav;
 
 pub use ears::EarFinding;
 pub use identity::BinaryIdentity;
-pub use inspection::{
-    inspect, EngineInspection, InspectionClip, InspectionSource, InspectionTrack,
-};
-pub use isolated_se::{IsolatedSeRender, IsolatedSeRenderer};
-pub use process::{run, run_with_timeout};
-pub use wav::{verify_bus_sum, verify_soundcraft_wav, WavReadback};
+pub use isolated_se::IsolatedSeRenderer;
+pub use wav::{verify_bus_sum, WavReadback};
 
-use super::session;
+use super::{super::SoundcraftError, session};
 use crate::build_cache::RenderCacheContext;
 use crate::build_timing::{self, TimingStage};
 use crate::projection::session::SessionProjection;
 use bounce::Bounce;
-use identity::binary_identity_typed;
-use inspection::{check_media_typed, inspect_typed};
+use identity::binary_identity;
+use inspection::{check_media, inspect};
 use otohane_persistence::move_path;
 use otohane_plan::snapshot::ContentHash;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashSet},
-    path::{Path, PathBuf},
+    path::Path,
 };
 use stems::{bounce_components, join_bounce, stem_document, write_stem};
-use wav::verify_soundcraft_wav_typed;
-
-#[derive(Debug)]
-pub enum SoundcraftError {
-    Io {
-        source: std::io::Error,
-        path: Option<PathBuf>,
-    },
-    Command {
-        code: i32,
-        stderr: String,
-    },
-    Contract(String),
-}
-impl SoundcraftError {
-    pub(super) fn io(source: std::io::Error) -> Self {
-        Self::Io { source, path: None }
-    }
-    pub(super) fn io_path(source: std::io::Error, path: &Path) -> Self {
-        Self::Io {
-            source,
-            path: Some(path.to_path_buf()),
-        }
-    }
-}
-impl From<String> for SoundcraftError {
-    fn from(s: String) -> Self {
-        Self::Contract(s)
-    }
-}
-impl From<&str> for SoundcraftError {
-    fn from(s: &str) -> Self {
-        Self::Contract(s.into())
-    }
-}
-impl std::fmt::Display for SoundcraftError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Io {
-                source,
-                path: Some(path),
-            } => write!(f, "{}: {source}", path.display()),
-            Self::Io { source, .. } => source.fmt(f),
-            Self::Command { code, stderr } => {
-                write!(f, "SoundCraft command failed ({code}): {stderr}")
-            }
-            Self::Contract(s) => f.write_str(s),
-        }
-    }
-}
-impl std::error::Error for SoundcraftError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Io { source, .. } => Some(source),
-            _ => None,
-        }
-    }
-}
+use wav::verify_soundcraft_wav;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProjectionRender {
@@ -223,30 +162,28 @@ fn render_selected_projection(
     {
         return Err("SoundCraft projection requires one selected voice medium per speaker".into());
     }
-    let root = std::path::absolute(output).map_err(SoundcraftError::io)?;
+    let root = std::path::absolute(output)?;
     let parent = root.parent().ok_or("output has no parent")?;
     if root.symlink_metadata().is_ok() {
         return Err("SoundCraft output directory already exists".into());
     }
-    std::fs::create_dir_all(parent).map_err(SoundcraftError::io)?;
+    std::fs::create_dir_all(parent)?;
     let stage = tempfile::Builder::new()
         .prefix(".otohane-soundcraft-")
-        .tempdir_in(parent)
-        .map_err(SoundcraftError::io)?;
-    let binary = session::absolute_typed(
-        binary
-            .to_str()
-            .ok_or("SoundCraft binary path is not UTF-8")?,
-    )?;
+        .tempdir_in(parent)?;
+    if binary.to_str().is_none() {
+        return Err("SoundCraft binary path is not UTF-8".into());
+    }
+    let binary = session::absolute(binary)?;
     let identity = build_timing::measure(TimingStage::SoundcraftBinaryHash, || {
-        binary_identity_typed(&binary)
+        binary_identity(&binary)
     })?;
     let session = build_timing::measure(TimingStage::SoundcraftSessionWrite, || {
         session::write_projection_session(&projection, &stage.path().join("session"))
     })?;
     let mut inspection = build_timing::measure(TimingStage::SoundcraftInspect, || {
         build_timing::record_process_launch(TimingStage::SoundcraftInspect);
-        inspect_typed(&binary, &session)
+        inspect(&binary, &session)
     })?;
     inspection["path"] = json!("session/program.scraft");
     if let Some(sources) = inspection["sources"].as_array_mut() {
@@ -304,7 +241,7 @@ fn render_selected_projection(
     for ((name, _, stem), run) in lanes.into_iter().zip(lane_runs) {
         run?;
         commands.push(Bounce::new("", 0, extent).manifest_command(&name));
-        wavs.insert(name, verify_soundcraft_wav_typed(&stem, extent)?);
+        wavs.insert(name, verify_soundcraft_wav(&stem, extent)?);
         stems.push(stem);
     }
     if !stems.is_empty() {
@@ -316,11 +253,9 @@ fn render_selected_projection(
         )?;
     }
 
-    build_timing::measure(TimingStage::SoundcraftMediaVerify, || {
-        check_media_typed(&session)
-    })?;
+    build_timing::measure(TimingStage::SoundcraftMediaVerify, || check_media(&session))?;
     if build_timing::measure(TimingStage::SoundcraftBinaryHash, || {
-        binary_identity_typed(&binary)
+        binary_identity(&binary)
     })? != identity
     {
         return Err("SoundCraft binary changed during export".into());
@@ -330,7 +265,7 @@ fn render_selected_projection(
         snapshot_sha256: binding.snapshot_sha256.to_hex(),
         ir_sha256: binding.ir_sha256.to_hex(),
         soundcraft: identity,
-        session_sha256: session::file_sha256_typed(&session.session_path)?,
+        session_sha256: session::file_sha256(&session.session_path)?,
         ear_findings: if stems.is_empty() {
             vec![]
         } else {
@@ -344,9 +279,8 @@ fn render_selected_projection(
     };
     std::fs::write(
         stage.path().join("render-manifest.json"),
-        session::json_bytes(&serde_json::to_value(&result).map_err(|e| e.to_string())?)?,
-    )
-    .map_err(SoundcraftError::io)?;
+        session::json_bytes(&serde_json::to_value(&result)?)?,
+    )?;
     move_path(stage.path(), &root).map_err(|e| e.to_string())?;
     Ok(result)
 }

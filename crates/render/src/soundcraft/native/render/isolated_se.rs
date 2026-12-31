@@ -1,7 +1,8 @@
 use super::{
     bounce::Bounce,
     session::{self, file_sha256},
-    verify_soundcraft_wav, ProjectionRender, WavReadback,
+    wav::{restore_verified_wav, verify_soundcraft_wav},
+    ProjectionRender, SoundcraftError, WavReadback,
 };
 use crate::build_cache::{sha256_json, BuildCache, CacheKind};
 use crate::build_timing::{self, TimingStage};
@@ -42,22 +43,20 @@ impl IsolatedSeRenderer {
         binary: &Path,
         rendered: &Path,
         projection: &ProjectionRender,
-    ) -> Result<Self, String> {
-        let manifest: Value = serde_json::from_slice(
-            &std::fs::read(rendered.join("render-manifest.json")).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
+    ) -> Result<Self, SoundcraftError> {
+        let manifest: Value =
+            serde_json::from_slice(&std::fs::read(rendered.join("render-manifest.json"))?)?;
         if manifest["schema_version"] != projection.schema_version {
             return Err("isolated SE requires a SoundCraft program manifest".into());
         }
-        let binary = session::absolute(&binary.to_string_lossy())?;
+        let binary = session::absolute(binary)?;
         let renderer_binary_sha256 = file_sha256(&binary)?;
         if manifest["soundcraft"]["binary_sha256"].as_str() != Some(renderer_binary_sha256.as_str())
         {
             return Err("isolated SE renderer differs from the program renderer".into());
         }
-        let placements = serde_json::to_value(&projection.placements).map_err(|e| e.to_string())?;
-        let media = serde_json::to_value(&projection.media).map_err(|e| e.to_string())?;
+        let placements = serde_json::to_value(&projection.placements)?;
+        let media = serde_json::to_value(&projection.media)?;
         if manifest["snapshot_sha256"] != projection.snapshot_sha256
             || manifest["ir_sha256"] != projection.ir_sha256
             || manifest["session_sha256"] != projection.session_sha256
@@ -67,15 +66,13 @@ impl IsolatedSeRenderer {
         {
             return Err("isolated SE manifest differs from verified program readback".into());
         }
-        let session_path =
-            session::absolute(&rendered.join("session/program.scraft").to_string_lossy())?;
-        let document_bytes = std::fs::read(&session_path).map_err(|e| e.to_string())?;
+        let session_path = session::absolute(&rendered.join("session/program.scraft"))?;
+        let document_bytes = std::fs::read(&session_path)?;
         let session_sha256 = format!("{:x}", Sha256::digest(&document_bytes));
         if manifest["session_sha256"].as_str() != Some(session_sha256.as_str()) {
             return Err("isolated SE session differs from the program manifest".into());
         }
-        let mut document: Value =
-            serde_json::from_slice(&document_bytes).map_err(|e| e.to_string())?;
+        let mut document: Value = serde_json::from_slice(&document_bytes)?;
         if document["sample_rate"] != 48000 {
             return Err("isolated SE requires the original 48000 Hz program".into());
         }
@@ -95,8 +92,7 @@ impl IsolatedSeRenderer {
             .as_i64()
             .filter(|v| *v > 0)
             .ok_or("program manifest has no frame count")?;
-        let placements =
-            serde_json::from_value(manifest["placements"].clone()).map_err(|e| e.to_string())?;
+        let placements = serde_json::from_value(manifest["placements"].clone())?;
         let bound_media = projection
             .media
             .iter()
@@ -117,7 +113,7 @@ impl IsolatedSeRenderer {
         })
     }
 
-    fn require_renderer(&self) -> Result<(), String> {
+    fn require_renderer(&self) -> Result<(), SoundcraftError> {
         if file_sha256(&self.binary)? != self.renderer_binary_sha256 {
             return Err("isolated SE renderer changed after the program was rendered".into());
         }
@@ -130,12 +126,12 @@ impl IsolatedSeRenderer {
         start: i64,
         end: i64,
         output: &Path,
-    ) -> Result<IsolatedSeRender, String> {
+    ) -> Result<IsolatedSeRender, SoundcraftError> {
         if start < 0 || end <= start || end > self.frame_count {
             return Err("isolated SE range is outside the program".into());
         }
         let IsolatedSession { document, media } = self.isolated_session(region_ids)?;
-        let verify_media = || -> Result<(), String> {
+        let verify_media = || -> Result<(), SoundcraftError> {
             for (path, sha) in &media {
                 if file_sha256(path)? != *sha {
                     return Err("isolated SE media changed after program playback".into());
@@ -143,18 +139,17 @@ impl IsolatedSeRenderer {
             }
             Ok(())
         };
-        let output = std::path::absolute(output).map_err(|e| e.to_string())?;
+        let output = std::path::absolute(output)?;
         if output.symlink_metadata().is_ok() {
             return Err("isolated SE output already exists".into());
         }
         let parent = output.parent().ok_or("isolated SE output has no parent")?;
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(parent)?;
         let scratch = tempfile::Builder::new()
             .prefix(".isolated-se-")
-            .tempdir_in(parent)
-            .map_err(|e| e.to_string())?;
+            .tempdir_in(parent)?;
         let path = scratch.path().join("isolated.scraft");
-        std::fs::write(&path, session::json_bytes(&document)?).map_err(|e| e.to_string())?;
+        std::fs::write(&path, session::json_bytes(&document)?)?;
         let isolated_session_sha256 = file_sha256(&path)?;
         let media_identity: Vec<_> = media.iter().map(|(_, sha)| json!({"sha256":sha})).collect();
         let mut key_document = document.clone();
@@ -167,7 +162,7 @@ impl IsolatedSeRenderer {
                 source["path"] = json!("content-sha256-bound");
             }
         }
-        let isolated_key_sha256 = sha256_json(&key_document).map_err(|e| e.to_string())?;
+        let isolated_key_sha256 = sha256_json(&key_document)?;
         let cache_key = sha256_json(&json!({
             "schema":"otohane.isolated-se-render.v1",
             "isolated_session_sha256":isolated_key_sha256,
@@ -179,8 +174,7 @@ impl IsolatedSeRenderer {
             "bit_depth":24,
             "product_code":otohane_foundation::product_code::current(),
             "media":media_identity,
-        }))
-        .map_err(|e| e.to_string())?;
+        }))?;
         let cache = BuildCache::from_env();
         let cached = cache.as_ref().and_then(|cache| {
             let hit = cache
@@ -191,9 +185,9 @@ impl IsolatedSeRenderer {
                 )
                 .ok()?;
             build_timing::measure(TimingStage::IsolatedSeMediaVerify, verify_media).ok()?;
-            super::wav::restore_verified_wav(cache, &hit, "se.wav", &output, end - start).ok()
+            restore_verified_wav(cache, &hit, "se.wav", &output, end - start).ok()
         });
-        let result = (|| {
+        let result = (|| -> Result<_, SoundcraftError> {
             let wav = if let Some(wav) = cached {
                 wav
             } else {
@@ -201,9 +195,7 @@ impl IsolatedSeRenderer {
                 build_timing::measure(TimingStage::IsolatedSeMediaVerify, verify_media)?;
                 let response = build_timing::measure(TimingStage::IsolatedSeBounce, || {
                     build_timing::record_process_launch(TimingStage::IsolatedSeBounce);
-                    Bounce::new(&output.to_string_lossy(), start, end)
-                        .run(&self.binary, &path)
-                        .map_err(|e| e.to_string())
+                    Bounce::new(&output.to_string_lossy(), start, end).run(&self.binary, &path)
                 })?;
                 self.require_renderer()?;
                 build_timing::measure(TimingStage::IsolatedSeMediaVerify, verify_media)?;
@@ -238,7 +230,10 @@ impl IsolatedSeRenderer {
         result
     }
 
-    fn isolated_session(&self, region_ids: &[String]) -> Result<IsolatedSession<'_>, String> {
+    fn isolated_session(
+        &self,
+        region_ids: &[String],
+    ) -> Result<IsolatedSession<'_>, SoundcraftError> {
         let wanted: HashSet<_> = region_ids.iter().map(String::as_str).collect();
         if wanted.is_empty() || wanted.len() != region_ids.len() {
             return Err("isolated SE region selection must be nonempty and unique".into());

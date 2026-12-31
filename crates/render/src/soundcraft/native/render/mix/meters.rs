@@ -41,8 +41,8 @@ pub(super) fn read(
     path: &Path,
     frames: i64,
 ) -> Result<(WavReadback, Option<f64>, Option<f64>), SoundcraftError> {
-    let mut meter = LoudnessMeter::with_window(&[1., 1.], 48_000, 3000)
-        .map_err(|e| SoundcraftError::io(io::Error::other(e)))?;
+    let mut meter =
+        LoudnessMeter::with_window(&[1., 1.], 48_000, 3000).map_err(io::Error::other)?;
     let mut stereo = Stereo::default();
     let mut pcm = Vec::with_capacity(8192);
     let wav = scan_soundcraft_wav(path, frames, |chunk| {
@@ -58,9 +58,7 @@ pub(super) fn read(
         meter.consume(&pcm).map_err(io::Error::other)?;
         Ok(())
     })?;
-    let short = meter
-        .finish()
-        .map_err(|e| SoundcraftError::io(io::Error::other(e)))?;
+    let short = meter.finish().map_err(io::Error::other)?;
     Ok((
         wav,
         range(short.blocks.iter().step_by(10).map(|b| b.weighted_energy)),

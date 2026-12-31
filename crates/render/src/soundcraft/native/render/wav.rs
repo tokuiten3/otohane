@@ -15,10 +15,7 @@ pub struct WavReadback {
     pub pcm_sha256: String,
 }
 
-pub fn verify_soundcraft_wav(path: &Path, frame_count: i64) -> Result<WavReadback, String> {
-    verify_soundcraft_wav_typed(path, frame_count).map_err(|e| e.to_string())
-}
-pub(super) fn verify_soundcraft_wav_typed(
+pub(super) fn verify_soundcraft_wav(
     path: &Path,
     frame_count: i64,
 ) -> Result<WavReadback, SoundcraftError> {
@@ -67,26 +64,23 @@ pub(super) fn scan_soundcraft_wav(
     {
         return Err("unknown extended format".into());
     }
-    file.seek(SeekFrom::Start(0)).map_err(SoundcraftError::io)?;
+    file.seek(SeekFrom::Start(0))?;
     let mut whole = Sha256::new();
     let mut digest = Sha256::new();
-    if std::io::copy(&mut (&mut file).take(offset), &mut whole).map_err(SoundcraftError::io)?
-        != offset
-    {
+    if std::io::copy(&mut (&mut file).take(offset), &mut whole)? != offset {
         return Err("WAV header truncated".into());
     }
     let mut buf = [0u8; 4096 * 6];
     let mut remaining = size;
     while remaining > 0 {
         let n = remaining.min(buf.len() as u64) as usize;
-        file.read_exact(&mut buf[..n])
-            .map_err(SoundcraftError::io)?;
+        file.read_exact(&mut buf[..n])?;
         whole.update(&buf[..n]);
         digest.update(&buf[..n]);
-        consume(&buf[..n]).map_err(SoundcraftError::io)?;
+        consume(&buf[..n])?;
         remaining -= n as u64;
     }
-    std::io::copy(&mut file, &mut whole).map_err(SoundcraftError::io)?;
+    std::io::copy(&mut file, &mut whole)?;
     Ok(WavReadback {
         filename: path
             .file_name()
@@ -104,12 +98,11 @@ pub(super) fn scan_soundcraft_wav(
 
 pub fn verify_bus_sum(bus: &Path, stems: &[PathBuf]) -> Result<(), SoundcraftError> {
     use otohane_io::audio::AudioReader;
-    let mut output = AudioReader::open(bus).map_err(SoundcraftError::io)?;
+    let mut output = AudioReader::open(bus)?;
     let mut readers = stems
         .iter()
         .map(|path| AudioReader::open(path))
-        .collect::<std::io::Result<Vec<_>>>()
-        .map_err(SoundcraftError::io)?;
+        .collect::<std::io::Result<Vec<_>>>()?;
     if output.info().channels != 2
         || readers.iter().any(|r| {
             r.info().frames != output.info().frames
@@ -125,19 +118,13 @@ pub fn verify_bus_sum(bus: &Path, stems: &[PathBuf]) -> Result<(), SoundcraftErr
     let mut sum = vec![0.; 8192];
     let tolerance = (1 + readers.len()) as f64 / (2. * 8388608.) + f64::from(f32::EPSILON);
     loop {
-        let n = output
-            .read_frames(&mut block)
-            .map_err(SoundcraftError::io)?;
+        let n = output.read_frames(&mut block)?;
         if n == 0 {
             break;
         }
         sum.fill(0.);
         for reader in &mut readers {
-            if reader
-                .read_frames(&mut stem[..2 * n])
-                .map_err(SoundcraftError::io)?
-                != n
-            {
+            if reader.read_frames(&mut stem[..2 * n])? != n {
                 return Err("short bus stem".into());
             }
             for (acc, sample) in sum.iter_mut().zip(&stem).take(2 * n) {
@@ -169,10 +156,8 @@ pub(super) fn restore_verified_wav<T>(
         .payloads
         .get(name)
         .ok_or("cached WAV has no payload identity")?;
-    cache
-        .restore_file(&hit.directory.join(name), output)
-        .map_err(SoundcraftError::io)?;
-    let verified = verify_soundcraft_wav_typed(output, frames).and_then(|wave| {
+    cache.restore_file(&hit.directory.join(name), output)?;
+    let verified = verify_soundcraft_wav(output, frames).and_then(|wave| {
         if wave.wav_sha256 != expected.sha256 {
             return Err("restored WAV differs from cache payload identity".into());
         }
