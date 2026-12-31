@@ -29,15 +29,21 @@ fn frame(value: i128, name: &str, positive: bool) -> Result<i64, String> {
         .filter(|value| (((positive) as i64)..=(1i64 << 53) - 1).contains(value))
         .ok_or_else(|| format!("{name} must be a bounded integer sample"))
 }
-pub(super) fn gain(value: f64, name: &str, fader: bool) -> Result<f64, String> {
-    if !value.is_finite() || value < -144.0 || value > if fader { 12.0 } else { 48.0 } {
+pub const TRACK_GAIN_DB: std::ops::RangeInclusive<f64> = -144.0..=12.0;
+pub const CLIP_GAIN_DB: std::ops::RangeInclusive<f64> = -144.0..=48.0;
+pub(super) fn gain(
+    value: f64,
+    name: &str,
+    range: std::ops::RangeInclusive<f64>,
+) -> Result<f64, String> {
+    if !value.is_finite() || !range.contains(&value) {
         return Err(format!("{name} is outside SoundCraft's supported range"));
     }
     Ok(value)
 }
 fn mixer(volume: f64, pan: Vec<f64>, muted: bool) -> Result<Value, String> {
     Ok(
-        json!({"volume_db": gain(volume,"track volume",true)?, "pan":pan,"mute":muted,"solo":false,"input":"None","output":"Main","inserts":vec![Value::Null;10],"sends":vec![Value::Null;10],"automation_mode":"Read"}),
+        json!({"volume_db": gain(volume,"track volume",TRACK_GAIN_DB)?, "pan":pan,"mute":muted,"solo":false,"input":"None","output":"Main","inserts":vec![Value::Null;10],"sends":vec![Value::Null;10],"automation_mode":"Read"}),
     )
 }
 fn track(
@@ -75,10 +81,10 @@ pub(super) fn validate_session_inputs(projection: &SessionProjection) -> Result<
 }
 fn validate_gains(projection: &SessionProjection) -> Result<(), String> {
     for t in &projection.tracks {
-        gain(t.gain_db, "track volume", true)?;
+        gain(t.gain_db, "track volume", TRACK_GAIN_DB)?;
     }
     for t in &projection.se_tracks {
-        gain(t.gain_db, "track volume", true)?;
+        gain(t.gain_db, "track volume", TRACK_GAIN_DB)?;
     }
     for db in projection
         .regions
@@ -86,9 +92,13 @@ fn validate_gains(projection: &SessionProjection) -> Result<(), String> {
         .map(|r| r.gain_db)
         .chain(projection.se_regions.iter().map(|r| r.gain_db))
     {
-        gain(db, "clip gain", false)?;
+        gain(db, "clip gain", CLIP_GAIN_DB)?;
     }
-    gain(projection.global_output_gain_db, "output volume", true)?;
+    gain(
+        projection.global_output_gain_db,
+        "output volume",
+        TRACK_GAIN_DB,
+    )?;
     Ok(())
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]

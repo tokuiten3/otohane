@@ -37,10 +37,12 @@ fn range(energies: impl Iterator<Item = f64>) -> Option<f64> {
     Some(10. * (percentile(0.95) / percentile(0.10)).log10())
 }
 
-pub(super) fn read(
-    path: &Path,
-    frames: i64,
-) -> Result<(WavReadback, Option<f64>, Option<f64>), SoundcraftError> {
+pub(super) struct MeteredWav {
+    pub wav: WavReadback,
+    pub lra_lu: Option<f64>,
+    pub correlation: Option<f64>,
+}
+pub(super) fn read(path: &Path, frames: i64) -> Result<MeteredWav, SoundcraftError> {
     let mut meter =
         LoudnessMeter::with_window(&[1., 1.], 48_000, 3000).map_err(io::Error::other)?;
     let mut stereo = Stereo::default();
@@ -59,11 +61,11 @@ pub(super) fn read(
         Ok(())
     })?;
     let short = meter.finish().map_err(io::Error::other)?;
-    Ok((
+    Ok(MeteredWav {
         wav,
-        range(short.blocks.iter().step_by(10).map(|b| b.weighted_energy)),
-        stereo.correlation(),
-    ))
+        lra_lu: range(short.blocks.iter().step_by(10).map(|b| b.weighted_energy)),
+        correlation: stereo.correlation(),
+    })
 }
 
 #[cfg(test)]

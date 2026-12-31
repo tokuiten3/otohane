@@ -4,6 +4,7 @@ use otohane_render::projection::session::{
     SessionProjection, VoiceMediaReference, VoiceRegionProjection, VoiceTrackProjection,
 };
 use otohane_render::soundcraft::render::{render_speaker_projection, ProjectionBinding};
+use otohane_render::soundcraft::session::{CLIP_GAIN_DB, TRACK_GAIN_DB};
 
 pub(super) struct CheckedVoiceTrack {
     pub(super) report: TrackResult,
@@ -27,11 +28,6 @@ pub(super) struct VoiceWork {
     gain_reference: Option<otohane_plan::edit::GainReference>,
     pending_gain_reference: Option<otohane_plan::edit::GainReference>,
 }
-
-const SOUNDCRAFT_TRACK_MIN_DB: f64 = -144.0;
-const SOUNDCRAFT_TRACK_MAX_DB: f64 = 12.0;
-const SOUNDCRAFT_REGION_MIN_DB: f64 = -144.0;
-const SOUNDCRAFT_REGION_MAX_DB: f64 = 48.0;
 
 struct VoiceProjection {
     timeline: Timeline,
@@ -1018,17 +1014,21 @@ fn distribute_voice_track_gains(project: &mut SessionProjection, delta_db: f64) 
         }
         let min_g = targets.iter().copied().fold(f64::INFINITY, f64::min);
         let max_g = targets.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let lower = (max_g - SOUNDCRAFT_REGION_MAX_DB).max(SOUNDCRAFT_TRACK_MIN_DB);
-        let upper = (min_g - SOUNDCRAFT_REGION_MIN_DB).min(SOUNDCRAFT_TRACK_MAX_DB);
+        let lower = (max_g - CLIP_GAIN_DB.end()).max(*TRACK_GAIN_DB.start());
+        let upper = (min_g - CLIP_GAIN_DB.start()).min(*TRACK_GAIN_DB.end());
         let label = track.speaker.as_deref().unwrap_or(track.track_id.as_str());
         if lower > upper + 1e-9 {
             return Err(invalid(format!(
-                "speaker {label}: composite gain [{min_g:.1} dB, {max_g:.1} dB] cannot be represented within SoundCraft track [{SOUNDCRAFT_TRACK_MIN_DB}, {SOUNDCRAFT_TRACK_MAX_DB}] and region [{SOUNDCRAFT_REGION_MIN_DB}, {SOUNDCRAFT_REGION_MAX_DB}] limits"
+                "speaker {label}: composite gain [{min_g:.1} dB, {max_g:.1} dB] cannot be represented within SoundCraft track [{track_min}, {track_max}] and region [{clip_min}, {clip_max}] limits",
+                track_min = TRACK_GAIN_DB.start(),
+                track_max = TRACK_GAIN_DB.end(),
+                clip_min = CLIP_GAIN_DB.start(),
+                clip_max = CLIP_GAIN_DB.end(),
             )));
         }
         let fader =
             otohane_plan::gain_plan::quantize(0.0_f64.clamp(lower, upper)).map_err(invalid)?;
-        if !(SOUNDCRAFT_TRACK_MIN_DB..=SOUNDCRAFT_TRACK_MAX_DB).contains(&fader) {
+        if !TRACK_GAIN_DB.contains(&fader) {
             return Err(invalid(format!(
                 "speaker {label}: track fader {fader:.1} dB for composite [{min_g:.1} dB, {max_g:.1} dB] is outside SoundCraft limits"
             )));
@@ -1036,7 +1036,7 @@ fn distribute_voice_track_gains(project: &mut SessionProjection, delta_db: f64) 
         track.gain_db = fader;
         for (idx, target) in indices.into_iter().zip(targets) {
             let region_gain = otohane_plan::gain_plan::quantize(target - fader).map_err(invalid)?;
-            if !(SOUNDCRAFT_REGION_MIN_DB..=SOUNDCRAFT_REGION_MAX_DB).contains(&region_gain) {
+            if !CLIP_GAIN_DB.contains(&region_gain) {
                 return Err(invalid(format!(
                     "speaker {label}: region gain {region_gain:.1} dB (composite {target:.1} dB) is outside SoundCraft limits"
                 )));

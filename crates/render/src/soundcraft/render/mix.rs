@@ -15,7 +15,7 @@ use std::{
     collections::BTreeMap,
     fs,
     io::{self, Seek, SeekFrom, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 type Result<T> = std::result::Result<T, SoundcraftError>;
@@ -165,7 +165,18 @@ pub fn describe(binary: &Path, plugin: &str) -> Result<Value> {
     Ok(info)
 }
 
+struct MixInput {
+    name: String,
+    path: PathBuf,
+    sha256: String,
+    extra: bool,
+}
 impl MixConfig {
+    fn inserts(&self) -> impl Iterator<Item = &Insert> {
+        self.strips()
+            .into_iter()
+            .flat_map(|(_, strip)| &strip.inserts)
+    }
     fn strips(&self) -> Vec<(&str, &Strip)> {
         let mut all = vec![
             ("voice", &self.voice),
@@ -175,7 +186,7 @@ impl MixConfig {
         all.extend(self.tracks.iter().map(|x| (x.name.as_str(), &x.strip)));
         all
     }
-    fn commands(&self, path: &Path, inputs: &[(String, std::path::PathBuf)]) -> Result<String> {
+    fn commands(&self, path: &Path, inputs: &[MixInput]) -> Result<String> {
         let mut script = String::new();
         let mut cmd = |id: &str, p: Value| script.push_str(&format!("{id} {p}\n"));
         for bus in &self.buses {
@@ -188,7 +199,7 @@ impl MixConfig {
             }
             let kind = if name == "master" {
                 "master"
-            } else if inputs.iter().any(|(n, _)| n == name) {
+            } else if inputs.iter().any(|input| input.name == name) {
                 "audio"
             } else {
                 "aux"
@@ -216,7 +227,7 @@ impl MixConfig {
                     json!({"track":track,"slot":slot,"bus":send.bus,"level_db":send.level_db,"pre_fader":send.pre_fader}),
                 );
             }
-            session::gain(strip.gain_db, track, true)?;
+            session::gain(strip.gain_db, track, session::TRACK_GAIN_DB)?;
             if strip.inserts.len() > 10 {
                 return Err(format!("{track}: SoundCraft supports 10 inserts per track").into());
             }
@@ -245,7 +256,10 @@ impl MixConfig {
             }
         }
         cmd("session.save", json!({"path":path}));
-        for (name, source) in inputs {
+        for MixInput {
+            name, path: source, ..
+        } in inputs
+        {
             cmd(
                 "file.import_audio",
                 json!({"track":name,"path":source,"at":0,"link":true}),
@@ -305,16 +319,15 @@ impl MixConfig {
     }
 }
 
-fn attach_stems(
-    doc: &mut Value,
-    inputs: &[(String, std::path::PathBuf)],
-    frames: i64,
-) -> Result<()> {
+fn attach_stems(doc: &mut Value, inputs: &[MixInput], frames: i64) -> Result<()> {
     let mut next = doc["next_id"]
         .as_u64()
         .ok_or("missing SoundCraft next_id")?;
     let mut sources = Vec::new();
-    for (name, source) in inputs {
+    for MixInput {
+        name, path: source, ..
+    } in inputs
+    {
         let i = doc["tracks"]
             .as_array()
             .and_then(|a| a.iter().position(|x| x["name"] == *name))
@@ -355,15 +368,58 @@ fn trim_preroll(path: &Path, frames: i64, skip: i64) -> io::Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum SeExclusion {
+    Mute,
+    Delete,
+}
+impl SeExclusion {
+    fn for_config(config: &MixConfig) -> Self {
+        if config
+            .inserts()
+            .filter_map(|insert| insert.sidechain.as_ref())
+            .any(|key| {
+                key.get("track_source").is_some()
+                    && key
+                        .get("tap")
+                        .and_then(Value::as_str)
+                        .is_some_and(|tap| tap.trim().to_ascii_lowercase().starts_with("pre"))
+            })
+        {
+            Self::Delete
+        } else {
+            Self::Mute
+        }
+    }
+    fn command(self) -> &'static str {
+        match self {
+            Self::Delete => "track.delete",
+            Self::Mute => "mix.mute",
+        }
+    }
+    fn params(self, tracks: &[&str]) -> Value {
+        match self {
+            Self::Delete => json!({"tracks":tracks}),
+            Self::Mute => json!({"tracks":tracks,"value":true}),
+        }
+    }
+    fn confirmed(self, reply: &Value, count: usize) -> bool {
+        match self {
+            Self::Delete => reply["deleted"] == count,
+            Self::Mute => reply["value"] == true,
+        }
+    }
+}
+
 fn bounce_script(
     config: &MixConfig,
     session_path: &Path,
-    inputs: &[(String, std::path::PathBuf)],
+    inputs: &[MixInput],
     opts: &Options,
     from: i64,
     end: i64,
     outputs: &[&str],
-) -> Result<(String, &'static str, usize)> {
+) -> Result<(String, SeExclusion, usize)> {
     let root = session_path.parent().ok_or("missing session directory")?;
     let mut script = config.commands(session_path, inputs)?;
     script.push_str("session.inspect {}\n");
@@ -375,26 +431,11 @@ fn bounce_script(
             .filter(|t| t.se)
             .map(|t| t.name.as_str()),
     );
-    let pre_key = config
-        .strips()
-        .into_iter()
-        .flat_map(|(_, s)| &s.inserts)
-        .filter_map(|i| i.sidechain.as_ref())
-        .any(|key| {
-            key.get("track_source").is_some()
-                && key
-                    .get("tap")
-                    .and_then(Value::as_str)
-                    .is_some_and(|v| v.trim().to_ascii_lowercase().starts_with("pre"))
-        });
-    let action = if pre_key { "track.delete" } else { "mix.mute" };
+    let exclusion = SeExclusion::for_config(config);
+    let action = exclusion.command();
     for &name in outputs {
         if name == "voice" {
-            let params = if pre_key {
-                json!({"tracks":remove})
-            } else {
-                json!({"tracks":remove,"value":true})
-            };
+            let params = exclusion.params(&remove);
             script.push_str(&format!("{action} {params}\n"));
         }
         let path = root.join(format!("{name}.wav"));
@@ -405,128 +446,157 @@ fn bounce_script(
         script.push_str(&format!("file.bounce_mix {params}\n"));
     }
 
-    Ok((script, action, remove.len()))
+    Ok((script, exclusion, remove.len()))
 }
-fn ensure_unchanged(
-    extra_paths: &[(std::path::PathBuf, String)],
-    paths: &[std::path::PathBuf; 2],
-    hashes: &[String; 2],
-) -> Result<()> {
-    for (src, sha) in extra_paths {
-        if session::file_sha256(src)? != *sha {
-            return Err("extra track changed during mix".into());
+
+fn stem_inputs(stems: &Path, hashes: &[String; 2], frames: i64) -> Result<Vec<MixInput>> {
+    let paths = [stems.join("voice.wav"), stems.join("se.wav")];
+    let mut inputs = Vec::new();
+    for ((name, path), expected) in ["voice", "se"].into_iter().zip(paths).zip(hashes) {
+        let info = sound_info(&path).map_err(|e| e.detail)?;
+        if (info.samplerate, info.channels, info.frames, info.pcm24) != (48000, 2, frames, true)
+            || &session::file_sha256(&path)? != expected
+        {
+            return Err(format!("stem differs from build: {}", path.display()).into());
         }
+        inputs.push(MixInput {
+            name: name.into(),
+            path,
+            sha256: expected.clone(),
+            extra: false,
+        });
     }
-    for (path, expected) in paths.iter().zip(hashes) {
-        if &session::file_sha256(path)? != expected {
-            return Err(format!("stem changed during mix: {}", path.display()).into());
+
+    Ok(inputs)
+}
+fn extra_inputs(config: &MixConfig, frames: i64) -> Result<Vec<MixInput>> {
+    let mut inputs = Vec::new();
+    for t in &config.tracks {
+        if let Some(source) = &t.source {
+            let src = source.canonicalize()?;
+            let info = sound_info(&src).map_err(|e| e.detail)?;
+            if (info.samplerate, info.channels, info.frames) != (48000, 2, frames) {
+                return Err("extra tracks require aligned stereo 48k audio".into());
+            }
+            let sha = session::file_sha256(&src)?;
+            inputs.push(MixInput {
+                name: t.name.clone(),
+                path: src,
+                sha256: sha,
+                extra: true,
+            });
         }
     }
 
+    Ok(inputs)
+}
+fn ensure_unchanged(inputs: &[MixInput]) -> Result<()> {
+    for extra in [true, false] {
+        for input in inputs.iter().filter(|input| input.extra == extra) {
+            if session::file_sha256(&input.path)? != input.sha256 {
+                if extra {
+                    return Err("extra track changed during mix".into());
+                }
+                return Err(format!("stem changed during mix: {}", input.path.display()).into());
+            }
+        }
+    }
     Ok(())
 }
-struct Job<'a> {
-    binary: &'a Path,
-    config: &'a MixConfig,
-    options: &'a Options,
-    inputs: &'a [(String, std::path::PathBuf)],
-    epoch: String,
-}
-impl Job<'_> {
-    fn bounce(&self, session_path: &Path, range: [i64; 2], preview: bool) -> Result<Value> {
-        let root = session_path.parent().ok_or("missing session directory")?;
-        let [start, end] = range;
-        let from = (start - PREROLL).max(0);
-        let opts = self.options;
-        if opts.tail > 0. {
-            require_feature(self.binary, "file.bounce_mix", "tail_seconds")?;
-        }
-        let mut hosted = false;
-        for insert in self
-            .config
-            .strips()
-            .into_iter()
-            .flat_map(|(_, strip)| &strip.inserts)
-        {
-            if insert.state.is_some() {
-                require_feature(self.binary, "mix.insert", "state?")?;
-            }
-            if insert.sidechain.is_some() {
-                require_feature(self.binary, "mix.insert", "sidechain?")?;
-            }
-            hosted |=
-                insert.plugin.contains(':') || insert.state.is_some() || insert.sidechain.is_some();
-        }
-        let outputs: &[&str] = if preview { &["mix"] } else { &["mix", "voice"] };
-        let (script, action, removed) = bounce_script(
-            self.config,
-            session_path,
-            self.inputs,
-            opts,
-            from,
-            end,
-            outputs,
-        )?;
-        let pre_key = action == "track.delete";
-        let file = root.join("commands.txt");
-        fs::write(&file, script)?;
-        let output = run_configured(
-            &[
-                path_str(self.binary)?.into(),
-                "script".into(),
-                path_str(&file)?.into(),
-            ],
-            opts.timeout,
-            opts.cache.as_deref().map(|p| (p, self.epoch.as_str())),
-        )?;
-        fs::remove_file(file)?;
-        let mut lines = output
-            .lines()
-            .skip_while(|s| !s.starts_with("session.inspect: "));
-        let inspection = response(lines.next().unwrap_or_default(), "session.inspect")?;
-        let end = end + (opts.tail * 48000.).round() as i64;
-        let sources = inspection["sources"]
-            .as_array()
-            .ok_or("missing SoundCraft sources")?;
-        if sources.len() != self.inputs.len() || sources.iter().any(|s| s["loaded"] != true) {
-            return Err("SoundCraft could not load all mix stems".into());
-        }
-        let mut waves = json!({});
-        for &name in outputs {
-            if name == "voice" {
-                let reply = response(lines.next().unwrap_or_default(), action)?;
-                if (pre_key && reply["deleted"] != removed) || (!pre_key && reply["value"] != true)
-                {
-                    return Err("failed to exclude SE".into());
-                }
-            }
-            let result = response(lines.next().unwrap_or_default(), "file.bounce_mix")?;
-            let path = root.join(format!("{name}.wav"));
-            verify_bounce(&result, opts.cache.is_some(), hosted)?;
-            for (key, limit) in [("true_peak_db", opts.max_tp), ("lufs", opts.max_lufs)] {
-                if let Some(max) = limit {
-                    if result[key].as_f64().is_none_or(|v| v > max) {
-                        return Err(format!(
-                            "{name}: {key}={} exceeds {max} or missing",
-                            result[key]
-                        )
-                        .into());
-                    }
-                }
-            }
-            let (mut wav, lra, correlation) = meters::read(&path, end - from)?;
-            if from < start {
-                trim_preroll(&path, end - start, start - from)?;
-                wav = verify_soundcraft_wav(&path, end - start)?;
-            }
-            waves[name] = json!({
-                "wav": wav,"insert_cache":result["insert_cache"],"failed_plugins":result["failed_plugins"],"refused_state":result["refused_state"], "meter_range": [from, end], "lufs": result["lufs"],
-                "lra_lu": lra, "stereo_correlation": correlation,
-                "peak_db": result["peak_db"], "true_peak_db": result["true_peak_db"],
-            });
-        }
-        Ok(waves)
+
+fn require_features(binary: &Path, config: &MixConfig, opts: &Options) -> Result<bool> {
+    if opts.tail > 0. {
+        require_feature(binary, "file.bounce_mix", "tail_seconds")?;
     }
+    let mut hosted = false;
+    for insert in config.inserts() {
+        if insert.state.is_some() {
+            require_feature(binary, "mix.insert", "state?")?;
+        }
+        if insert.sidechain.is_some() {
+            require_feature(binary, "mix.insert", "sidechain?")?;
+        }
+        hosted |=
+            insert.plugin.contains(':') || insert.state.is_some() || insert.sidechain.is_some();
+    }
+
+    Ok(hosted)
+}
+fn bounce(
+    binary: &Path,
+    config: &MixConfig,
+    opts: &Options,
+    inputs: &[MixInput],
+    epoch: &str,
+    session_path: &Path,
+    bounds: ([i64; 2], bool),
+) -> Result<Value> {
+    let root = session_path.parent().ok_or("missing session directory")?;
+    let ([start, end], preview) = bounds;
+    let from = (start - PREROLL).max(0);
+    let hosted = require_features(binary, config, opts)?;
+    let outputs: &[&str] = if preview { &["mix"] } else { &["mix", "voice"] };
+    let (script, exclusion, removed) =
+        bounce_script(config, session_path, inputs, opts, from, end, outputs)?;
+    let file = root.join("commands.txt");
+    fs::write(&file, script)?;
+    let output = run_configured(
+        &[
+            path_str(binary)?.into(),
+            "script".into(),
+            path_str(&file)?.into(),
+        ],
+        opts.timeout,
+        opts.cache.as_deref().map(|p| (p, epoch)),
+    )?;
+    fs::remove_file(file)?;
+    let mut lines = output
+        .lines()
+        .skip_while(|s| !s.starts_with("session.inspect: "));
+    let inspection = response(lines.next().unwrap_or_default(), "session.inspect")?;
+    let end = end + (opts.tail * 48000.).round() as i64;
+    let sources = inspection["sources"]
+        .as_array()
+        .ok_or("missing SoundCraft sources")?;
+    if sources.len() != inputs.len() || sources.iter().any(|s| s["loaded"] != true) {
+        return Err("SoundCraft could not load all mix stems".into());
+    }
+    let mut waves = json!({});
+    for &name in outputs {
+        if name == "voice" {
+            let reply = response(lines.next().unwrap_or_default(), exclusion.command())?;
+            if !exclusion.confirmed(&reply, removed) {
+                return Err("failed to exclude SE".into());
+            }
+        }
+        let result = response(lines.next().unwrap_or_default(), "file.bounce_mix")?;
+        let path = root.join(format!("{name}.wav"));
+        verify_bounce(&result, opts.cache.is_some(), hosted)?;
+        for (key, limit) in [("true_peak_db", opts.max_tp), ("lufs", opts.max_lufs)] {
+            if let Some(max) = limit {
+                if result[key].as_f64().is_none_or(|v| v > max) {
+                    return Err(
+                        format!("{name}: {key}={} exceeds {max} or missing", result[key]).into(),
+                    );
+                }
+            }
+        }
+        let meters::MeteredWav {
+            mut wav,
+            lra_lu: lra,
+            correlation,
+        } = meters::read(&path, end - from)?;
+        if from < start {
+            trim_preroll(&path, end - start, start - from)?;
+            wav = verify_soundcraft_wav(&path, end - start)?;
+        }
+        waves[name] = json!({
+            "wav": wav,"insert_cache":result["insert_cache"],"failed_plugins":result["failed_plugins"],"refused_state":result["refused_state"], "meter_range": [from, end], "lufs": result["lufs"],
+            "lra_lu": lra, "stereo_correlation": correlation,
+            "peak_db": result["peak_db"], "true_peak_db": result["true_peak_db"],
+        });
+    }
+    Ok(waves)
 }
 
 pub fn render(
@@ -546,15 +616,7 @@ pub fn render(
     if start < 0 || start >= end || end > frames {
         return Err(format!("mix range must be within 0..{frames} frames").into());
     }
-    let paths = [stems.join("voice.wav"), stems.join("se.wav")];
-    for (path, expected) in paths.iter().zip(hashes) {
-        let info = sound_info(path).map_err(|e| e.detail)?;
-        if (info.samplerate, info.channels, info.frames, info.pcm24) != (48000, 2, frames, true)
-            || &session::file_sha256(path)? != expected
-        {
-            return Err(format!("stem differs from build: {}", path.display()).into());
-        }
-    }
+    let mut inputs = stem_inputs(stems, hashes, frames)?;
     let path = stage.join("mix.scraft");
     if !(0.0..=300.).contains(&options.tail)
         || options.timeout == 0
@@ -566,37 +628,26 @@ pub fn render(
     {
         return Err("invalid tail, timeout, epoch or meter limit".into());
     }
-    let mut inputs = vec![
-        ("voice".to_string(), paths[0].clone()),
-        ("se".to_string(), paths[1].clone()),
-    ];
-    let mut extra_paths = Vec::new();
-    let mut extra_sources = BTreeMap::new();
-    for t in &config.tracks {
-        if let Some(source) = &t.source {
-            let src = source.canonicalize()?;
-            let info = sound_info(&src).map_err(|e| e.detail)?;
-            if (info.samplerate, info.channels, info.frames) != (48000, 2, frames) {
-                return Err("extra tracks require aligned stereo 48k audio".into());
-            }
-            let sha = session::file_sha256(&src)?;
-            extra_paths.push((src.clone(), sha.clone()));
-            extra_sources.insert(t.name.clone(), sha);
-            inputs.push((t.name.clone(), src));
-        }
-    }
-    let job = Job {
+    inputs.extend(extra_inputs(config, frames)?);
+    let epoch = format!("{binary_sha256}:{}", options.epoch);
+    let waves = bounce(
         binary,
         config,
         options,
-        inputs: &inputs,
-        epoch: format!("{binary_sha256}:{}", options.epoch),
-    };
-    let waves = job.bounce(&path, [start, end], range.is_some())?;
+        &inputs,
+        &epoch,
+        &path,
+        ([start, end], range.is_some()),
+    )?;
     let mut doc = config.verify(&path)?;
     attach_stems(&mut doc, &inputs, frames)?;
     fs::write(&path, session::json_bytes(&doc)?)?;
-    ensure_unchanged(&extra_paths, &paths, hashes)?;
+    ensure_unchanged(&inputs)?;
+    let extra_sources: BTreeMap<_, _> = inputs
+        .iter()
+        .filter(|input| input.extra)
+        .map(|input| (&input.name, &input.sha256))
+        .collect();
     if session::file_sha256(binary)? != binary_sha256 {
         return Err("SoundCraft binary changed during mix".into());
     }
@@ -620,11 +671,12 @@ mod tests {
             max_tp: None,
             max_lufs: None,
         };
-        let inputs = [
-            ("voice".into(), "voice.wav".into()),
-            ("se".into(), "se.wav".into()),
-            ("bed".into(), "bed.wav".into()),
-        ];
+        let inputs = ["voice", "se", "bed"].map(|name| MixInput {
+            name: name.into(),
+            path: format!("{name}.wav").into(),
+            sha256: String::new(),
+            extra: name == "bed",
+        });
         for (tap, action, digest) in [
             (
                 "pre-fader",
@@ -648,7 +700,7 @@ mod tests {
                 &["mix", "voice"],
             )
             .unwrap();
-            assert_eq!(command, action);
+            assert_eq!(command.command(), action);
             assert_eq!(count, 2);
             assert_eq!(
                 otohane_plan::snapshot::ContentHash::of(script.as_bytes()).to_hex(),
@@ -666,15 +718,23 @@ mod tests {
             fs::write(path, b"original").unwrap();
         }
         let hash = session::file_sha256(&extra).unwrap();
-        let extras = [(extra.clone(), hash.clone())];
-        let hashes = [hash.clone(), hash];
+        let inputs = [
+            MixInput {
+                name: "voice".into(),
+                path: paths[0].clone(),
+                sha256: hash.clone(),
+                extra: false,
+            },
+            MixInput {
+                name: "bed".into(),
+                path: extra.clone(),
+                sha256: hash,
+                extra: true,
+            },
+        ];
         fs::write(&paths[0], b"new voice").unwrap();
         fs::write(&extra, b"new bed").unwrap();
-        let error = || {
-            ensure_unchanged(&extras, &paths, &hashes)
-                .unwrap_err()
-                .to_string()
-        };
+        let error = || ensure_unchanged(&inputs).unwrap_err().to_string();
         assert_eq!(error(), "extra track changed during mix");
         fs::write(&extra, b"original").unwrap();
         assert_eq!(
