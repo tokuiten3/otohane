@@ -120,6 +120,28 @@ impl RateKey {
     }
 }
 
+#[test]
+fn reported_sample_names_are_stable() {
+    for (format, name) in [
+        (5, "PCM_U8"),
+        (2, "PCM_16"),
+        (3, "PCM_24"),
+        (4, "PCM_32"),
+        (6, "FLOAT"),
+        (7, "DOUBLE"),
+    ] {
+        assert_eq!(
+            source_subtype(AudioInfo {
+                frames: 1,
+                channels: 1,
+                sample_rate: 48000,
+                format
+            }),
+            name
+        );
+    }
+}
+
 fn source_subtype(info: AudioInfo) -> &'static str {
     match info.format & 0xffff {
         1 => "PCM_S8",

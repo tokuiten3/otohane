@@ -355,6 +355,76 @@ fn trim_preroll(path: &Path, frames: i64, skip: i64) -> io::Result<()> {
     Ok(())
 }
 
+fn bounce_script(
+    config: &MixConfig,
+    session_path: &Path,
+    inputs: &[(String, std::path::PathBuf)],
+    opts: &Options,
+    from: i64,
+    end: i64,
+    outputs: &[&str],
+) -> Result<(String, &'static str, usize)> {
+    let root = session_path.parent().ok_or("missing session directory")?;
+    let mut script = config.commands(session_path, inputs)?;
+    script.push_str("session.inspect {}\n");
+    let mut remove = vec!["se"];
+    remove.extend(
+        config
+            .tracks
+            .iter()
+            .filter(|t| t.se)
+            .map(|t| t.name.as_str()),
+    );
+    let pre_key = config
+        .strips()
+        .into_iter()
+        .flat_map(|(_, s)| &s.inserts)
+        .filter_map(|i| i.sidechain.as_ref())
+        .any(|key| {
+            key.get("track_source").is_some()
+                && key
+                    .get("tap")
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| v.trim().to_ascii_lowercase().starts_with("pre"))
+        });
+    let action = if pre_key { "track.delete" } else { "mix.mute" };
+    for &name in outputs {
+        if name == "voice" {
+            let params = if pre_key {
+                json!({"tracks":remove})
+            } else {
+                json!({"tracks":remove,"value":true})
+            };
+            script.push_str(&format!("{action} {params}\n"));
+        }
+        let path = root.join(format!("{name}.wav"));
+        let mut params = json!(Bounce::new(path_str(&path)?, from, end));
+        if opts.tail > 0. {
+            params["tail_seconds"] = json!(opts.tail);
+        }
+        script.push_str(&format!("file.bounce_mix {params}\n"));
+    }
+
+    Ok((script, action, remove.len()))
+}
+fn ensure_unchanged(
+    extra_paths: &[(std::path::PathBuf, String)],
+    paths: &[std::path::PathBuf; 2],
+    hashes: &[String; 2],
+) -> Result<()> {
+    for (src, sha) in extra_paths {
+        if session::file_sha256(src)? != *sha {
+            return Err("extra track changed during mix".into());
+        }
+    }
+    for (path, expected) in paths.iter().zip(hashes) {
+        if &session::file_sha256(path)? != expected {
+            return Err(format!("stem changed during mix: {}", path.display()).into());
+        }
+    }
+
+    Ok(())
+}
 struct Job<'a> {
     binary: &'a Path,
     config: &'a MixConfig,
@@ -387,47 +457,17 @@ impl Job<'_> {
             hosted |=
                 insert.plugin.contains(':') || insert.state.is_some() || insert.sidechain.is_some();
         }
-        let mut script = self.config.commands(session_path, self.inputs)?;
-        script.push_str("session.inspect {}\n");
         let outputs: &[&str] = if preview { &["mix"] } else { &["mix", "voice"] };
-        let mut remove = vec!["se"];
-        remove.extend(
-            self.config
-                .tracks
-                .iter()
-                .filter(|t| t.se)
-                .map(|t| t.name.as_str()),
-        );
-        let pre_key = self
-            .config
-            .strips()
-            .into_iter()
-            .flat_map(|(_, s)| &s.inserts)
-            .filter_map(|i| i.sidechain.as_ref())
-            .any(|key| {
-                key.get("track_source").is_some()
-                    && key
-                        .get("tap")
-                        .and_then(Value::as_str)
-                        .is_some_and(|v| v.trim().to_ascii_lowercase().starts_with("pre"))
-            });
-        let action = if pre_key { "track.delete" } else { "mix.mute" };
-        for &name in outputs {
-            if name == "voice" {
-                let params = if pre_key {
-                    json!({"tracks":remove})
-                } else {
-                    json!({"tracks":remove,"value":true})
-                };
-                script.push_str(&format!("{action} {params}\n"));
-            }
-            let path = root.join(format!("{name}.wav"));
-            let mut params = json!(Bounce::new(path_str(&path)?, from, end));
-            if opts.tail > 0. {
-                params["tail_seconds"] = json!(opts.tail);
-            }
-            script.push_str(&format!("file.bounce_mix {params}\n"));
-        }
+        let (script, action, removed) = bounce_script(
+            self.config,
+            session_path,
+            self.inputs,
+            opts,
+            from,
+            end,
+            outputs,
+        )?;
+        let pre_key = action == "track.delete";
         let file = root.join("commands.txt");
         fs::write(&file, script)?;
         let output = run_configured(
@@ -455,8 +495,7 @@ impl Job<'_> {
         for &name in outputs {
             if name == "voice" {
                 let reply = response(lines.next().unwrap_or_default(), action)?;
-                if (pre_key && reply["deleted"] != remove.len())
-                    || (!pre_key && reply["value"] != true)
+                if (pre_key && reply["deleted"] != removed) || (!pre_key && reply["value"] != true)
                 {
                     return Err("failed to exclude SE".into());
                 }
@@ -562,16 +601,7 @@ pub fn render(
     let mut doc = config.verify(&path)?;
     attach_stems(&mut doc, &inputs, frames)?;
     fs::write(&path, session::json_bytes(&doc)?)?;
-    for (src, sha) in &extra_paths {
-        if session::file_sha256(src)? != *sha {
-            return Err("extra track changed during mix".into());
-        }
-    }
-    for (path, expected) in paths.iter().zip(hashes) {
-        if &session::file_sha256(path)? != expected {
-            return Err(format!("stem changed during mix: {}", path.display()).into());
-        }
-    }
+    ensure_unchanged(&extra_paths, &paths, hashes)?;
     if session::file_sha256(binary)? != binary_sha256 {
         return Err("SoundCraft binary changed during mix".into());
     }
@@ -585,6 +615,78 @@ pub fn render(
 mod tests {
     use super::*;
 
+    #[test]
+    fn sidechain_bounce_commands_are_stable() {
+        let opts = Options {
+            cache: None,
+            epoch: "test".into(),
+            timeout: 1,
+            tail: 0.5,
+            max_tp: None,
+            max_lufs: None,
+        };
+        let inputs = [
+            ("voice".into(), "voice.wav".into()),
+            ("se".into(), "se.wav".into()),
+            ("bed".into(), "bed.wav".into()),
+        ];
+        for (tap, action, digest) in [
+            (
+                "pre-fader",
+                "track.delete",
+                "d535938ffd847902f3a81f20bf6e9d4b6ed3deb01e51d449ae82e68ba40f5917",
+            ),
+            (
+                "post-fader",
+                "mix.mute",
+                "edd9646e08f902b66e36fbe609078d159a9eea7a452aaed55490adf346c54d4c",
+            ),
+        ] {
+            let config:MixConfig=serde_json::from_value(json!({"voice":{"inserts":[{"plugin":"test","sidechain":{"track_source":"bed","tap":tap}}]},"tracks":[{"name":"bed","source":"bed.wav","se":true}]})).unwrap();
+            let (script, command, count) = bounce_script(
+                &config,
+                Path::new("mix.scraft"),
+                &inputs,
+                &opts,
+                0,
+                48000,
+                &["mix", "voice"],
+            )
+            .unwrap();
+            assert_eq!(command, action);
+            assert_eq!(count, 2);
+            assert_eq!(
+                otohane_plan::snapshot::ContentHash::of(script.as_bytes()).to_hex(),
+                digest,
+                "{script}"
+            );
+        }
+    }
+    #[test]
+    fn recheck_reports_extra_changes_before_stems() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = [root.path().join("voice.wav"), root.path().join("se.wav")];
+        let extra = root.path().join("bed.wav");
+        for path in paths.iter().chain([&extra]) {
+            fs::write(path, b"original").unwrap();
+        }
+        let hash = session::file_sha256(&extra).unwrap();
+        let extras = [(extra.clone(), hash.clone())];
+        let hashes = [hash.clone(), hash];
+        fs::write(&paths[0], b"new voice").unwrap();
+        fs::write(&extra, b"new bed").unwrap();
+        let error = || {
+            ensure_unchanged(&extras, &paths, &hashes)
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(error(), "extra track changed during mix");
+        fs::write(&extra, b"original").unwrap();
+        assert_eq!(
+            error(),
+            format!("stem changed during mix: {}", paths[0].display())
+        );
+    }
     #[test]
     fn mix_defaults_to_unity_and_rejects_misspelled_controls() {
         let mix: MixConfig = serde_json::from_value(json!({})).unwrap();

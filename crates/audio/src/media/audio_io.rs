@@ -236,4 +236,22 @@ mod tests {
             cfg_bin.as_os_str()
         );
     }
+    #[test]
+    fn reported_container_names_are_stable() {
+        for (container, name) in [
+            (0x010000, "WAV"),
+            (0x020000, "AIFF"),
+            (0x030000, "AU"),
+            (0x0b0000, "W64"),
+            (0x130000, "WAVEX"),
+            (0x170000, "FLAC"),
+            (0x180000, "CAF"),
+            (0x200000, "OGG"),
+            (0x220000, "RF64"),
+            (0x230000, "MP3"),
+            (0, "n/a"),
+        ] {
+            assert_eq!(format_name(MAJOR_FORMATS, container).unwrap_or("n/a"), name);
+        }
+    }
 }
