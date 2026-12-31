@@ -130,7 +130,7 @@ fn check_emission(emission: &Map<String, Value>) -> Result<()> {
     execution_route(emission, "batch_size", "emission")
 }
 
-pub fn validate_conditions(value: &Value) -> Result<Value> {
+fn validate_conditions(value: &Value) -> Result<Value> {
     let root = object(value, "conditions")?;
     if root.get("schema").and_then(Value::as_str) != Some(CONDITION_SCHEMA) {
         return Err(Error::value("unknown condition schema"));
@@ -332,31 +332,23 @@ pub(crate) fn ctc_method_projection(method: &MethodIdentity) -> Result<Option<Va
 }
 
 pub fn method_projection(method: &MethodIdentity) -> Result<Option<Value>> {
-    if method.implementation.id().as_str() != crate::cloud_asr::ALIGNED_SCHEMA
-        || !method.parameters.contains_key(CONDITION_PARAMETER)
-    {
+    let Some(conditions) = method
+        .parameters
+        .get(CONDITION_PARAMETER)
+        .filter(|_| method.implementation.id().as_str() == crate::cloud_asr::ALIGNED_SCHEMA)
+    else {
         return Err(Error::value("ASR implementation and conditions mismatch"));
-    }
-    let Some(models) = method
-        .models
-        .iter()
-        .map(|(name, model)| match model {
-            ModelIdentity::Known { sha256 } if sha256.as_bytes() != &[0; 32] => {
-                Some((name, sha256.to_hex()))
-            }
+    };
+    let models: Option<BTreeMap<_, _>> = ["ctc", "g2p", "ffmpeg"]
+        .into_iter()
+        .map(|name| match method.models.get(name) {
+            Some(ModelIdentity::Known { sha256 }) => Some((name, sha256.to_hex())),
             _ => None,
         })
-        .collect::<Option<BTreeMap<_, _>>>()
-    else {
+        .collect();
+    let Some(models) = models.filter(|known| known.len() == method.models.len()) else {
         return Ok(None);
     };
-    if models.len() != 3
-        || ["ctc", "g2p", "ffmpeg"]
-            .iter()
-            .any(|name| !models.contains_key(&(*name).to_owned()))
-    {
-        return Ok(None);
-    }
     let params = &method.parameters;
     for key in params.keys() {
         if ![
@@ -370,12 +362,8 @@ pub fn method_projection(method: &MethodIdentity) -> Result<Option<Value>> {
             return Err(Error::value(format!("unclassified method parameter {key}")));
         }
     }
-    let conditions: Value = serde_json::from_str(
-        params
-            .get(CONDITION_PARAMETER)
-            .ok_or_else(|| Error::value("ASR conditions missing"))?,
-    )
-    .map_err(|_| Error::value("ASR conditions must be JSON"))?;
+    let conditions: Value = serde_json::from_str(conditions)
+        .map_err(|_| Error::value("ASR conditions must be JSON"))?;
     let conditions = validate_conditions(&conditions)?;
     if let Some(identity) = params.get("worker_identity") {
         let identity: Value = serde_json::from_str(identity)
