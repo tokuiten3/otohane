@@ -213,6 +213,6 @@ otohane script inspect script/Tr1.txt \
 
 `.txt` 以外に、コンパイル済み形式の `schema: "otohane.script.v1"`（`variant: "recording"`, `cast`, `next_ids`, `timeline`）の JSON / YAML もそのまま入力できます。
 
-### 録音後の台詞保護と ID 再照合
+### 録音後の台詞保護
 
-`decisions/<track>.json` の `script_bindings.recording_dialogue_sha256` に録音時の台詞指紋が保存されている場合、録音後の台本変更は SE と間の調整だけに限定されます。台詞本文・話者・ルビ・定位・並走構造の改変は指紋不一致として停止します。`.txt` を再コンパイルした際、発話 ID と SE ID（`{id=...}` アンカーを優先し、未指定は文脈署名で照合）は自動で引き継がれ、一意に解決できない変更がある場合は `script_rebind_required` で停止します。
+`decisions/<track>.json` の `script_bindings.recording_dialogue_sha256` に録音時の台詞指紋が保存されている場合、録音後の台本変更は SE と間の調整だけに限定されます。台詞本文・話者・ルビ・定位・並走構造の改変は指紋不一致として停止します。

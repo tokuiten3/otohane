@@ -967,9 +967,6 @@ timeline:
         assert_eq!(inspected.cast["a"].display_name, "葵");
         assert_eq!(inspected.timeline[0]["display_no"], 1);
         assert_eq!(inspected.timeline[3]["display_no"], 2);
-        let bindings = txt::verify_and_rebind(&inspected, &Default::default())
-            .expect("repeated lines with fallback display_no do not collide");
-        assert_eq!(bindings.line_ids.len(), 2);
     }
 
     #[test]
@@ -1121,9 +1118,5 @@ timeline:
         let inspected = Script::inspect(&collision_path, None).expect("inspect missing+explicit");
         assert_eq!(inspected.timeline[0]["display_no"], 2);
         assert_eq!(inspected.timeline[1]["display_no"], 1);
-        let b1 = txt::verify_and_rebind(&inspected, &Default::default()).expect("initial bind");
-        assert_eq!(b1.line_ids.len(), 2);
-        let b2 = txt::verify_and_rebind(&inspected, &b1).expect("unchanged rebind");
-        assert_eq!(b2.line_ids, b1.line_ids);
     }
 }

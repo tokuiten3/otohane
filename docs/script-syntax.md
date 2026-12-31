@@ -214,6 +214,6 @@ Top-level fields in `otohane.script-inspect.v1`:
 
 `otohane` also accepts pre-compiled JSON/YAML scripts conforming to `schema: "otohane.script.v1"` (`variant: "recording"`, `cast`, `next_ids`, `timeline`), matching the structure emitted from `.txt` compilation.
 
-### Post-recording dialogue lock and ID rebinding
+### Post-recording dialogue lock
 
-Once a track's recording dialogue fingerprint is stored in `decisions/<track>.json` (`script_bindings.recording_dialogue_sha256`), `otohane` permits post-recording script edits only to SE cues and gaps. Altering dialogue text, speaker assignment, ruby, binaural metadata, or parallel structure after recording is rejected as a dialogue fingerprint mismatch. When re-compiling `.txt` scripts, line IDs and SE IDs (matched via `{id=...}` anchors first, then context signatures) are preserved automatically; ambiguous changes stop with `script_rebind_required`.
+Once a track's recording dialogue fingerprint is stored in `decisions/<track>.json` (`script_bindings.recording_dialogue_sha256`), `otohane` permits post-recording script edits only to SE cues and gaps. Altering dialogue text, speaker assignment, ruby, binaural metadata, or parallel structure after recording is rejected as a dialogue fingerprint mismatch.
