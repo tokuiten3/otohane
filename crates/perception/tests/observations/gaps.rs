@@ -2,6 +2,7 @@ use super::dialogue_fixture::{analysis_input, dialogue_fixture, dialogue_input, 
 use super::edit_fixture;
 use super::scene::{scores, Scene};
 use observation::dialogue::DialogueInput;
+use otohane_foundation::config::ProjectConfig;
 use otohane_perception::observation;
 use otohane_plan::edit_v3::DropReasonV3;
 use otohane_plan::interval::{DisjointSpans, SourceRange};
@@ -145,6 +146,7 @@ fn unbound_retake_cues_and_staff_speech_become_gap_unbound_candidates() {
         &occurrences,
         &script,
         &script_readings,
+        &ProjectConfig::default(),
     );
     let clock = dialogue.protected.clock();
     let range = |a, b| SourceRange::from_values(clock, a, b).unwrap();
@@ -196,6 +198,7 @@ fn analyze_gap_fixture(
     occurrences: &[observation::dialogue::DialogueOccurrence<'_>],
     script: &[&str],
     script_readings: &[(&str, &[&str])],
+    project_config: &ProjectConfig,
 ) -> (
     observation::dialogue::DialogueAnalysis,
     otohane_plan::gap_discovery::GapDiscovery,
@@ -234,7 +237,7 @@ fn analyze_gap_fixture(
         },
         &[],
         &Default::default(),
-        &Default::default(),
+        project_config,
     )
     .unwrap()
 }
@@ -287,6 +290,7 @@ fn analyze_gap_take_edge(
         ],
         &script,
         &script_readings,
+        &ProjectConfig::default(),
     )
 }
 
@@ -385,4 +389,32 @@ fn gap_candidates_stop_at_take_start() {
 #[test]
 fn gap_candidates_resume_at_take_end() {
     check_gap_take_edge(false, (115_200, 160_000), (160_000, 178_000));
+}
+
+#[test]
+fn project_long_wait_threshold_decides_which_pauses_are_asked() {
+    use otohane_plan::gap_discovery::GapReasonKind;
+
+    let asks_long_wait = |seconds| {
+        let mut config = ProjectConfig::default();
+        config.analysis.long_wait_s = seconds;
+        let (_, gaps) = analyze_gap_fixture(
+            480_000,
+            &[
+                (0, 48_000, Position::ProviderVerified, "声"),
+                (240_000, 288_000, Position::ProviderVerified, "声"),
+            ],
+            &[(0, 48_000), (240_000, 288_000)],
+            &[],
+            &[],
+            &[],
+            &config,
+        );
+        gaps.reasons
+            .iter()
+            .flat_map(|reason| &reason.candidates)
+            .any(|candidate| candidate.kind == GapReasonKind::LongWait)
+    };
+    assert!(!asks_long_wait(5.0));
+    assert!(asks_long_wait(3.0));
 }

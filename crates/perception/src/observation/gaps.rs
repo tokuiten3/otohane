@@ -98,7 +98,7 @@ pub fn analyze_with_gaps(
             long_wait_s: Some(project_config.analysis.long_wait_s),
         },
     )?;
-    split_long_waits(&mut gaps)?;
+    split_long_waits(&mut gaps);
     drop_outside_asked_by_gaps(&mut dialogue, &gaps);
     ask_between_takes(&mut dialogue, &gaps, input.audible)?;
     tail::ask_hidden_retake(&input, &mut dialogue, &gaps)?;
@@ -256,7 +256,7 @@ fn ask_between_takes(
     Ok(())
 }
 
-fn split_long_waits(gaps: &mut GapDiscovery) -> Result<()> {
+fn split_long_waits(gaps: &mut GapDiscovery) {
     use otohane_dsp::dialogue_gap::{LINE_GAP_KEEP_AFTER_SECONDS, LINE_GAP_KEEP_BEFORE_SECONDS};
     use otohane_plan::gap_discovery::{gap_candidate_id, GapReasonKind};
     let mut entries: Vec<Option<CandidateInput>> = std::mem::take(&mut gaps.candidates)
@@ -323,7 +323,6 @@ fn split_long_waits(gaps: &mut GapDiscovery) -> Result<()> {
         reason.candidates = reasons;
     }
     gaps.candidates = entries.into_iter().flatten().collect();
-    Ok(())
 }
 
 fn detect_ctc_conflicts(
@@ -473,7 +472,7 @@ fn detector_identity(observation: &Observation) -> Result<VersionedContent> {
             }
         }
     }
-    let digest = ContentHash::parse_hex(&format!("{:x}", hash.finalize()))?;
+    let digest = ContentHash::from(<[u8; 32]>::from(hash.finalize()));
     VersionedContent::new("ctc-gap-conflict".into(), "v1".into(), digest).map_err(Error::from)
 }
 
@@ -554,7 +553,7 @@ pub(crate) fn covered_frames(emissions: &CtcEmissions, range: SourceRange) -> Op
 mod tests {
     use super::*;
     use otohane_plan::{
-        observation::{AsrSegment, EnvelopeWindow, ObservationState, ObservationValue},
+        observation::{AsrSegment, EnvelopeWindow},
         time::{Clock, SampleRate},
     };
 
@@ -617,175 +616,5 @@ mod tests {
             [range(0, 10), range(20, 40)]
         );
         println!("CTC adjacent windows 0..40 -> 0..10 and 20..40; verified ASR 10..20 and protection 40..50 excluded");
-    }
-
-    #[test]
-    fn analyze_with_gaps_respects_project_long_wait() {
-        use otohane_plan::{
-            bundle::{ChannelBundle, Channels, MediaAsset, MediaId},
-            decisions::{BindingInput, SourceBinding},
-            gap_discovery::GapReasonKind,
-            observation::{
-                ChannelEnvelope, MethodIdentity, MethodIdentityInput, ObservationInput,
-                ObservationOrigin, ObservationSubject,
-            },
-            snapshot::{AudioIdentity, AudioRole, InputSnapshot, InputSnapshotInput},
-        };
-        use std::collections::BTreeMap;
-
-        let rate = SampleRate::new(1_000).expect("sample rate");
-        let clock = Clock::new(1, rate).expect("clock");
-        let frames = 10_000_i64;
-        let sha = ContentHash::from([1_u8; 32]);
-        let edit = MediaAsset::new(
-            MediaId::new("edit").expect("media id"),
-            rate,
-            frames,
-            Channels::Stereo,
-        )
-        .expect("media asset");
-        let raw = BindingInput {
-            work_id: "work".into(),
-            track_id: "Tr1".into(),
-            source_id: "edit".into(),
-            sha256: sha.to_hex(),
-            clock,
-            frame_count: frames,
-        };
-        let snapshot = InputSnapshot::new(InputSnapshotInput {
-            identity: ContentHash::from([3_u8; 32]),
-            source: SourceBinding::parse(raw).expect("binding"),
-            bundle: ChannelBundle::new(clock, edit.clone(), None, None).expect("bundle"),
-            audio: vec![AudioIdentity::new(AudioRole::Edit, edit, sha, clock).expect("audio id")],
-            config: ContentHash::from([4_u8; 32]),
-            script: ContentHash::from([5_u8; 32]),
-            profile: VersionedContent::new(
-                "profile".into(),
-                "v1".into(),
-                ContentHash::from([6_u8; 32]),
-            )
-            .expect("profile"),
-            se_labels: None,
-            se_catalog: None,
-        })
-        .expect("snapshot");
-
-        let extent = snapshot.bundle().extent();
-        let seg1 = SourceRange::from_values(clock, 0, 1_000).expect("seg1");
-        let seg2 = SourceRange::from_values(clock, 5_000, 6_000).expect("seg2");
-        let audible = DisjointSpans::new(clock, vec![seg1, seg2]).expect("audible");
-        let protected = DisjointSpans::empty(clock);
-
-        let hash = ContentHash::from([0xaa_u8; 32]);
-        let make_obs = |id: &str,
-                        value: ObservationValue,
-                        parameters: &[(&str, &str)]|
-         -> Observation {
-            let method = MethodIdentity::new(MethodIdentityInput {
-                implementation: VersionedContent::new("synthetic-meter".into(), "v1".into(), hash)
-                    .expect("impl"),
-                parameters: parameters
-                    .iter()
-                    .map(|&(k, v)| (k.to_owned(), v.to_owned()))
-                    .collect(),
-                parameters_hash: hash,
-                models: BTreeMap::new(),
-                runtime: VersionedContent::new("synthetic-runtime".into(), "v1".into(), hash)
-                    .expect("runtime"),
-                provider: "synthetic".into(),
-            })
-            .expect("method");
-            Observation::new(
-                ObservationInput {
-                    id: id.into(),
-                    snapshot_id: snapshot.identity(),
-                    subject: ObservationSubject {
-                        role: AudioRole::Edit,
-                        media_id: Some(snapshot.bundle().edit().id().clone()),
-                        range: extent,
-                    },
-                    method: Some(method),
-                    origin: Some(ObservationOrigin::Live),
-                    provenance: None,
-                    state: ObservationState::Observed(value),
-                },
-                &snapshot,
-            )
-            .expect("observation")
-        };
-
-        let asr = make_obs(
-            "asr",
-            ObservationValue::Asr(AsrTranscript {
-                unplaced_ranges: None,
-                coverage: DisjointSpans::new(clock, vec![extent]).expect("coverage"),
-                segments: vec![
-                    AsrSegment {
-                        text: "声".into(),
-                        range: seg1,
-                        position: AsrPositionEvidence::ProviderVerified,
-                    },
-                    AsrSegment {
-                        text: "声".into(),
-                        range: seg2,
-                        position: AsrPositionEvidence::ProviderVerified,
-                    },
-                ],
-                unaligned: Vec::new(),
-            }),
-            &[],
-        );
-        let mut windows = Vec::new();
-        for start in (0..frames).step_by(500) {
-            let range = SourceRange::from_values(clock, start, start + 500).expect("window range");
-            let rms = if audible.intersects(range).expect("intersects") {
-                0.1
-            } else {
-                0.0001
-            };
-            windows.push(EnvelopeWindow {
-                range,
-                channels: vec![ChannelEnvelope { rms, peak: rms }; 2],
-            });
-        }
-        let envelope = make_obs(
-            "env",
-            ObservationValue::Envelope(AcousticEnvelope { windows }),
-            &[("window_samples", "500"), ("hop_samples", "500")],
-        );
-
-        let input = DialogueInput {
-            snapshot: &snapshot,
-            asr: &asr,
-            emissions: None,
-            envelope: &envelope,
-            marker: None,
-            audible: &audible,
-            protected: &protected,
-            occurrences: &[],
-            restart_targets: &[],
-            script: &[],
-            script_readings: &[],
-            script_kana_counts: &[],
-            pickup_segments: &[],
-        };
-        let mut config = ProjectConfig::default();
-
-        let (_, default_gaps) =
-            analyze_with_gaps(input, &[], &BTreeSet::new(), &config).expect("default gaps");
-        config.analysis.long_wait_s = 3.0;
-        let (_, narration_gaps) =
-            analyze_with_gaps(input, &[], &BTreeSet::new(), &config).expect("narration gaps");
-
-        let has_long_wait = |gaps: &GapDiscovery| {
-            gaps.reasons.iter().any(|reason| {
-                reason
-                    .candidates
-                    .iter()
-                    .any(|candidate| candidate.kind == GapReasonKind::LongWait)
-            })
-        };
-        assert!(!has_long_wait(&default_gaps));
-        assert!(has_long_wait(&narration_gaps));
     }
 }
