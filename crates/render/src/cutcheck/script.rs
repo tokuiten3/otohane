@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, io, path::Path};
 
 use crate::{
-    postreview::cut_defects::{
+    cutcheck::line_match::{
         add_m1_source_coverage, line_match_with_takes, M1_SOURCE_KEPT_FRACTION,
     },
     AlignmentMetrics, LineItem, LineStatistics, NormalizedTranscript, ScriptLine, TakeBaseline,
@@ -350,3 +350,6 @@ fn compare(
         discrepancies: vec![],
     })
 }
+
+#[cfg(test)]
+mod tests;

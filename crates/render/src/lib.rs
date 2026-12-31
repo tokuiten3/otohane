@@ -4,7 +4,6 @@
 extern crate self as otohane_render;
 
 mod numeric;
-pub mod postreview;
 pub mod readings;
 pub mod types;
 pub use otohane_foundation::{Error, Result};

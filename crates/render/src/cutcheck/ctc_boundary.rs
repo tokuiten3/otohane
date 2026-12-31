@@ -140,3 +140,6 @@ pub fn measure(
         findings,
     )
 }
+
+#[cfg(test)]
+mod tests;

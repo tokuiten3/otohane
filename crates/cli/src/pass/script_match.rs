@@ -117,7 +117,7 @@ mod tests {
     use super::*;
     use otohane_io::edit_v3::decode_edit_v3;
     use otohane_render::{
-        postreview::cut_defects::line_match_with_takes, NormalizedTranscript, ScriptLine,
+        cutcheck::line_match::line_match_with_takes, NormalizedTranscript, ScriptLine,
     };
     use serde_json::json;
 

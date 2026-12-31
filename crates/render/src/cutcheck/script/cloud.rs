@@ -22,7 +22,7 @@ fn discrepancies(lines: &[ScriptLine], output: &str) -> Vec<String> {
     let b: Vec<_> = output.chars().collect();
     let mut result = vec![];
     let (mut i, mut j) = (0, 0);
-    for (x, y, n) in crate::postreview::cut_defects::blocks(&a, &b)
+    for (x, y, n) in crate::cutcheck::line_match::blocks(&a, &b)
         .into_iter()
         .chain([(a.len(), b.len(), 0)])
     {
@@ -134,7 +134,7 @@ pub(super) fn compare(
             .extend(std::iter::repeat_n(t, k.chars().count()));
         output.text.push_str(&k);
     }
-    let (items, statistics) = crate::postreview::cut_defects::match_segments(
+    let (items, statistics) = crate::cutcheck::line_match::match_segments(
         &lines,
         &output,
         &raw,

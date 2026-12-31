@@ -6,11 +6,7 @@ use std::{
 use crate::{
     build_cache::{sha256_json, BuildCache, CacheKind},
     build_timing::{self, TimingStage},
-    invalid,
-    postreview::cut_defects::{
-        edited_seams, join_contains_click, measure_cut_defects, seam_bounds,
-    },
-    AlignmentMetrics,
+    invalid, AlignmentMetrics,
 };
 use otohane_io::audio::AudioReader;
 use otohane_plan::{
@@ -23,13 +19,15 @@ use otohane_plan::{
 
 use crate::physical_qc::{finding, method_identity, IdentifiedPcm, StereoVoice, OUTPUT_RATE};
 
+pub(crate) mod alignment;
 pub mod ctc_boundary;
-#[cfg(test)]
-mod defects;
+pub mod line_match;
 pub mod script;
 pub mod script_review;
 #[cfg(test)]
 mod tests;
+
+use alignment::{downmix, edited_seams, join_contains_click, measure_cut_defects, seam_bounds};
 
 pub(crate) struct CutPlan<'ir, 'voice> {
     ir: &'ir TimelineIr,
@@ -82,7 +80,7 @@ impl CutPlan<'_, '_> {
         });
         let mut voice = Reduced::new(pcm.len(), |range, mono| {
             let data = pcm.stereo(range).map_err(io::Error::other)?;
-            mono.extend(data.iter().map(crate::postreview::cut_defects::downmix));
+            mono.extend(data.iter().map(downmix));
             Ok(())
         });
         let result = measure_cut_defects(&mut voice, &mut source, pcm, self.ir);
@@ -246,7 +244,7 @@ fn read_source(
     }
     mono.extend(pcm.chunks_exact(channels).map(|frame| {
         if let [left, right] = *frame {
-            crate::postreview::cut_defects::downmix(&[left, right])
+            downmix(&[left, right])
         } else {
             f64::from(frame[0] as f32)
         }

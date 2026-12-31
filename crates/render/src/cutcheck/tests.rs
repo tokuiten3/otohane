@@ -71,9 +71,5 @@ fn streaming_source_decimation_matches_whole_file_bits_across_chunk_edges() {
                 "{channels}ch output frame {index}"
             );
         }
-        println!(
-            "{channels}ch: {FRAMES} source frames, {} bit-identical 8 kHz frames",
-            actual.len()
-        );
     }
 }

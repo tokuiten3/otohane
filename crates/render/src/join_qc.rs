@@ -124,7 +124,7 @@ pub(crate) fn plan_join_attenuation<'a>(
                 return None;
             }
             let b = seam.at.value();
-            let zone = crate::postreview::cut_defects::seam_bounds(*seam);
+            let zone = crate::cutcheck::alignment::seam_bounds(*seam);
             let (frame, left_source_end, right_source_start) = match seam.transition {
                 SeamTransition::Crossfade(fade) => (
                     zone.1,
