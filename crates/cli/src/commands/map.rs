@@ -7,17 +7,19 @@ use std::{
 };
 
 use otohane_io::{
+    audio::AudioReader,
     edit_v3::{decode_edit_v3, encode_edit_v3},
     filesystem::publish_directory,
     observation_cache::ObservationCache,
     script::Script,
-    work::Work,
+    work::{Track, Work},
 };
-use otohane_plan::decisions::Id;
+use otohane_plan::decisions::{Id, SourceBinding};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::arguments::MapArguments;
+use crate::pass::destinations::{speaker_subdir, WorkPaths};
 use archive::Archive;
 pub(crate) use archive::VoicePositions;
 use planning::{Boundary, Plan, ShortReason};
@@ -146,7 +148,7 @@ pub(crate) struct LaneProposal {
 
 pub(crate) fn propose_lane(
     work: &Work,
-    lane: &otohane_io::work::Track,
+    lane: &Track,
     analysis_dir: &Path,
     map_path: Option<&Path>,
     cache_path: Option<&Path>,
@@ -164,7 +166,6 @@ pub(crate) fn propose_lane(
     let archive = Archive::load(&analysis, &work.work_id, lane, &script)?;
     let source = &archive.source;
     let sha256 = source.sha256();
-    let rate = source.clock().rate().hz();
     let frames = source.frame_count();
     let activity_boundaries = if let Some(path) = map_path {
         let resolved = if path.is_dir() {
@@ -188,14 +189,7 @@ pub(crate) fn propose_lane(
         .transpose()?
         .unwrap_or_default();
     let cache = ObservationCache::discover();
-    let proposal = with_pcm_wav(&lane.audio.edit, sha256, |reader| {
-        let info = reader.info();
-        if info.sample_rate != rate
-            || info.frames != frames as u64
-            || !matches!(info.channels, 1 | 2)
-        {
-            return Err(invalid("原音の形式が解析の音声時計と一致しません"));
-        }
+    let proposal = with_source_audio(&lane.audio.edit, source, |reader| {
         let mut cached = BTreeMap::new();
         for (fact, class) in recorded {
             if fact.source_range[1] <= frames
@@ -231,32 +225,62 @@ pub(crate) fn propose_lane(
     })
 }
 
+fn with_source_audio<T>(
+    edit: &Path,
+    source: &SourceBinding,
+    read: impl FnOnce(&mut AudioReader) -> io::Result<T>,
+) -> io::Result<T> {
+    with_pcm_wav(edit, source.sha256(), |reader| {
+        let info = reader.info();
+        if info.sample_rate != source.clock().rate().hz()
+            || info.frames != source.frame_count() as u64
+            || !matches!(info.channels, 1 | 2)
+        {
+            return Err(invalid("原音の形式が解析の音声時計と一致しません"));
+        }
+        read(reader)
+    })
+}
+
+struct PreparedLane {
+    track: Track,
+    script: Script,
+    archive: Archive,
+}
+
+impl PreparedLane {
+    fn load(work: &Work, analysis: &Path, track: Track) -> io::Result<Self> {
+        let mut script = Script::load_with_cast(&track.script, work.cast())?;
+        if let Some(speaker) = &track.speaker {
+            script.retain_voice(speaker)?;
+        }
+        let archive = Archive::load(analysis, &work.work_id, &track, &script)?;
+        Ok(Self {
+            track,
+            script,
+            archive,
+        })
+    }
+}
+
 fn render_lane_into(
     work: &Work,
-    track: &otohane_io::work::Track,
-    archive: &Archive,
-    script: &Script,
+    lane: &PreparedLane,
     stage: &Path,
     cache: &ObservationCache,
-) -> io::Result<(
-    Map,
-    Option<std::sync::Arc<otohane_io::envelope_levels::EnvelopeLevels>>,
-)> {
+) -> io::Result<Map> {
+    let PreparedLane {
+        track,
+        script,
+        archive,
+    } = lane;
     let source = &archive.source;
     let sha256 = source.sha256();
     let clock = source.clock();
     let rate = clock.rate().hz();
     let frames = source.frame_count();
-    with_pcm_wav(&track.audio.edit, sha256, |reader| {
-        let info = reader.info();
-        if info.sample_rate != rate
-            || info.frames != frames as u64
-            || !matches!(info.channels, 1 | 2)
-        {
-            return Err(invalid("原音の形式が解析の音声時計と一致しません"));
-        }
-        let (envelope, measured_envelope) =
-            audio::Envelope::load_or_measure(reader, sha256, frames, cache)?;
+    let (map, measured) = with_source_audio(&track.audio.edit, source, |reader| {
+        let (envelope, measured) = audio::Envelope::load_or_measure(reader, sha256, frames, cache)?;
         let plan = Plan::from_archive(archive, script, &envelope, true, &work.project)?;
         let decisions =
             review::review(archive, script, &plan.draft, &envelope.audible, &plan.short).points;
@@ -309,13 +333,17 @@ fn render_lane_into(
             stage.join(MANIFEST),
             serde_json::to_vec_pretty(&map).or_invalid()?,
         )?;
-        Ok((map, measured_envelope))
-    })
+        Ok((map, measured))
+    })?;
+    if let Some(levels) = measured {
+        cache.store_envelope_nonfatal(&levels);
+    }
+    Ok(map)
 }
 
 pub(super) fn run(args: MapArguments) -> io::Result<Value> {
     let work = Work::load(&args.work)?;
-    let paths = crate::pass::destinations::WorkPaths::from_work(&work)?;
+    let paths = WorkPaths::from_work(&work)?;
     let track = work
         .tracks
         .iter()
@@ -324,44 +352,34 @@ pub(super) fn run(args: MapArguments) -> io::Result<Value> {
     let analysis =
         fs::canonicalize(paths.resolve_analysis_dir(&track.name, args.analysis.as_deref()))?;
     let cache = ObservationCache::discover();
-    let cast = work.cast();
+    let load = |lane| PreparedLane::load(&work, &analysis, lane);
+    let reserve = |lanes: &[PreparedLane]| {
+        let mut inputs = vec![analysis.clone()];
+        for lane in lanes {
+            inputs.push(fs::canonicalize(&lane.archive.revision)?);
+        }
+        let out = paths.resolve_map_dir(&track.name, args.speaker.as_deref(), args.out.as_deref());
+        output_path(&out, &inputs)
+    };
 
     if args.speaker.is_none() && !track.voices.is_empty() {
-        let lanes = track.lanes();
-        let mut prepared = Vec::with_capacity(lanes.len());
-        let mut input_paths = vec![analysis.clone()];
-        for lane in lanes {
-            let speaker = lane
-                .speaker
-                .clone()
-                .ok_or_else(|| invalid("voices: の話者がありません"))?;
-            let mut script = Script::load_with_cast(&lane.script, cast)?;
-            script.retain_voice(&speaker)?;
-            let archive = Archive::load(&analysis, &work.work_id, &lane, &script)?;
-            input_paths.push(fs::canonicalize(&archive.revision)?);
-            prepared.push((speaker, lane, script, archive));
-        }
-        let input_refs: Vec<&Path> = input_paths.iter().map(PathBuf::as_path).collect();
-        let out_dir = paths.resolve_map_dir(&track.name, None, args.out.as_deref());
-        let out = output_path(&out_dir, &input_refs)?;
-        for (speaker, _, _, _) in &prepared {
-            crate::pass::destinations::speaker_subdir(&out, speaker)?;
+        let (speakers, lanes): (Vec<&str>, Vec<PreparedLane>) = track
+            .voice_lanes()
+            .map(|(speaker, lane)| Ok((speaker, load(lane)?)))
+            .collect::<io::Result<_>>()?;
+        let out = reserve(&lanes)?;
+        for speaker in &speakers {
+            speaker_subdir(&out, speaker)?;
         }
         let mut voices = BTreeMap::new();
-        let mut speakers = Vec::with_capacity(prepared.len());
         publish_directory(&out, |stage| {
-            for (speaker, lane, script, archive) in &prepared {
-                let lane_stage = crate::pass::destinations::speaker_subdir(stage, speaker)?;
+            for (speaker, lane) in speakers.iter().zip(&lanes) {
+                let lane_stage = speaker_subdir(stage, speaker)?;
                 fs::create_dir(&lane_stage)?;
-                let (map, measured_envelope) =
-                    render_lane_into(&work, lane, archive, script, &lane_stage, &cache)?;
-                if let Some(levels) = measured_envelope {
-                    cache.store_envelope_nonfatal(&levels);
-                }
-                let lane_out = crate::pass::destinations::speaker_subdir(&out, speaker)?;
-                speakers.push(speaker.clone());
+                let map = render_lane_into(&work, lane, &lane_stage, &cache)?;
+                let lane_out = speaker_subdir(&out, speaker)?;
                 voices.insert(
-                    speaker.clone(),
+                    *speaker,
                     serde_json::json!({
                         "speaker": speaker,
                         "out": lane_out,
@@ -393,35 +411,24 @@ pub(super) fn run(args: MapArguments) -> io::Result<Value> {
 
     let lane = match &args.speaker {
         None => track.clone(),
-        Some(speaker) => track
-            .lanes()
-            .into_iter()
-            .find(|t| t.speaker.as_ref() == Some(speaker))
+        Some(wanted) => track
+            .voice_lanes()
+            .find(|(speaker, _)| speaker == wanted)
+            .map(|(_, lane)| lane)
             .ok_or_else(|| invalid("unknown map speaker"))?,
     };
-    let track = &lane;
-    let mut script = Script::load_with_cast(&track.script, cast)?;
-    if let Some(speaker) = &track.speaker {
-        script.retain_voice(speaker)?;
-    }
-    let archive = Archive::load(&analysis, &work.work_id, track, &script)?;
-    let revision = fs::canonicalize(&archive.revision)?;
-    let out_dir = paths.resolve_map_dir(&track.name, args.speaker.as_deref(), args.out.as_deref());
-    let out = output_path(&out_dir, &[analysis.as_path(), revision.as_path()])?;
+    let lane = load(lane)?;
+    let out = reserve(std::slice::from_ref(&lane))?;
     let mut manifest = Value::Null;
     publish_directory(&out, |stage| {
-        let (map, measured_envelope) =
-            render_lane_into(&work, track, &archive, &script, stage, &cache)?;
-        manifest = serde_json::to_value(map).or_invalid()?;
-        if let Some(levels) = measured_envelope {
-            cache.store_envelope_nonfatal(&levels);
-        }
+        manifest =
+            serde_json::to_value(render_lane_into(&work, &lane, stage, &cache)?).or_invalid()?;
         Ok(())
     })?;
     Ok(manifest)
 }
 
-fn output_path(out: &Path, inputs: &[&Path]) -> io::Result<PathBuf> {
+fn output_path(out: &Path, inputs: &[PathBuf]) -> io::Result<PathBuf> {
     let out = std::path::absolute(out)?;
     let name = out
         .file_name()

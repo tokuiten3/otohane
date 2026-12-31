@@ -63,7 +63,7 @@ impl Envelope {
         sha: ContentHash,
         frames: i64,
         cache: &ObservationCache,
-    ) -> io::Result<(Self, Option<std::sync::Arc<EnvelopeLevels>>)> {
+    ) -> io::Result<(Self, Option<EnvelopeLevels>)> {
         let info = reader.info();
         let key = EnvelopeKey {
             source_sha256: sha,
@@ -78,10 +78,7 @@ impl Envelope {
             return Ok((Self::from_levels(&levels, frames)?, None));
         }
         let levels = measure(reader, key)?;
-        Ok((
-            Self::from_levels(&levels, frames)?,
-            Some(std::sync::Arc::new(levels)),
-        ))
+        Ok((Self::from_levels(&levels, frames)?, Some(levels)))
     }
 
     pub(crate) fn read_source(path: &Path, source: &SourceBinding) -> io::Result<Self> {
