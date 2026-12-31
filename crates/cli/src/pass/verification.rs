@@ -608,7 +608,9 @@ fn remeasured_checks_match(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pass::test_support::{asr, envelope, recorded, spans, voice_plan, write_wave};
+    use crate::pass::test_support::{
+        analyze_recorded, asr, envelope, recorded, spans, voice_plan, write_wave,
+    };
     use crate::workflow::Status;
     use otohane_io::work::PrepareOptions;
     use otohane_plan::{observation::AsrPositionEvidence, snapshot::AudioRole};
@@ -686,7 +688,7 @@ mod tests {
             .into(),
         );
         let analysis_root = root.join("analysis");
-        let analysis_id = crate::pass::analyze_recorded(
+        let analysis_id = analyze_recorded(
             &prepared,
             &asr_obs,
             &env_obs,

@@ -22,10 +22,10 @@ pub(crate) use acoustics::FILE as ACOUSTIC_FILE;
 mod listening;
 pub(crate) use listening::{attest, facts, hash_audio_range, pack, reconcile};
 mod analysis;
-pub(crate) use analysis::{
-    analyze_loaded_pcm, excerpt_observations, observe_loaded_pcm, AnalysisSidecar, SealedRevision,
+pub use analysis::{
+    analyze_loaded_pcm, observe_loaded_pcm, AnalysisInputs, BoundCoverage, PcmObservations,
 };
-pub use analysis::{analyze_measured_pcm, analyze_recorded, AnalysisInputs, BoundCoverage};
+pub(crate) use analysis::{excerpt_observations, AnalysisSidecar, SealedRevision};
 pub mod dialogue;
 mod dialogue_gaps;
 pub(crate) mod dialogue_positions;

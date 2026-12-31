@@ -394,9 +394,9 @@ pub(in crate::commands) fn multi_speaker_fixture(
         let asr = synthetic_asr_observation(&prepared.snapshot, asr_rows)?;
         let clock = prepared.snapshot.bundle().clock();
         let lane_dir = analysis_dir.join(crate::util::project_component(&lane.project_id).as_ref());
-        let id = crate::pass::analyze_measured_pcm(
+        let id = crate::pass::analyze_loaded_pcm(
             &prepared,
-            dir,
+            &crate::pass::observe_loaded_pcm(&prepared, &work)?,
             crate::pass::AnalysisInputs {
                 asr: &asr,
                 protected: &DisjointSpans::empty(clock),

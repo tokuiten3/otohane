@@ -520,7 +520,7 @@ impl RecordedInput {
         let pcm = pcm.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
         pass::analyze_loaded_pcm(
             track,
-            pcm,
+            &pcm,
             pass::AnalysisInputs {
                 asr: &observation,
                 protected: &protected,

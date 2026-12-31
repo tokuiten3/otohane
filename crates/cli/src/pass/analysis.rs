@@ -1,4 +1,4 @@
-use crate::util::{ensure, invalid, InvalidResultExt};
+use crate::util::{invalid, InvalidResultExt};
 use std::collections::BTreeMap;
 use std::{
     fs,
@@ -94,27 +94,13 @@ pub struct AnalysisInputs<'a> {
     pub local: Option<&'a dialogue::RecordedDialogue>,
 }
 
-pub fn analyze_measured_pcm(
-    track: &PreparedTrack,
-    work_root: &Path,
-    inputs: AnalysisInputs<'_>,
-    output: &Path,
-) -> io::Result<ContentHash> {
-    let work = Work::load(work_root)?;
-    let pcm = observe_loaded_pcm(track, &work)?;
-    analyze_loaded_pcm(track, pcm, inputs, output)
+pub struct PcmObservations {
+    pub marker: Option<Observation>,
+    pub envelope: Observation,
+    pub audible: DisjointSpans<Source>,
 }
 
-pub(crate) struct PcmObservations {
-    marker: Observation,
-    envelope: Observation,
-    audible: DisjointSpans<Source>,
-}
-
-pub(crate) fn observe_loaded_pcm(
-    track: &PreparedTrack,
-    work: &Work,
-) -> io::Result<PcmObservations> {
+pub fn observe_loaded_pcm(track: &PreparedTrack, work: &Work) -> io::Result<PcmObservations> {
     let snapshot = &track.snapshot;
     let binding = snapshot.source_binding();
     if work.work_id != binding.work_id().as_str()
@@ -144,79 +130,10 @@ pub(crate) fn observe_loaded_pcm(
     let marker = marker?;
     let (envelope, audible) = envelope.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
     Ok(PcmObservations {
-        marker,
+        marker: Some(marker),
         envelope,
         audible,
     })
-}
-
-pub(crate) fn analyze_loaded_pcm(
-    track: &PreparedTrack,
-    pcm: PcmObservations,
-    inputs: AnalysisInputs<'_>,
-    output: &Path,
-) -> io::Result<ContentHash> {
-    publish_analysis(
-        track,
-        &pcm.envelope,
-        &pcm.audible,
-        Some(&pcm.marker),
-        inputs,
-        output,
-    )
-}
-
-pub fn analyze_recorded(
-    track: &PreparedTrack,
-    asr: &Observation,
-    envelope: &Observation,
-    audible: &DisjointSpans<Source>,
-    protected: &DisjointSpans<Source>,
-    confirmed_clean: Option<&DisjointSpans<Source>>,
-    output: &Path,
-) -> io::Result<ContentHash> {
-    let Some(levels) = envelope.envelope() else {
-        return Err(invalid(
-            "recorded voice analysis needs an envelope observation",
-        ));
-    };
-    let clock = track.snapshot.bundle().clock();
-    ensure!(
-        audible.clock() == clock,
-        "audible spans use a different source clock"
-    );
-    let covered = audible.spans();
-    for window in &levels.windows {
-        if window
-            .channels
-            .iter()
-            .any(|channel| channel.peak > 0.0 || channel.rms > 0.0)
-        {
-            let index =
-                covered.partition_point(|span| span.end().value() <= window.range.start().value());
-            if !covered.get(index).is_some_and(|span| {
-                span.start().value() <= window.range.start().value()
-                    && window.range.end().value() <= span.end().value()
-            }) {
-                return Err(invalid(
-                    "audible spans omit signal measured in the recorded envelope",
-                ));
-            }
-        }
-    }
-    publish_analysis(
-        track,
-        envelope,
-        audible,
-        None,
-        AnalysisInputs {
-            asr,
-            protected,
-            confirmed_clean,
-            local: None,
-        },
-        output,
-    )
 }
 
 pub(super) fn recovered_positions(reads: &[DialogueRead]) -> Vec<RecoveredDialoguePosition> {
@@ -243,14 +160,18 @@ pub(super) fn recovered_positions(reads: &[DialogueRead]) -> Vec<RecoveredDialog
         .collect()
 }
 
-fn publish_analysis(
+pub fn analyze_loaded_pcm(
     track: &PreparedTrack,
-    envelope: &Observation,
-    audible: &DisjointSpans<Source>,
-    marker: Option<&Observation>,
+    pcm: &PcmObservations,
     inputs: AnalysisInputs<'_>,
     output: &Path,
 ) -> io::Result<ContentHash> {
+    let PcmObservations {
+        marker,
+        envelope,
+        audible,
+    } = pcm;
+    let marker = marker.as_ref();
     let AnalysisInputs {
         asr,
         protected,

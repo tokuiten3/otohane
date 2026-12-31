@@ -1,7 +1,7 @@
 use super::fixtures::{write_se_config, write_se_recording};
 use crate::support::{
-    analysis_at, analyze_and_map, artifact_path, assert_fields, asset, binary, os_args,
-    prepare_catalog, read_json, recorded_cli, recorded_segments, script_line,
+    analysis_at, analyze_and_map, analyze_recorded, artifact_path, assert_fields, asset, binary,
+    os_args, prepare_catalog, read_json, recorded_cli, recorded_segments, script_line,
     script_match_evidence, test_envelope, two_readings, verified_pcm, verified_speech, voice_edit,
     voice_pass_options, write_json, write_wav, JsonFields, FRAMES,
 };
@@ -69,7 +69,7 @@ fn after_se_gap_requires_a_safe_boundary_and_renders_both_one_sided_fades() {
     let empty = DisjointSpans::empty(clock);
     let analyze = |audible: &DisjointSpans<_>, protected: &DisjointSpans<_>, drops: &[_]| {
         let envelope = test_envelope(&track, |range| audible.contains(range).unwrap());
-        let analysis_id = pass::analyze_recorded(
+        let analysis_id = analyze_recorded(
             &track,
             &asr,
             &envelope,

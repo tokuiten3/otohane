@@ -111,6 +111,32 @@ pub(super) fn recorded(
     .unwrap()
 }
 
+pub(super) fn analyze_recorded(
+    track: &otohane_io::work::PreparedTrack,
+    asr: &Observation,
+    envelope: &Observation,
+    audible: &DisjointSpans<Source>,
+    protected: &DisjointSpans<Source>,
+    confirmed_clean: Option<&DisjointSpans<Source>>,
+    output: &std::path::Path,
+) -> std::io::Result<ContentHash> {
+    super::analyze_loaded_pcm(
+        track,
+        &super::PcmObservations {
+            marker: None,
+            envelope: envelope.clone(),
+            audible: audible.clone(),
+        },
+        super::AnalysisInputs {
+            asr,
+            protected,
+            confirmed_clean,
+            local: None,
+        },
+        output,
+    )
+}
+
 pub(super) fn write_wave(
     path: &std::path::Path,
     rate: u32,

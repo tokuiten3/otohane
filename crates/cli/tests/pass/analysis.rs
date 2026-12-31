@@ -218,16 +218,6 @@ fn retained_dialogue_gap_uses_nonlexical_observations() {
 }
 
 #[test]
-fn analysis_rejects_audible_signal_omitted_by_the_caller() {
-    let mut fixture = Fixture::new();
-    fixture.audible = DisjointSpans::empty(fixture.audible.clock());
-    fixture.analysis = fixture.root.path().join("unpublished-analysis");
-    let error = fixture.analyze_asr(&fixture.asr, None).unwrap_err();
-    assert!(error.to_string().contains("omit signal measured"));
-    assert!(!fixture.analysis.exists());
-}
-
-#[test]
 fn analysis_reuses_identical_output_and_commits_changed_evidence_under_a_new_id() {
     let mut fixture = Fixture::new();
     assert_eq!(

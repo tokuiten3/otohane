@@ -180,7 +180,7 @@ impl Case {
             .collect(),
         );
         let analysis = work.join("analysis");
-        let analysis_id = otohane_cli::pass::analyze_recorded(
+        let analysis_id = analyze_recorded(
             &track,
             &asr,
             &envelope,

@@ -19,7 +19,7 @@ use otohane_plan::{
 use otohane_render::voice_build::render_with_work_and_qc_with_runtime;
 
 use super::*;
-use crate::pass::{analyze_recorded, test_support::recorded};
+use crate::pass::test_support::{analyze_recorded, recorded};
 
 const RATE: u32 = 48_000;
 const UNIT: i64 = 4_800;

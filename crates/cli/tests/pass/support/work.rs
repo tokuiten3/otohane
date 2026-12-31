@@ -134,7 +134,7 @@ impl Fixture {
         let asr = verified_speech(&track, &[(text[0], 0, 48_000), (text[1], 336_000, FRAMES)]);
         let envelope = test_envelope(&track, |range| audible.intersects(range).unwrap());
         let analysis_root = work.join("analysis");
-        let analysis_id = pass::analyze_recorded(
+        let analysis_id = analyze_recorded(
             &track,
             &asr,
             &envelope,
@@ -194,6 +194,32 @@ impl Fixture {
             .build(&self.edit(false))
             .unwrap()
     }
+}
+
+pub(crate) fn analyze_recorded(
+    track: &PreparedTrack,
+    asr: &Observation,
+    envelope: &Observation,
+    audible: &DisjointSpans<Source>,
+    protected: &DisjointSpans<Source>,
+    confirmed_clean: Option<&DisjointSpans<Source>>,
+    output: &Path,
+) -> std::io::Result<ContentHash> {
+    pass::analyze_loaded_pcm(
+        track,
+        &pass::PcmObservations {
+            marker: None,
+            envelope: envelope.clone(),
+            audible: audible.clone(),
+        },
+        pass::AnalysisInputs {
+            asr,
+            protected,
+            confirmed_clean,
+            local: None,
+        },
+        output,
+    )
 }
 
 pub(crate) struct BuildHarness<'a> {
@@ -301,7 +327,7 @@ impl Fixture {
         protected: &DisjointSpans<Source>,
         borrowable: Option<&DisjointSpans<Source>>,
     ) -> (ContentHash, otohane_io::analysis::AnalysisArtifact) {
-        let id = pass::analyze_recorded(
+        let id = analyze_recorded(
             &self.track,
             asr,
             envelope,
@@ -418,9 +444,10 @@ impl Fixture {
         protected: &DisjointSpans<Source>,
         out: &Path,
     ) -> std::io::Result<ContentHash> {
-        pass::analyze_measured_pcm(
+        let work = Work::load(self.root.path())?;
+        pass::analyze_loaded_pcm(
             &self.track,
-            self.root.path(),
+            &pass::observe_loaded_pcm(&self.track, &work)?,
             pass::AnalysisInputs {
                 asr,
                 protected,
@@ -439,7 +466,7 @@ impl Fixture {
         asr: &Observation,
         clean: Option<&DisjointSpans<Source>>,
     ) -> std::io::Result<ContentHash> {
-        pass::analyze_recorded(
+        analyze_recorded(
             &self.track,
             asr,
             &self.envelope,

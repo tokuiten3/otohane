@@ -33,7 +33,7 @@ fn selected_track_build_uses_all_tracks_and_binds_their_edits() {
             observation.method().unwrap().parameters.clone(),
         )
     };
-    let analyzed = pass::analyze_recorded(
+    let analyzed = analyze_recorded(
         &companion,
         &rebind(&fixture.asr),
         &rebind(&fixture.envelope),
