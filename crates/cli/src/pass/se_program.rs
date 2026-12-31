@@ -7,9 +7,8 @@ mod speaker;
 mod tests;
 use crate::util::{ensure, invalid, InvalidResultExt};
 pub(super) use bindings::bind_ledger_anchors;
-use bindings::{active_cues, bind_se_anchors, pan_voice_mismatch};
-use layers::{cue_physical, select_layers, validated_binding, GainAdjustments};
-use otohane_io::script::{CueMode, Line};
+use bindings::{bind_se_anchors, pan_voice_mismatch};
+use layers::{cue_physical, select_layers, verify_material, GainAdjustments};
 use otohane_plan::decisions::Severity;
 use otohane_plan::{
     decisions::{PointEdge, SourcePoint},
@@ -19,10 +18,13 @@ use otohane_plan::{
     timeline::TimelineIr,
 };
 use serde::{Deserialize, Serialize};
-use spacing::{cue_spaces, silence_insertion_is_safe, CueSpace};
 pub(super) use spacing::{interior_se_splits, needs_spacing_activity, se_split_points, SeInputs};
+use spacing::{resolve_cues, silence_insertion_is_safe, CueGap, ResolvedCue};
 pub(crate) use speaker::{speaker_effects, standalone_lengths, SeRawGain, SpeakerEffects};
-use std::{collections::BTreeMap, io};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -54,50 +56,46 @@ pub(super) struct PlannedSe {
     pub diagnostics: Vec<InputDiagnostic>,
 }
 
-struct LinkedStop<'a> {
-    id: &'a str,
-    point: &'a SourcePoint,
-    placements: Vec<SePlacementId>,
-    post_roll: i64,
-    switch_to: Option<&'a Line>,
-}
-
 pub(super) fn validate_for_check(inputs: SeInputs<'_>, ir: &TimelineIr) -> io::Result<()> {
-    let track = inputs.track;
     let bindings = bind_se_anchors(inputs)?;
-    let mut adjustments = GainAdjustments::new(track);
+    let mut adjustments = GainAdjustments::new(inputs.track);
     if bindings.bound.is_empty() {
         return adjustments.finish();
     }
-    let labels = track
-        .labels
-        .as_ref()
-        .ok_or_else(|| invalid("script SE has no bound labels"))?;
-    let spaces = cue_spaces(inputs, &bindings, ir)?;
-    let mut verified_assets = std::collections::BTreeSet::new();
+    let cues = resolve_cues(inputs, &bindings, ir)?;
+    let mut verified_assets = BTreeSet::new();
     let mut assets = BTreeMap::new();
-    for (index, line, label, mode) in active_cues(&track.script.lines) {
-        let binding = validated_binding(labels, label, mode, &mut verified_assets)?;
-        if adjustments.needs_layer_validation(label) {
+    for cue in &cues {
+        verify_material(
+            cue.binding,
+            cue.label,
+            cue.continuous.is_some(),
+            &mut verified_assets,
+        )?;
+        if adjustments.needs_layer_validation(cue.label) {
             select_layers(
-                line,
-                label,
-                binding,
+                cue.line,
+                cue.label,
+                cue.binding,
                 ir.clock().rate(),
                 &mut assets,
                 &mut adjustments,
             )?;
         }
-        validate_cue_order(line, spaces.get(&index))?;
+        validate_cue_order(cue)?;
     }
     adjustments.finish()
 }
 
-fn validate_cue_order(line: &Line, space: Option<&CueSpace<'_>>) -> io::Result<()> {
-    if let Some((reason, true)) = space.and_then(|space| space.review) {
+fn validate_cue_order(cue: &ResolvedCue<'_>) -> io::Result<()> {
+    if let CueGap::Review {
+        reason,
+        blocks_check: true,
+    } = cue.gap
+    {
         return Err(invalid(format!(
             "SE cue {} on line {}: {}",
-            line.id, line.line_number, reason
+            cue.line.id, cue.line.line_number, reason
         )));
     }
     Ok(())
@@ -123,20 +121,23 @@ pub(super) fn plan(
         });
     }
     let rate = ir.clock().rate();
-    let labels = track
-        .labels
-        .as_ref()
-        .ok_or_else(|| invalid("script SE has no bound labels"))?;
-    let spaces = cue_spaces(inputs, &bindings, &ir)?;
+    let resolved = resolve_cues(inputs, &bindings, &ir)?;
     let mut assets = BTreeMap::new();
     let mut cues = Vec::new();
     let mut stops = BTreeMap::new();
     let mut timing = BTreeMap::new();
     let mut missing_spacing = Vec::new();
     let mut diagnostics = Vec::new();
-    let mut verified_assets = std::collections::BTreeSet::new();
-    for (index, line, label, mode) in active_cues(&track.script.lines) {
-        let binding = validated_binding(labels, label, mode, &mut verified_assets)?;
+    let mut verified_assets = BTreeSet::new();
+    for cue in &resolved {
+        let &ResolvedCue {
+            line,
+            label,
+            binding,
+            ref continuous,
+            ref gap,
+        } = cue;
+        verify_material(binding, label, continuous.is_some(), &mut verified_assets)?;
         let word_db = match gain {
             Some(gain) => binding
                 .word_gain_db(gain.median_lufs)
@@ -148,7 +149,7 @@ pub(super) fn plan(
                 code: "se_word_gain_default".into(),
                 cue_id: line.id.clone(),
                 line: line.line_number,
-                label: label.clone(),
+                label: label.to_owned(),
                 reason: "CAL-04 の語 gain が未指定のため 0 dB を使用".into(),
             });
         }
@@ -182,7 +183,7 @@ pub(super) fn plan(
                     code: "se_pan_voice_mismatch".into(),
                     cue_id: line.id.clone(),
                     line: line.line_number,
-                    label: label.clone(),
+                    label: label.to_owned(),
                     reason: "話者の定位と原音の左右エネルギー差が逆向きです".into(),
                 });
             }
@@ -190,42 +191,35 @@ pub(super) fn plan(
         for layer in &mut layers {
             layer.pan = pan;
         }
-        let space = spaces
-            .get(&index)
-            .ok_or_else(|| invalid("SE cue is missing resolved spacing"))?;
         if gain.is_none() {
-            validate_cue_order(line, Some(space))?;
+            validate_cue_order(cue)?;
         }
-        let duration = if *mode == CueMode::Start {
-            let (_, stop, point) = space
-                .stop
-                .ok_or_else(|| invalid("continuous SE start lost its linked stop"))?;
-            stops.insert(
-                line.id.as_str(),
-                LinkedStop {
-                    id: &stop.id,
-                    point,
-                    placements: layers.iter().map(|layer| layer.id.clone()).collect(),
-                    post_roll: space.post_roll,
-                    switch_to: space.switch_to,
-                },
-            );
-            Duration::Until {
-                stop: anchor(point),
-                post_roll: space.post_roll,
+        let duration = match continuous {
+            Some(span) => {
+                let placements: Vec<_> = layers.iter().map(|layer| layer.id.clone()).collect();
+                stops.insert(line.id.as_str(), (span, placements));
+                Duration::Until {
+                    stop: anchor(span.stop_point),
+                    post_roll: span.post_roll,
+                }
             }
-        } else {
-            Duration::Once
+            None => Duration::Once,
         };
-        if let Some((reason, _)) = space.review {
-            missing_spacing.push(SpacingReview {
-                cue_id: line.id.clone(),
-                reason,
-            });
-        }
-        if let Some(cue_timing) = space.timing {
-            timing.insert(line.id.clone(), cue_timing);
-        }
+        let spacing = match gap {
+            CueGap::Planned(plan) => {
+                if let Some(cue_timing) = plan.timing {
+                    timing.insert(line.id.clone(), cue_timing);
+                }
+                plan.spacing
+            }
+            CueGap::Review { reason, .. } => {
+                missing_spacing.push(SpacingReview {
+                    cue_id: line.id.clone(),
+                    reason,
+                });
+                None
+            }
+        };
         cues.push(Cue {
             physical: cue_physical(binding, event.and_then(|e| e.owner.as_ref())),
             id: line.id.clone(),
@@ -233,9 +227,9 @@ pub(super) fn plan(
             duration,
             layers,
             word_gain: GainDb::new(word_db.unwrap_or(0.0)).or_invalid()?,
-            spacing: space.spacing,
+            spacing,
             allow_nonverbal_overlap: binding.allow_nonverbal_overlap,
-            continuous_fades: space.continuous_fades,
+            continuous_fades: continuous.as_ref().map_or([None; 2], |span| span.fades),
         });
     }
     adjustments.finish()?;
@@ -251,11 +245,11 @@ pub(super) fn plan(
         .map(|p| (p.id().as_str(), p))
         .collect();
     let mut receipts = Vec::new();
-    for (start, stop) in stops {
-        let frame = resolve_program_point(&placed.ir, stop.point)?
+    for (start, (span, layer_ids)) in stops {
+        let frame = resolve_program_point(&placed.ir, span.stop_point)?
             .ok_or_else(|| invalid("continuous SE stop is outside the retained source"))?;
-        let end = frame.saturating_add(stop.post_roll).min(placed.ir.length());
-        let incoming = stop
+        let end = frame.saturating_add(span.post_roll).min(placed.ir.length());
+        let incoming = span
             .switch_to
             .map(|line| {
                 by_id
@@ -264,7 +258,7 @@ pub(super) fn plan(
             })
             .transpose()?;
         let mut placements = Vec::new();
-        for id in stop.placements {
+        for id in layer_ids {
             let placement = by_id
                 .get(id.as_str())
                 .ok_or_else(|| invalid("continuous SE stop lost a linked placement"))?;
@@ -284,9 +278,9 @@ pub(super) fn plan(
             placements.push(id.as_str().into());
         }
         receipts.push(SeStopReceipt {
-            cue_id: stop.id.into(),
+            cue_id: span.stop.id.clone(),
             linked_start: start.into(),
-            source_frame: stop.point.sample().value(),
+            source_frame: span.stop_point.sample().value(),
             program_stop_frame: end,
             program_stop_anchor_frame: (end != frame).then_some(frame),
             placements,

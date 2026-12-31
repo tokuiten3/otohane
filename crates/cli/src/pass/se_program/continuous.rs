@@ -1,4 +1,4 @@
-use super::{bindings::SeBindings, resolve_program_point};
+use super::{bindings::SeBindings, layers::bound_label, resolve_program_point};
 use crate::util::{invalid, InvalidResultExt};
 use otohane_io::{
     script::{CueMode, Line, LineKind},
@@ -76,10 +76,7 @@ pub(super) fn switch_plans(
     let nominal = continuous_fade_frames(rate, i64::MAX);
     let point = |line: &Line| resolve_program_point(ir, &bindings.bound[line.id.as_str()]);
     let limit = |label: &str, start: i64, stop: i64| -> io::Result<i64> {
-        let binding = labels
-            .get(label)
-            .ok_or_else(|| invalid(format!("unbound SE label {label}")))?;
-        continuous_fade_limit(binding, rate, start, stop)
+        continuous_fade_limit(bound_label(labels, label)?, rate, start, stop)
     };
     let mut switches = BTreeMap::new();
     for outgoing in script {

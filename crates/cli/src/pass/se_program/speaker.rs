@@ -1,7 +1,8 @@
 use super::bindings::pan_voice_mismatch;
 use super::continuous::{continuous_fade_limit, missing_overlap, stop_before_start};
 use super::layers::{
-    cue_physical, frames, override_frames, select_layers, validated_binding, GainAdjustments,
+    bound_label, cue_physical, frames, override_frames, select_layers, verify_material,
+    GainAdjustments,
 };
 use crate::util::invalid;
 use otohane_foundation::config::ContinuousSeOnset;
@@ -127,7 +128,8 @@ pub(crate) fn speaker_effects(
         if *mode == CueMode::Stop {
             continue;
         }
-        let binding = validated_binding(labels, label, mode, &mut verified)?;
+        let binding = bound_label(&labels.bindings, label)?;
+        verify_material(binding, label, *mode == CueMode::Start, &mut verified)?;
         let event = script
             .events
             .get(&line.id)

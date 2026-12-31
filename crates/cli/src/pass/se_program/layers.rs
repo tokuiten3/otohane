@@ -1,6 +1,6 @@
 use crate::util::{invalid, InvalidResultExt};
 use otohane_io::{
-    script::{CueMode, Line},
+    script::Line,
     se::{Asset, Binding, Layer as InputLayer, Material, Seconds},
     work::PreparedTrack,
 };
@@ -84,7 +84,7 @@ impl<'a> GainAdjustments<'a> {
 }
 
 fn verify_se_asset<'a>(
-    verified: &mut std::collections::BTreeSet<&'a str>,
+    verified: &mut BTreeSet<&'a str>,
     label: &str,
     continuous: bool,
     asset: &'a Asset,
@@ -100,27 +100,27 @@ fn verify_se_asset<'a>(
     Ok(())
 }
 
-pub(super) fn validated_binding<'a>(
-    labels: &'a otohane_io::se::Labels,
+pub(super) fn bound_label<'a>(
+    bindings: &'a BTreeMap<String, Binding>,
     label: &str,
-    mode: &CueMode,
-    verified_assets: &mut std::collections::BTreeSet<&'a str>,
 ) -> io::Result<&'a Binding> {
-    let binding = labels
-        .bindings
+    bindings
         .get(label)
-        .ok_or_else(|| invalid(format!("unbound SE label {label}")))?;
+        .ok_or_else(|| invalid(format!("unbound SE label {label}")))
+}
+
+pub(super) fn verify_material<'a>(
+    binding: &'a Binding,
+    label: &str,
+    continuous: bool,
+    verified_assets: &mut BTreeSet<&'a str>,
+) -> io::Result<()> {
     match &binding.material {
         Material::Asset(input) => {
-            verify_se_asset(
-                verified_assets,
-                label,
-                *mode == CueMode::Start,
-                &input.asset,
-            )?;
+            verify_se_asset(verified_assets, label, continuous, &input.asset)?;
         }
         Material::Patterns(patterns) => {
-            if *mode == CueMode::Start {
+            if continuous {
                 return Err(invalid("continuous SE requires a single source asset"));
             }
             for input in patterns.iter().flatten() {
@@ -128,7 +128,7 @@ pub(super) fn validated_binding<'a>(
             }
         }
     }
-    Ok(binding)
+    Ok(())
 }
 
 pub(super) fn frames(seconds: Option<&Seconds>, rate: SampleRate) -> io::Result<i64> {

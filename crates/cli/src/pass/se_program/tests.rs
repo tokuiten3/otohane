@@ -1,8 +1,8 @@
 use super::continuous::require_voice_overlap;
 use super::layers::GainAdjustments;
 use super::spacing::{
-    cue_space, needs_spacing_activity, retained_boundary, silence_insertion_is_safe, CueNeighbors,
-    CuePosition, CueSpace, CueTimeline,
+    cue_gap, needs_spacing_activity, retained_boundary, silence_insertion_is_safe, CueGap,
+    CueNeighbors, CuePosition, CueTimeline, GapPlan,
 };
 use crate::pass::acoustics::LoadedAcoustics;
 use otohane_io::{
@@ -320,7 +320,7 @@ fn planned_length(cue: Cue, timing: Option<CueTiming>, fixture: &TimingFixture) 
 }
 
 impl TimingFixture {
-    fn space(
+    fn gap(
         &self,
         binding: &Binding,
         override_s: Option<f64>,
@@ -328,8 +328,8 @@ impl TimingFixture {
         previous: bool,
         next: bool,
         audible: &DisjointSpans<Source>,
-    ) -> CueSpace<'_> {
-        cue_space(
+    ) -> GapPlan {
+        let gap = cue_gap(
             binding,
             CuePosition {
                 gap_override_s: override_s,
@@ -351,7 +351,11 @@ impl TimingFixture {
             },
             &mut vec![],
         )
-        .unwrap()
+        .unwrap();
+        match gap {
+            CueGap::Planned(plan) => plan,
+            CueGap::Review { reason, .. } => panic!("{reason}"),
+        }
     }
 }
 
@@ -359,7 +363,7 @@ impl TimingFixture {
 fn spacing_activity_removes_unnecessary_after_voice_silence() {
     let fixture = timing_fixture(false);
     let binding = timing_binding(Some("0.5"), None, None);
-    let resolve = |audible| fixture.space(&binding, None, 4 * i64::from(RATE), true, true, audible);
+    let resolve = |audible| fixture.gap(&binding, None, 4 * i64::from(RATE), true, true, audible);
     let old = resolve(&fixture.legacy);
     let new = resolve(&fixture.spacing);
     assert_eq!(
@@ -392,8 +396,7 @@ fn spacing_activity_removes_unnecessary_after_voice_silence() {
 fn spacing_activity_uses_breath_instead_of_a_spike_after_se() {
     let fixture = timing_fixture(false);
     let binding = timing_binding(None, Some("0.5"), None);
-    let resolve =
-        |audible| fixture.space(&binding, None, 5 * i64::from(RATE), false, true, audible);
+    let resolve = |audible| fixture.gap(&binding, None, 5 * i64::from(RATE), false, true, audible);
     let old = resolve(&fixture.legacy);
     let new = resolve(&fixture.spacing);
     let old_next = old.spacing.unwrap().next_voice;
@@ -446,7 +449,7 @@ fn end_post_roll_is_unchanged_by_spacing_activity_and_never_trims_existing_tail(
     let fixture = timing_fixture(false);
     let binding = timing_binding(None, None, Some("0.5"));
     let resolve = |audible| {
-        fixture.space(
+        fixture.gap(
             &binding,
             None,
             (9.5 * f64::from(RATE)) as i64,
@@ -567,7 +570,7 @@ fn standalone_gap_override_sets_post_gap_and_requests_spacing_activity() {
         (Some("0.2"), Some(0.6), Some(28_800)),
     ] {
         let binding = timing_binding(None, authored, None);
-        let resolved = fixture.space(
+        let resolved = fixture.gap(
             &binding,
             override_s,
             5 * i64::from(RATE),
@@ -575,7 +578,10 @@ fn standalone_gap_override_sets_post_gap_and_requests_spacing_activity() {
             true,
             &fixture.spacing,
         );
-        assert_eq!(resolved.spacing.map(|space| space.minimum_gap), expected);
+        assert_eq!(
+            resolved.spacing.map(|spacing| spacing.minimum_gap),
+            expected
+        );
     }
 
     let dir = tempfile::tempdir().unwrap();

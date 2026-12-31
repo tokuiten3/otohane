@@ -1,6 +1,6 @@
 use super::bindings::{active_cues, bind_se_anchors, check_continuous_order, SeBindings};
 use super::continuous::{continuous_fade_limit, require_voice_overlap, switch_plans};
-use super::layers::{frames, override_frames};
+use super::layers::{bound_label, frames, override_frames};
 use super::{anchor, resolve_program_point};
 use crate::pass::{acoustics::LoadedAcoustics, edit::dialogue_ranges};
 use crate::util::{ensure, invalid, InvalidResultExt};
@@ -170,23 +170,42 @@ pub(super) fn silence_insertion_is_safe(
     }
 }
 
+pub(super) struct ResolvedCue<'a> {
+    pub line: &'a Line,
+    pub label: &'a str,
+    pub binding: &'a Binding,
+    pub continuous: Option<ContinuousSpan<'a>>,
+    pub gap: CueGap,
+}
+
+pub(super) struct ContinuousSpan<'a> {
+    pub stop: &'a Line,
+    pub stop_point: &'a SourcePoint,
+    pub post_roll: i64,
+    pub switch_to: Option<&'a Line>,
+    pub fades: [Option<i64>; 2],
+}
+
+pub(super) enum CueGap {
+    Planned(GapPlan),
+    Review {
+        reason: &'static str,
+        blocks_check: bool,
+    },
+}
+
 #[derive(Default)]
-pub(super) struct CueSpace<'a> {
-    pub(super) stop: Option<(usize, &'a Line, &'a SourcePoint)>,
-    pub(super) post_roll: i64,
-    pub(super) switch_to: Option<&'a Line>,
-    pub(super) continuous_fades: [Option<i64>; 2],
-    pub(super) timing: Option<CueTiming>,
-    pub(super) spacing: Option<Spacing>,
-    pub(super) review: Option<(&'static str, bool)>,
+pub(super) struct GapPlan {
+    pub timing: Option<CueTiming>,
+    pub spacing: Option<Spacing>,
     splits: Vec<SourceFrame>,
 }
 
-pub(super) fn cue_spaces<'a>(
+pub(super) fn resolve_cues<'a>(
     inputs: SeInputs<'a>,
     bindings: &'a SeBindings<'_>,
     ir: &TimelineIr,
-) -> io::Result<BTreeMap<usize, CueSpace<'a>>> {
+) -> io::Result<Vec<ResolvedCue<'a>>> {
     let SeInputs {
         track,
         ready,
@@ -211,63 +230,50 @@ pub(super) fn cue_spaces<'a>(
     let switches = switch_plans(script, &labels.bindings, bindings, ir)?;
     let mut linked_stops = bindings.linked_stops.clone();
     let mut planned: Vec<i64> = Vec::new();
-    let mut spaces = BTreeMap::new();
+    let mut cues = Vec::new();
     for (index, line, label, mode) in active_cues(script) {
-        let binding = labels
-            .bindings
-            .get(label)
-            .ok_or_else(|| invalid(format!("unbound SE label {label}")))?;
-        let (final_index, stop) = if *mode == CueMode::Start {
+        let binding = bound_label(&labels.bindings, label)?;
+        let start_point = &bindings.bound[line.id.as_str()];
+        let incoming = index.checked_sub(1).and_then(|index| switches.get(&index));
+        let (final_index, continuous) = if *mode == CueMode::Start {
             let (stop_index, stop) = linked_stops.remove(line.id.as_str()).ok_or_else(|| {
                 invalid(format!(
                     "continuous SE on line {} has no selected stop",
                     line.line_number
                 ))
             })?;
-            let point = &bindings.bound[stop.id.as_str()];
-            check_continuous_order(
-                ir,
-                line,
-                label,
-                &bindings.bound[line.id.as_str()],
+            let stop_point = &bindings.bound[stop.id.as_str()];
+            check_continuous_order(ir, line, label, start_point, stop, stop_point)?;
+            let outgoing = switches.get(&stop_index);
+            let span = ContinuousSpan {
                 stop,
-                point,
-            )?;
-            (stop_index, Some((stop_index, stop, point)))
+                stop_point,
+                post_roll: outgoing.map_or(0, |switch| switch.post_roll),
+                switch_to: outgoing.and_then(|_| script.get(stop_index + 1)),
+                fades: [incoming, outgoing].map(|switch| switch.map(|switch| switch.fade)),
+            };
+            (stop_index, Some(span))
         } else {
             (index, None)
         };
-        let anchor_program = resolve_program_point(ir, &bindings.bound[line.id.as_str()])?;
-        let outgoing = stop.and_then(|(index, _, _)| switches.get(&index));
-        let incoming = index.checked_sub(1).and_then(|index| switches.get(&index));
-        let post_roll = outgoing.map_or(0, |switch| switch.post_roll);
-        let continuous_fades = [
-            incoming.map(|switch| switch.fade),
-            outgoing.map(|switch| switch.fade),
-        ];
-        let stop_extent = stop
-            .map(|(_, _, point)| {
-                resolve_program_point(ir, point).map(|program| {
-                    program.map(|frame| {
-                        (
-                            matches!(anchor(point), Anchor::Point(_)),
-                            frame.saturating_add(post_roll).min(ir.length()),
-                        )
-                    })
-                })
-            })
-            .transpose()?
-            .flatten();
+        let anchor_program = resolve_program_point(ir, start_point)?;
+        let stop_extent = match &continuous {
+            Some(span) => resolve_program_point(ir, span.stop_point)?.map(|frame| StopExtent {
+                moves_with_next: matches!(anchor(span.stop_point), Anchor::Point(_)),
+                end: frame.saturating_add(span.post_roll).min(ir.length()),
+            }),
+            None => None,
+        };
         if track.continuous_se_onset == ContinuousSeOnset::RequireVoiceOverlap {
-            if let Some((_, stop, _)) = stop {
-                let (Some(start), Some((_, end))) = (anchor_program, stop_extent) else {
+            if let Some(span) = &continuous {
+                let (Some(start), Some(StopExtent { end, .. })) = (anchor_program, stop_extent)
+                else {
                     return Err(invalid("継続 SE のアンカーが保持区間の外です"));
                 };
                 let rate = ir.clock().rate();
                 let default =
                     continuous_fade_frames(rate, continuous_fade_limit(binding, rate, start, end)?);
-                let [fade_in, fade_out] =
-                    continuous_fades.map(|fade| fade.unwrap_or(default).max(1));
+                let [fade_in, fade_out] = span.fades.map(|fade| fade.unwrap_or(default).max(1));
                 require_voice_overlap(
                     line,
                     ir,
@@ -275,7 +281,13 @@ pub(super) fn cue_spaces<'a>(
                     start,
                     start.saturating_add(fade_in).min(ir.length()),
                 )?;
-                require_voice_overlap(stop, ir, spacing_audible, (end - fade_out).max(0), end)?;
+                require_voice_overlap(
+                    span.stop,
+                    ir,
+                    spacing_audible,
+                    (end - fade_out).max(0),
+                    end,
+                )?;
             }
         }
         let prev = script[..index]
@@ -286,10 +298,10 @@ pub(super) fn cue_spaces<'a>(
             .iter()
             .find(|line| matches!(line.kind, LineKind::Dialogue(_)));
         let event = track.script.events.get(&line.id);
-        let mut space = if event.is_some_and(|e| !e.standalone) {
-            CueSpace::default()
+        let gap = if event.is_some_and(|e| !e.standalone) {
+            CueGap::Planned(GapPlan::default())
         } else {
-            cue_space(
+            cue_gap(
                 binding,
                 CuePosition {
                     gap_override_s: event.and_then(|e| e.gap_override_s),
@@ -300,7 +312,9 @@ pub(super) fn cue_spaces<'a>(
                     previous: prev,
                     next,
                     switch_in: incoming.is_some(),
-                    switch_out: outgoing.is_some(),
+                    switch_out: continuous
+                        .as_ref()
+                        .is_some_and(|span| span.switch_to.is_some()),
                 },
                 CueTimeline {
                     ready,
@@ -312,17 +326,19 @@ pub(super) fn cue_spaces<'a>(
                 &mut planned,
             )?
         };
-        space.stop = stop;
-        space.post_roll = post_roll;
-        space.switch_to = outgoing.and_then(|_| script.get(final_index + 1));
-        space.continuous_fades = continuous_fades;
-        spaces.insert(index, space);
+        cues.push(ResolvedCue {
+            line,
+            label,
+            binding,
+            continuous,
+            gap,
+        });
     }
     ensure!(
         linked_stops.is_empty(),
         "SE stop points to a missing script start"
     );
-    Ok(spaces)
+    Ok(cues)
 }
 
 pub(super) struct CueNeighbors<'a> {
@@ -335,7 +351,13 @@ pub(super) struct CueNeighbors<'a> {
 pub(super) struct CuePosition {
     pub gap_override_s: Option<f64>,
     pub anchor_program: Option<i64>,
-    pub stop: Option<(bool, i64)>,
+    pub stop: Option<StopExtent>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct StopExtent {
+    pub moves_with_next: bool,
+    pub end: i64,
 }
 
 pub(super) struct CueTimeline<'a> {
@@ -346,13 +368,13 @@ pub(super) struct CueTimeline<'a> {
     pub acoustics: Option<&'a LoadedAcoustics>,
 }
 
-pub(super) fn cue_space<'a>(
+pub(super) fn cue_gap(
     binding: &Binding,
     position: CuePosition,
     neighbors: CueNeighbors<'_>,
     timeline: CueTimeline<'_>,
     planned: &mut Vec<i64>,
-) -> io::Result<CueSpace<'a>> {
+) -> io::Result<CueGap> {
     let CuePosition {
         gap_override_s,
         anchor_program,
@@ -390,7 +412,7 @@ pub(super) fn cue_space<'a>(
             .transpose()?
     };
     if gap == 0 && tail == 0 && post.is_none() {
-        return Ok(CueSpace::default());
+        return Ok(CueGap::Planned(GapPlan::default()));
     }
     let needs_lead = gap > 0 && prev.is_some();
     let want_post = post.is_some() && next.is_some();
@@ -405,9 +427,9 @@ pub(super) fn cue_space<'a>(
         (None, None)
     };
     let review = |reason| {
-        Ok(CueSpace {
-            review: Some((reason, want_post)),
-            ..Default::default()
+        Ok(CueGap::Review {
+            reason,
+            blocks_check: want_post,
         })
     };
     if needs_lead && previous.is_none() {
@@ -434,10 +456,13 @@ pub(super) fn cue_space<'a>(
     if want_post {
         let next = next_frame.expect("following voice was checked");
         match stop {
-            Some((_, end)) if next < end => {
+            Some(StopExtent { end, .. }) if next < end => {
                 return review("following dialogue is before the continuous SE stop")
             }
-            Some((true, end)) if next == end && post.is_some_and(|gap| gap > 0) => return review(
+            Some(StopExtent {
+                moves_with_next: true,
+                end,
+            }) if next == end && post.is_some_and(|gap| gap > 0) => return review(
                 "SE and the next voice move together, so insertion cannot provide the required gap",
             ),
             None if anchor_program.is_some_and(|anchor| next < anchor) => {
@@ -507,22 +532,21 @@ pub(super) fn cue_space<'a>(
             }
         }
     }
-    Ok(CueSpace {
+    Ok(CueGap::Planned(GapPlan {
         timing,
         spacing,
         splits,
-        ..CueSpace::default()
-    })
+    }))
 }
 
 fn cue_end(
     binding: &Binding,
     anchor_program: Option<i64>,
-    stop: Option<(bool, i64)>,
+    stop: Option<StopExtent>,
     rate: SampleRate,
 ) -> io::Result<Option<i64>> {
-    if let Some((_, stop_program)) = stop {
-        return Ok(Some(stop_program));
+    if let Some(stop) = stop {
+        return Ok(Some(stop.end));
     }
     let (Material::Asset(input), Some(anchor)) = (&binding.material, anchor_program) else {
         return Ok(None);
@@ -541,10 +565,15 @@ pub(in crate::pass) fn se_split_points(
     if bindings.bound.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(cue_spaces(inputs, &bindings, ir)?
-        .into_values()
-        .flat_map(|space| space.splits)
-        .collect())
+    let splits = resolve_cues(inputs, &bindings, ir)?
+        .into_iter()
+        .filter_map(|cue| match cue.gap {
+            CueGap::Planned(plan) => Some(plan.splits),
+            CueGap::Review { .. } => None,
+        })
+        .flatten()
+        .collect();
+    Ok(splits)
 }
 
 pub(in crate::pass) fn interior_se_splits(
