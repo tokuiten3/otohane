@@ -1,20 +1,146 @@
-use super::*;
+use super::{dialogue, isolate_source, G2pInput, ObservationInputs};
+use crate::util::{invalid, InvalidResultExt};
+use crate::{pass::dialogue::RecordedDialogue, workflow::observation_unavailable};
+use otohane_io::work::PreparedTrack;
+use otohane_perception::{
+    asr_alignment::{aligner_identity, RawTranscript},
+    cloud_asr,
+    conditions::{conditions_from_worker, ctc_conditions_from_worker},
+    observation::EMISSION_SCHEMA,
+    observation_windows::{prepare_observation_input, PreparedObservationInput},
+    replay::ReplayStore,
+};
+use otohane_plan::{
+    observation::{MethodIdentity, MethodIdentityInput, ModelIdentity, Observation},
+    snapshot::{AudioRole, ContentHash, VersionedContent},
+};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    env, fs, io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
 use otohane_foundation::{
     config::{FallbackPolicy, MachineConfig},
     product_code,
     tempspace::{expand_current_user, resolve_temp_root},
 };
 use otohane_perception::ctc::Model;
-use otohane_perception::{
-    cloud_asr::Client,
-    g2p,
-    observation::{live_ctc_emissions, publish_ctc_replay},
-    setup, ErrorKind,
-};
+use otohane_perception::{cloud_asr::Client, g2p, setup, ErrorKind};
 use otohane_render::cutcheck::script::CloudScriptMatch;
 use std::{io::Seek, time::Instant};
+struct InferenceWindow {
+    _permit: otohane_foundation::execution::SemaphorePermit<'static>,
+    deadline: std::time::Instant,
+}
+
+impl InferenceWindow {
+    fn acquire(timeout: Duration) -> io::Result<Self> {
+        let permit = otohane_foundation::execution::cloud_inference_permit();
+        let deadline = std::time::Instant::now()
+            .checked_add(timeout)
+            .ok_or_else(|| invalid("server 観測の timeout が大きすぎます"))?;
+        Ok(Self {
+            _permit: permit,
+            deadline,
+        })
+    }
+}
+fn server_time_remaining(end: std::time::Instant) -> io::Result<Duration> {
+    end.checked_duration_since(std::time::Instant::now())
+        .filter(|time| !time.is_zero())
+        .ok_or_else(|| {
+            observation_unavailable("emission_job_timeout", "server 観測が timeout しました")
+        })
+}
+
+fn known_model(sha: &str) -> io::Result<ModelIdentity> {
+    ContentHash::parse_hex(sha)
+        .map(|sha256| ModelIdentity::Known { sha256 })
+        .or_invalid()
+}
+
+fn installed_asr_method(
+    ctc: ModelIdentity,
+    g2p: ModelIdentity,
+    ffmpeg: ModelIdentity,
+    identity: &Value,
+) -> io::Result<MethodIdentity> {
+    let models = BTreeMap::from([
+        ("ctc".into(), ctc),
+        ("g2p".into(), g2p),
+        ("ffmpeg".into(), ffmpeg),
+    ]);
+    installed_method(
+        cloud_asr::ALIGNED_SCHEMA,
+        (
+            cloud_asr::CONDITION_PARAMETER,
+            conditions_from_worker(identity).or_invalid()?,
+        ),
+        models,
+    )
+}
+
+fn installed_ctc_method(ctc: ModelIdentity, identity: &Value) -> io::Result<MethodIdentity> {
+    installed_method(
+        EMISSION_SCHEMA,
+        (
+            otohane_perception::conditions::CTC_CONDITION_PARAMETER,
+            ctc_conditions_from_worker(identity, 16_000).or_invalid()?,
+        ),
+        BTreeMap::from([("ctc".into(), ctc)]),
+    )
+}
+
+fn installed_method(
+    schema: &str,
+    (parameter, conditions): (&str, Value),
+    models: BTreeMap<String, ModelIdentity>,
+) -> io::Result<MethodIdentity> {
+    let runtime = cloud_asr::EXECUTION_CONTRACT;
+    let parameters = conditions.to_string();
+    MethodIdentity::new(MethodIdentityInput {
+        implementation: VersionedContent::contract(schema, "v1").or_invalid()?,
+        parameters_hash: ContentHash::of(parameters.as_bytes()),
+        parameters: BTreeMap::from([
+            (parameter.into(), parameters),
+            ("preprocessing".into(), "mono-16k-v1".into()),
+        ]),
+        models,
+        runtime: VersionedContent::contract(runtime, "v1").or_invalid()?,
+        provider: "native".into(),
+    })
+    .or_invalid()
+}
+
+fn preparation_failed(ffmpeg: &Path, error: otohane_perception::Error) -> io::Error {
+    let runs = std::process::Command::new(ffmpeg)
+        .arg("-version")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if runs {
+        return observation_unavailable("server_observation_preparation_failed", error);
+    }
+    observation_unavailable(
+        "ffmpeg_unusable",
+        format!(
+            "{} を実行できません。FFmpeg を入れ直すか OTOHANE_FFMPEG で実行できる FFmpeg を指定してください: {error}",
+            ffmpeg.display()
+        ),
+    )
+}
+
+fn server_error(error: otohane_perception::Error) -> io::Error {
+    observation_unavailable(error.kind.code(), &error)
+}
+
 struct Routes {
-    entries: Vec<Client>,
+    clients: Vec<Client>,
+    runtime: Runtime,
+}
+struct Runtime {
     ffmpeg: Option<PathBuf>,
     cache: PathBuf,
 }
@@ -23,10 +149,6 @@ fn path_var(name: &str) -> Option<PathBuf> {
     env::var_os(name)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-}
-
-fn readings(input: &G2pInput<'_>, identity: &Value) -> io::Result<RawG2p> {
-    input.readings(identity, |text| g2p::morphemes(text).or_invalid())
 }
 
 fn routes(prompt: Option<&str>) -> io::Result<Routes> {
@@ -59,7 +181,7 @@ fn routes_from(
         Some(name) => vec![name],
         None => machine.asr.order.clone(),
     };
-    let mut entries = Vec::new();
+    let mut clients = Vec::new();
     for name in order {
         let entry = machine
             .asr
@@ -67,30 +189,33 @@ fn routes_from(
             .get(&name)
             .ok_or_else(|| invalid(format!("unknown ASR provider {name:?}")))?;
         let key = entry.api_key_file_path(home).or_invalid()?;
-        entries.push(Client::new(entry, key, prompt).or_invalid()?);
+        clients.push(Client::new(entry, key, prompt).or_invalid()?);
         if !fallback {
             break;
         }
     }
-    if entries.is_empty() {
+    if clients.is_empty() {
         return Err(invalid("no native ASR providers"));
     }
-    let cache = cache.unwrap_or_else(|| home.join("perception-state").join("replay"));
-    let ffmpeg = machine.ffmpeg_path(home).or_invalid()?;
-    Ok(Routes {
-        entries,
-        cache,
-        ffmpeg,
-    })
+    let runtime = Runtime::new(home, machine.ffmpeg_path(home).or_invalid()?, cache);
+    Ok(Routes { clients, runtime })
 }
 
-fn resolve_route_ffmpeg(configured: Option<&Path>) -> io::Result<PathBuf> {
-    if path_var("OTOHANE_FFMPEG").is_some() {
-        return setup::local_ffmpeg().or_invalid();
+impl Runtime {
+    fn new(home: &Path, ffmpeg: Option<PathBuf>, cache: Option<PathBuf>) -> Self {
+        Self {
+            ffmpeg,
+            cache: cache.unwrap_or_else(|| home.join("perception-state").join("replay")),
+        }
     }
-    match configured {
-        Some(path) => Ok(path.to_path_buf()),
-        None => setup::local_ffmpeg().or_invalid(),
+
+    fn ffmpeg(&self) -> io::Result<PathBuf> {
+        if path_var("OTOHANE_FFMPEG").is_none() {
+            if let Some(path) = &self.ffmpeg {
+                return Ok(path.clone());
+            }
+        }
+        setup::local_ffmpeg().or_invalid()
     }
 }
 
@@ -119,7 +244,7 @@ fn send(
         .map_err(server_error)
 }
 
-impl Routes {
+impl Runtime {
     fn responses(&self) -> ReplayStore {
         ReplayStore::new(self.cache.join("cloud-asr-responses"))
     }
@@ -127,10 +252,11 @@ impl Routes {
     fn derived(&self) -> ReplayStore {
         ReplayStore::new(self.cache.join("derived").join(product_code::current()))
     }
-
+}
+impl Routes {
     fn attempt<T>(&self, mut run: impl FnMut(&Client) -> io::Result<T>) -> io::Result<T> {
         let mut last = invalid("no ASR route");
-        for client in &self.entries {
+        for client in &self.clients {
             match run(client) {
                 Err(e)
                     if crate::workflow::observation_unavailable_reason(&e)
@@ -151,7 +277,7 @@ pub(in crate::commands) fn final_asr(prompt: Option<&str>) -> io::Result<CloudSc
 
 fn final_runtime(routes: Routes) -> CloudScriptMatch {
     let providers: Vec<_> = routes
-        .entries
+        .clients
         .iter()
         .map(|client| client.descriptor().clone())
         .collect();
@@ -167,10 +293,10 @@ fn final_runtime(routes: Routes) -> CloudScriptMatch {
             fs::create_dir_all(&scratch)?;
             let dir = tempfile::tempdir_in(scratch)?;
             let source = isolate_source(dir.path(), path, hash)?;
-            let responses = routes.responses();
+            let responses = routes.runtime.responses();
             let _permit = otohane_foundation::execution::cloud_inference_permit();
             routes.attempt(|client| {
-                let ffmpeg = resolve_route_ffmpeg(routes.ffmpeg.as_deref())?;
+                let ffmpeg = routes.runtime.ffmpeg()?;
                 let prepared = prepare_observation_input(
                     &source,
                     &hash.to_hex(),
@@ -237,12 +363,7 @@ pub(in crate::commands::observation) fn acquire(
     if let Some(response) = external {
         let home = expand_current_user(&crate::commands::lifecycle::default_machine_home()?)?;
         let ffmpeg = otohane_foundation::config::configured_ffmpeg(&home).or_invalid()?;
-        let local = Routes {
-            entries: vec![],
-            ffmpeg,
-            cache: path_var("OTOHANE_PERCEPTION_CACHE_DIR")
-                .unwrap_or_else(|| home.join("perception-state").join("replay")),
-        };
+        let local = Runtime::new(&home, ffmpeg, path_var("OTOHANE_PERCEPTION_CACHE_DIR"));
         return acquire_route(
             track,
             source,
@@ -259,7 +380,7 @@ pub(in crate::commands::observation) fn acquire(
             source,
             &isolated,
             path,
-            &routes,
+            &routes.runtime,
             Backend::Cloud(client),
         )
     })
@@ -270,15 +391,14 @@ fn acquire_route(
     source: &otohane_plan::snapshot::AudioIdentity,
     isolated: &Path,
     path: &Path,
-    routes: &Routes,
+    runtime: &Runtime,
     backend: Backend<'_>,
 ) -> io::Result<(Observation, RecordedDialogue)> {
-    let snapshot = &track.snapshot;
-    let store = &routes.derived();
+    let store = &runtime.derived();
     let frames = u64::try_from(source.media().frames()).or_invalid()?;
     let rate = u64::from(source.clock().rate().hz());
     let window = InferenceWindow::acquire(Duration::from_secs(900 + frames / rate))?;
-    let ffmpeg = resolve_route_ffmpeg(routes.ffmpeg.as_deref())?;
+    let ffmpeg = runtime.ffmpeg()?;
     let prepared = prepare_observation_input(
         isolated,
         &source.sha256().to_hex(),
@@ -289,68 +409,58 @@ fn acquire_route(
     )
     .map_err(|e| preparation_failed(&ffmpeg, e))?;
     let prep = &prepared.input.preparation;
-    let (asr_backend, raw) = match backend {
-        Backend::Cloud(client) => (client.descriptor().clone(), None),
+    enum Transcript<'a> {
+        Loaded(Box<RawTranscript>),
+        Request(&'a Client),
+    }
+    let (asr_backend, transcript) = match backend {
+        Backend::Cloud(client) => (client.descriptor().clone(), Transcript::Request(client)),
         Backend::External(response) => {
             let (descriptor, raw) = response.load(&prepared.input)?;
-            (descriptor, Some(raw))
+            (descriptor, Transcript::Loaded(Box::new(raw)))
         }
     };
     let root = setup::model_root().or_invalid()?;
     let model = Model::load(root)?;
     let ctc = &model.identity;
     let g2p = g2p::identity();
-    let models = ExpectedModels {
-        asr_backend,
-        ctc_sha256: ctc["model_file_digest"].as_str().unwrap_or_default().into(),
-        g2p_sha256: g2p["g2p_dictionary_digest"]
-            .as_str()
-            .unwrap_or_default()
-            .into(),
-    };
-    let identity = json!({"cloud_asr":models.asr_backend,"audio_prep":{"filter":prep.filter,"window_policy":prep.window_policy},"aligner":aligner_identity(ctc,&g2p)});
-    let emission_method = installed_ctc_method(&models, ctc)?;
-    let method = installed_asr_method(&models, &identity, &prep.ffmpeg_sha256)?;
+    let identity = json!({"cloud_asr":asr_backend,"audio_prep":{"filter":prep.filter,"window_policy":prep.window_policy},"aligner":aligner_identity(ctc,&g2p)});
+    let model_id = known_model(ctc["model_file_digest"].as_str().unwrap_or_default())?;
+    let emission_method = installed_ctc_method(model_id.clone(), ctc)?;
+    let method = installed_asr_method(
+        model_id,
+        known_model(g2p["g2p_dictionary_digest"].as_str().unwrap_or_default())?,
+        known_model(&prep.ffmpeg_sha256)?,
+        &identity,
+    )?;
     let inputs = ObservationInputs::new(track, source, &method, &emission_method)?;
     if let Some((voice, emissions)) = inputs.replay_audio(store)? {
         let readings = match inputs.replay_g2p(store, &voice)? {
             Some(readings) => readings,
             None => {
                 let input = G2pInput::from_observation(track, &voice)?;
-                let raw = readings(&input, &g2p)?;
-                let data = input.bind(&voice, raw, inputs.dictionary)?;
+                let data = input.bind(&voice, &input.readings()?, inputs.dictionary)?;
                 inputs.g2p_binding(&voice)?.publish(store, &data)?;
                 data
             }
         };
         return dialogue(voice, emissions, readings, inputs.dictionary);
     }
-    let cached = restore_ctc(
-        store,
-        snapshot,
-        &observation_binding(snapshot, source, "ctc-emissions"),
-        &emission_method,
-    )?;
-    let emission = match cached {
-        None => {
-            let raw = model.infer(isolated, path, source.sha256(), window.deadline)?;
-            let observed = live_ctc_emissions(snapshot, &inputs.ctc, &emission_method, &raw)
-                .map_err(|e| observation_unavailable("server_emission_identity_mismatch", e))?;
-            publish_ctc_replay(store, snapshot, &inputs.ctc, &observed, &raw)
-                .map_err(|e| observation_unavailable("emission_replay_invalid", e))?;
-            LiveEmission::Computed(raw)
-        }
+    let emission = match inputs.restore_ctc(store)? {
         Some(cached) => cached,
+        None => inputs.record_ctc(
+            store,
+            model.infer(isolated, path, source.sha256(), window.deadline)?,
+        )?,
     };
-    let raw = match backend {
-        Backend::External(_) => raw.expect("validated transcript"),
-        Backend::Cloud(client) => {
-            let envelope = send(client, &routes.responses(), &prepared, window.deadline)?;
+    let raw = match transcript {
+        Transcript::Loaded(raw) => *raw,
+        Transcript::Request(client) => {
+            let envelope = send(client, &runtime.responses(), &prepared, window.deadline)?;
             RawTranscript::from_document(envelope["document"].clone()).or_invalid()?
         }
     };
-    let (voice, emissions, readings) =
-        inputs.finish(store, &raw, emission, |input| readings(input, &g2p))?;
+    let (voice, emissions, readings) = inputs.finish(store, &raw, emission, &g2p)?;
     dialogue(voice, emissions, readings, inputs.dictionary)
 }
 
@@ -402,14 +512,14 @@ api_key_file = "secrets/gemini.key"
             Some("作品固有プロンプト"),
         )
         .expect("config.toml routes");
-        assert_eq!(routes.entries.len(), 2);
-        assert_eq!(routes.entries[0].descriptor()["model"], "toml-primary");
-        assert_eq!(routes.entries[1].descriptor()["model"], "toml-backup");
+        assert_eq!(routes.clients.len(), 2);
+        assert_eq!(routes.clients[0].descriptor()["model"], "toml-primary");
+        assert_eq!(routes.clients[1].descriptor()["model"], "toml-backup");
         assert_eq!(
-            routes.entries[1].descriptor()["prompt_sha256"],
+            routes.clients[1].descriptor()["prompt_sha256"],
             ContentHash::of("作品固有プロンプト".as_bytes()).to_hex()
         );
-        assert_eq!(routes.ffmpeg, Some(ffmpeg));
+        assert_eq!(routes.runtime.ffmpeg, Some(ffmpeg));
     }
 
     #[test]

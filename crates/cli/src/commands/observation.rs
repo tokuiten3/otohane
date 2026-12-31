@@ -10,10 +10,8 @@ use otohane_perception::{
     replay::ReplayStore,
 };
 use otohane_plan::{
-    observation::{
-        MethodIdentity, ModelIdentity, Observation, ObservationOrigin, ObservationSubject,
-    },
-    snapshot::{AudioIdentity, AudioRole, ContentHash, InputSnapshot},
+    observation::{MethodIdentity, ModelIdentity, Observation, ObservationSubject},
+    snapshot::{AudioIdentity, AudioRole, ContentHash},
 };
 use serde::Deserialize;
 use std::{
@@ -21,9 +19,9 @@ use std::{
     path::{Path, PathBuf},
 };
 mod g2p;
-pub(super) use server::native::final_asr;
-mod server;
-use g2p::{dialogue, validate_dictionary, G2p, G2pBinding, G2pInput, RawG2p};
+pub(super) use native::final_asr;
+mod native;
+use g2p::{dialogue, G2p, G2pBinding, G2pInput};
 
 #[derive(Deserialize)]
 #[serde(from = "Box<ConfiguredAcquisition>")]
@@ -80,8 +78,8 @@ impl Acquisition {
         let _turn = otohane_foundation::execution::observation_turn();
         match self {
             Self::Configured(config) => config.acquire(track),
-            Self::Installed => server::native::acquire(track, edit_path, None),
-            Self::External(response) => server::native::acquire(track, edit_path, Some(response)),
+            Self::Installed => native::acquire(track, edit_path, None),
+            Self::External(response) => native::acquire(track, edit_path, Some(response)),
         }
     }
 }
@@ -119,25 +117,6 @@ fn isolate_source(dir: &Path, edit: &Path, expected: ContentHash) -> io::Result<
     Ok(path)
 }
 
-enum LiveEmission {
-    Computed(RawEmissions),
-    Restored(Box<Observation>, RawEmissions),
-}
-
-fn restore_ctc(
-    store: &ReplayStore,
-    snapshot: &InputSnapshot,
-    binding: &Binding,
-    method: &MethodIdentity,
-) -> io::Result<Option<LiveEmission>> {
-    let Some((observation, raw)) = load_ctc_replay(store, snapshot, binding, method)
-        .map_err(|error| observation_unavailable("emission_replay_invalid", error))?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(LiveEmission::Restored(Box::new(observation), raw)))
-}
-
 struct ObservationInputs<'a> {
     track: &'a PreparedTrack,
     source: &'a AudioIdentity,
@@ -157,8 +136,16 @@ impl<'a> ObservationInputs<'a> {
         emission_method: &'a MethodIdentity,
     ) -> io::Result<Self> {
         let snapshot = &track.snapshot;
-        let asr = observation_binding(snapshot, source, "cloud-asr");
-        let ctc = observation_binding(snapshot, source, "ctc-emissions");
+        let binding = |id: &str| Binding {
+            id: id.into(),
+            subject: ObservationSubject {
+                role: AudioRole::Edit,
+                media_id: Some(source.media().id().clone()),
+                range: snapshot.bundle().extent(),
+            },
+        };
+        let asr = binding("cloud-asr");
+        let ctc = binding("ctc-emissions");
         let asr_key = replay_key(snapshot, &asr, asr_method)
             .or_invalid()?
             .ok_or_else(|| invalid("ASR の既知モデル SHA が必要です"))?;
@@ -209,14 +196,12 @@ impl<'a> ObservationInputs<'a> {
         else {
             return Ok(None);
         };
-        let (emissions, _) = load_ctc_replay(store, snapshot, &self.ctc, self.emission_method)
-            .map_err(|error| observation_unavailable("emission_replay_invalid", error))?
-            .ok_or_else(|| {
-                observation_unavailable(
-                    "emission_replay_missing",
-                    "同じ原音と条件の CTC emission replay がありません",
-                )
-            })?;
+        let (emissions, _) = self.restore_ctc(store)?.ok_or_else(|| {
+            observation_unavailable(
+                "emission_replay_missing",
+                "同じ原音と条件の CTC emission replay がありません",
+            )
+        })?;
         if emitted_matrix(&voice)? != emitted_matrix(&emissions)? {
             return Err(observation_unavailable(
                 "emission_replay_invalid",
@@ -230,27 +215,37 @@ impl<'a> ObservationInputs<'a> {
         self.g2p_binding(voice)?.load(store)
     }
 
+    fn restore_ctc(&self, store: &ReplayStore) -> io::Result<Option<(Observation, RawEmissions)>> {
+        load_ctc_replay(store, &self.track.snapshot, &self.ctc, self.emission_method)
+            .map_err(|e| observation_unavailable("emission_replay_invalid", e))
+    }
+
+    fn record_ctc(
+        &self,
+        store: &ReplayStore,
+        raw: RawEmissions,
+    ) -> io::Result<(Observation, RawEmissions)> {
+        let snapshot = &self.track.snapshot;
+        let observed = live_ctc_emissions(snapshot, &self.ctc, self.emission_method, &raw)
+            .map_err(|e| observation_unavailable("server_emission_identity_mismatch", e))?;
+        publish_ctc_replay(store, snapshot, &self.ctc, &observed, &raw)
+            .map_err(|e| observation_unavailable("emission_replay_invalid", e))?;
+        Ok((observed, raw))
+    }
+
     fn finish(
         &self,
         store: &ReplayStore,
         raw: &RawTranscript,
-        emission: LiveEmission,
-        readings: impl FnOnce(&G2pInput<'_>) -> io::Result<RawG2p>,
+        (emissions, raw_emission): (Observation, RawEmissions),
+        identity: &serde_json::Value,
     ) -> io::Result<(Observation, Observation, G2p)> {
         let snapshot = &self.track.snapshot;
-        let (emissions, raw_emission) = match emission {
-            LiveEmission::Computed(raw) => (
-                live_ctc_emissions(snapshot, &self.ctc, self.emission_method, &raw)
-                    .map_err(|e| observation_unavailable("server_emission_identity_mismatch", e))?,
-                raw,
-            ),
-            LiveEmission::Restored(observation, raw) => (*observation, raw),
-        };
         let units = split_transcript_windows(raw)
             .map_err(|e| observation_unavailable("server_observation_invalid", e))?;
         let input = G2pInput::new(self.track, &units);
-        let g2p = readings(&input)?;
-        let document = align_asr_windows(raw, &units, &raw_emission, &g2p.readings, &g2p.identity)
+        let readings = input.readings()?;
+        let document = align_asr_windows(raw, &units, &raw_emission, &readings, identity)
             .map_err(|e| observation_unavailable("server_observation_invalid", e))?;
         let voice = live_asr(snapshot, &self.asr, self.asr_method, &document)
             .map_err(|e| observation_unavailable("server_asr_identity_mismatch", e))?;
@@ -260,27 +255,11 @@ impl<'a> ObservationInputs<'a> {
                 "ASR と CTC の行列 SHA が一致しません",
             ));
         }
-        let g2p = input.bind(&voice, g2p, self.dictionary)?;
+        let g2p = input.bind(&voice, &readings, self.dictionary)?;
         let binding = self.g2p_binding(&voice)?;
-        validate_dictionary(&g2p, self.dictionary)?;
-        if emissions.origin() == Some(ObservationOrigin::Live) {
-            publish_ctc_replay(store, snapshot, &self.ctc, &emissions, &raw_emission)
-                .map_err(|e| observation_unavailable("emission_replay_invalid", e))?;
-        }
         binding.publish(store, &g2p)?;
         publish_replay(store, snapshot, &self.asr, &voice, &document)
             .map_err(|e| observation_unavailable("asr_replay_invalid", e))?;
         Ok((voice, emissions, g2p))
-    }
-}
-
-fn observation_binding(snapshot: &InputSnapshot, source: &AudioIdentity, id: &str) -> Binding {
-    Binding {
-        id: id.into(),
-        subject: ObservationSubject {
-            role: AudioRole::Edit,
-            media_id: Some(source.media().id().clone()),
-            range: snapshot.bundle().extent(),
-        },
     }
 }

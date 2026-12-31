@@ -10,7 +10,7 @@ use otohane_plan::{
     snapshot::ContentHash,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -150,12 +150,11 @@ pub(super) fn dialogue(
 ) -> io::Result<(Observation, RecordedDialogue)> {
     validate_dictionary(&g2p, dictionary)?;
     let line_words = std::mem::take(&mut g2p.line_words);
-    let question_recording_sha256 = json_digest(&g2p)?;
     Ok((
         voice,
         RecordedDialogue {
             emissions,
-            recording_sha256: question_recording_sha256,
+            recording_sha256: json_digest(&g2p)?,
             g2p_dictionary_sha256: dictionary,
             line_romanizations: g2p.line_romanizations,
             line_phones: g2p.line_phones,
@@ -178,7 +177,7 @@ fn stored_readings_reject_a_different_dictionary() {
     );
 }
 
-pub(super) fn validate_dictionary(g2p: &G2p, expected: ContentHash) -> io::Result<()> {
+fn validate_dictionary(g2p: &G2p, expected: ContentHash) -> io::Result<()> {
     if ContentHash::parse_hex(&g2p.dictionary_sha256).ok() != Some(expected) {
         return Err(observation_unavailable(
             "g2p_dictionary_identity_mismatch",
@@ -186,11 +185,6 @@ pub(super) fn validate_dictionary(g2p: &G2p, expected: ContentHash) -> io::Resul
         ));
     }
     Ok(())
-}
-
-pub(super) struct RawG2p {
-    pub(super) readings: BTreeMap<String, Vec<Morpheme>>,
-    pub(super) identity: Value,
 }
 
 fn recorded_words(morphemes: &[Morpheme]) -> Vec<RecordedWord> {
@@ -256,25 +250,22 @@ impl<'a> G2pInput<'a> {
         }
     }
 
-    pub(super) fn readings(
-        &self,
-        identity: &Value,
-        mut request: impl FnMut(&str) -> io::Result<Vec<Morpheme>>,
-    ) -> io::Result<RawG2p> {
-        let mut readings = BTreeMap::new();
-        for &text in &self.texts {
-            readings.insert(text.to_owned(), request(text)?);
-        }
-        Ok(RawG2p {
-            readings,
-            identity: identity.clone(),
-        })
+    pub(super) fn readings(&self) -> io::Result<BTreeMap<String, Vec<Morpheme>>> {
+        self.texts
+            .iter()
+            .map(|&text| {
+                Ok((
+                    text.to_owned(),
+                    otohane_perception::g2p::morphemes(text).or_invalid()?,
+                ))
+            })
+            .collect()
     }
 
     pub(super) fn bind(
         &self,
         voice: &Observation,
-        raw: RawG2p,
+        readings: &BTreeMap<String, Vec<Morpheme>>,
         dictionary: ContentHash,
     ) -> io::Result<G2p> {
         let Some(asr) = voice.asr() else {
@@ -284,8 +275,7 @@ impl<'a> G2pInput<'a> {
             .lines
             .iter()
             .filter_map(|(&id, &text)| {
-                let reading: String = raw
-                    .readings
+                let reading: String = readings
                     .get(text)
                     .into_iter()
                     .flatten()
@@ -301,7 +291,7 @@ impl<'a> G2pInput<'a> {
             .filter(|(_, segment)| segment.position == AsrPositionEvidence::ProviderVerified)
             .map(|(index, segment)| {
                 let words = recorded_words(
-                    raw.readings
+                    readings
                         .get(&segment.text)
                         .ok_or_else(|| invalid("ASR unit の G2P がありません"))?,
                 );
@@ -310,7 +300,7 @@ impl<'a> G2pInput<'a> {
             .collect::<io::Result<_>>()?;
         let mut line_words = BTreeMap::new();
         for (&id, &text) in &self.lines {
-            let Some(reading) = raw.readings.get(text) else {
+            let Some(reading) = readings.get(text) else {
                 continue;
             };
             let mut words = recorded_words(reading);
