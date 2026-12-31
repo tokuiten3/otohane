@@ -62,20 +62,6 @@ fn format_name(table: &[(i32, &'static str)], code: i32) -> Option<&'static str>
         .map(|i| table[i].1)
 }
 
-#[derive(Clone, Debug)]
-pub struct DecodedAudioF32 {
-    pub info: SoundInfo,
-    pub samples: Vec<f32>,
-}
-impl DecodedAudioF32 {
-    pub fn decoded_frames(&self) -> usize {
-        self.samples
-            .len()
-            .checked_div(self.info.channels as usize)
-            .unwrap_or_default()
-    }
-}
-
 fn resolve_ffmpeg_program_for(
     home: Option<&Path>,
     env_override: Option<std::ffi::OsString>,
@@ -97,7 +83,7 @@ fn convert(
     path: &Path,
     demuxer: &str,
     major: i32,
-) -> Result<(Decoder, u32, u32, u64, i32), AudioAdapterError> {
+) -> Result<(u32, u32, u64, i32), AudioAdapterError> {
     let temp = tempfile::tempdir().map_err(|e| err(e.to_string()))?;
     let target = temp.path().join("decoded.wav");
     let env_override = std::env::var_os("OTOHANE_FFMPEG");
@@ -133,13 +119,7 @@ fn convert(
         .and_then(AudioReader::open)
         .map_err(|e| err(e.to_string()))?;
     let info = wave.info();
-    Ok((
-        Decoder::Wave(wave),
-        info.sample_rate,
-        info.channels,
-        info.frames,
-        major | 6,
-    ))
+    Ok((info.sample_rate, info.channels, info.frames, major | 6))
 }
 fn foreign_format(path: &Path, magic: [u8; 4]) -> Option<(&'static str, i32)> {
     Some(match &magic {
@@ -159,11 +139,7 @@ fn foreign_format(path: &Path, magic: [u8; 4]) -> Option<(&'static str, i32)> {
         _ => return None,
     })
 }
-enum Decoder {
-    Wave(AudioReader),
-    Flac(claxon::FlacReader<File>, f32),
-}
-fn open(path: &Path) -> Result<(Decoder, SoundInfo), AudioAdapterError> {
+pub fn sound_info(path: &Path) -> Result<SoundInfo, AudioAdapterError> {
     let fail = |error: std::io::Error| {
         err(format!(
             "Error opening {}: {error}",
@@ -174,7 +150,7 @@ fn open(path: &Path) -> Result<(Decoder, SoundInfo), AudioAdapterError> {
     let mut magic = [0; 4];
     file.read_exact(&mut magic).map_err(fail)?;
     file.rewind().map_err(fail)?;
-    let (decoder, rate, channels, frames, format) = if &magic == b"fLaC" {
+    let (rate, channels, frames, format) = if &magic == b"fLaC" {
         let r = claxon::FlacReader::new(file).map_err(|e| err(e.to_string()))?;
         let i = r.streaminfo();
         let subtype = match i.bits_per_sample {
@@ -185,7 +161,6 @@ fn open(path: &Path) -> Result<(Decoder, SoundInfo), AudioAdapterError> {
             _ => return Err(err("unsupported FLAC depth")),
         };
         (
-            Decoder::Flac(r, 2f32.powi(1 - i.bits_per_sample as i32)),
             i.sample_rate,
             i.channels,
             i.samples.ok_or_else(|| err("unknown FLAC length"))?,
@@ -197,13 +172,7 @@ fn open(path: &Path) -> Result<(Decoder, SoundInfo), AudioAdapterError> {
         match AudioReader::open(file) {
             Ok(r) => {
                 let i = r.info();
-                (
-                    Decoder::Wave(r),
-                    i.sample_rate,
-                    i.channels,
-                    i.frames,
-                    i.format,
-                )
+                (i.sample_rate, i.channels, i.frames, i.format)
             }
             Err(e) if e.kind() == std::io::ErrorKind::Unsupported && &magic == b"RIFF" => {
                 convert(path, "wav", 0x010000)?
@@ -211,73 +180,16 @@ fn open(path: &Path) -> Result<(Decoder, SoundInfo), AudioAdapterError> {
             Err(e) => return Err(fail(e)),
         }
     };
-    Ok((
-        decoder,
-        SoundInfo {
-            samplerate: i32::try_from(rate).map_err(|_| err("invalid rate"))?,
-            channels: channels as i32,
-            frames: frames as i64,
-            subtype: format_name(SUBTYPES, format & 0xffff)
-                .unwrap_or("n/a")
-                .into(),
-            format,
-        },
-    ))
+    Ok(SoundInfo {
+        samplerate: i32::try_from(rate).map_err(|_| err("invalid rate"))?,
+        channels: channels as i32,
+        frames: frames as i64,
+        subtype: format_name(SUBTYPES, format & 0xffff)
+            .unwrap_or("n/a")
+            .into(),
+        format,
+    })
 }
-pub fn sound_info(path: &Path) -> Result<SoundInfo, AudioAdapterError> {
-    Ok(open(path)?.1)
-}
-pub fn read_audio_f32(path: &Path) -> Result<DecodedAudioF32, AudioAdapterError> {
-    read_audio_f32_head(path, usize::MAX)
-}
-pub fn read_audio_f32_head(
-    path: &Path,
-    max_frames: usize,
-) -> Result<DecodedAudioF32, AudioAdapterError> {
-    read_audio_f32_head_with(path, max_frames, |_| Ok(()))
-}
-
-pub fn read_audio_f32_head_with(
-    path: &Path,
-    max_frames: usize,
-    validate: impl FnOnce(&SoundInfo) -> Result<(), AudioAdapterError>,
-) -> Result<DecodedAudioF32, AudioAdapterError> {
-    let (mut decoder, info) = open(path)?;
-    validate(&info)?;
-    let channels = info.channels as usize;
-    let frames = usize::try_from((info.frames as u64).min(max_frames as u64))
-        .map_err(|_| err("invalid audio geometry"))?;
-    let len = frames
-        .checked_mul(channels)
-        .ok_or_else(|| err("invalid audio geometry"))?;
-    if len > isize::MAX as usize / std::mem::size_of::<f32>() {
-        return Err(err("decoded audio exceeds maximum allocation size"));
-    }
-    let mut samples = Vec::new();
-    match &mut decoder {
-        Decoder::Wave(reader) => {
-            let mut buf = vec![0.; len.min((65536 / channels).max(1) * channels)];
-            while samples.len() < len {
-                let n = buf.len().min(len - samples.len());
-                reader
-                    .read_frames(&mut buf[..n])
-                    .map_err(|e| err(e.to_string()))?;
-                samples.try_reserve(n).map_err(|e| err(e.to_string()))?;
-                samples.extend(buf[..n].iter().map(|v| *v as f32));
-            }
-        }
-        Decoder::Flac(reader, scale) => {
-            for sample in reader.samples().take(len) {
-                samples.push(sample.map_err(|e| err(e.to_string()))? as f32 * *scale);
-            }
-            if samples.len() != len {
-                return Err(err("decoder returned incomplete frame geometry"));
-            }
-        }
-    }
-    Ok(DecodedAudioF32 { info, samples })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

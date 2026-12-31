@@ -166,7 +166,6 @@ impl ParallelFixture {
             otohane_foundation::clone_copy::clone_copy2(
                 map_root.join("map.json"),
                 self.maps.join(&project).join("map.json"),
-                true,
             )
             .unwrap();
         }

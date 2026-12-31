@@ -1115,6 +1115,15 @@ mod tests {
         );
     }
 
+    fn decode_flac(path: &Path) -> (u32, Vec<i32>) {
+        let mut reader = claxon::FlacReader::open(path).unwrap();
+        let channels = reader.streaminfo().channels;
+        (
+            channels,
+            reader.samples().collect::<Result<_, _>>().unwrap(),
+        )
+    }
+
     #[test]
     fn recorded_retake_fixture_matches_its_truth() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/retake-cue");
@@ -1125,22 +1134,20 @@ mod tests {
                 sha.as_str().unwrap()
             );
         }
-        let audio =
-            otohane_audio::media::audio_io::read_audio_f32(&root.join("recording.flac")).unwrap();
+        let (channels, samples) = decode_flac(&root.join("recording.flac"));
         assert_eq!(
-            (audio.info.channels, audio.info.frames),
+            (channels, samples.len() as i64),
             (1, truth["frames"].as_i64().unwrap())
         );
-        let samples = audio.samples;
         let mut end = 0;
         for id in ["intro", "false-start", "cue", "keep"] {
             let [start, stop] = segment(id, "frames").map(|frame| frame as usize);
-            assert!(samples[end..start].iter().all(|&sample| sample == 0.0));
+            assert!(samples[end..start].iter().all(|&sample| sample == 0));
             let [first, last] = segment(id, "speech").map(|frame| frame as usize);
             assert!(start <= first && first < last && last <= stop);
             end = stop;
         }
-        assert!(samples[end..].iter().all(|&sample| sample == 0.0));
+        assert!(samples[end..].iter().all(|&sample| sample == 0));
     }
 
     #[test]
@@ -1205,24 +1212,20 @@ mod tests {
             ),
         ] {
             let expected_frames = truth["speakers"][speaker]["frames"].as_i64().unwrap();
-            let audio = otohane_audio::media::audio_io::read_audio_f32(&root.join(file)).unwrap();
-            assert_eq!(
-                (audio.info.channels, audio.info.frames),
-                (1, expected_frames)
-            );
-            let samples = audio.samples;
+            let (channels, samples) = decode_flac(&root.join(file));
+            assert_eq!((channels, samples.len() as i64), (1, expected_frames));
             let mut end = 0;
             for id in ids {
                 let [start, stop] = duet_segment(speaker, id, "frames").map(|f| f as usize);
                 assert!(
-                    samples[end..start].iter().all(|&sample| sample == 0.0),
+                    samples[end..start].iter().all(|&sample| sample == 0),
                     "{speaker}:{id} non-zero before {start}"
                 );
                 let [first, last] = duet_segment(speaker, id, "speech").map(|f| f as usize);
                 assert!(start <= first && first < last && last <= stop);
                 end = stop;
             }
-            assert!(samples[end..].iter().all(|&sample| sample == 0.0));
+            assert!(samples[end..].iter().all(|&sample| sample == 0));
         }
     }
 

@@ -748,12 +748,12 @@ struct CommitTargets<'a> {
 fn lock_publication(
     output: &Path,
     state_dir: &str,
-) -> io::Result<otohane_persistence::ExclusiveLock> {
+) -> io::Result<otohane_persistence::AcquiredLock> {
     let normalized = state::normalize_output_path(output)?;
     let state_root = normalized.join(state_dir);
     check_non_symlink_dir(&state_root)?;
     otohane_persistence::durable_mkdirs(&state_root, 0o755).map_err(io::Error::from)?;
-    otohane_persistence::exclusive_lock(state_root.join("publication.lock"), true)
+    otohane_persistence::lock_exclusive(state_root.join("publication.lock"))
         .map_err(|error| io::Error::other(format!("publication lock failed: {error}")))
 }
 

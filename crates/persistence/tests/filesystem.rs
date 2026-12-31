@@ -96,7 +96,7 @@ fn copy_and_lock_reject_symlinks() {
     assert!(
         clone_or_copy_with_umask(&link, &d.path().join("out"), CopyStrategy::Copy, 0o600).is_err()
     );
-    assert!(exclusive_lock(&link, false).is_err());
+    assert!(try_exclusive_lock(&link).is_err());
 }
 #[test]
 fn immutable_path_verified() {

@@ -477,10 +477,7 @@ fn write_cache_file(
             .and_then(|name| name.to_str())
             .unwrap_or("entry")
     ));
-    let lock = otohane_persistence::exclusive_lock(lock_path, true)?;
-    if !lock.acquired {
-        return Ok(());
-    }
+    let _lock = otohane_persistence::lock_exclusive(lock_path)?;
     if read()? {
         return Ok(());
     }

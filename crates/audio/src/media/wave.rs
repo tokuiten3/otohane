@@ -18,17 +18,6 @@ pub struct AudioReader {
     remaining: Option<u64>,
 }
 impl AudioReader {
-    pub fn from_wave(file: File, geometry: (u32, u32, u64)) -> io::Result<Self> {
-        let reader = Self::open(file)?;
-        let info = reader.info;
-        if (info.sample_rate, info.channels, info.frames) != geometry {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "decoder geometry differs from RIFF",
-            ));
-        }
-        Ok(reader)
-    }
     pub fn open(mut file: File) -> io::Result<Self> {
         let layout = super::riff::probe_layout(&mut file)?;
         let offset = layout.data_offset;

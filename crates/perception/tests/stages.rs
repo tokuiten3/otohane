@@ -233,7 +233,7 @@ fn signal_handler_is_restored() {
         )
         .unwrap_err();
         assert_eq!(error.kind, "Signal");
-        assert_eq!(error.signal, Some(selected));
+        assert_eq!(error.message, format!("termination signal {selected}"));
         sender.join().unwrap();
         assert!(!SEEN.load(Ordering::SeqCst));
         // SAFETY: raise takes only an integer; `install_handler` set a handler for it.

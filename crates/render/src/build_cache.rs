@@ -369,7 +369,7 @@ impl BuildCache {
         &self,
         kind: CacheKind,
         key_sha256: &str,
-    ) -> io::Result<otohane_persistence::ExclusiveLock> {
+    ) -> io::Result<otohane_persistence::AcquiredLock> {
         if !is_plain_name(key_sha256) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -391,7 +391,7 @@ impl BuildCache {
             ));
         }
         otohane_foundation::platform::private_mode(&locks, 0o700)?;
-        otohane_persistence::exclusive_lock(locks.join(format!("{key_sha256}.lock")), true)
+        otohane_persistence::lock_exclusive(locks.join(format!("{key_sha256}.lock")))
             .map_err(|error| io::Error::other(format!("cache lock failed: {error}")))
     }
 
@@ -569,7 +569,7 @@ impl BuildCache {
 }
 
 fn clone_payload(source: &Path, destination: &Path) -> io::Result<()> {
-    otohane_foundation::clone_copy::clone_copy2(source, destination, true)?;
+    otohane_foundation::clone_copy::clone_copy2(source, destination)?;
     otohane_foundation::platform::private_mode(destination, 0o600)?;
     Ok(())
 }

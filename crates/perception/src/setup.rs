@@ -277,7 +277,7 @@ pub(crate) fn install_with_sources(
         if key == "OTOHANE_ORT" && archive::extract(&source, &target, Some(&effective_pin))? {
             continue;
         }
-        otohane_foundation::clone_copy::clone_copy2(source, &target, true)?;
+        otohane_foundation::clone_copy::clone_copy2(source, &target)?;
         if digest(&target)? != effective_pin {
             return Err(Error::value(format!("{name} SHA-256 mismatch")));
         }

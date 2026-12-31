@@ -78,8 +78,7 @@ serde_json = { version = "1" }
         ] {
             let destination = root.join(file);
             fs::create_dir_all(destination.parent().unwrap()).unwrap();
-            otohane_foundation::clone_copy::clone_copy2(source.join(file), destination, true)
-                .unwrap();
+            otohane_foundation::clone_copy::clone_copy2(source.join(file), destination).unwrap();
         }
         let target = if external_target {
             base.join("external-target")

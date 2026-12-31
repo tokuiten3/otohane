@@ -3,21 +3,18 @@ use std::fmt;
 pub struct Error {
     pub kind: String,
     pub message: String,
-    pub signal: Option<i32>,
 }
 impl Error {
     pub fn new(kind: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             kind: kind.into(),
             message: message.into(),
-            signal: None,
         }
     }
     pub fn signal(number: i32) -> Self {
         Self {
             kind: "Signal".into(),
             message: format!("termination signal {number}"),
-            signal: Some(number),
         }
     }
     pub fn value(message: impl Into<String>) -> Self {

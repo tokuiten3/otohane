@@ -1,4 +1,4 @@
-use otohane_audio::{media::audio_io::read_audio_f32, program::wav_readback::walk_riff_wave};
+use otohane_audio::{media::audio_io::sound_info, program::wav_readback::walk_riff_wave};
 use std::io::{Cursor, Read};
 
 #[test]
@@ -42,22 +42,14 @@ fn float32_native_read() {
         ]
     );
     std::fs::write(&path, bytes).unwrap();
-    let decoded = read_audio_f32(&path).unwrap();
-    assert_eq!(decoded.samples, samples);
-    assert_eq!(decoded.info.format_major(), Some("WAV"));
-    assert_eq!(
-        (
-            decoded.info.samplerate,
-            decoded.info.channels,
-            decoded.info.frames
-        ),
-        (48000, 2, 2)
-    );
+    let info = sound_info(&path).unwrap();
+    assert_eq!(info.format_major(), Some("WAV"));
+    assert_eq!((info.samplerate, info.channels, info.frames), (48000, 2, 2));
 }
 
 #[test]
 fn reader_needs_a_seek_after_rejecting_samples() {
-    use otohane_audio::media::{audio_io::read_audio_f32_head, wave::AudioReader};
+    use otohane_audio::media::wave::AudioReader;
     use std::fs::File;
 
     let dir = tempfile::tempdir().unwrap();
@@ -67,12 +59,7 @@ fn reader_needs_a_seek_after_rejecting_samples() {
     bytes.extend(samples.into_iter().flat_map(f32::to_le_bytes));
     std::fs::write(&path, bytes).unwrap();
 
-    let head = read_audio_f32_head(&path, 1).unwrap();
-    assert_eq!(head.samples, [0.25]);
-    assert_eq!(head.decoded_frames(), 1);
-    assert_eq!(head.info.frames, 3);
-
-    let mut reader = AudioReader::from_wave(File::open(&path).unwrap(), (48_000, 1, 3)).unwrap();
+    let mut reader = AudioReader::open(File::open(&path).unwrap()).unwrap();
     let mut buffer = [0.0; 2];
     assert!(reader.read_frames(&mut buffer).is_err());
     assert!(reader.read_frames(&mut buffer).is_err());
@@ -111,8 +98,7 @@ fn pcm24_stream_keeps_high_bytes_interleaving_and_frame_offsets() {
 }
 
 #[test]
-fn flac_head_and_full_decode_preserve_stereo_order() {
-    use otohane_audio::media::audio_io::read_audio_f32_head;
+fn flac_stream_info_gives_stereo_geometry() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("stereo.flac");
     let mut stream = b"fLaC".to_vec();
@@ -124,29 +110,21 @@ fn flac_head_and_full_decode_preserve_stereo_order() {
         255, 248, 106, 24, 0, 2, 139, 3, 0, 6, 16, 39, 255, 240, 0, 28, 0, 0, 118, 138,
     ]);
     std::fs::write(&path, stream).unwrap();
-    let audio = read_audio_f32(&path).unwrap();
-    assert_eq!(audio.info.format_major(), Some("FLAC"));
-    assert_eq!(audio.info.frames, 3);
-    assert_eq!(
-        audio.samples,
-        [-1., 32767. / 32768., 0., 1. / 32768., 0.5, -0.5]
-    );
-    assert_eq!(
-        read_audio_f32_head(&path, 1).unwrap().samples,
-        audio.samples[..2]
-    );
+    let info = sound_info(&path).unwrap();
+    assert_eq!(info.format_major(), Some("FLAC"));
+    assert_eq!((info.channels, info.frames), (2, 3));
 }
 
 #[cfg(unix)]
 #[test]
 fn foreign_containers_keep_their_exact_length() {
     let dir = tempfile::tempdir().unwrap();
-    for (name, codec, major, tolerance) in [
-        ("a.mp3", "libmp3lame", Some("MP3"), 0.02),
-        ("a.w64", "pcm_s16le", Some("W64"), 1e-4),
-        ("ulaw.wav", "pcm_mulaw", Some("WAV"), 0.02),
-        ("a.aiff", "pcm_s16be", Some("AIFF"), 1e-4),
-        ("a.m4a", "alac", None, 1e-4),
+    for (name, codec, major) in [
+        ("a.mp3", "libmp3lame", Some("MP3")),
+        ("a.w64", "pcm_s16le", Some("W64")),
+        ("ulaw.wav", "pcm_mulaw", Some("WAV")),
+        ("a.aiff", "pcm_s16be", Some("AIFF")),
+        ("a.m4a", "alac", None),
     ] {
         let path = dir.path().join(name);
         let status = std::process::Command::new("ffmpeg")
@@ -157,15 +135,8 @@ fn foreign_containers_keep_their_exact_length() {
             .status()
             .unwrap();
         assert!(status.success(), "{name}");
-        let audio = read_audio_f32(&path).unwrap();
-        assert_eq!(audio.info.format_major(), major, "{name}");
-        assert_eq!(audio.decoded_frames(), 62_400, "{name}");
-        for (frame, sample) in audio.samples.iter().enumerate().skip(4800).take(48_000) {
-            let phase = std::f32::consts::TAU * 440. * (frame % 48_000) as f32 / 48_000.;
-            assert!(
-                (sample - phase.sin() / 8.).abs() < tolerance,
-                "{name} {frame}"
-            );
-        }
+        let info = sound_info(&path).unwrap();
+        assert_eq!(info.format_major(), major, "{name}");
+        assert_eq!(info.frames, 62_400, "{name}");
     }
 }

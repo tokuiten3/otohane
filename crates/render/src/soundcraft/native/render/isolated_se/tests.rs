@@ -3,7 +3,7 @@ use super::super::{
     ProjectionBinding,
 };
 use super::*;
-use otohane_audio::media::audio_io::read_audio_f32;
+use otohane_audio::media::wave::AudioReader;
 use otohane_render::projection::session::SessionProjection;
 use std::collections::BTreeMap;
 
@@ -272,11 +272,13 @@ fn soundcraft_producer_isolates_loop_regions_and_all_fade_segments() {
         isolated.wav.pcm_sha256, reference_pcm.pcm_sha256,
         "全loop region・fade分割・gain/pan/Masterを維持する"
     );
-    let audio = read_audio_f32(&output).unwrap();
-    assert_eq!(audio.info.channels, 2);
-    assert!(audio.samples.iter().any(|v| v.abs() > 0.001));
+    let mut audio = AudioReader::open(std::fs::File::open(&output).unwrap()).unwrap();
+    assert_eq!(audio.info().channels, 2);
+    let mut samples = vec![0.; 2 * audio.info().frames as usize];
+    audio.read_frames(&mut samples).unwrap();
+    assert!(samples.iter().any(|v| v.abs() > 0.001));
     assert!(
-        audio.samples.iter().all(|v| v.abs() < 0.25),
+        samples.iter().all(|v| v.abs() < 0.25),
         "別音/声が孤立PCMへ混入しない"
     );
     assert_eq!(

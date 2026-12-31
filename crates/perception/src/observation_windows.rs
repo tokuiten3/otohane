@@ -135,7 +135,6 @@ impl ObservationInput {
 pub struct PreparedObservationInput {
     _directory: tempfile::TempDir,
     pub wav_path: PathBuf,
-    pub preparation_path: PathBuf,
     pub input: ObservationInput,
 }
 
@@ -339,12 +338,9 @@ fn prepare_with_timeout(
         window_policy: WINDOW_POLICY,
     };
     preparation.validate()?;
-    let preparation_path = temp.path().join("preparation.json");
-    std::fs::write(&preparation_path, serde_json::to_vec(&preparation)?)?;
     Ok(PreparedObservationInput {
         _directory: temp,
         wav_path: wav,
-        preparation_path,
         input: ObservationInput {
             blob_sha256: source_sha256.to_owned(),
             prepared_blob_sha256,

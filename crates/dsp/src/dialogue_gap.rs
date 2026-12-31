@@ -49,7 +49,6 @@ pub struct GapRun {
     pub program: Vec<(i64, i64)>,
     pub no_voice: (i64, i64),
     pub silent: (i64, i64),
-    pub mix_quiet: Option<i64>,
 }
 
 pub fn to_program(clips: &[(i64, i64, i64)], a: i64, b: i64) -> Vec<(i64, i64)> {
@@ -68,7 +67,6 @@ pub fn gap_run(
     gap: (i64, i64),
     voice: &[(i64, i64)],
     se: &[(i64, i64)],
-    quiet: Option<(i64, &[bool])>,
 ) -> GapRun {
     let to_program = |a: i64, b: i64| to_program(clips, a, b);
     let program = merge(to_program(gap.0, gap.1));
@@ -81,22 +79,10 @@ pub fn gap_run(
     let free = minus(&program, &voiced);
     let no_voice = longest(&free);
     let silent = longest(&minus(&[no_voice], &merge(se.to_vec())));
-    let mix_quiet = quiet.filter(|(w, _)| *w > 0).map(|(w, flags)| {
-        let first = (no_voice.0.max(0) as u64).div_ceil(w as u64) as usize;
-        let last = (no_voice.1.max(0) as u64 / w as u64) as usize;
-        let covered = flags.get(first..last.min(flags.len())).unwrap_or_default();
-        let (mut best, mut run) = (0, 0);
-        for &quiet in covered {
-            run = if quiet { run + 1 } else { 0 };
-            best = best.max(run);
-        }
-        best * w
-    });
     GapRun {
         program,
         no_voice,
         silent,
-        mix_quiet,
     }
 }
 

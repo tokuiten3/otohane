@@ -409,25 +409,8 @@ pub fn durable_mkdirs(path: impl AsRef<Path>, mode: u32) -> Result<PathBuf> {
     Ok(p.to_path_buf())
 }
 
-pub struct ExclusiveLock {
-    _lock: Option<AcquiredLock>,
-    pub acquired: bool,
-}
-
 pub struct AcquiredLock {
     _file: File,
-}
-
-pub fn exclusive_lock(path: impl AsRef<Path>, blocking: bool) -> Result<ExclusiveLock> {
-    let lock = if blocking {
-        Some(lock_exclusive(path)?)
-    } else {
-        try_exclusive_lock(path)?
-    };
-    Ok(ExclusiveLock {
-        acquired: lock.is_some(),
-        _lock: lock,
-    })
 }
 
 fn open_lock(path: &Path) -> Result<File> {

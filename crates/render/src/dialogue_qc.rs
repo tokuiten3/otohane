@@ -231,7 +231,7 @@ pub fn check_dialogue_gaps(
             };
             let first = vocal.partition_point(|&(_, end)| end <= gap.0);
             let last = vocal.partition_point(|&(start, _)| start < gap.1);
-            let run = gap_run(&pair_clips, gap, &vocal[first..last], &se, None);
+            let run = gap_run(&pair_clips, gap, &vocal[first..last], &se);
             let state = if run.program.is_empty() {
                 MeasurementState::NotApplicable {
                     reason: "the adopted lines have no kept source gap".into(),

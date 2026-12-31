@@ -1,7 +1,7 @@
 #[cfg(target_os = "macos")]
 use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
-use std::os::unix::fs::{symlink, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -33,40 +33,6 @@ fn special(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
         message: format!("`{}` is not a regular file or directory", path.display()),
     }))
 }
-#[cfg(target_os = "macos")]
-fn cpath(path: &Path) -> io::Result<std::ffi::CString> {
-    use std::os::unix::ffi::OsStrExt;
-    std::ffi::CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in path"))
-}
-#[cfg(unix)]
-fn copystat_link(src: &Path, dst: &Path) -> io::Result<()> {
-    let m = fs::symlink_metadata(src)?;
-    filetime::set_symlink_file_times(
-        dst,
-        filetime::FileTime::from_last_access_time(&m),
-        filetime::FileTime::from_last_modification_time(&m),
-    )?;
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::macos::fs::MetadataExt as DarwinMetadataExt;
-        let dst = cpath(dst)?;
-        // SAFETY: `dst` is the `CString` built above and outlives the call, so the pointer is a
-        // valid NUL-terminated path; lchmod only reads it.
-        if unsafe { libc::lchmod(dst.as_ptr(), (m.mode() & 0o7777) as libc::mode_t) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: same live `dst` CString as for lchmod.
-        if unsafe { libc::lchflags(dst.as_ptr(), m.st_flags()) } != 0 {
-            let e = io::Error::last_os_error();
-            if e.raw_os_error() != Some(libc::ENOTSUP) {
-                return Err(e);
-            }
-        }
-    }
-    Ok(())
-}
-
 pub fn clone_file_to_new(source: &fs::File, destination: &Path, mode: u32) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     {
@@ -104,19 +70,13 @@ pub fn clone_file_to_new(source: &fs::File, destination: &Path, mode: u32) -> io
     }
 }
 
-fn copy_regular(src: &Path, dst: &Path, follow_symlinks: bool) -> io::Result<()> {
-    #[cfg(unix)]
-    let flags = if follow_symlinks { 0 } else { libc::O_NOFOLLOW };
+fn copy_regular(src: &Path, dst: &Path) -> io::Result<()> {
     #[cfg(windows)]
-    let mut input = if follow_symlinks {
-        fs::File::open(src)?
-    } else {
-        crate::windows::open(fs::OpenOptions::new().read(true), src)?
-    };
+    let mut input = fs::File::open(src)?;
     #[cfg(unix)]
     let mut input = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(flags | libc::O_NONBLOCK)
+        .custom_flags(libc::O_NONBLOCK)
         .open(src)?;
     let metadata = input.metadata()?;
     if metadata.is_dir() {
@@ -167,17 +127,13 @@ fn copy_regular(src: &Path, dst: &Path, follow_symlinks: bool) -> io::Result<()>
     crate::platform::rename(staged, dst)
 }
 
-pub fn clone_copy2(
-    src: impl AsRef<Path>,
-    dst: impl AsRef<Path>,
-    follow_symlinks: bool,
-) -> io::Result<PathBuf> {
+pub fn clone_copy2(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> io::Result<PathBuf> {
     let src = src.as_ref();
     let mut dst = dst.as_ref().to_path_buf();
     if dst.is_dir() {
         dst.push(src.file_name().unwrap_or_default());
     }
-    let src_link = fs::symlink_metadata(src)?;
+    fs::symlink_metadata(src)?;
     if let (Ok(a), Ok(b)) = (
         crate::platform::path_id(src),
         crate::platform::path_id(&dst),
@@ -194,21 +150,7 @@ pub fn clone_copy2(
             special(path, &metadata)?;
         }
     }
-    #[cfg(windows)]
-    if crate::platform::link(&src_link) && !follow_symlinks {
-        return Err(io::ErrorKind::Unsupported.into());
-    }
-    #[cfg(unix)]
-    if !follow_symlinks && src_link.file_type().is_symlink() {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "Copy the link itself rather than its target"
-        )]
-        symlink(fs::read_link(src)?, &dst)?;
-        copystat_link(src, &dst)?;
-        return Ok(dst);
-    }
-    copy_regular(src, &dst, follow_symlinks)?;
+    copy_regular(src, &dst)?;
     Ok(dst)
 }
 
@@ -221,6 +163,6 @@ mod tests {
         let s = t.path().join("s");
         fs::create_dir(&s).unwrap();
         fs::write(s.join("f"), b"abc").unwrap();
-        assert!(clone_copy2(s.join("f"), s.join("f"), true).is_err());
+        assert!(clone_copy2(s.join("f"), s.join("f")).is_err());
     }
 }
