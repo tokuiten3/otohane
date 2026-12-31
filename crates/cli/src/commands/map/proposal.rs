@@ -577,108 +577,93 @@ fn push_unique(target: &mut Vec<Id>, items: Vec<Id>) {
     }
 }
 
-fn coalesce_segments(
-    segments: Vec<SegmentV3>,
-    evidenced: &BTreeSet<Id>,
-    slots: Option<&BTreeMap<Id, usize>>,
-) -> io::Result<Vec<SegmentV3>> {
+fn joins(left: &SegmentKindV3, right: &SegmentKindV3, slots: Option<&BTreeMap<Id, usize>>) -> bool {
     let contiguous = |left: &[Id], right: &[Id]| {
         let (Some(slots), Some(left), Some(right)) = (slots, left.last(), right.first()) else {
             return true;
         };
         matches!((slots.get(left), slots.get(right)), (Some(a), Some(b)) if a.abs_diff(*b) <= 1)
     };
+    match (left, right) {
+        (
+            SegmentKindV3::Use {
+                order: None,
+                attenuation_db: a,
+                lines: left,
+                ..
+            },
+            SegmentKindV3::Use {
+                order: None,
+                attenuation_db: b,
+                lines: right,
+                ..
+            },
+        ) => a == b && contiguous(left, right),
+        (
+            SegmentKindV3::Drop {
+                reason: r1,
+                content: c1,
+                heard: None,
+                replaced_by: rb1,
+                in_place: ip1,
+                performance_lines: p1,
+                ..
+            },
+            SegmentKindV3::Drop {
+                reason: r2,
+                content: c2,
+                heard: None,
+                replaced_by: rb2,
+                in_place: ip2,
+                performance_lines: p2,
+                ..
+            },
+        ) => r1 == r2 && c1 == c2 && rb1 == rb2 && ip1 == ip2 && p1.is_empty() && p2.is_empty(),
+        (SegmentKindV3::Unreviewed { .. }, SegmentKindV3::Unreviewed { .. }) => true,
+        _ => false,
+    }
+}
+
+fn absorb_lines(target: &mut SegmentKindV3, absorbed: SegmentKindV3) {
+    match (target, absorbed) {
+        (
+            SegmentKindV3::Use {
+                lines: l1,
+                performance_lines: p1,
+                ..
+            },
+            SegmentKindV3::Use {
+                lines: l2,
+                performance_lines: p2,
+                ..
+            },
+        ) => {
+            push_unique(l1, l2);
+            push_unique(p1, p2);
+        }
+        (SegmentKindV3::Drop { lines: l1, .. }, SegmentKindV3::Drop { lines: l2, .. }) => {
+            push_unique(l1, l2);
+        }
+        _ => {}
+    }
+}
+
+fn coalesce_segments(
+    segments: Vec<SegmentV3>,
+    evidenced: &BTreeSet<Id>,
+    slots: Option<&BTreeMap<Id, usize>>,
+) -> io::Result<Vec<SegmentV3>> {
     let mut previous_evidenced = false;
     let mut merged: Vec<SegmentV3> = Vec::with_capacity(segments.len());
     for seg in segments {
         let bounded = evidenced.contains(&seg.id);
         let across_evidence = std::mem::replace(&mut previous_evidenced, bounded) || bounded;
-        let can_merge = !across_evidence
-            && match (merged.last(), &seg.kind) {
-                (
-                    Some(SegmentV3 {
-                        kind:
-                            SegmentKindV3::Use {
-                                order: None,
-                                attenuation_db: a,
-                                lines: left,
-                                ..
-                            },
-                        ..
-                    }),
-                    SegmentKindV3::Use {
-                        order: None,
-                        attenuation_db: b,
-                        lines: right,
-                        ..
-                    },
-                ) => a == b && contiguous(left, right),
-                (
-                    Some(SegmentV3 {
-                        kind:
-                            SegmentKindV3::Drop {
-                                reason: r1,
-                                content: c1,
-                                heard: None,
-                                replaced_by: rb1,
-                                in_place: ip1,
-                                performance_lines: p1,
-                                ..
-                            },
-                        ..
-                    }),
-                    SegmentKindV3::Drop {
-                        reason: r2,
-                        content: c2,
-                        heard: None,
-                        replaced_by: rb2,
-                        in_place: ip2,
-                        performance_lines: p2,
-                        ..
-                    },
-                ) => {
-                    r1 == r2
-                        && c1 == c2
-                        && rb1 == rb2
-                        && ip1 == ip2
-                        && p1.is_empty()
-                        && p2.is_empty()
-                }
-                (
-                    Some(SegmentV3 {
-                        kind: SegmentKindV3::Unreviewed { .. },
-                        ..
-                    }),
-                    SegmentKindV3::Unreviewed { .. },
-                ) => true,
-                _ => false,
-            };
-        if can_merge {
-            let last = merged.last_mut().expect("nonempty merged");
-            last.end = seg.end;
-            match (&mut last.kind, seg.kind) {
-                (
-                    SegmentKindV3::Use {
-                        lines: l1,
-                        performance_lines: p1,
-                        ..
-                    },
-                    SegmentKindV3::Use {
-                        lines: l2,
-                        performance_lines: p2,
-                        ..
-                    },
-                ) => {
-                    push_unique(l1, l2);
-                    push_unique(p1, p2);
-                }
-                (SegmentKindV3::Drop { lines: l1, .. }, SegmentKindV3::Drop { lines: l2, .. }) => {
-                    push_unique(l1, l2);
-                }
-                _ => {}
+        match merged.last_mut() {
+            Some(last) if !across_evidence && joins(&last.kind, &seg.kind, slots) => {
+                last.end = seg.end;
+                absorb_lines(&mut last.kind, seg.kind);
             }
-        } else {
-            merged.push(seg);
+            _ => merged.push(seg),
         }
     }
     for (idx, seg) in merged.iter_mut().enumerate() {
