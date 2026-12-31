@@ -165,8 +165,7 @@ pub(crate) fn checked_edit(path: &Path) -> CheckedEdit {
 }
 
 pub(crate) fn keep_edit(map_dir: &Path, map: &serde_json::Value) -> serde_json::Value {
-    let mut draft: serde_json::Value =
-        serde_json::from_slice(&fs::read(map_dir.join("edit.draft.json")).unwrap()).unwrap();
+    let mut draft = read_json(map_dir.join("edit.draft.json"));
     let mut edges = map["boundaries"]
         .as_array()
         .unwrap()
