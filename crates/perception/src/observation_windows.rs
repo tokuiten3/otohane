@@ -404,20 +404,8 @@ fn windows_from_levels(n: usize, db: &[f64]) -> Vec<(usize, usize)> {
 mod tests {
     use super::*;
     fn write_wav_s16(path: &Path, rate: u32, frames: &[i16]) {
-        let mut bytes = Vec::new();
-        let data = (frames.len() * 2) as u32;
-        bytes.extend_from_slice(b"RIFF");
-        bytes.extend_from_slice(&(36 + data).to_le_bytes());
-        bytes.extend_from_slice(b"WAVEfmt ");
-        bytes.extend_from_slice(&16u32.to_le_bytes());
-        bytes.extend_from_slice(&1u16.to_le_bytes());
-        bytes.extend_from_slice(&1u16.to_le_bytes());
-        bytes.extend_from_slice(&rate.to_le_bytes());
-        bytes.extend_from_slice(&(rate * 2).to_le_bytes());
-        bytes.extend_from_slice(&2u16.to_le_bytes());
-        bytes.extend_from_slice(&16u16.to_le_bytes());
-        bytes.extend_from_slice(b"data");
-        bytes.extend_from_slice(&data.to_le_bytes());
+        let mut bytes =
+            otohane_audio::output::wav::pcm16_wave_header(frames.len() as u64, rate, 1).unwrap();
         for sample in frames {
             bytes.extend_from_slice(&sample.to_le_bytes());
         }

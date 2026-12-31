@@ -44,14 +44,9 @@ pub(crate) fn returned_wav(media: &Path, [start, end]: [f64; 2]) -> Vec<u8> {
 }
 
 pub(crate) fn pcm16(samples: &[i16]) -> Vec<u8> {
-    let size = samples.len() as u32 * 2;
-    let mut wav = b"RIFF".to_vec();
-    wav.extend((36 + size).to_le_bytes());
-    wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
-    wav.extend(RETURN_RATE.to_le_bytes());
-    wav.extend((RETURN_RATE * 2).to_le_bytes());
-    wav.extend(b"\x02\0\x10\0data");
-    wav.extend(size.to_le_bytes());
+    let mut wav =
+        otohane_audio::output::wav::pcm16_wave_header(samples.len() as u64, RETURN_RATE, 1)
+            .unwrap();
     wav.extend(samples.iter().flat_map(|sample| sample.to_le_bytes()));
     wav
 }

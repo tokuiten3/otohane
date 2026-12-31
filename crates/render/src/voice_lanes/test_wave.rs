@@ -24,21 +24,8 @@ pub(crate) fn wave_samples(
     frames: u32,
     sample_at: impl Fn(u32, u16) -> i16,
 ) -> ContentHash {
-    let block = channels * 2;
-    let size = frames * u32::from(block);
-    let mut wav = Vec::new();
-    wav.extend(b"RIFF");
-    wav.extend((36 + size).to_le_bytes());
-    wav.extend(b"WAVEfmt ");
-    wav.extend(16u32.to_le_bytes());
-    wav.extend(1u16.to_le_bytes());
-    wav.extend(channels.to_le_bytes());
-    wav.extend(rate.to_le_bytes());
-    wav.extend((rate * u32::from(block)).to_le_bytes());
-    wav.extend(block.to_le_bytes());
-    wav.extend(16u16.to_le_bytes());
-    wav.extend(b"data");
-    wav.extend(size.to_le_bytes());
+    let mut wav =
+        otohane_audio::output::wav::pcm16_wave_header(u64::from(frames), rate, channels).unwrap();
     for frame in 0..frames {
         for channel in 0..channels {
             let sample = sample_at(frame, channel);

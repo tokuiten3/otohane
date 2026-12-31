@@ -112,21 +112,12 @@ pub fn ramp(frames: i64, fallback: FadeFallback) -> SeamRequest {
 }
 
 pub fn write_pcm16(path: &Path, samples: &[i16], channels: u16) {
-    let data_size = size_of_val(samples) as u32;
-    let frame_size = channels * size_of::<i16>() as u16;
-    let mut wav = Vec::new();
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(36 + data_size).to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&16_u32.to_le_bytes());
-    wav.extend_from_slice(&1_u16.to_le_bytes());
-    wav.extend_from_slice(&channels.to_le_bytes());
-    wav.extend_from_slice(&OUTPUT_RATE.to_le_bytes());
-    wav.extend_from_slice(&(OUTPUT_RATE * u32::from(frame_size)).to_le_bytes());
-    wav.extend_from_slice(&frame_size.to_le_bytes());
-    wav.extend_from_slice(&16_u16.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_size.to_le_bytes());
+    let mut wav = otohane_audio::output::wav::pcm16_wave_header(
+        (samples.len() / usize::from(channels)) as u64,
+        OUTPUT_RATE,
+        channels,
+    )
+    .unwrap();
     wav.extend(samples.iter().flat_map(|sample| sample.to_le_bytes()));
     fs::write(path, wav).unwrap();
 }

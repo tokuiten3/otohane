@@ -55,20 +55,8 @@ pub(crate) fn write_frames(
     frames: i64,
     mut sample: impl FnMut(i64) -> i16,
 ) {
-    let bytes_per_frame = channels * 2;
-    let data_size = frames as u32 * u32::from(bytes_per_frame);
-    let mut wave = b"RIFF".to_vec();
-    wave.extend((36 + data_size).to_le_bytes());
-    wave.extend(b"WAVEfmt ");
-    wave.extend(16u32.to_le_bytes());
-    wave.extend(1u16.to_le_bytes());
-    wave.extend(channels.to_le_bytes());
-    wave.extend(RATE.to_le_bytes());
-    wave.extend((RATE * u32::from(bytes_per_frame)).to_le_bytes());
-    wave.extend(bytes_per_frame.to_le_bytes());
-    wave.extend(16u16.to_le_bytes());
-    wave.extend(b"data");
-    wave.extend(data_size.to_le_bytes());
+    let mut wave =
+        otohane_audio::output::wav::pcm16_wave_header(frames as u64, RATE, channels).unwrap();
     for frame in 0..frames {
         let sample = sample(frame);
         for _ in 0..channels {

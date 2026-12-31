@@ -133,12 +133,6 @@ fn retained_bodies_feed_one_loudness_meter_and_the_full_work_gain() {
     assert_eq!(gain.tracks.as_slice()[0].offset_db, 3.0);
     assert_eq!(gain.tracks.as_slice()[1].offset_db, -3.0);
     assert_eq!(gain.common_gain.db(), 12.3);
-    println!(
-        "CAL-03 joined 250 ms + 250 ms, loudness {:.2}/{:.2} LUFS; shared gain +{:.1} dB",
-        first_value.integrated_lufs.value(),
-        second_value.integrated_lufs.value(),
-        gain.common_gain.db()
-    );
     let binding = BTreeMap::from([("Tr2".to_owned(), two.snapshot.identity())]);
     let cache_path = root.join("out/.otohane-retained-gain");
     let cache = |publish| RetainedGainCache {
@@ -199,7 +193,6 @@ fn retained_bodies_feed_one_loudness_meter_and_the_full_work_gain() {
     assert!(changed
         .to_string()
         .contains("differs from the recorded SHA-256"));
-    println!("cached Tr2 gain preserves both floating-point values and the PCM SHA; replaced source refused on lookup");
 }
 
 #[test]

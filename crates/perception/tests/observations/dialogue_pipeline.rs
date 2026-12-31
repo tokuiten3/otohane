@@ -200,7 +200,6 @@ fn ordinary_observations_produce_dialogue_take_and_independent_gap_evidence() {
                     reason: TakeBoundaryReason::MissingQuietAfter,
                 }]
             );
-            println!("take L1: missing quiet after 100800..135360 -> reported and asked");
         }
         if phonetic_gap {
             assert!(matches!(
@@ -282,9 +281,6 @@ fn ordinary_observations_produce_dialogue_take_and_independent_gap_evidence() {
                 assert_eq!(markers[1].relation, MarkerRelation::Uncorroborated);
                 assert_eq!(markers[2].relation, MarkerRelation::Uncorroborated);
                 assert_eq!(markers[3].relation, MarkerRelation::Uncorroborated);
-                println!(
-                    "markers 106000 and 109440: ambiguous restart 108000, both uncorroborated"
-                );
             } else {
                 assert_eq!(markers.len(), 3);
                 for marker in &markers[1..] {
@@ -295,7 +291,6 @@ fn ordinary_observations_produce_dialogue_take_and_independent_gap_evidence() {
                         }
                     );
                 }
-                println!("stereo marker 109440: both channels corroborate restart 108000");
             }
         } else {
             assert_eq!(output.markers, DialogueMarkers::Unavailable);
@@ -328,7 +323,4 @@ fn ordinary_observations_produce_dialogue_take_and_independent_gap_evidence() {
     assert_eq!(live.markers, replay.markers);
     assert_eq!(live.reads, unmarked.reads);
     assert_eq!(live.restarts, unmarked.restarts);
-    println!("dialogue CTC 33600..43200, 108000..117600; take alternatives 24000..58560 and 100800..135360; protected breath 100800..103680 and onset 104640..105600");
-    println!("short gap 57600..105600: independent CTC yielded group-gap-57600-105600 at 81600..82560; Marker disagree/agree/unavailable by variant; envelope and Marker alone yielded no group");
-    println!("CAL-09: 31200-frame pause -> 168000..192000 and 208800..268800; breath in the omitted part -> no split; Marker slate / uncorroborated / corroborated at 108000 / absent");
 }

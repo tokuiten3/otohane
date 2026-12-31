@@ -95,7 +95,6 @@ fn exact_zero_is_allowed_in_voice_and_mix() {
         assert_eq!(target.ir_hash(), hash(6));
         assert_eq!(target.snapshot_id(), snapshot.identity());
     }
-    println!("exact zero inside a clip, across contiguous clips, and in the explicit gap is allowed on both buses");
 }
 
 #[test]
@@ -129,7 +128,6 @@ fn pcm24_endpoints_and_inter_sample_peak_stop_independently() {
     let overshoot = measure(&mix);
     assert!(!result(&overshoot, "mix.saturation").blocks_completion());
     assert!(result(&overshoot, "mix.true_peak").blocks_completion());
-    println!("CAL-11/12: both PCM24 endpoints stopped, exactly 0 dBTP passed, inter-sample overshoot stopped");
 }
 
 #[test]
@@ -158,7 +156,6 @@ fn wrong_geometry_blocks_geometry_and_required_unmeasured_checks() {
         MeasurementState::Unmeasured { .. }
     ));
     assert!(dependent.blocks_completion());
-    println!("CAL-01: wrong geometry stopped with required dependent checks unmeasured");
 }
 
 #[test]
@@ -233,11 +230,6 @@ fn clipping_reports_grouped_frame_ranges_and_peak_values() {
         first.peak_linear.max(last.peak_linear)
     );
     assert!(true_peak.findings()[0].reason().contains("dBTP at frame"));
-    println!(
-        "0.1 s incident grouping: PCM {:?}, FIR {:?}",
-        saturation.findings()[0].reason(),
-        true_peak.findings()[0].reason()
-    );
 }
 
 #[test]
@@ -283,10 +275,6 @@ fn seam_step_compares_rounded_level_and_floor_differences() {
             assert_eq!(result.findings().len(), usize::from(expected_review));
             assert!(!result.blocks_completion());
             assert_eq!(result.context().target().scope(), &RenderScope::Seam(0));
-            println!(
-                "{kind} {difference:.2} → {:.1} dB, review={expected_review}",
-                step.step_db.value()
-            );
         }
     }
 }
