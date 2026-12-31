@@ -148,7 +148,7 @@ fn char_bag_overlap(a: &[char], b: &[char]) -> usize {
     count
 }
 
-fn common_subsequence(a: &[char], b: &[char]) -> usize {
+pub fn common_subsequence(a: &[char], b: &[char]) -> usize {
     let mut row = vec![0usize; b.len() + 1];
     for x in a {
         let mut diagonal = 0;

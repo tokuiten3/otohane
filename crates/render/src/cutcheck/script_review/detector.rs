@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use otohane_perception::dialogue::retake::common_subsequence;
 use otohane_plan::timeline::TimelineIr;
 
 use super::short_duplicate;
@@ -89,23 +90,6 @@ fn anchored_pairs_in(line: &[char], other: &[char], table: &mut Vec<usize>) -> V
         out.extend(run);
     }
     out
-}
-
-fn common_subsequence(a: &[char], b: &[char]) -> usize {
-    let mut row = vec![0usize; b.len() + 1];
-    for x in a {
-        let mut diagonal = 0;
-        for (j, y) in b.iter().enumerate() {
-            let above = row[j + 1];
-            row[j + 1] = if x == y {
-                diagonal + 1
-            } else {
-                row[j + 1].max(row[j])
-            };
-            diagonal = above;
-        }
-    }
-    row[b.len()]
 }
 
 fn kana_counts(kana: &[char]) -> HashMap<char, usize> {
