@@ -1,8 +1,3 @@
-#[cfg(test)]
-use otohane_plan::{
-    interval::{DisjointSpans, SourceRange},
-    time::Source,
-};
 mod cache;
 #[cfg(test)]
 #[path = "../../tests/pass/pause_bounds.rs"]
@@ -14,26 +9,20 @@ mod tests;
 mod timing;
 mod voice;
 
-use crate::pass::{
-    analysis::{load_analysis, LoadedAnalysis},
-    edit,
-    se_program::{self, PlannedSe},
-    se_spacing_activity::SpacingActivity,
-    VoicePassOptions,
-};
+use crate::pass::{analysis::load_analysis, edit, se_program::PlannedSe, VoicePassOptions};
 use crate::util::invalid;
-use cache::retained_plan;
 pub(crate) use cache::PassCache;
-use otohane_io::work::{PreparationContext, PreparedTrack, Work};
+use otohane_io::work::PreparedTrack;
 use otohane_plan::{
+    decisions::Id,
     edit::GainReference,
     edit_v3::ReadyEditLedgerV3,
-    gain_plan::{GainInputIssue, GainOutcome},
-    measurement::MeasurementState,
-    pause_bounds::{KeptPause, KeptPauseReason},
+    gain_plan::{GainInputIssue, GainOutcome, GainPlan, RetainedVoice},
+    measurement::{MeasurementResult, MeasurementState},
+    pause_bounds::{KeptPause, KeptPauseReason, PausePlan},
+    se::GainDb,
     snapshot::{ContentHash, InputSnapshot},
     time::{Clock, Program},
-    timeline::TimelineIr,
 };
 use otohane_render::{
     gain::{
@@ -46,18 +35,10 @@ pub(super) use review::check_offset_boost;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, io, path::Path, sync::Arc};
-pub(super) use timing::{prepare_track_timing, ObservedEditTiming};
-
 pub(crate) use voice::lane_plan;
-use voice::{add_program_splits, apply_voice_fades, make_voice_plan_with_work, plan_track};
-pub(super) use voice::{validate_crossfade_geometry_cached, voice_input};
+pub(super) use voice::VoicePlanner;
 
 pub(super) const MAX_OFFSET_BOOST_DB: f64 = 6.0;
-
-pub(super) struct TrackTimingActivity {
-    raw_pause_quiet: Option<Arc<ObservedEditTiming>>,
-    spacing: Option<SpacingActivity>,
-}
 
 pub struct WorkGainTrack<'a> {
     pub track: &'a PreparedTrack,
@@ -109,115 +90,120 @@ struct KeptPauseReceipt {
 
 struct RetainedPlan<'a> {
     snapshot: &'a InputSnapshot,
-    ir: TimelineIr,
+    voice: Arc<PausePlan>,
     analysis: ContentHash,
     decisions: ContentHash,
-    publish_decisions: bool,
-    kept_pauses: Vec<KeptPauseReceipt>,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Gain resolution binds separate authored policy, timeline and measured level evidence"
-)]
-pub(super) fn resolve(
-    track: &PreparedTrack,
-    work: &Work,
-    archived: &LoadedAnalysis,
-    ready: &ReadyEditLedgerV3,
-    options: &VoicePassOptions<'_>,
-    publish_summary: bool,
-    reference_policy: GainReferencePolicy,
-    cache: &PassCache,
-    context: Option<&PreparationContext>,
-) -> Result<(PlannedSe, GainReceipt, Option<GainReference>), VoiceBuildError> {
-    let snapshot = &track.snapshot;
-    let not_run = VoiceBuildError::NotRun;
-    let stop = |source| VoiceBuildError::Stopped {
+struct WorkGain {
+    gain: GainPlan,
+    measurements: Vec<MeasurementResult<RetainedVoice>>,
+    reference: Option<GainReference>,
+    frozen: Option<GainReference>,
+}
+
+fn stopped(source: io::Error) -> VoiceBuildError {
+    VoiceBuildError::Stopped {
         stage: BuildStage::Gain,
         source,
-    };
-    let selected = retained_plan(
-        track,
-        work,
-        archived,
-        ready,
-        options.program_clock,
-        cache,
-        context,
-    )
-    .map_err(not_run)?;
-    let selected_decisions = otohane_io::work::load_track_decisions(
-        options.work_root,
-        snapshot.source_binding().track_id().as_str(),
-    )
-    .map_err(not_run)?;
-    let selected_ledger = otohane_io::edit_v3::merge_track_decisions_heard_lines(
-        ready.ledger().clone(),
-        selected_decisions.as_ref(),
-    )
-    .map_err(not_run)?;
-    let selected_identity = edit::identity(&selected_ledger).map_err(not_run)?;
-    let mut plans = vec![RetainedPlan {
-        snapshot,
-        ir: selected.ir,
-        analysis: archived.analysis_id,
-        decisions: selected_identity,
-        publish_decisions: false,
-        kept_pauses: pause_receipts(selected.kept),
-    }];
-    let target_lufs = work.resolved_settings.editing.voice.target_lufs;
+    }
+}
+
+pub(super) fn resolve(
+    planner: VoicePlanner<'_>,
+    options: &VoicePassOptions<'_>,
+    reference_policy: GainReferencePolicy,
+) -> Result<(PlannedSe, GainReceipt, Option<GainReference>), VoiceBuildError> {
+    let not_run = VoiceBuildError::NotRun;
+    let snapshot = &planner.track.snapshot;
+    let mut plans = vec![retained_track(snapshot, planner, options.work_root).map_err(not_run)?];
+    let target_lufs = planner.work.resolved_settings.editing.voice.target_lufs;
     if target_lufs.is_none() {
         for extra in options.work_gain_tracks {
             let snapshot = &extra.track.snapshot;
             let archive = load_analysis(extra.analysis_root, snapshot, extra.analysis_id)
                 .map_err(|error| not_run(invalid(error)))?;
-            let voice = retained_plan(
-                extra.track,
-                work,
-                &archive,
-                extra.edit,
-                extra.program_clock,
-                cache,
-                context,
-            )
-            .map_err(not_run)?;
-            let extra_decisions = otohane_io::work::load_track_decisions(
-                options.work_root,
-                snapshot.source_binding().track_id().as_str(),
-            )
-            .map_err(not_run)?;
-            let extra_ledger = otohane_io::edit_v3::merge_track_decisions_heard_lines(
-                extra.edit.ledger().clone(),
-                extra_decisions.as_ref(),
-            )
-            .map_err(not_run)?;
-            let identity = edit::identity(&extra_ledger).map_err(not_run)?;
-            plans.push(RetainedPlan {
-                snapshot,
-                ir: voice.ir,
-                analysis: extra.analysis_id,
-                decisions: identity,
-                publish_decisions: true,
-                kept_pauses: pause_receipts(voice.kept),
-            });
+            let planner = VoicePlanner {
+                track: extra.track,
+                archive: &archive,
+                ready: extra.edit,
+                program_clock: extra.program_clock,
+                ..planner
+            };
+            plans.push(retained_track(snapshot, planner, options.work_root).map_err(not_run)?);
         }
     }
+    let WorkGain {
+        gain,
+        measurements,
+        reference,
+        frozen,
+    } = measure_gain(planner, options, &plans, reference_policy)?;
+    let selected = snapshot.source_binding().track_id();
+    let (voice_gain, tracks) =
+        track_receipts(&plans, &measurements, &gain, selected).map_err(stopped)?;
+    let program = planner.program(voice_gain, Some(&gain))?;
+    Ok((
+        program,
+        GainReceipt {
+            median_lufs: gain.median_lufs,
+            common_gain_db: gain.common_gain.db(),
+            gain_reference: reference,
+            tracks,
+        },
+        frozen,
+    ))
+}
+
+fn retained_track<'a>(
+    snapshot: &'a InputSnapshot,
+    planner: VoicePlanner<'_>,
+    work_root: &Path,
+) -> io::Result<RetainedPlan<'a>> {
+    let voice = planner.retained_plan()?;
+    let decisions = otohane_io::work::load_track_decisions(
+        work_root,
+        snapshot.source_binding().track_id().as_str(),
+    )?;
+    let ledger = otohane_io::edit_v3::merge_track_decisions_heard_lines(
+        planner.ready.ledger().clone(),
+        decisions.as_ref(),
+    )?;
+    Ok(RetainedPlan {
+        snapshot,
+        voice,
+        analysis: planner.archive.analysis_id,
+        decisions: edit::identity(&ledger)?,
+    })
+}
+
+fn measure_gain(
+    planner: VoicePlanner<'_>,
+    options: &VoicePassOptions<'_>,
+    plans: &[RetainedPlan<'_>],
+    reference_policy: GainReferencePolicy,
+) -> Result<WorkGain, VoiceBuildError> {
+    let not_run = VoiceBuildError::NotRun;
+    let VoicePlanner {
+        work,
+        cache,
+        context,
+        ..
+    } = planner;
     let tracks: Vec<_> = plans
         .iter()
         .map(|plan| RetainedTrack {
             snapshot: plan.snapshot,
-            ir: &plan.ir,
+            ir: &plan.voice.ir,
         })
         .collect();
     let editorial_binding = plans
         .iter()
         .map(|plan| {
-            let decisions = plan.decisions;
             let mut digest = Sha256::new();
             digest.update(b"otohane.retained-voice-edit-state.v1\0");
             digest.update(plan.analysis.as_bytes());
-            digest.update(decisions.as_bytes());
+            digest.update(plan.decisions.as_bytes());
             let hash =
                 ContentHash::parse_hex(&format!("{:x}", digest.finalize())).map_err(invalid)?;
             Ok((
@@ -227,87 +213,72 @@ pub(super) fn resolve(
         })
         .collect::<io::Result<BTreeMap<_, _>>>()
         .map_err(not_run)?;
-    let gain_cache_root = options
-        .output
-        .join(work.state_dir_name())
-        .join("retained-gain");
-    let (outcome, measurements, effective_reference, frozen_reference) = if let Some(target) =
-        target_lufs
-    {
-        let reference_path = options
-            .output
-            .join(work.state_dir_name())
-            .join("gain-reference.json");
-        let existing_reference =
-            otohane_io::work::load_gain_reference(&reference_path).map_err(not_run)?;
-        match (reference_policy, existing_reference) {
-            (GainReferencePolicy::RequireFrozen, None) => {
-                return Err(stop(invalid(
-                    "frozen gain-reference.json is missing during published verification",
-                )));
-            }
-            (_, Some(existing)) if (existing.output_lufs - target).abs() > 1e-6 => {
-                return Err(stop(invalid(format!(
-                        "editing.voice.target_lufs ({target}) differs from frozen gain-reference.json ({})",
-                        existing.output_lufs
-                    ))));
-            }
-            _ => {}
-        }
-        let evidence = measure_track_gain_with_reference_cached(
-            work,
-            &tracks[0],
-            target,
-            existing_reference.as_ref(),
-            Some(RetainedGainCache {
-                root: &gain_cache_root,
-                editorial_binding: &editorial_binding,
-                publish: publish_summary,
-            }),
-            &cache.retained_measurements,
-            context.map(|context| context.verified_sources()),
-        )
-        .map_err(stop)?;
-        let effective = existing_reference.or(evidence.reference);
-        let pending_freeze = existing_reference
-            .is_none()
-            .then_some(evidence.reference)
-            .flatten();
-        (
-            evidence.outcome,
-            evidence.measurements,
-            effective,
-            pending_freeze,
-        )
-    } else {
-        let reference_path = options
-            .output
-            .join(work.state_dir_name())
-            .join("gain-reference.json");
-        if otohane_io::work::load_gain_reference(&reference_path)
-            .map_err(not_run)?
-            .is_some()
-        {
-            return Err(stop(invalid(
+    let state = options.output.join(work.state_dir_name());
+    let existing = otohane_io::work::load_gain_reference(&state.join("gain-reference.json"))
+        .map_err(not_run)?;
+    let summary_root = state.join("retained-gain");
+    let summaries = Some(RetainedGainCache {
+        root: &summary_root,
+        editorial_binding: &editorial_binding,
+        publish: reference_policy == GainReferencePolicy::FreezeIfMissing,
+    });
+    let verified = context.map(|context| context.verified_sources());
+    let Some(target) = work.resolved_settings.editing.voice.target_lufs else {
+        if existing.is_some() {
+            return Err(stopped(invalid(
                 "editing.voice.target_lufs was removed while frozen gain-reference.json exists",
             )));
         }
         let evidence = measure_work_gain_for_work_cached(
             work,
             &tracks,
-            Some(RetainedGainCache {
-                root: &gain_cache_root,
-                editorial_binding: &editorial_binding,
-                publish: publish_summary,
-            }),
+            summaries,
             &cache.retained_measurements,
-            context.map(|context| context.verified_sources()),
+            verified,
         )
-        .map_err(stop)?;
-        (evidence.outcome, evidence.measurements, None, None)
+        .map_err(stopped)?;
+        return Ok(WorkGain {
+            gain: ready_gain(evidence.outcome)?,
+            measurements: evidence.measurements,
+            reference: None,
+            frozen: None,
+        });
     };
-    let gain = match outcome {
-        GainOutcome::Ready(gain) => gain,
+    match existing {
+        None if reference_policy == GainReferencePolicy::RequireFrozen => {
+            return Err(stopped(invalid(
+                "frozen gain-reference.json is missing during published verification",
+            )));
+        }
+        Some(existing) if (existing.output_lufs - target).abs() > 1e-6 => {
+            return Err(stopped(invalid(format!(
+                "editing.voice.target_lufs ({target}) differs from frozen gain-reference.json ({})",
+                existing.output_lufs
+            ))));
+        }
+        _ => {}
+    }
+    let evidence = measure_track_gain_with_reference_cached(
+        work,
+        &tracks[0],
+        target,
+        existing.as_ref(),
+        summaries,
+        &cache.retained_measurements,
+        verified,
+    )
+    .map_err(stopped)?;
+    Ok(WorkGain {
+        gain: ready_gain(evidence.outcome)?,
+        measurements: evidence.measurements,
+        reference: evidence.reference,
+        frozen: evidence.reference.filter(|_| existing.is_none()),
+    })
+}
+
+fn ready_gain(outcome: GainOutcome) -> Result<GainPlan, VoiceBuildError> {
+    match outcome {
+        GainOutcome::Ready(gain) => Ok(gain),
         GainOutcome::InvalidInputs { issues }
             if !issues.iter().any(|issue| {
                 matches!(
@@ -319,92 +290,59 @@ pub(super) fn resolve(
                 )
             }) =>
         {
-            return Err(not_run(invalid(format!("CAL-03: {issues:?}"))))
+            Err(VoiceBuildError::NotRun(invalid(format!(
+                "CAL-03: {issues:?}"
+            ))))
         }
-        failure => return Err(stop(invalid(format!("CAL-03 gain stopped: {failure:?}")))),
-    };
-    let mut applied = None;
-    let mut receipt = BTreeMap::new();
-    for (input, (voice, applied_track)) in
-        plans.into_iter().zip(measurements.iter().zip(&gain.tracks))
-    {
-        let target = voice.context().target();
-        let MeasurementState::Measured(value) = voice.state() else {
-            return Err(stop(invalid("CAL-03 gain requires a measured voice")));
+        failure => Err(stopped(invalid(format!(
+            "CAL-03 gain stopped: {failure:?}"
+        )))),
+    }
+}
+
+fn track_receipts(
+    plans: &[RetainedPlan<'_>],
+    measurements: &[MeasurementResult<RetainedVoice>],
+    gain: &GainPlan,
+    selected: &Id,
+) -> io::Result<(GainDb, BTreeMap<String, TrackGainReceipt>)> {
+    let mut selected_gain = None;
+    let mut receipts = BTreeMap::new();
+    for (plan, (measurement, applied)) in plans.iter().zip(measurements.iter().zip(&gain.tracks)) {
+        let target = measurement.context().target();
+        let MeasurementState::Measured(value) = measurement.state() else {
+            return Err(invalid("CAL-03 gain requires a measured voice"));
         };
-        let track = input.snapshot.source_binding().track_id();
-        if track != &applied_track.track_id {
-            return Err(stop(invalid(
-                "CAL-03 gain does not match the measured track",
-            )));
+        let track = plan.snapshot.source_binding().track_id();
+        if track != &applied.track_id {
+            return Err(invalid("CAL-03 gain does not match the measured track"));
         }
-        if track == snapshot.source_binding().track_id() {
-            applied = Some(applied_track.voice_gain);
+        if track == selected {
+            selected_gain = Some(applied.voice_gain);
         }
-        receipt.insert(
+        receipts.insert(
             track.as_str().into(),
             TrackGainReceipt {
                 snapshot_sha256: target.snapshot_id().to_hex(),
-                analysis_id: input.analysis.to_hex(),
-                decisions_sha256: input.publish_decisions.then(|| input.decisions.to_hex()),
+                analysis_id: plan.analysis.to_hex(),
+                decisions_sha256: (track != selected).then(|| plan.decisions.to_hex()),
                 retained_ir_sha256: target.ir_hash().to_hex(),
                 retained_pcm_sha256: target.pcm_hash().to_hex(),
                 integrated_lufs: value.integrated_lufs.value(),
                 sample_peak_dbfs: value.sample_peak_dbfs.value(),
-                offset_db: applied_track.offset_db,
-                applied_gain_db: Some(applied_track.voice_gain.db()),
-                kept_pauses: input.kept_pauses,
+                offset_db: applied.offset_db,
+                applied_gain_db: Some(applied.voice_gain.db()),
+                kept_pauses: pause_receipts(&plan.voice.kept),
             },
         );
     }
-    let gain_db =
-        applied.ok_or_else(|| stop(invalid("CAL-03 did not return selected track gain")))?;
-    let mut input = voice_input(track, options.program_clock, gain_db);
-    let (base, overlap) =
-        plan_track(track, work, archived, ready, input.clone(), cache, context).map_err(stop)?;
-    let base = base.ir;
-    let ir = if add_program_splits(
-        track, work, archived, ready, &mut input, &base, cache, context,
-    )
-    .map_err(not_run)?
-    {
-        make_voice_plan_with_work(snapshot, work, archived, ready, input).map_err(stop)?
-    } else {
-        base
-    };
-    let timing =
-        prepare_track_timing(track, archived, ready, cache, context, false).map_err(not_run)?;
-    let mut program = se_program::plan(
-        track,
-        ready,
-        ir,
-        Some(&gain),
-        &archived.analysis.dialogue_positions,
-        timing.evidence(archived),
-    )
-    .map_err(not_run)?;
-    program.ir =
-        apply_voice_fades(program.ir, work, archived, ready, &overlap).map_err(|error| {
-            if ready.ledger().seam_crossfades().is_empty() {
-                stop(error)
-            } else {
-                not_run(error)
-            }
-        })?;
-    Ok((
-        program,
-        GainReceipt {
-            median_lufs: gain.median_lufs,
-            common_gain_db: gain.common_gain.db(),
-            gain_reference: effective_reference,
-            tracks: receipt,
-        },
-        frozen_reference,
-    ))
+    let selected_gain =
+        selected_gain.ok_or_else(|| invalid("CAL-03 did not return selected track gain"))?;
+    Ok((selected_gain, receipts))
 }
 
-fn pause_receipts(kept: Vec<KeptPause>) -> Vec<KeptPauseReceipt> {
-    kept.into_iter()
+fn pause_receipts(kept: &[KeptPause]) -> Vec<KeptPauseReceipt> {
+    kept.iter()
         .map(|pause| KeptPauseReceipt {
             left_item_idx: pause.left_item_idx,
             reason: match pause.reason {

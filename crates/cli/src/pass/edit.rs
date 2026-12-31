@@ -19,7 +19,7 @@ use otohane_perception::{
 use otohane_plan::{
     decisions::{Id, ResolvedSpan, SpanAction},
     edit_v3::{
-        non_lexical_drops, plan_voice_v3, DropProof, DropReasonV3, EditLedgerV3, NonLexicalDrop,
+        non_lexical_drops, DropProof, DropReasonV3, EditLedgerV3, NonLexicalDrop,
         ReadyEditLedgerV3, ScriptLineCheck, SegmentKindV3,
     },
     interval::SourceRange,
@@ -27,6 +27,7 @@ use otohane_plan::{
     snapshot::{ContentHash, InputSnapshot},
     time::{Clock, Program},
 };
+use otohane_render::voice_build::VoiceBuildError;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -35,8 +36,8 @@ use super::{
     dialogue_positions::v3_dialogue_positions,
     digest, drop_levels,
     finding::FindingFormat,
-    publication, read, se_program,
-    work_gain::{self, GainReceipt, PassCache},
+    publication, read,
+    work_gain::{GainReceipt, PassCache, VoicePlanner},
     Reading, VoicePassError, VoicePassOutcome,
 };
 use crate::{commands::map, workflow::OutcomeReason};
@@ -431,47 +432,23 @@ pub(crate) fn validate_edit_plan_cached(
         return Ok(());
     }
     let archived = load_analysis(root, &track.snapshot, id)?;
-    if has_crossfades {
-        return work_gain::validate_crossfade_geometry_cached(
-            track,
-            work,
-            &archived,
-            edit,
-            program_clock,
-            cache,
-            Some(context),
-        )
-        .map_err(VoicePassError::Io);
-    }
-    let mut plan = work_gain::voice_input(track, program_clock, GainDb::unity());
-    if let Some(acoustics) = &archived.acoustics {
-        plan.clean = acoustics.confirmed_clean.clone();
-    }
-    let timing =
-        work_gain::prepare_track_timing(track, &archived, edit, cache, Some(context), false)?;
-    let evidence = timing.evidence(&archived);
-    let ir = plan_voice_v3(&track.snapshot, edit, plan.clone()).map_err(invalid)?;
-    let splits = se_program::se_split_points(
+    let planner = VoicePlanner {
         track,
-        edit,
-        &ir,
-        &archived.analysis.dialogue_positions,
-        evidence,
-    )
-    .map_err(VoicePassError::Io)?;
-    let ir = if se_program::apply_se_splits(&mut plan, &ir, &splits).map_err(VoicePassError::Io)? {
-        plan_voice_v3(&track.snapshot, edit, plan).or_invalid()?
-    } else {
-        ir
+        work,
+        archive: &archived,
+        ready: edit,
+        program_clock,
+        cache,
+        context: Some(context),
     };
-    se_program::validate_for_check(
-        track,
-        edit,
-        &ir,
-        &archived.analysis.dialogue_positions,
-        evidence,
-    )
-    .map_err(VoicePassError::Io)
+    if has_crossfades {
+        planner
+            .program(GainDb::unity(), None)
+            .map_err(VoiceBuildError::into_source)?;
+    } else {
+        planner.check_se()?;
+    }
+    Ok(())
 }
 
 pub(super) fn ledger_spans(ledger: &EditLedgerV3) -> Option<Vec<ResolvedSpan>> {

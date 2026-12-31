@@ -12,7 +12,6 @@ use otohane_io::{
 use otohane_plan::{
     decisions::SourcePoint,
     edit_v3::ReadyEditLedgerV3,
-    edit_v3::VoicePlanInput,
     interval::{DisjointSpans, SourceRange},
     se::continuous_fade_frames,
     se_plan::{Anchor, CueTiming, Spacing},
@@ -545,30 +544,28 @@ pub(in crate::pass) fn se_split_points(
     )
 }
 
-pub(in crate::pass) fn apply_se_splits(
-    input: &mut VoicePlanInput,
-    base: &TimelineIr,
-    splits: &[SourceFrame],
-) -> io::Result<bool> {
-    let mut added = Vec::new();
-    for point in splits {
-        if input.split_points.contains(point) || added.contains(point) {
+pub(in crate::pass) fn interior_se_splits(
+    track: &PreparedTrack,
+    ready: &ReadyEditLedgerV3,
+    ir: &TimelineIr,
+    dialogue_positions: &BTreeMap<String, Vec<SourceRange>>,
+    evidence: SeTimingEvidence<'_>,
+) -> io::Result<Vec<SourceFrame>> {
+    let mut interior = Vec::new();
+    for point in se_split_points(track, ready, ir, dialogue_positions, evidence)? {
+        if interior.contains(&point) {
             continue;
         }
-        let program = base
-            .map_source_point(*point)
+        let program = ir
+            .map_source_point(point)
             .or_invalid()?
-            .ok_or_else(|| invalid("SE split point is outside the retained source"))?;
-        let value = program.value();
-        if base.items().iter().any(|item| {
-            item.program().start().value() < value && value < item.program().end().value()
+            .ok_or_else(|| invalid("SE split point is outside the retained source"))?
+            .value();
+        if ir.items().iter().any(|item| {
+            item.program().start().value() < program && program < item.program().end().value()
         }) {
-            added.push(*point);
+            interior.push(point);
         }
     }
-    if added.is_empty() {
-        return Ok(false);
-    }
-    input.split_points.extend(added);
-    Ok(true)
+    Ok(interior)
 }

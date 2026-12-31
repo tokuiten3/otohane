@@ -1,3 +1,4 @@
+use super::VoicePlanner;
 use crate::pass::{
     analysis::LoadedAnalysis,
     dialogue_gaps::merge_source_spans,
@@ -111,130 +112,132 @@ pub(super) fn wait_drops(ready: &ReadyEditLedgerV3) -> impl Iterator<Item = Sour
         })
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Pause planning compares separate edit, timeline, acoustic and policy evidence"
-)]
-pub(super) fn plan_pauses(
-    track: &PreparedTrack,
-    archive: &LoadedAnalysis,
-    acoustics: &crate::pass::acoustics::LoadedAcoustics,
-    ready: &ReadyEditLedgerV3,
-    ir: &TimelineIr,
-    config: Option<PauseBoundsConfig>,
-    source_targets: &BTreeMap<i64, f64>,
-    pause_quiet: &DisjointSpans<Source>,
-) -> io::Result<PausePlan> {
-    let clock = pause_quiet.clock();
-    let frames = |seconds: f64| {
-        let count = (seconds * f64::from(ir.clock().rate().hz())).round();
-        if count >= i64::MAX as f64 {
-            return Err(invalid(
-                "discontinuous_pause_s exceeds the timeline frame range",
-            ));
-        }
-        Ok(count as i64)
-    };
-    let bounds = if let Some(config) = config {
-        PauseBoundsFrames {
-            min_frames: frames(config.min_s)?,
-            max_frames: frames(config.max_s)?,
-        }
-    } else {
-        PauseBoundsFrames {
-            min_frames: 0,
-            max_frames: i64::MAX,
-        }
-    };
-    let mut targets = BTreeMap::new();
-    for (index, item) in ir.items().iter().enumerate() {
-        if let Some(seconds) = item
-            .voice()
-            .and_then(|clip| source_targets.get(&clip.source().start().value()))
-        {
-            targets.insert(index, frames(*seconds)?);
-        }
-    }
-    let borrowable = DisjointSpans::new(clock, wait_drops(ready).collect()).map_err(invalid)?;
-    let dialogue_lines: BTreeSet<_> = track
-        .script
-        .dialogue()
-        .map(|(line, _)| line.id.as_str())
-        .collect();
-    let positioned = &archive.analysis.dialogue_positions;
-    let adopted = adopted_dialogue(ready.ledger());
-    let dialogue = dialogue_lines
-        .iter()
-        .map(|&line| {
-            let mut ranges = adopted_dialogue_ranges(adopted.get(line).copied(), line, positioned)?;
-            if let Some(readings) = positioned.get(line) {
-                let crossing = readings
-                    .iter()
-                    .filter(|read| {
-                        ranges
-                            .iter()
-                            .any(|range| range.intersects(**read) == Ok(true))
-                    })
-                    .copied()
-                    .collect::<Vec<_>>();
-                ranges.extend(crossing);
-            }
-            Ok(ranges)
-        })
-        .collect::<io::Result<Vec<_>>>()?;
-    let mid_line = mid_line_joins(ir, &dialogue);
-    let dialogue_spans = pause_dialogue_spans(archive, ready, &dialogue_lines, clock)?;
-    let multi = ready.ledger().binding().voice().speaker.is_some();
-    let se_points = if multi {
-        BTreeMap::new()
-    } else {
-        se_program::bind_ledger_anchors(
+impl VoicePlanner<'_> {
+    pub(super) fn plan_pauses(
+        self,
+        ir: &TimelineIr,
+        source_targets: &BTreeMap<i64, f64>,
+        pause_quiet: &DisjointSpans<Source>,
+        protected: &DisjointSpans<Source>,
+    ) -> io::Result<PausePlan> {
+        let Self {
             track,
-            ready.ledger(),
-            archive
-                .coverage
-                .as_ref()
-                .map(|c| &c.document.cue_candidates),
-            positioned,
-            &mut BTreeMap::new(),
-        )?
-    };
-    let continuous = if multi {
-        vec![]
-    } else {
-        continuous_se_spans(ir, track, &se_points)?
-    };
+            archive,
+            ready,
+            ..
+        } = self;
+        let clock = pause_quiet.clock();
+        let frames = |seconds: f64| {
+            let count = (seconds * f64::from(ir.clock().rate().hz())).round();
+            if count >= i64::MAX as f64 {
+                return Err(invalid(
+                    "discontinuous_pause_s exceeds the timeline frame range",
+                ));
+            }
+            Ok(count as i64)
+        };
+        let bounds = if let Some(config) = pause_bounds_from_work(self.work) {
+            PauseBoundsFrames {
+                min_frames: frames(config.min_s)?,
+                max_frames: frames(config.max_s)?,
+            }
+        } else {
+            PauseBoundsFrames {
+                min_frames: 0,
+                max_frames: i64::MAX,
+            }
+        };
+        let mut targets = BTreeMap::new();
+        for (index, item) in ir.items().iter().enumerate() {
+            if let Some(seconds) = item
+                .voice()
+                .and_then(|clip| source_targets.get(&clip.source().start().value()))
+            {
+                targets.insert(index, frames(*seconds)?);
+            }
+        }
+        let borrowable = DisjointSpans::new(clock, wait_drops(ready).collect()).map_err(invalid)?;
+        let dialogue_lines: BTreeSet<_> = track
+            .script
+            .dialogue()
+            .map(|(line, _)| line.id.as_str())
+            .collect();
+        let positioned = &archive.analysis.dialogue_positions;
+        let adopted = adopted_dialogue(ready.ledger());
+        let dialogue = dialogue_lines
+            .iter()
+            .map(|&line| {
+                let mut ranges =
+                    adopted_dialogue_ranges(adopted.get(line).copied(), line, positioned)?;
+                if let Some(readings) = positioned.get(line) {
+                    let crossing = readings
+                        .iter()
+                        .filter(|read| {
+                            ranges
+                                .iter()
+                                .any(|range| range.intersects(**read) == Ok(true))
+                        })
+                        .copied()
+                        .collect::<Vec<_>>();
+                    ranges.extend(crossing);
+                }
+                Ok(ranges)
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let mid_line = mid_line_joins(ir, &dialogue);
+        let dialogue_spans = pause_dialogue_spans(archive, ready, &dialogue_lines, clock)?;
+        let multi = ready.ledger().binding().voice().speaker.is_some();
+        let se_points = if multi {
+            BTreeMap::new()
+        } else {
+            se_program::bind_ledger_anchors(
+                track,
+                ready.ledger(),
+                archive
+                    .coverage
+                    .as_ref()
+                    .map(|c| &c.document.cue_candidates),
+                positioned,
+                &mut BTreeMap::new(),
+            )?
+        };
+        let continuous = if multi {
+            vec![]
+        } else {
+            continuous_se_spans(ir, track, &se_points)?
+        };
 
-    let pins: BTreeSet<_> = se_points
-        .values()
-        .map(|point| {
-            let offset = i64::from(point.edge() == PointEdge::End);
-            point.sample().value() - offset
-        })
-        .collect();
-    let pinned = DisjointSpans::new(
-        clock,
-        pins.into_iter()
-            .map(|start| SourceRange::from_values(clock, start, start + 1))
-            .collect::<otohane_plan::Result<_>>()
-            .map_err(invalid)?,
-    )
-    .map_err(invalid)?;
-    pause_bounds::apply(
-        ir,
-        bounds,
-        pause_quiet,
-        &acoustics.protected,
-        &borrowable,
-        JoinConstraints {
-            targets: Some(&targets),
-            mid_line_joins: Some(&mid_line),
-            continuous_se_program_spans: &continuous,
-            dialogue: (!dialogue_spans.spans().is_empty()).then_some(&dialogue_spans),
-            pinned_source: Some(&pinned),
-        },
-    )
-    .map_err(invalid)
+        let pins: BTreeSet<_> = se_points
+            .values()
+            .map(|point| {
+                let offset = i64::from(point.edge() == PointEdge::End);
+                point.sample().value() - offset
+            })
+            .collect();
+        let pinned = DisjointSpans::new(
+            clock,
+            pins.into_iter()
+                .map(|start| SourceRange::from_values(clock, start, start + 1))
+                .collect::<otohane_plan::Result<_>>()
+                .map_err(invalid)?,
+        )
+        .map_err(invalid)?;
+        pause_bounds::apply(
+            ir,
+            bounds,
+            pause_quiet,
+            protected,
+            &borrowable,
+            JoinConstraints {
+                targets: Some(&targets),
+                mid_line_joins: Some(&mid_line),
+                continuous_se_program_spans: &continuous,
+                dialogue: (!dialogue_spans.spans().is_empty()).then_some(&dialogue_spans),
+                pinned_source: Some(&pinned),
+            },
+        )
+        .map_err(invalid)
+    }
 }
 
 fn pause_dialogue_spans(

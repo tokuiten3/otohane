@@ -225,8 +225,7 @@ fn timing_fixture(normal_next: bool) -> TimingFixture {
         &sustained,
         &DisjointSpans::empty(clock),
     )
-    .unwrap()
-    .audible;
+    .unwrap();
     assert_eq!(spacing, sustained);
     TimingFixture {
         ready,

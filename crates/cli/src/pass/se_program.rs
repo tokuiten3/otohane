@@ -24,10 +24,10 @@ use otohane_plan::{
     timeline::TimelineIr,
 };
 use serde::{Deserialize, Serialize};
-pub(super) use spacing::{
-    apply_se_splits, needs_spacing_activity, se_split_points, SeTimingEvidence,
-};
 use spacing::{cue_spaces, silence_insertion_is_safe, CueSpace};
+pub(super) use spacing::{
+    interior_se_splits, needs_spacing_activity, se_split_points, SeTimingEvidence,
+};
 pub(crate) use speaker::{speaker_effects, standalone_lengths};
 use std::{collections::BTreeMap, io};
 

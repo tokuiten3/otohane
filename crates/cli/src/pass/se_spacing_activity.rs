@@ -17,10 +17,6 @@ pub(crate) const SPLICE_ABSOLUTE_DBFS: f32 = -48.0;
 const MAX_IGNORED_SPIKE_WINDOWS: usize = 2;
 const MIN_QUIET_SHOULDER_WINDOWS: usize = 5;
 
-pub(super) struct SpacingActivity {
-    pub audible: DisjointSpans<Source>,
-}
-
 fn channel_active_cutoff_db(levels: &[f32]) -> Option<f32> {
     let (floor, cutoff) = quiet_cutoff_db(levels)?;
     if floor > -200.0 {
@@ -107,7 +103,7 @@ pub(super) fn derive_spacing_activity(
     pause_quiet: &DisjointSpans<Source>,
     channel_active: &DisjointSpans<Source>,
     performance: &DisjointSpans<Source>,
-) -> io::Result<SpacingActivity> {
+) -> io::Result<DisjointSpans<Source>> {
     let legacy = acoustics
         .measured
         .difference(&acoustics.quiet)
@@ -120,8 +116,7 @@ pub(super) fn derive_spacing_activity(
     let shoulders = acoustics.quiet.intersection(&pause_quiet).or_invalid()?;
     let protected = acoustics.protected.union(performance).or_invalid()?;
     let spikes = isolated_microspikes(&base, &shoulders, &pause_quiet, &protected)?;
-    let audible = base.difference(&spikes).or_invalid()?;
-    Ok(SpacingActivity { audible })
+    base.difference(&spikes).or_invalid()
 }
 
 fn isolated_microspikes(
@@ -203,7 +198,6 @@ mod tests {
             &DisjointSpans::empty(clock),
             &spans(clock, performance),
         )
-        .map(|derived| derived.audible)
     }
 
     fn rows(value: &DisjointSpans<Source>) -> Vec<(i64, i64)> {
@@ -303,8 +297,7 @@ mod tests {
             &pause,
             &channel_active,
             &DisjointSpans::empty(clock),
-        )
-        .map(|result| result.audible)?;
+        )?;
         if fs::read(path).or_invalid()? != source_bytes {
             return Err(invalid("spacing observation modified audio.edit"));
         }
@@ -374,11 +367,7 @@ mod tests {
         let source = acoustics(clock, &rows(&measured), &rows(&measured), &[]);
         let empty = DisjointSpans::empty(clock);
         let derive = |pause, activity| derive_spacing_activity(&source, pause, activity, &empty);
-        assert!(derive(&measured, &empty)
-            .unwrap()
-            .audible
-            .spans()
-            .is_empty());
+        assert!(derive(&measured, &empty).unwrap().spans().is_empty());
         let other = spans(Clock::new(2, clock.rate()).unwrap(), &[(0, 20 * WINDOW)]);
         assert!(derive(&other, &empty).is_err());
         assert!(derive(&measured, &other).is_err());
@@ -501,8 +490,7 @@ mod tests {
             &result.channel_active,
             &DisjointSpans::empty(clock),
         )
-        .unwrap()
-        .audible;
+        .unwrap();
         assert!(!derived.intersects(gap).unwrap());
         let left = SourceRange::from_values(clock, 0, 48_000).unwrap();
         let right = SourceRange::from_values(clock, 50_880, 100_000).unwrap();
@@ -589,7 +577,7 @@ mod tests {
                 &DisjointSpans::empty(clock),
             )
             .unwrap();
-            assert!(derived.audible.spans().is_empty());
+            assert!(derived.spans().is_empty());
             results.push((pause, channel_active));
         }
         assert_eq!(results[0], results[1]);

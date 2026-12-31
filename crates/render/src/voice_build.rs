@@ -85,6 +85,14 @@ pub enum VoiceBuildError {
     },
 }
 
+impl VoiceBuildError {
+    pub fn into_source(self) -> io::Error {
+        match self {
+            Self::NotRun(error) | Self::Stopped { source: error, .. } => error,
+        }
+    }
+}
+
 impl std::fmt::Display for VoiceBuildError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

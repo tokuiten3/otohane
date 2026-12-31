@@ -1,6 +1,5 @@
-use super::{PassCache, TrackTimingActivity};
+use super::VoicePlanner;
 use crate::pass::{
-    analysis::LoadedAnalysis,
     dialogue_gaps::merge_source_spans,
     se_program::{self, SeTimingEvidence},
     se_spacing_activity::{channel_active_from_levels, derive_spacing_activity},
@@ -10,37 +9,21 @@ use otohane_io::{
     envelope_levels::{read_verified_levels_with_registry, read_verified_levels_with_window},
     observation_cache::ObservationCache,
     observations::{pause_quiet_from_levels, pause_window_frames},
-    work::{PreparationContext, PreparedTrack},
+    work::PreparationContext,
 };
 use otohane_plan::{
-    edit_v3::{ReadyEditLedgerV3, SegmentKindV3},
+    edit_v3::SegmentKindV3,
     interval::DisjointSpans,
     snapshot::{AudioRole, ContentHash, InputSnapshot},
     time::Source,
 };
 
-use std::{io, path::Path};
+use std::{io, path::Path, sync::Arc};
 
 #[derive(Debug, Clone)]
-pub(in crate::pass) struct ObservedEditTiming {
+pub(super) struct ObservedEditTiming {
     pub(super) pause_quiet: DisjointSpans<Source>,
     pub(super) channel_active: DisjointSpans<Source>,
-}
-
-impl TrackTimingActivity {
-    pub(in crate::pass) fn evidence<'a>(
-        &'a self,
-        archive: &'a LoadedAnalysis,
-    ) -> SeTimingEvidence<'a> {
-        SeTimingEvidence {
-            cue_candidates: archive
-                .coverage
-                .as_ref()
-                .map(|c| &c.document.cue_candidates),
-            acoustics: archive.acoustics.as_ref(),
-            spacing_audible: self.spacing.as_ref().map(|spacing| &spacing.audible),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -98,62 +81,72 @@ fn observe_edit_timing(
     })
 }
 
-pub(in crate::pass) fn prepare_track_timing(
-    track: &PreparedTrack,
-    archive: &LoadedAnalysis,
-    ready: &ReadyEditLedgerV3,
-    cache: &PassCache,
-    context: Option<&PreparationContext>,
-    pause_bounds: bool,
-) -> io::Result<TrackTimingActivity> {
-    let spacing_needed =
-        se_program::needs_spacing_activity(track, track.snapshot.source_binding().clock().rate())?;
-    let Some(acoustics) = archive
-        .acoustics
-        .as_ref()
-        .filter(|_| pause_bounds || spacing_needed)
-    else {
-        return Ok(TrackTimingActivity {
-            raw_pause_quiet: None,
-            spacing: None,
-        });
-    };
-    let snapshot = &track.snapshot;
-    let pause_key = pause_quiet_key(snapshot)?;
-    let observed = if let Some(observed) = cache.pause_quiet.get_ready(&pause_key) {
-        observed
-    } else {
-        cache.pause_quiet.get_or_try_init(pause_key, || {
-            observe_edit_timing(snapshot, &track.edit_audio, context)
-        })?
-    };
-    let performance = merge_source_spans(
-        observed.pause_quiet.clock(),
-        ready
-            .ledger()
-            .resolved_segments()
-            .filter_map(|(segment, range)| {
-                matches!(
-                    segment.kind,
-                    SegmentKindV3::Use { ref performance_lines, .. }
-                        if !performance_lines.is_empty()
-                )
-                .then_some(range)
-            })
-            .collect(),
-    )?;
-    let spacing = spacing_needed
-        .then(|| {
-            derive_spacing_activity(
-                acoustics,
-                &observed.pause_quiet,
-                &observed.channel_active,
-                &performance,
-            )
+impl VoicePlanner<'_> {
+    pub(super) fn needs_spacing(self) -> io::Result<bool> {
+        se_program::needs_spacing_activity(
+            self.track,
+            self.track.snapshot.source_binding().clock().rate(),
+        )
+    }
+
+    pub(super) fn observed_timing(self) -> io::Result<Arc<ObservedEditTiming>> {
+        let snapshot = &self.track.snapshot;
+        let key = pause_quiet_key(snapshot)?;
+        if let Some(observed) = self.cache.pause_quiet.get_ready(&key) {
+            return Ok(observed);
+        }
+        self.cache.pause_quiet.get_or_try_init(key, || {
+            observe_edit_timing(snapshot, &self.track.edit_audio, self.context)
         })
-        .transpose()?;
-    Ok(TrackTimingActivity {
-        raw_pause_quiet: Some(observed),
-        spacing,
-    })
+    }
+
+    pub(super) fn performance_spans(self) -> io::Result<DisjointSpans<Source>> {
+        let ledger = self.ready.ledger();
+        merge_source_spans(
+            ledger.binding().clock(),
+            ledger
+                .resolved_segments()
+                .filter_map(|(segment, range)| {
+                    matches!(
+                        segment.kind,
+                        SegmentKindV3::Use { ref performance_lines, .. }
+                            if !performance_lines.is_empty()
+                    )
+                    .then_some(range)
+                })
+                .collect(),
+        )
+    }
+
+    pub(super) fn spacing_audible(self) -> io::Result<Option<DisjointSpans<Source>>> {
+        if !self.needs_spacing()? {
+            return Ok(None);
+        }
+        let Some(acoustics) = &self.archive.acoustics else {
+            return Ok(None);
+        };
+        let observed = self.observed_timing()?;
+        derive_spacing_activity(
+            acoustics,
+            &observed.pause_quiet,
+            &observed.channel_active,
+            &self.performance_spans()?,
+        )
+        .map(Some)
+    }
+
+    pub(super) fn se_evidence<'s>(
+        &'s self,
+        spacing_audible: Option<&'s DisjointSpans<Source>>,
+    ) -> SeTimingEvidence<'s> {
+        SeTimingEvidence {
+            cue_candidates: self
+                .archive
+                .coverage
+                .as_ref()
+                .map(|c| &c.document.cue_candidates),
+            acoustics: self.archive.acoustics.as_ref(),
+            spacing_audible,
+        }
+    }
 }

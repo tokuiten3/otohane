@@ -391,9 +391,6 @@ impl SeamRequest {
             explicit_crossfade: false,
         }
     }
-    pub fn boundary_index(&self) -> usize {
-        self.boundary_index
-    }
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct SilenceInsertion {

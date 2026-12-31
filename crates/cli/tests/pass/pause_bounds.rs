@@ -7,13 +7,15 @@ use otohane_io::{
     observation_cache::ObservationCache,
     observations::{observe_edit_envelope, pause_quiet_from_levels, pause_window_frames},
     snapshot::ProfileInput,
-    work::PrepareOptions,
+    work::{PrepareOptions, Work},
 };
 use otohane_plan::{
     edit_v3::{DropReasonV3, SeAnchorRole},
+    interval::{DisjointSpans, SourceRange},
     observation::{AcousticEnvelope, AsrPositionEvidence, ChannelEnvelope, ObservationValue},
     snapshot::AudioRole,
-    timeline::{FadeBranch, GapPurpose, SeamTransition, TimelineItem},
+    time::Source,
+    timeline::{FadeBranch, GapPurpose, SeamTransition, TimelineIr, TimelineItem},
 };
 use otohane_render::voice_build::render_with_work_and_qc_with_runtime;
 
@@ -314,24 +316,27 @@ fn render_pauses(fixture: PauseFixture) -> RenderedPauses {
         if authored { &[] } else { &anchors },
     );
     let output = root.join("output");
+    let options = VoicePassOptions {
+        work_root: root,
+        soundcraft_binary: Path::new(&binary),
+        output: &output,
+        program_clock: crate::pass::test_support::voice_plan(clock).program_clock,
+        work_gain_tracks: &[],
+        referrals: vec![],
+        script_match: None,
+    };
     let (program, receipt, _) = resolve(
-        &track,
-        &work,
-        &archive,
-        &edit,
-        &VoicePassOptions {
-            work_root: root,
-            soundcraft_binary: Path::new(&binary),
-            output: &output,
-            program_clock: crate::pass::test_support::voice_plan(clock).program_clock,
-            work_gain_tracks: &[],
-            referrals: vec![],
-            script_match: None,
+        VoicePlanner {
+            track: &track,
+            work: &work,
+            archive: &archive,
+            ready: &edit,
+            program_clock: options.program_clock,
+            cache: &PassCache::default(),
+            context: None,
         },
-        false,
+        &options,
         GainReferencePolicy::FreezeIfMissing,
-        &PassCache::default(),
-        None,
     )
     .unwrap();
     let ir = program.ir;
