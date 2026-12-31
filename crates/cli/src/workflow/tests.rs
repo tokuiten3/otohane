@@ -44,12 +44,8 @@ fn snapshot(id: u8) -> InputSnapshot {
     })
     .unwrap()
 }
-fn required_measurements() -> BTreeMap<Id, Id> {
-    [(
-        Id::parse("measurement".into()).unwrap(),
-        Id::parse("check".into()).unwrap(),
-    )]
-    .into()
+fn required_measurements() -> BTreeSet<Id> {
+    [Id::parse("measurement".into()).unwrap()].into()
 }
 
 fn referral(subject: &str) -> Referral {
@@ -72,6 +68,15 @@ fn referral(subject: &str) -> Referral {
 }
 
 fn measurement(
+    snapshot: &InputSnapshot,
+    state: MeasurementState<()>,
+    severity: Option<Severity>,
+) -> MeasurementResult<()> {
+    measurement_of_check("measurement", snapshot, state, severity)
+}
+
+fn measurement_of_check(
+    check_id: &str,
     snapshot: &InputSnapshot,
     state: MeasurementState<()>,
     severity: Option<Severity>,
@@ -106,7 +111,7 @@ fn measurement(
     .unwrap();
     let context = MeasurementContext::new(MeasurementContextInput {
         id: "measurement".into(),
-        check_id: "check".into(),
+        check_id: check_id.into(),
         target,
         method,
         required: true,
@@ -133,10 +138,10 @@ fn measurement(
 
 fn check(
     snapshot: &InputSnapshot,
-    required: &BTreeMap<Id, Id>,
+    required: &BTreeSet<Id>,
     measurements: Vec<MeasurementResult<()>>,
     referrals: Vec<Referral>,
-) -> Result<(Status, Vec<OutcomeReason>, &'static str), WorkflowError<()>> {
+) -> Result<(Status, Vec<OutcomeReason>, &'static str), WorkflowError> {
     check_rendered_output(
         snapshot,
         required,
@@ -220,9 +225,8 @@ fn required_measurements_are_selected_before_build() {
     let snapshot = snapshot(3);
     let mut required = required_measurements();
     let measured = measurement(&snapshot, MeasurementState::Measured(()), None);
-    let run_with = |required: &BTreeMap<Id, Id>, measurements| {
-        check(&snapshot, required, measurements, vec![])
-    };
+    let run_with =
+        |required: &BTreeSet<Id>, measurements| check(&snapshot, required, measurements, vec![]);
 
     let complete = run_with(&required, vec![measured.clone()]).unwrap();
     assert_eq!(complete.0.exit_code(), 0);
@@ -252,10 +256,7 @@ fn required_measurements_are_selected_before_build() {
         Err(WorkflowError::InvalidBuildOutput)
     ));
     let additional_measurement = Id::parse("another-measurement".into()).unwrap();
-    required.insert(
-        additional_measurement.clone(),
-        Id::parse("check".into()).unwrap(),
-    );
+    required.insert(additional_measurement.clone());
     let partial = run_with(&required, vec![measured.clone()]).unwrap();
     assert_eq!(partial.0.exit_code(), 2);
     assert_eq!(
@@ -263,12 +264,14 @@ fn required_measurements_are_selected_before_build() {
         vec![OutcomeReason::RequiredMissing("another-measurement".into())]
     );
     required.remove(&additional_measurement);
-    required.insert(
-        Id::parse("measurement".into()).unwrap(),
-        Id::parse("other-check".into()).unwrap(),
+    let other_check = measurement_of_check(
+        "other-check",
+        &snapshot,
+        MeasurementState::Measured(()),
+        None,
     );
     assert!(matches!(
-        run_with(&required, vec![measured.clone()]),
+        run_with(&required, vec![other_check]),
         Err(WorkflowError::InvalidBuildOutput)
     ));
 }

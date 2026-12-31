@@ -21,7 +21,7 @@ use otohane_render::{
     cutcheck::script::{ScriptMatchEvidence, ScriptMatchInputs},
     dialogue_qc::DialogueEvidence,
     program::check_archived_se_levels,
-    voice_build::{measure_published, VoiceBuildError, VoiceQcInputs},
+    voice_build::{measure_published, VoiceQcInputs},
 };
 
 use super::{
@@ -37,7 +37,7 @@ use super::{
     work_gain::{self, GainReceipt, PassCache, VoicePlanner},
     ExecutableIdentity, VoicePassError, VoicePassOptions, VoicePassOutcome,
 };
-use crate::workflow::{OutcomeReason, WorkflowError};
+use crate::workflow::OutcomeReason;
 
 pub fn check_published_edit(
     track: &PreparedTrack,
@@ -165,13 +165,7 @@ impl PreparedPublication {
                     reference_policy,
                 )
             },
-        )
-        .map_err(|error| {
-            VoicePassError::Workflow(match error {
-                VoiceBuildError::NotRun(_) => WorkflowError::Build(error),
-                VoiceBuildError::Stopped { .. } => WorkflowError::BuildStopped(error),
-            })
-        })?;
+        )?;
         Ok(Self {
             work,
             archived,
@@ -458,8 +452,7 @@ fn verify_publication(
             }
         }
     }
-    let verdict = acceptance::evaluate_with_decisions(ledger, track_decisions.as_ref(), &report)
-        .map_err(|error| VoicePassError::Workflow(WorkflowError::Decision(error)))?;
+    let verdict = acceptance::evaluate_with_decisions(ledger, track_decisions.as_ref(), &report)?;
     if update_acceptance {
         acceptance::publish(path, verdict.as_ref(), &seal).map_err(|error| match error.kind() {
             io::ErrorKind::InvalidData => VoicePassError::InvalidReport(error),
@@ -633,6 +626,8 @@ mod tests {
     use otohane_io::{snapshot::ProfileInput, work::PrepareOptions};
     use otohane_plan::{observation::AsrPositionEvidence, snapshot::AudioRole};
     use std::{collections::BTreeMap, fs};
+
+    use otohane_render::voice_build::VoiceBuildError;
 
     #[test]
     fn single_speaker_published_verification_reports_stale_when_gain_reference_missing_or_drifted()

@@ -1,5 +1,8 @@
 use crate::util::{invalid, InvalidResultExt};
-use std::{collections::BTreeMap, io};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -58,14 +61,11 @@ pub(super) fn required_names() -> [&'static str; 7] {
 
 pub(super) fn required_measurements(
     options: &super::VoicePassOptions<'_>,
-) -> io::Result<BTreeMap<Id, Id>> {
+) -> io::Result<BTreeSet<Id>> {
     required_names()
         .into_iter()
         .chain(options.script_match.is_some().then_some(SCRIPT_MATCH_CHECK))
-        .map(|name| {
-            let id = Id::parse(name.into()).map_err(invalid)?;
-            Ok((id.clone(), id))
-        })
+        .map(|name| Id::parse(name.into()).map_err(invalid))
         .collect()
 }
 

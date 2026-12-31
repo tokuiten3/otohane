@@ -6,6 +6,7 @@ use std::{
 use crate::util::{invalid, sha256_hex};
 use otohane_io::{build_artifacts::BuildId, filesystem::open_source};
 use otohane_plan::{
+    decisions::DecisionError,
     snapshot::ContentHash,
     time::{Clock, Program},
 };
@@ -91,7 +92,7 @@ pub struct VoicePassOptions<'a> {
 #[derive(Debug)]
 pub enum VoicePassError {
     Io(io::Error),
-    Workflow(WorkflowError<VoiceBuildError>),
+    Workflow(WorkflowError),
     Publication(io::Error),
     InvalidReport(io::Error),
 }
@@ -108,6 +109,14 @@ fn se_label_gain_stop_reason(error: &io::Error) -> Option<OutcomeReason> {
 }
 
 impl VoicePassError {
+    pub(crate) fn gain_stop(source: io::Error) -> Self {
+        VoiceBuildError::Stopped {
+            stage: BuildStage::Gain,
+            source,
+        }
+        .into()
+    }
+
     pub fn status(&self) -> Status {
         match self {
             Self::Io(_) | Self::InvalidReport(_) => Status::NotRun,
@@ -158,6 +167,21 @@ impl VoicePassError {
 impl From<io::Error> for VoicePassError {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
+    }
+}
+
+impl From<VoiceBuildError> for VoicePassError {
+    fn from(error: VoiceBuildError) -> Self {
+        Self::Workflow(match error {
+            VoiceBuildError::NotRun(_) => WorkflowError::Build(error),
+            VoiceBuildError::Stopped { .. } => WorkflowError::BuildStopped(error),
+        })
+    }
+}
+
+impl From<DecisionError> for VoicePassError {
+    fn from(error: DecisionError) -> Self {
+        Self::Workflow(WorkflowError::Decision(error))
     }
 }
 

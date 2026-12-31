@@ -528,17 +528,9 @@ pub(crate) fn persist_gain_reference(
             if existing == *reference {
                 Ok(())
             } else {
-                Err(super::VoicePassError::Workflow(
-                    crate::workflow::WorkflowError::BuildStopped(
-                        otohane_render::voice_build::VoiceBuildError::Stopped {
-                            stage: otohane_render::voice_build::BuildStage::Gain,
-                            source: invalid(format!(
-                                "gain-reference.json drifted concurrently (existing: {:?}, rendered: {:?})",
-                                existing, reference
-                            )),
-                        },
-                    ),
-                ))
+                Err(super::VoicePassError::gain_stop(invalid(format!(
+                    "gain-reference.json drifted concurrently (existing: {existing:?}, rendered: {reference:?})"
+                ))))
             }
         }
         Err(error) => Err(super::VoicePassError::Publication(error)),
@@ -974,10 +966,7 @@ pub(crate) fn publish(input: Publication<'_>) -> Result<PublishedSpeaker, super:
         speakers: Some(speakers),
     };
     let verdict =
-        super::acceptance::evaluate_with_decisions(&combined_ledger, track_decisions, &receipt)
-            .map_err(|error| {
-                super::VoicePassError::Workflow(crate::workflow::WorkflowError::Decision(error))
-            })?;
+        super::acceptance::evaluate_with_decisions(&combined_ledger, track_decisions, &receipt)?;
     let final_status = verdict
         .as_ref()
         .map_or(measured_status, |verdict| verdict.status);
@@ -1107,10 +1096,7 @@ impl VerifiedPublication {
         super::acceptance::verify_saved(&self.report, &combined)
             .map_err(super::VoicePassError::InvalidReport)?;
         let verdict =
-            super::acceptance::evaluate_with_decisions(&combined, track_decisions, &self.report)
-                .map_err(|error| {
-                    super::VoicePassError::Workflow(crate::workflow::WorkflowError::Decision(error))
-                })?;
+            super::acceptance::evaluate_with_decisions(&combined, track_decisions, &self.report)?;
         let has_decision_accepts =
             track_decisions.is_some_and(|decisions| !decisions.accepted_findings.is_empty());
         let update_acceptance = update

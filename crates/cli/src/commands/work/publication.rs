@@ -748,15 +748,6 @@ fn lock_publication(
         .map_err(|error| io::Error::other(format!("publication lock failed: {error}")))
 }
 
-fn gain_stop(source: io::Error) -> VoicePassError {
-    VoicePassError::Workflow(crate::workflow::WorkflowError::BuildStopped(
-        otohane_render::voice_build::VoiceBuildError::Stopped {
-            stage: otohane_render::voice_build::BuildStage::Gain,
-            source,
-        },
-    ))
-}
-
 fn staged_recorded_gain_reference(
     staged_dir: &Path,
 ) -> io::Result<Option<otohane_plan::edit::GainReference>> {
@@ -820,7 +811,7 @@ where
     if let Some(reference) = staged_ref {
         if let Some(target_lufs) = targets.target_lufs {
             if (reference.output_lufs - target_lufs).abs() > 1e-6 {
-                return Err(gain_stop(invalid(format!(
+                return Err(VoicePassError::gain_stop(invalid(format!(
                     "editing.voice.target_lufs ({target_lufs}) differs from staged gain-reference.json ({})",
                     reference.output_lufs
                 ))));
@@ -834,12 +825,12 @@ where
         match targets.target_lufs {
             Some(target_lufs) => {
                 let Some(frozen) = current else {
-                    return Err(gain_stop(invalid(
+                    return Err(VoicePassError::gain_stop(invalid(
                         "frozen gain-reference.json disappeared before commit",
                     )));
                 };
                 if (frozen.output_lufs - target_lufs).abs() > 1e-6 {
-                    return Err(gain_stop(invalid(format!(
+                    return Err(VoicePassError::gain_stop(invalid(format!(
                         "editing.voice.target_lufs ({target_lufs}) differs from frozen gain-reference.json ({})",
                         frozen.output_lufs
                     ))));
@@ -847,7 +838,7 @@ where
                 if let Some(staged) = &staged_artifact {
                     if let Some(recorded) = staged_recorded_gain_reference(staged)? {
                         if recorded != frozen {
-                            return Err(gain_stop(invalid(
+                            return Err(VoicePassError::gain_stop(invalid(
                                 "frozen gain-reference.json drifted before commit",
                             )));
                         }
@@ -856,7 +847,7 @@ where
             }
             None => {
                 if current.is_some() {
-                    return Err(gain_stop(invalid(
+                    return Err(VoicePassError::gain_stop(invalid(
                         "editing.voice.target_lufs was removed while frozen gain-reference.json exists",
                     )));
                 }

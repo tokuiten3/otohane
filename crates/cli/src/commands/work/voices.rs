@@ -23,15 +23,6 @@ pub(super) struct VoiceWork {
     pending_gain_reference: Option<otohane_plan::edit::GainReference>,
 }
 
-fn gain_stop(source: io::Error) -> VoicePassError {
-    VoicePassError::Workflow(crate::workflow::WorkflowError::BuildStopped(
-        otohane_render::voice_build::VoiceBuildError::Stopped {
-            stage: otohane_render::voice_build::BuildStage::Gain,
-            source,
-        },
-    ))
-}
-
 const SOUNDCRAFT_TRACK_MIN_DB: f64 = -144.0;
 const SOUNDCRAFT_TRACK_MAX_DB: f64 = 12.0;
 const SOUNDCRAFT_REGION_MIN_DB: f64 = -144.0;
@@ -433,13 +424,13 @@ impl Runner<'_> {
         let target_lufs = self.work.resolved_settings.editing.voice.target_lufs;
         let existing_reference = self.work.load_gain_reference()?;
         if target_lufs.is_none() && existing_reference.is_some() {
-            return Err(gain_stop(invalid(
+            return Err(VoicePassError::gain_stop(invalid(
                 "editing.voice.target_lufs was removed while frozen gain-reference.json exists",
             )));
         }
         if let (Some(target), Some(frozen)) = (target_lufs, existing_reference) {
             if (frozen.output_lufs - target).abs() > 1e-6 {
-                return Err(gain_stop(invalid(format!(
+                return Err(VoicePassError::gain_stop(invalid(format!(
                     "editing.voice.target_lufs ({target}) differs from frozen gain-reference.json ({})",
                     frozen.output_lufs
                 ))));
@@ -490,7 +481,9 @@ impl Runner<'_> {
         let (common, gain_reference, pending_gain_reference) =
             if let Some(target_lufs) = target_lufs {
                 if !peak.is_finite() || peak <= 0.0 || peak >= 1.0 - 1.0 / 8_388_608.0 {
-                    return Err(gain_stop(invalid("silent or clipped mix peak measurement")));
+                    return Err(VoicePassError::gain_stop(invalid(
+                        "silent or clipped mix peak measurement",
+                    )));
                 }
                 let measured_peak_dbfs = 20.0 * peak.log10() + 24.0;
                 let reference = match existing_reference {
@@ -501,11 +494,11 @@ impl Runner<'_> {
                         target_lufs,
                         otohane_plan::edit::DEFAULT_PEAK_CEILING_DBFS,
                     )
-                    .map_err(|error| gain_stop(invalid(error)))?,
+                    .map_err(|error| VoicePassError::gain_stop(invalid(error)))?,
                 };
                 let common = reference
                     .track_gain_db(reference.voice_median_lufs, measured_peak_dbfs)
-                    .map_err(|error| gain_stop(invalid(error)))?;
+                    .map_err(|error| VoicePassError::gain_stop(invalid(error)))?;
                 (
                     common,
                     Some(reference),
@@ -514,7 +507,7 @@ impl Runner<'_> {
             } else {
                 (
                     otohane_plan::gain_plan::common_from_mix_peak(peak, -24.)
-                        .map_err(|error| gain_stop(invalid(error)))?,
+                        .map_err(|error| VoicePassError::gain_stop(invalid(error)))?,
                     None,
                     None,
                 )
@@ -572,7 +565,7 @@ impl Runner<'_> {
         let temp = tempfile::tempdir_in(&self.work.output)?;
         let assets = work.staging.path().join(&track.project_id);
         project.global_output_gain_db = 0.;
-        distribute_voice_track_gains(&mut project, common).map_err(gain_stop)?;
+        distribute_voice_track_gains(&mut project, common).map_err(VoicePassError::gain_stop)?;
         apply_se_common_gain(&mut project, se_raw_gains, common)?;
         let mut gains = BTreeMap::new();
         for (speaker, audio) in &track.voices {

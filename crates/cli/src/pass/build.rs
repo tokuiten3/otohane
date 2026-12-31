@@ -43,7 +43,7 @@ use super::{
     work_gain::{GainReceipt, PassCache},
     ExecutableIdentity, VoicePassError, VoicePassOptions, VoicePassOutcome,
 };
-use crate::workflow::{self, BuildFailure, BuildOutput, OutcomeReason, Status, WorkflowError};
+use crate::workflow::{self, BuildOutput, OutcomeReason, Status};
 
 pub fn finish_edit(
     track: &PreparedTrack,
@@ -146,9 +146,7 @@ pub(crate) fn finish_edit_with_drop_energy_cached(
         &mut inputs.options,
         program,
         gain,
-    )
-    .map_err(workflow::build_error)
-    .map_err(VoicePassError::Workflow)?;
+    )?;
     let mut checked = workflow::check_rendered_output(
         snapshot,
         &required_measurements(&inputs.options)?,
@@ -293,8 +291,7 @@ fn publish_voice_pass(
             .map(|(bus, wave)| (bus.clone(), wave.wav_sha256.clone()))
             .collect(),
     };
-    let verdict = acceptance::evaluate_with_decisions(&active, track_decisions.as_ref(), &receipt)
-        .map_err(|error| VoicePassError::Workflow(WorkflowError::Decision(error)))?;
+    let verdict = acceptance::evaluate_with_decisions(&active, track_decisions.as_ref(), &receipt)?;
     if let Some(verdict) = &verdict {
         result.status = verdict.status;
         result.reasons = verdict.reasons.clone();
@@ -429,13 +426,6 @@ struct Staged {
     script_reviews: MeasurementResult<Vec<ScriptReview>>,
 }
 
-fn plan_failure(error: VoiceBuildError) -> BuildFailure<VoiceBuildError> {
-    match error {
-        VoiceBuildError::NotRun(_) => BuildFailure::NotRun(error),
-        VoiceBuildError::Stopped { .. } => BuildFailure::Stopped(error),
-    }
-}
-
 fn render_voice_pass(
     track: &PreparedTrack,
     work: &Work,
@@ -444,8 +434,8 @@ fn render_voice_pass(
     options: &mut VoicePassOptions<'_>,
     program: PlannedSe,
     gain: GainReceipt,
-) -> Result<BuildOutput<Staged>, BuildFailure<VoiceBuildError>> {
-    let not_run = |error| BuildFailure::NotRun(VoiceBuildError::NotRun(error));
+) -> Result<BuildOutput<Staged>, VoiceBuildError> {
+    let not_run = VoiceBuildError::NotRun;
     fs::create_dir_all(options.output).map_err(not_run)?;
     let scratch = tempfile::Builder::new()
         .prefix(".otohane-voice-pass-")
@@ -505,13 +495,10 @@ fn render_voice_pass(
             ledger: Some(&merged_ledger),
         },
         Some(&runtime),
-    )
-    .map_err(plan_failure)?;
-    let quality_failure = |source| {
-        BuildFailure::Stopped(VoiceBuildError::Stopped {
-            stage: BuildStage::Quality,
-            source,
-        })
+    )?;
+    let quality_failure = |source| VoiceBuildError::Stopped {
+        stage: BuildStage::Quality,
+        source,
     };
     let resolved = edit::ledger_spans(edit.ledger()).expect("validated ready ledger");
     let (script_reviews, se_notes) =
@@ -538,12 +525,7 @@ fn render_voice_pass(
         .chain(se_notes.iter().map(erase))
         .chain([erase(&script_reviews)])
         .collect::<io::Result<_>>()
-        .map_err(|source| {
-            BuildFailure::Stopped(VoiceBuildError::Stopped {
-                stage: BuildStage::Quality,
-                source,
-            })
-        })?;
+        .map_err(quality_failure)?;
     let referrals = std::mem::take(&mut options.referrals);
     Ok(BuildOutput {
         artifact: Staged {

@@ -1,10 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use otohane_plan::{
     decisions::{DecisionError, Id, Severity},
     measurement::{MeasurementResult, MeasurementState},
     snapshot::InputSnapshot,
 };
+use otohane_render::voice_build::VoiceBuildError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -39,11 +40,6 @@ pub struct ReferralCandidate {
     pub description: String,
 }
 
-#[derive(Debug)]
-pub enum BuildFailure<E> {
-    NotRun(E),
-    Stopped(E),
-}
 #[derive(Debug)]
 pub struct BuildOutput<T> {
     pub artifact: T,
@@ -111,17 +107,17 @@ pub enum ErrorReason {
     InvalidBuildOutput,
 }
 #[derive(Debug)]
-pub enum WorkflowError<B> {
+pub enum WorkflowError {
     StaleSnapshot,
     StaleBuildOutput,
     InvalidBuildOutput,
     InvalidBuildReferral,
     Decision(DecisionError),
-    Build(B),
-    BuildStopped(B),
+    Build(VoiceBuildError),
+    BuildStopped(VoiceBuildError),
 }
 
-impl<B> WorkflowError<B> {
+impl WorkflowError {
     pub fn status(&self) -> Status {
         match self {
             Self::BuildStopped(_)
@@ -143,18 +139,11 @@ impl<B> WorkflowError<B> {
     }
 }
 
-pub(crate) fn build_error<B>(failure: BuildFailure<B>) -> WorkflowError<B> {
-    match failure {
-        BuildFailure::NotRun(error) => WorkflowError::Build(error),
-        BuildFailure::Stopped(error) => WorkflowError::BuildStopped(error),
-    }
-}
-
-pub(crate) fn check_rendered_output<A, B>(
+pub(crate) fn check_rendered_output<A>(
     current: &InputSnapshot,
-    required_measurements: &BTreeMap<Id, Id>,
+    required_measurements: &BTreeSet<Id>,
     output: BuildOutput<A>,
-) -> Result<(Status, Vec<OutcomeReason>, A), WorkflowError<B>> {
+) -> Result<(Status, Vec<OutcomeReason>, A), WorkflowError> {
     let mut reasons = Vec::new();
     let mut reported = BTreeSet::new();
     for result in &output.measurements {
@@ -163,9 +152,8 @@ pub(crate) fn check_rendered_output<A, B>(
             return Err(WorkflowError::StaleBuildOutput);
         }
         if !reported.insert(context.id())
-            || required_measurements
-                .get(context.id())
-                .is_some_and(|check| check != context.check_id() || !context.required())
+            || (required_measurements.contains(context.id())
+                && (context.check_id() != context.id() || !context.required()))
         {
             return Err(WorkflowError::InvalidBuildOutput);
         }
@@ -186,7 +174,7 @@ pub(crate) fn check_rendered_output<A, B>(
     }
     reasons.extend(
         required_measurements
-            .keys()
+            .iter()
             .filter(|id| !reported.contains(id))
             .map(|id| OutcomeReason::RequiredMissing(id.as_str().into())),
     );
