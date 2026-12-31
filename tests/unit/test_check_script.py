@@ -136,6 +136,18 @@ class CheckScriptTests(RepoTestCase):
         self.assertIn("docs/guide.md:3: 見出しアンカーがありません: #missing", output)
         self.assertNotIn("README.md:", output)
 
+    def test_toolchain_changes_check_the_workspace(self) -> None:
+        repo = self.repo
+        repo.write("Cargo.toml", '[workspace]\nmembers = ["crates/cli"]\n')
+        repo.write("crates/cli/Cargo.toml", '[package]\nname = "otohane-cli"\n')
+        repo.write("rust-toolchain.toml", '[toolchain]\nchannel = "stable"\n')
+        repo.commit()
+        repo.write("rust-toolchain.toml", '[toolchain]\nchannel = "beta"\n')
+        output = self.verify(repo.check("--changed", "HEAD", "--with-tests", "--dry-run"))
+        for command in ("cargo fmt", "cargo clippy", "cargo test"):
+            self.assertIn(command, output)
+        self.assertIn("--workspace", output)
+
     def test_rust_path_expect_and_clone_policy_ignore_literals_and_test_fixtures(self) -> None:
         repo = self.repo
         repo.write("Cargo.toml", '[workspace]\nmembers = ["crates/cli"]\n')

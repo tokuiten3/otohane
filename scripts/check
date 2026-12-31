@@ -607,7 +607,7 @@ def select_rust(
     members, dependents = crates(snapshot.root)
     rust_all = (
         snapshot.touched is None
-        or bool(touched & {"scripts/check", "Cargo.toml", "clippy.toml"})
+        or bool(touched & {"scripts/check", "Cargo.toml", "clippy.toml", "rust-toolchain.toml"})
         or any(
             p.startswith("crates/") and p.count("/") == 2 and p.endswith("/Cargo.toml")
             for p in touched
