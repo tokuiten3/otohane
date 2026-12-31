@@ -22,7 +22,7 @@ pub(super) struct VoiceWork {
     staging: tempfile::TempDir,
     levels: voices_gain::SessionLevels,
     projections: BTreeMap<String, VoiceProjection>,
-    inputs: BTreeMap<String, pass::speaker_qa::GainTrack>,
+    inputs: BTreeMap<String, pass::speaker_build::GainTrack>,
     common: f64,
     gain_reference: Option<otohane_plan::edit::GainReference>,
     pending_gain_reference: Option<otohane_plan::edit::GainReference>,
@@ -47,7 +47,7 @@ struct RenderedVoices<'a> {
     timeline: &'a Timeline,
     bounce: &'a otohane_render::soundcraft::render::ProjectionRender,
     rendered: &'a Path,
-    gains: BTreeMap<String, pass::speaker_qa::SpeakerGain>,
+    gains: BTreeMap<String, pass::speaker_build::SpeakerGain>,
 }
 struct SpeakerMeasurements {
     measurements: BTreeMap<String, pass::speaker_qa::LaneMeasurement>,
@@ -334,7 +334,7 @@ impl Runner<'_> {
                 let audio = &lane.audio;
                 lanes.insert(
                     speaker.to_owned(),
-                    pass::speaker_qa::GainLane {
+                    pass::speaker_build::GainLane {
                         archive_root: store_path(self.work.work_root(), &evidence.archive_root)?,
                         analysis_id: ContentHash::parse_hex(&bound.analysis_id).or_invalid()?,
                         settings: prepared.build_settings_sha256,
@@ -354,7 +354,7 @@ impl Runner<'_> {
             }
             inputs.insert(
                 track.project_id.clone(),
-                pass::speaker_qa::GainTrack {
+                pass::speaker_build::GainTrack {
                     ledger: store_path(self.work.work_root(), &ready.edit)?,
                     decisions: ready.decisions,
                     lanes,
@@ -632,7 +632,7 @@ impl Runner<'_> {
         let cast = &self.work.cast;
         let script = Script::load_with_cast(&track.script, cast)?;
         let (projection, projection_sha256) =
-            pass::speaker_qa::projection(&script, render.timeline)?;
+            pass::speaker_build::projection(&script, render.timeline)?;
         let SpeakerMeasurements {
             measurements,
             settings,
@@ -651,7 +651,7 @@ impl Runner<'_> {
         let track_decisions = self.work.load_track_decisions(&track.name)?;
         let mut ears = Vec::new();
         for finding in &bounce.ear_findings {
-            let detail = pass::speaker_qa::EarReview::new(finding)?;
+            let detail = pass::speaker_build::EarReview::new(finding)?;
             report
                 .reasons
                 .push(OutcomeReason::Review(detail.id.clone()));
@@ -661,7 +661,7 @@ impl Runner<'_> {
         let stage = staging_root.join(&track.project_id);
         let output_dir = self.work.output.join(&track.project_id);
         let ledgers = &ready.ledgers;
-        let published = pass::speaker_qa::publish(pass::speaker_qa::Publication {
+        let published = pass::speaker_build::publish(pass::speaker_build::Publication {
             out: &output_dir,
             staging: Some(&stage),
             track,
@@ -673,7 +673,7 @@ impl Runner<'_> {
             rendered,
             render: bounce,
             projection: &projection,
-            speakers: pass::speaker_qa::SpeakerBuild {
+            speakers: pass::speaker_build::SpeakerBuild {
                 project: track.project_id.clone(),
                 projection_sha256,
                 settings,

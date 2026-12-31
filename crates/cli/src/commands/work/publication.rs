@@ -316,7 +316,7 @@ impl Runner<'_> {
         &self,
         speaker: &str,
         lane: &Track,
-        verified: &pass::speaker_qa::VerifiedPublication,
+        verified: &pass::speaker_build::VerifiedPublication,
         published: &Published,
         check_report: bool,
     ) -> Result<bool, VoicePassError> {
@@ -388,7 +388,7 @@ impl Runner<'_> {
         let build = BuildId::parse_hex(&published.build_id)?;
         let root = self.paths(track).published_build(build);
         let cast = &self.work.cast;
-        let verified = pass::speaker_qa::verify(&root, track, cast)?;
+        let verified = pass::speaker_build::verify(&root, track, cast)?;
         let config = &verified.config;
         published.locate(self.work.work_root())?;
         let edit = self
@@ -398,7 +398,9 @@ impl Runner<'_> {
         if config["script_sha256"] != active.sha256 {
             return Ok(VoicePassOutcome::stale());
         }
-        if pass::speaker_qa::decision_hash(&edit, &active)?.to_hex() != config["decisions_sha256"] {
+        if pass::speaker_build::decision_hash(&edit, &active)?.to_hex()
+            != config["decisions_sha256"]
+        {
             return Ok(VoicePassOutcome::stale());
         }
         for (speaker, lane) in track.voice_lanes() {
@@ -424,7 +426,7 @@ impl Runner<'_> {
             return Ok(VoicePassOutcome::stale());
         }
         if let Some(inputs) = config.get("work_gain") {
-            let gain: BTreeMap<String, pass::speaker_qa::GainTrackIdentity> =
+            let gain: BTreeMap<String, pass::speaker_build::GainTrackIdentity> =
                 serde_json::from_value(inputs.clone()).or_invalid()?;
             if !self.voice_gain_matches(track, &gain, &verified.work_gain_locators, check_report)? {
                 return Ok(VoicePassOutcome::stale());
@@ -553,8 +555,8 @@ impl Runner<'_> {
     fn voice_gain_matches(
         &self,
         selected: &Track,
-        inputs: &BTreeMap<String, pass::speaker_qa::GainTrackIdentity>,
-        locators: &BTreeMap<String, pass::speaker_qa::GainTrack>,
+        inputs: &BTreeMap<String, pass::speaker_build::GainTrackIdentity>,
+        locators: &BTreeMap<String, pass::speaker_build::GainTrack>,
         historical: bool,
     ) -> Result<bool, VoicePassError> {
         let tracks = self.work.voice_gain_scope(selected);
@@ -576,7 +578,7 @@ impl Runner<'_> {
                 },
             };
             let script = super::Script::load_with_cast(&track.script, cast)?;
-            if pass::speaker_qa::decision_hash(&ledger, &script)? != input.decisions
+            if pass::speaker_build::decision_hash(&ledger, &script)? != input.decisions
                 || input.lanes.keys().ne(track.voices.keys())
             {
                 return Ok(false);

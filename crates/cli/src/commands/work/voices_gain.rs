@@ -18,11 +18,11 @@ impl SessionLevels {
         &self,
         speaker: &str,
         audio: &otohane_io::work::AudioPaths,
-    ) -> io::Result<pass::speaker_qa::SpeakerGain> {
+    ) -> io::Result<pass::speaker_build::SpeakerGain> {
         let normal_lufs = self.levels[&(speaker.to_owned(), audio.recording_session.clone())];
         let offset_db =
             otohane_plan::gain_plan::quantize(self.median - normal_lufs).map_err(invalid)?;
-        Ok(pass::speaker_qa::SpeakerGain {
+        Ok(pass::speaker_build::SpeakerGain {
             recording_session: audio.recording_session.clone(),
             normal_lufs,
             offset_db,

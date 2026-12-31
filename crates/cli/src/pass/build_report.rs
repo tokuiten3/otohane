@@ -35,7 +35,7 @@ pub(super) const EXECUTABLE_FILE: &str = "executable.json";
 #[serde(deny_unknown_fields)]
 pub(super) struct BuildReceipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) speakers: Option<super::speaker_qa::SpeakerBuild>,
+    pub(super) speakers: Option<super::speaker_build::SpeakerBuild>,
     pub(super) build_id: String,
     pub(super) snapshot_sha256: String,
     pub(super) analysis_id: String,
