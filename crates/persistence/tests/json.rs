@@ -68,3 +68,14 @@ fn strict_json_distinguishes_objects_from_serde_tokens_and_bounds_nesting() {
     assert_eq!(value["large"].to_string(), "184467440737095516160");
     assert!(strict_json_loads(format!("{}0{}", "[".repeat(20_000), "]".repeat(20_000))).is_err());
 }
+
+#[test]
+fn accepts_utf8_and_valid_pairs_but_rejects_lone_surrogates() {
+    for text in [r#""\ud83d\ude00""#, "\"😀\""] {
+        let value = strict_json_loads(text).unwrap();
+        assert_eq!(strict_json_dumps(&value).unwrap(), "\"😀\"".as_bytes());
+    }
+    for text in [r#""\ud800""#, r#"{"x":"\udc00"}"#] {
+        assert!(strict_json_loads(text).is_err());
+    }
+}
