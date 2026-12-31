@@ -164,7 +164,7 @@ pub(super) fn recover(
     for marker in matches {
         let whole_line = match marker.relation {
             MarkerRelation::Uncorroborated => true,
-            MarkerRelation::CorroboratedRestart => false,
+            MarkerRelation::CorroboratedRestart { .. } => false,
             MarkerRelation::PossibleSlate | MarkerRelation::Unmeasured => continue,
         };
         let pulse = marker.pulse.at.value();
@@ -230,8 +230,9 @@ pub(super) fn recover(
                     || read.inside.neighbor_after.is_some()
                     || onset <= start
                     || onset > end
-                    || (marker.relation == MarkerRelation::CorroboratedRestart
-                        && marker.restart_at != read.lexical.map(|l| l.start().value()))
+                    || marker.relation.restart_at().is_some_and(|restart_at| {
+                        read.lexical.map(|l| l.start().value()) != Some(restart_at)
+                    })
                     || !input.occurrences.iter().any(|occurrence| {
                         occurrence.dialogue_id == line_id && occurrence.segments == read.segments
                     })

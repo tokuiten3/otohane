@@ -249,7 +249,6 @@ impl Fixture {
                         channel: 0,
                     },
                     relation: MarkerRelation::Uncorroborated,
-                    restart_at: None,
                 })
                 .collect(),
         )
@@ -532,8 +531,8 @@ fn marker_recovery_in_analysis_preserves_the_onset_and_replays_identically() {
         assert!(ids.iter().any(|id| id == alignment_id));
         assert!(
             matches!(&markers, DialogueMarkers::Observed(items)
-            if items.iter().all(|m| m.relation == MarkerRelation::CorroboratedRestart
-                && m.restart_at == Some(336_000))),
+            if items.iter().all(|m| m.relation
+                == MarkerRelation::CorroboratedRestart { restart_at: 336_000 })),
             "{markers:?}"
         );
     }

@@ -67,26 +67,22 @@ pub(super) fn compare_marker(
         let edge = matching.next();
         let unique = edge.filter(|edge| matching.all(|other| other == *edge));
         let sounding = input.audible.intersects(pulse.range)?;
-        let (relation, restart_at) = match (measured_pulse, unique) {
-            (false, _) => (MarkerRelation::Unmeasured, None),
-            (true, Some(at)) => (MarkerRelation::CorroboratedRestart, Some(at)),
+        let relation = match (measured_pulse, unique) {
+            (false, _) => MarkerRelation::Unmeasured,
+            (true, Some(restart_at)) => MarkerRelation::CorroboratedRestart { restart_at },
             (true, None)
                 if !sounding
                     && first_speech.is_some_and(|start| pulse.range.end().value() <= start) =>
             {
-                (MarkerRelation::PossibleSlate, None)
+                MarkerRelation::PossibleSlate
             }
-            (true, None) => (MarkerRelation::Uncorroborated, None),
+            (true, None) => MarkerRelation::Uncorroborated,
         };
-        matches.push(MarkerMatch {
-            pulse,
-            relation,
-            restart_at,
-        });
+        matches.push(MarkerMatch { pulse, relation });
     }
     let mut counts = BTreeMap::new();
     for matched in &matches {
-        if let Some(at) = matched.restart_at {
+        if let Some(at) = matched.relation.restart_at() {
             counts
                 .entry(at)
                 .or_insert_with(BTreeSet::new)
@@ -94,9 +90,12 @@ pub(super) fn compare_marker(
         }
     }
     for matched in &mut matches {
-        if matched.restart_at.is_some_and(|at| counts[&at].len() > 1) {
+        if matched
+            .relation
+            .restart_at()
+            .is_some_and(|at| counts[&at].len() > 1)
+        {
             matched.relation = MarkerRelation::Uncorroborated;
-            matched.restart_at = None;
         }
     }
     Ok(DialogueMarkers::Observed(matches))

@@ -495,10 +495,9 @@ fn compare_gap(
                 group.marker = EvidenceState::Disagree;
                 break;
             }
-            if marker.relation == MarkerRelation::CorroboratedRestart
-                && right.and_then(|read| read.lexical.map(|r| r.start().value()))
-                    == marker.restart_at
-            {
+            if marker.relation.restart_at().is_some_and(|restart_at| {
+                right.and_then(|read| read.lexical.map(|r| r.start().value())) == Some(restart_at)
+            }) {
                 group.marker = EvidenceState::Agree;
             }
         }

@@ -174,17 +174,25 @@ impl DialogueRead {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarkerRelation {
-    CorroboratedRestart,
+    CorroboratedRestart { restart_at: i64 },
     PossibleSlate,
     Uncorroborated,
     Unmeasured,
+}
+
+impl MarkerRelation {
+    pub fn restart_at(self) -> Option<i64> {
+        match self {
+            Self::CorroboratedRestart { restart_at } => Some(restart_at),
+            Self::PossibleSlate | Self::Uncorroborated | Self::Unmeasured => None,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct MarkerMatch {
     pub pulse: MarkerPulse,
     pub relation: MarkerRelation,
-    pub restart_at: Option<i64>,
 }
 
 #[derive(Debug, PartialEq, Eq)]

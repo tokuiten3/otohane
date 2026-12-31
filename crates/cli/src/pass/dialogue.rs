@@ -418,12 +418,12 @@ fn evidence_document(
             DialogueMarkers::Observed(markers) => json!(markers.iter().map(|item| json!({
             "at": item.pulse.at.value(), "range": range(item.pulse.range), "channel": item.pulse.channel,
             "relation": match item.relation {
-                MarkerRelation::CorroboratedRestart => "corroborated_restart",
+                MarkerRelation::CorroboratedRestart { .. } => "corroborated_restart",
                 MarkerRelation::PossibleSlate => "possible_slate",
                 MarkerRelation::Uncorroborated => "uncorroborated",
                 MarkerRelation::Unmeasured => "unmeasured",
             },
-            "restart_at": item.restart_at,
+            "restart_at": item.relation.restart_at(),
         })).collect::<Vec<_>>()),
         };
     serde_json::to_vec_pretty(&json!({

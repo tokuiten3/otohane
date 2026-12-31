@@ -282,16 +282,18 @@ fn ordinary_observations_produce_dialogue_take_and_independent_gap_evidence() {
                 assert_eq!(markers[1].relation, MarkerRelation::Uncorroborated);
                 assert_eq!(markers[2].relation, MarkerRelation::Uncorroborated);
                 assert_eq!(markers[3].relation, MarkerRelation::Uncorroborated);
-                assert_eq!(markers[2].restart_at, None);
-                assert_eq!(markers[3].restart_at, None);
                 println!(
                     "markers 106000 and 109440: ambiguous restart 108000, both uncorroborated"
                 );
             } else {
                 assert_eq!(markers.len(), 3);
                 for marker in &markers[1..] {
-                    assert_eq!(marker.relation, MarkerRelation::CorroboratedRestart);
-                    assert_eq!(marker.restart_at, Some(108_000));
+                    assert_eq!(
+                        marker.relation,
+                        MarkerRelation::CorroboratedRestart {
+                            restart_at: 108_000
+                        }
+                    );
                 }
                 println!("stereo marker 109440: both channels corroborate restart 108000");
             }
