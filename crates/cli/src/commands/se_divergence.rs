@@ -7,7 +7,6 @@ use serde::Serialize;
 use crate::pass::PublishedSeLevel;
 
 const CODE: &str = "se_cross_track_divergence";
-const MIN_DIVERGENCE_LU: f64 = 6.0;
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "value")]
@@ -27,7 +26,7 @@ pub(super) struct Finding {
     placements: Vec<PublishedSeLevel>,
 }
 
-pub(super) fn find(levels: &[PublishedSeLevel], limit: Option<f64>) -> Vec<Finding> {
+pub(super) fn find(levels: &[PublishedSeLevel], min_spread_lu: f64) -> Vec<Finding> {
     let mut by_label = BTreeMap::<_, Vec<_>>::new();
     let mut by_asset = BTreeMap::<_, Vec<_>>::new();
     for (index, row) in levels.iter().enumerate() {
@@ -59,7 +58,7 @@ pub(super) fn find(levels: &[PublishedSeLevel], limit: Option<f64>) -> Vec<Findi
         let rows = || indices.iter().map(|&index| &levels[index]);
         let Some(spread_lu) = cross_track_spread(rows())
             .map(|lu| (10.0 * lu).round() / 10.0)
-            .filter(|&lu| lu >= limit.unwrap_or(MIN_DIVERGENCE_LU))
+            .filter(|&lu| lu >= min_spread_lu)
         else {
             continue;
         };
@@ -173,8 +172,8 @@ mod tests {
             level("B", "tap-1", "tap", Playback::Repeat, -50.0, -15.0),
         ];
         rows[0].ratios.local_voice_diff_lu = Some(-8.0);
-        assert!(super::find(&rows, Some(7.)).is_empty());
-        let result = serde_json::to_value(find(&rows, None)).unwrap();
+        assert!(super::find(&rows, 7.).is_empty());
+        let result = serde_json::to_value(find(&rows, 6.0)).unwrap();
         assert_eq!(result.as_array().unwrap().len(), 1);
         let item = &result[0];
         assert_eq!(item["code"], CODE);
@@ -190,7 +189,7 @@ mod tests {
         assert_eq!(item["placements"][0]["without_voice"]["lu"], -34.1);
         assert_eq!(item["placements"][0]["local_voice_diff_lu"], -8.0);
         rows[1].ratios.without_voice.as_mut().unwrap().lu = -28.2;
-        assert!(find(&rows, None).is_empty());
+        assert!(find(&rows, 6.0).is_empty());
     }
 
     #[test]
@@ -200,16 +199,16 @@ mod tests {
             level("A", "loop", "movement", Playback::Repeat, -30.0, -36.0),
             level("B", "loop", "cloth", Playback::Repeat, -23.0, -12.0),
         ];
-        assert!(find(&rows[..2], None).is_empty());
-        let result = find(&rows, None);
+        assert!(find(&rows[..2], 6.0).is_empty());
+        let result = find(&rows, 6.0);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].compared_metric, "with_voice_median");
         assert_eq!(result[0].spread_lu, 7.0);
         assert!(matches!(&result[0].matched_by[..], [Match::AssetId(asset)] if asset == "loop"));
         rows[2].ratios.with_voice.as_mut().unwrap().lu = -25.0;
-        assert!(find(&rows, None).is_empty());
+        assert!(find(&rows, 6.0).is_empty());
         rows[2].ratios.with_voice.as_mut().unwrap().lu = -5.0;
         rows[2].ratios.with_voice.as_mut().unwrap().basis = RatioBasis::ShortEnergy;
-        assert!(find(&rows, None).is_empty());
+        assert!(find(&rows, 6.0).is_empty());
     }
 }
