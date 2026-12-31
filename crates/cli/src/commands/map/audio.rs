@@ -11,13 +11,7 @@ use otohane_io::{
     envelope_levels::{measure, read_verified_levels, EnvelopeKey, EnvelopeLevels, EnvelopeRole},
     observation_cache::ObservationCache,
 };
-use otohane_plan::{
-    decisions::SourceBinding,
-    edit_v3::SpliceEdgeLevels,
-    interval::{DisjointSpans, SourceRange},
-    snapshot::ContentHash,
-    time::Source,
-};
+use otohane_plan::{decisions::SourceBinding, edit_v3::SpliceEdgeLevels, snapshot::ContentHash};
 
 use serde::{Deserialize, Serialize};
 
@@ -98,20 +92,6 @@ impl Envelope {
         Self::from_levels(&levels, source.frame_count())
     }
 
-    pub(crate) fn into_audible_spans(
-        self,
-        source: &SourceBinding,
-    ) -> io::Result<DisjointSpans<Source>> {
-        let clock = source.clock();
-        let spans = self
-            .audible
-            .into_iter()
-            .map(|[start, end]| SourceRange::from_values(clock, start, end))
-            .collect::<otohane_plan::Result<_>>()
-            .or_invalid()?;
-        DisjointSpans::new(clock, spans).or_invalid()
-    }
-
     pub(crate) fn quiet_floor_dbfs(&self) -> f64 {
         f64::from(self.floor)
     }
@@ -166,17 +146,9 @@ impl Envelope {
         }
     }
 
-    pub(super) fn valley_with_method(
-        &self,
-        range: Span,
-        method: ValleyMethod,
-        context: &ValleyContext<'_>,
-    ) -> Option<i64> {
-        match method {
-            ValleyMethod::LocalV2 => self
-                .strict_valley(range)
-                .or_else(|| self.local_valley(range, context)),
-        }
+    pub(super) fn valley(&self, range: Span, context: &ValleyContext<'_>) -> Option<i64> {
+        self.strict_valley(range)
+            .or_else(|| self.local_valley(range, context))
     }
 
     fn strict_valley(&self, range: Span) -> Option<i64> {
@@ -609,7 +581,7 @@ mod tests {
     }
 
     fn local_valley(source: &Envelope, range: Span) -> Option<i64> {
-        source.valley_with_method(range, ValleyMethod::LocalV2, &ValleyContext::default())
+        source.valley(range, &ValleyContext::default())
     }
 
     fn splice_envelope(
@@ -724,9 +696,8 @@ mod tests {
         let source = envelope(levels);
         let gap = [[60, 120]];
         assert_eq!(
-            source.valley_with_method(
+            source.valley(
                 [0, 120],
-                ValleyMethod::LocalV2,
                 &ValleyContext {
                     reading_gaps: &gap,
                     ..ValleyContext::default()
@@ -745,9 +716,8 @@ mod tests {
         let source = envelope(levels);
         for excluded in [[[60, 180]], [[61, 179]]] {
             assert!(source
-                .valley_with_method(
+                .valley(
                     [0, 240],
-                    ValleyMethod::LocalV2,
                     &ValleyContext {
                         local_excluded: &excluded,
                         ..ValleyContext::default()

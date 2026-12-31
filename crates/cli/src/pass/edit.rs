@@ -277,12 +277,10 @@ pub(crate) fn check_voice(
     } = map::edit_evidence(
         &root.join(id.to_hex()),
         id,
-        &track.snapshot,
+        track,
         definition,
-        &track.script,
         &ledger,
         catalog,
-        &track.project,
     )?;
     evidence.drop_proofs = drop_proofs;
     augment_verified_retake_ranges(&ledger, &track.script, &heard_texts, &mut evidence);

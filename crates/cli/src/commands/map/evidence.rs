@@ -1,14 +1,12 @@
-use otohane_foundation::config::ProjectConfig;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
-use otohane_io::script::Script;
-use otohane_io::work::Track;
+use otohane_io::work::{PreparedTrack, Track};
 use otohane_plan::edit_v3::{
     BoundaryOrigin, CheckEvidence, EditLedgerV3, LoudSpliceEvidence, SpliceValleyCandidate,
 };
-use otohane_plan::snapshot::{ContentHash, InputSnapshot};
+use otohane_plan::snapshot::ContentHash;
 use serde::Serialize;
 
 use super::archive::Archive;
@@ -71,20 +69,20 @@ pub(crate) struct MapEditEvidence {
     pub cue_candidates: BTreeMap<String, Vec<i64>>,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "pass the immutable project alongside the existing analysis inputs"
-)]
 pub(crate) fn edit_evidence(
     revision: &Path,
     analysis_id: ContentHash,
-    snapshot: &InputSnapshot,
+    prepared: &PreparedTrack,
     track: &Track,
-    script: &Script,
     ledger: &EditLedgerV3,
     catalog: &Path,
-    project_config: &ProjectConfig,
 ) -> io::Result<MapEditEvidence> {
+    let PreparedTrack {
+        snapshot,
+        script,
+        project,
+        ..
+    } = prepared;
     let source = snapshot.source_binding();
     if ledger.binding() != source {
         return Err(invalid(
@@ -118,16 +116,12 @@ pub(crate) fn edit_evidence(
         ));
     }
     let envelope = audio::Envelope::read_source(&track.audio.edit, source)?;
-    let (dialogue_lines, performance_lines) = script.line_ids();
     let plan = Plan::from_archive(
         &archive,
         script,
-        &dialogue_lines,
-        &performance_lines,
         &envelope,
-        map.valley_method,
         map.activity_boundaries,
-        project_config,
+        project,
     )?;
     if map.boundaries != plan.boundaries {
         return Err(invalid(
@@ -137,7 +131,6 @@ pub(crate) fn edit_evidence(
     let known_clips = planned_clip_ranges(&plan, source);
     let questions = review::review(&archive, script, ledger, &envelope.audible, &plan.short)
         .questions(track.speaker.as_deref());
-    let dialogue_ranges = plan.dialogue_ranges;
     let supplied = map
         .takes
         .into_iter()
@@ -186,30 +179,15 @@ pub(crate) fn edit_evidence(
             )));
         }
     }
-    let mut marker_points = archive
-        .pulses
-        .iter()
-        .map(|pulse| clock.at(pulse.at))
-        .collect::<otohane_plan::Result<Vec<_>>>()
-        .or_invalid()?;
-    marker_points.sort_unstable_by_key(|point| point.value());
-    marker_points.dedup();
-    let quiet_floor_dbfs = envelope.quiet_floor_dbfs();
     let loud_splice_edges = collect_loud_splice_evidence(ledger, &envelope)?;
     Ok(MapEditEvidence {
         check: CheckEvidence {
-            dialogue_lines,
-            dialogue_ranges,
-            performance_lines,
-            script_lines: crate::pass::edit::script_lines_for_check(script, project_config),
-            audible_spans: envelope.into_audible_spans(source)?,
-            non_quiet_drop_segments: Default::default(),
+            script_lines: crate::pass::edit::script_lines_for_check(script, project),
             loud_splice_edges,
-            marker_points,
             known_clips: Some(bind_clip_ranges(known_clips, source)?),
-            drop_proofs: BTreeMap::new(),
+            ..plan.evidence
         },
-        quiet_floor_dbfs,
+        quiet_floor_dbfs: envelope.quiet_floor_dbfs(),
         voice_positions: if track.speaker.is_some() {
             archive.voice_positions()
         } else {

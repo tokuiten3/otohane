@@ -23,7 +23,7 @@ use crate::pass::facts::FactClass;
 
 use super::{
     archive::{Archive, ArchivedCandidate, CandidateKind},
-    audio::{Envelope, ValleyContext, ValleyMethod},
+    audio::{Envelope, ValleyContext},
     Span,
 };
 
@@ -125,7 +125,7 @@ pub(super) struct Plan {
     pub takes: Vec<(String, Vec<SourceRange>)>,
     pub short: Vec<ShortRequest>,
     pub draft: EditLedgerV3,
-    pub dialogue_ranges: BTreeMap<Id, Vec<SourceRange>>,
+    pub evidence: CheckEvidence,
 }
 
 fn add_edges(points: &mut BTreeSet<(i64, Origin)>, range: SourceRange, origin: Origin) {
@@ -460,11 +460,6 @@ struct Take {
     complete: bool,
 }
 
-pub(super) struct ProposalInputs<'a> {
-    pub slots: Option<&'a BTreeMap<Id, usize>>,
-    pub cached: &'a BTreeMap<Span, FactClass>,
-}
-
 fn spoken_completely(line: &str, heard: &str) -> bool {
     let line: Vec<char> = line.chars().collect();
     let heard: Vec<char> = heard.chars().collect();
@@ -661,46 +656,21 @@ fn in_script_order(starts: &[i64]) -> Vec<bool> {
 }
 
 impl Plan {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "pass the immutable project alongside the existing analysis inputs"
-    )]
-    pub fn propose_from_archive(
+    pub fn propose(
+        &self,
         archive: &Archive,
         script: &Script,
-        dialogue: &[Id],
-        performance: &[Id],
         envelope: &Envelope,
-        valley_method: ValleyMethod,
-        activity_boundaries: bool,
-        project_config: &ProjectConfig,
-        inputs: &ProposalInputs<'_>,
+        slots: Option<&BTreeMap<Id, usize>>,
+        cached: &BTreeMap<Span, FactClass>,
     ) -> io::Result<Proposal> {
-        let base = Self::from_archive(
-            archive,
-            script,
-            dialogue,
-            performance,
-            envelope,
-            valley_method,
-            activity_boundaries,
-            project_config,
-        )?;
         let source = &archive.source;
         let end = source.frame_count();
         let clock = source.clock();
         let rate = i64::from(clock.rate().hz());
         let extent = SourceRange::from_values(clock, 0, end).or_invalid()?;
-        let audible = DisjointSpans::covering(
-            clock,
-            envelope
-                .audible
-                .iter()
-                .map(|&range| source_range(source, range))
-                .collect::<io::Result<_>>()?,
-        )
-        .or_invalid()?;
-        let edges: BTreeMap<i64, Id> = base
+        let audible = &self.evidence.audible_spans;
+        let edges: BTreeMap<i64, Id> = self
             .boundaries
             .iter()
             .map(|b| Ok((b.frame, id(b.id.clone())?)))
@@ -709,9 +679,9 @@ impl Plan {
             edges.contains_key(&r.start().value()) && edges.contains_key(&r.end().value())
         };
         let crosses_marker = |r: SourceRange| {
-            base.marker_points
+            self.marker_points
                 .get(
-                    base.marker_points
+                    self.marker_points
                         .partition_point(|&f| f <= r.start().value()),
                 )
                 .is_some_and(|&f| f < r.end().value())
@@ -726,7 +696,7 @@ impl Plan {
             });
         };
         let mut last_takes: Vec<(&str, Take)> = Vec::new();
-        for line in dialogue.iter().map(Id::as_str) {
+        for line in self.evidence.dialogue_lines.iter().map(Id::as_str) {
             match takes.get(line).and_then(|takes| takes.last()) {
                 Some(last) => last_takes.push((line, *last)),
                 None => refuse(line, UnadoptedReason::NoVerifiedTake),
@@ -850,7 +820,7 @@ impl Plan {
         }
 
         let mut evidenced: BTreeSet<Id> = BTreeSet::new();
-        for (&span, &class) in inputs.cached {
+        for (&span, &class) in cached {
             let range = source_range(source, span)?;
             let drop = |reason, content| SegmentKindV3::Drop {
                 reason,
@@ -906,10 +876,10 @@ impl Plan {
 
         let raw_segments = draft_segments(end, &edges, pieces, &BTreeSet::new())?;
         let segments_before_merge = raw_segments.len();
-        let mut coalesced = coalesce_segments(raw_segments, &evidenced, inputs.slots)?;
+        let mut coalesced = coalesce_segments(raw_segments, &evidenced, slots)?;
         let segments_after_merge = coalesced.len();
 
-        let frame_of: BTreeMap<&str, i64> = base
+        let frame_of: BTreeMap<&str, i64> = self
             .boundaries
             .iter()
             .map(|b| (b.id.as_str(), b.frame))
@@ -973,7 +943,7 @@ impl Plan {
             })
             .collect::<io::Result<_>>()?;
 
-        let points = base
+        let points = self
             .boundaries
             .iter()
             .map(|point| {
@@ -1007,26 +977,20 @@ impl Plan {
         })
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "pass the immutable project alongside the existing analysis inputs"
-    )]
     pub fn from_archive(
         archive: &Archive,
         script: &Script,
-        dialogue: &[Id],
-        performance: &[Id],
         envelope: &Envelope,
-        valley_method: ValleyMethod,
         activity_boundaries: bool,
         project_config: &ProjectConfig,
     ) -> io::Result<Self> {
+        let (dialogue_lines, performance_lines) = script.line_ids();
         let source = &archive.source;
         let end = source.frame_count();
         let rate = i64::from(source.clock().rate().hz());
         let clock = source.clock();
         let extent = SourceRange::from_values(clock, 0, end).or_invalid()?;
-        let line_ids: BTreeSet<_> = dialogue.iter().map(Id::as_str).collect();
+        let line_ids: BTreeSet<_> = dialogue_lines.iter().map(Id::as_str).collect();
         let check = |line: &str, range: SourceRange| {
             if !line_ids.contains(line) || !extent.contains(range).or_invalid()? {
                 return Err(invalid(
@@ -1107,9 +1071,7 @@ impl Plan {
             .chain(search)
             .chain(reading_gaps.spans().iter().copied())
         {
-            if let Some(valley) =
-                envelope.valley_with_method(frames(range), valley_method, &context)
-            {
+            if let Some(valley) = envelope.valley(frames(range), &context) {
                 points.insert((valley, Origin::QuietValley));
             }
         }
@@ -1252,7 +1214,7 @@ impl Plan {
             .flat_map(frames)
             .filter(|frame| issued_frames.contains(frame))
             .collect();
-        if activity_boundaries && dialogue.is_empty() {
+        if activity_boundaries && dialogue_lines.is_empty() {
             let short_reads = cover(
                 asr_ranges
                     .iter()
@@ -1306,9 +1268,9 @@ impl Plan {
         )
         .or_invalid()?;
         let evidence = CheckEvidence {
-            dialogue_lines: dialogue.to_vec(),
+            dialogue_lines,
             dialogue_ranges: archive.v3_dialogue_ranges(script, project_config)?,
-            performance_lines: performance.to_vec(),
+            performance_lines,
             script_lines: Vec::new(),
             audible_spans: audible,
             non_quiet_drop_segments: BTreeSet::new(),
@@ -1339,7 +1301,7 @@ impl Plan {
             takes,
             short,
             draft,
-            dialogue_ranges: evidence.dialogue_ranges,
+            evidence,
         })
     }
 }
@@ -1892,17 +1854,7 @@ mod recovery_tests {
             })
             .collect();
         let envelope = Envelope::from_dbfs(levels, 960, 600_000).unwrap();
-        Plan::from_archive(
-            archive,
-            &script,
-            &[Id::parse("L2".to_owned()).unwrap()],
-            &[],
-            &envelope,
-            ValleyMethod::LocalV2,
-            false,
-            project_config,
-        )
-        .unwrap()
+        Plan::from_archive(archive, &script, &envelope, false, project_config).unwrap()
     }
 
     #[test]
@@ -2095,33 +2047,19 @@ mod tests {
                 })
                 .collect(),
         };
-        let dialogue = [
-            Id::parse("line-a".into()).unwrap(),
-            Id::parse("line-b".into()).unwrap(),
-        ];
         let levels = [(10, -35.0), (20, -64.0), (10, -35.0)]
             .into_iter()
             .flat_map(|(count, level)| std::iter::repeat_n(level, count))
             .collect();
         let envelope = Envelope::synthetic(levels, WINDOW);
-        let valleys = |method| {
-            Plan::from_archive(
-                &archive,
-                &script,
-                &dialogue,
-                &[],
-                &envelope,
-                method,
-                false,
-                &Default::default(),
-            )
-            .unwrap()
-            .boundaries
-            .into_iter()
-            .filter(|boundary| boundary.origin == Origin::QuietValley)
-            .map(|boundary| boundary.frame)
-            .collect::<Vec<_>>()
-        };
-        assert_eq!(valleys(ValleyMethod::LocalV2), [39 * WINDOW / 2]);
+        let valleys: Vec<_> =
+            Plan::from_archive(&archive, &script, &envelope, false, &Default::default())
+                .unwrap()
+                .boundaries
+                .into_iter()
+                .filter(|boundary| boundary.origin == Origin::QuietValley)
+                .map(|boundary| boundary.frame)
+                .collect();
+        assert_eq!(valleys, [39 * WINDOW / 2]);
     }
 }

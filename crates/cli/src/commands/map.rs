@@ -169,8 +169,7 @@ pub(crate) fn propose_lane(
     let sha256 = ContentHash::parse_hex(source.sha256()).or_invalid()?;
     let rate = source.clock().rate().hz();
     let frames = source.frame_count();
-    let (dialogue, performance) = script.line_ids();
-    let (valley_method, activity_boundaries) = if let Some(path) = map_path {
+    let activity_boundaries = if let Some(path) = map_path {
         let resolved = if path.is_dir() {
             path.join(MANIFEST)
         } else {
@@ -183,9 +182,9 @@ pub(crate) fn propose_lane(
         {
             return Err(invalid("--map does not match analysis or source"));
         }
-        (loaded.valley_method, loaded.activity_boundaries)
+        loaded.activity_boundaries
     } else {
-        (audio::ValleyMethod::LocalV2, dialogue.is_empty())
+        true
     };
     let recorded = cache_path
         .map(|path| crate::pass::facts::reusable_facts(path, &lane.audio.edit, &sha256.to_hex()))
@@ -211,20 +210,14 @@ pub(crate) fn propose_lane(
         }
         reader.seek_frame(0)?;
         let (envelope, _) = audio::Envelope::load_or_measure(reader, sha256, frames, &cache)?;
-        Plan::propose_from_archive(
+        Plan::from_archive(
             &archive,
             &script,
-            &dialogue,
-            &performance,
             &envelope,
-            valley_method,
             activity_boundaries,
             &work.project,
-            &planning::ProposalInputs {
-                slots: slots.as_ref(),
-                cached: &cached,
-            },
-        )
+        )?
+        .propose(&archive, &script, &envelope, slots.as_ref(), &cached)
     })?;
     Ok(LaneProposal {
         summary: serde_json::json!({
@@ -258,7 +251,6 @@ fn render_lane_into(
     let clock = source.clock();
     let rate = clock.rate().hz();
     let frames = source.frame_count();
-    let (dialogue, performance) = script.line_ids();
     excerpt::with_excerpt_audio(&track.audio.edit, sha256, |reader| {
         let info = reader.info();
         if info.sample_rate != rate
@@ -269,16 +261,7 @@ fn render_lane_into(
         }
         let (envelope, measured_envelope) =
             audio::Envelope::load_or_measure(reader, sha256, frames, cache)?;
-        let plan = Plan::from_archive(
-            archive,
-            script,
-            &dialogue,
-            &performance,
-            &envelope,
-            audio::ValleyMethod::LocalV2,
-            dialogue.is_empty(),
-            &work.project,
-        )?;
+        let plan = Plan::from_archive(archive, script, &envelope, true, &work.project)?;
         let decisions =
             review::review(archive, script, &plan.draft, &envelope.audible, &plan.short).points;
         let splice_hints = splice_edge_hints(
@@ -331,14 +314,14 @@ fn render_lane_into(
             boundaries: plan.boundaries,
             audible_spans: envelope.audible,
             marker_points: plan.marker_points,
-            dialogue_lines: lines(&dialogue),
-            performance_lines: lines(&performance),
+            dialogue_lines: lines(&plan.evidence.dialogue_lines),
+            performance_lines: lines(&plan.evidence.performance_lines),
             takes,
             short_clips,
             chapters,
             draft_edit: DRAFT.into(),
             decision_points: decisions,
-            activity_boundaries: dialogue.is_empty(),
+            activity_boundaries: plan.evidence.dialogue_lines.is_empty(),
         };
         fs::write(stage.join(DRAFT), draft)?;
         fs::write(
