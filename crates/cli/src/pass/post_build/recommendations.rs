@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
 
 use super::{Finding, Recommendation};
-use crate::pass::checks::{CheckFinding, CheckReceipt, SCRIPT_MATCH_CHECK};
+use crate::pass::checks::{
+    CheckFinding, CheckReceipt, CheckState, PublishedSeverity::Known, SCRIPT_MATCH_CHECK,
+};
 use crate::pass::se_program::InputDiagnostic;
 use crate::workflow::OutcomeReason;
+use otohane_plan::decisions::Severity;
 use otohane_render::{
     dialogue_qc::DIALOGUE_GAP_CHECK,
     seam_qc::{COVERED_BY, COVERED_BY_FINGERPRINT, FADE_CHECK},
@@ -61,7 +64,10 @@ fn is_covered_fade_report(
     finding: &CheckFinding,
     checks: &BTreeMap<String, CheckReceipt>,
 ) -> bool {
-    if check.check_id != FADE_CHECK || check.state != "measured" || finding.severity != "report" {
+    if check.check_id != FADE_CHECK
+        || check.state != CheckState::Measured
+        || finding.severity != Known(Severity::Report)
+    {
         return false;
     }
     let Some(cover_id) = check.conditions.get(COVERED_BY) else {
@@ -74,13 +80,13 @@ fn is_covered_fade_report(
         return false;
     };
     cover.check_id == PROTECTED_FADE_CHECK
-        && cover.state == "measured"
+        && cover.state == CheckState::Measured
         && cover.target == check.target
         && cover.snapshot_sha256 == check.snapshot_sha256
         && cover.timeline_sha256 == check.timeline_sha256
         && cover.pcm_sha256 == check.pcm_sha256
         && cover.findings.iter().any(|protected| {
-            protected.severity == "review"
+            protected.severity == Known(Severity::Review)
                 && protected.id.as_str() == cover_id.as_str()
                 && protected.fingerprint.as_str() == cover_fingerprint.as_str()
         })
@@ -107,7 +113,7 @@ pub(super) fn classify_reasons(
                     recommendation: check_recommendation(&check.check_id),
                 });
             }
-            if check.state == "unmeasured" {
+            if check.state == CheckState::Unmeasured {
                 findings.push(Finding::Check {
                     check: key.clone(),
                     id: None,
@@ -247,21 +253,26 @@ mod tests {
     const COVER: &str = "voice.seam.0.protected_short_fade";
 
     fn covered_fade_checks() -> BTreeMap<String, CheckReceipt> {
-        let check = |check_id, id: &str, digit: &str, severity: &str| {
+        let check = |check_id, id: &str, digit: &str, severity: Severity| {
             let mut r = receipt(check_id, "measured");
             r.target = "seam:0".into();
             r.findings[0].id = id.into();
             r.findings[0].fingerprint = digit.repeat(64);
-            r.findings[0].severity = severity.into();
+            r.findings[0].severity = Known(severity);
             r
         };
         let mut fade = check(
             "voice.seam.fade-choice",
             "voice.seam.fade-choice.0",
             "f",
-            "report",
+            Severity::Report,
         );
-        let cover = check("voice.seam.protected_short_fade", COVER, "e", "review");
+        let cover = check(
+            "voice.seam.protected_short_fade",
+            COVER,
+            "e",
+            Severity::Review,
+        );
         fade.conditions
             .insert("review_covered_by".into(), COVER.into());
         fade.conditions.insert(
@@ -298,7 +309,7 @@ mod tests {
         let mut checks = covered_fade_checks();
         checks.remove("voice.seam.0.protected_short_fade");
         let fade = checks.get_mut("voice.seam.0.fade-choice").unwrap();
-        fade.findings[0].severity = "review".into();
+        fade.findings[0].severity = Known(Severity::Review);
         let findings = classify_reasons(&[], &[], Some(&checks));
         assert_eq!(
             check_ids(&findings),
@@ -331,7 +342,7 @@ mod tests {
         let mut checks = covered_fade_checks();
         let mut other = receipt("voice.gap.intra_take_pause_noise.0", "measured");
         other.check_id = "voice.gap.intra_take_pause_noise".into();
-        other.findings[0].severity = "report".into();
+        other.findings[0].severity = Known(Severity::Report);
         other.findings[0].id = "voice.gap.intra_take_pause_noise.0".into();
         checks.insert("voice.gap.intra_take_pause_noise.0".into(), other);
         let findings = classify_reasons(&[], &[], Some(&checks));

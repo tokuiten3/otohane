@@ -273,7 +273,7 @@ pub(super) fn se_placement_checks(
 
 fn se_levels(report: &BuildReceipt) -> impl Iterator<Item = (&str, &serde_json::Value)> {
     se_placement_checks(report).filter_map(|(id, check)| {
-        if check.state == "measured" {
+        if check.state == super::checks::CheckState::Measured {
             Some((id, check.value.as_ref()?))
         } else {
             None

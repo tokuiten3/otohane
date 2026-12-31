@@ -32,7 +32,7 @@ impl FrameRange {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(super) struct SeQcFinding {
     pub(super) id: String,
-    pub(super) severity: String,
+    pub(super) severity: crate::pass::checks::PublishedSeverity,
     pub(super) reason: String,
 }
 
@@ -240,7 +240,7 @@ impl SeMeasurementEvidence {
     }
 
     fn from_check(check: &CheckReceipt) -> Self {
-        if check.state != "measured" {
+        if check.state != crate::pass::checks::CheckState::Measured {
             return Self::unmeasured(check.reason.as_deref().unwrap_or("not measured"));
         }
         let Some(value) = check.value.as_ref() else {
@@ -557,7 +557,7 @@ mod tests {
         );
         assert_eq!(evidence.buried_windows, Some(1));
         let absent = SeMeasurementEvidence::from_check(&CheckReceipt {
-            state: "unmeasured".into(),
+            state: crate::pass::checks::CheckState::Unmeasured,
             reason: Some("no isolated stem".into()),
             ..claim("se:se:abc:0")
         });
@@ -575,7 +575,7 @@ mod tests {
             method: json!({}),
             required: true,
             conditions: std::collections::BTreeMap::new(),
-            state: "measured".into(),
+            state: crate::pass::checks::CheckState::Measured,
             reason: None,
             value: None,
             findings: Vec::new(),

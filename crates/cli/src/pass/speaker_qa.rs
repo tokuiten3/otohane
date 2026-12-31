@@ -1,10 +1,14 @@
-use super::{checks, script_match, script_review, ScriptMatchSource, VoicePassOptions};
+use super::{
+    checks::{self, PublishedSeverity::Known},
+    script_match, script_review, ScriptMatchSource, VoicePassOptions,
+};
 use crate::util::invalid;
 use otohane_io::{
     timeline_v3::{Lane, Timeline},
     work::{PreparedTrack, Work},
 };
 use otohane_plan::{
+    decisions::Severity,
     edit_v3::ReadyEditLedgerV3,
     interval::SourceRange,
     se::GainDb,
@@ -300,14 +304,14 @@ pub(crate) fn measure(input: LaneQa<'_>) -> io::Result<(LaneMeasurement, Vec<Out
             check.target = format!("seam-{speaker}-{:03}", index + 1);
             frame
         });
-        if check.required && check.state == "unmeasured" {
+        if check.required && check.state == checks::CheckState::Unmeasured {
             issues.push(OutcomeReason::Stop(format!(
                 "{speaker}/{id}: {}",
                 check.reason.as_deref().unwrap_or("unmeasured")
             )));
         }
         for f in &mut check.findings {
-            if f.severity == "review" {
+            if f.severity == Known(Severity::Review) {
                 let utterance = if check.check_id == checks::SCRIPT_MATCH_CHECK {
                     f.id.rsplit_once(".line-")
                         .and_then(|(_, n)| n.parse::<usize>().ok())
@@ -338,7 +342,7 @@ pub(crate) fn measure(input: LaneQa<'_>) -> io::Result<(LaneMeasurement, Vec<Out
                 (f.id, f.fingerprint) =
                     review(&qualified, &f.reason, json!(blocks), &f.fingerprint)?;
                 issues.push(OutcomeReason::Review(f.id.clone()));
-            } else if matches!(f.severity.as_str(), "stop" | "unmeasured") {
+            } else if f.severity == Known(Severity::Stop) {
                 issues.push(OutcomeReason::Stop(format!(
                     "{speaker}/{}: {}",
                     f.id, f.reason
@@ -394,7 +398,7 @@ pub(crate) fn measure(input: LaneQa<'_>) -> io::Result<(LaneMeasurement, Vec<Out
             short_findings.push(checks::CheckFinding {
                 id: finding_id.clone(),
                 fingerprint,
-                severity: "review".into(),
+                severity: Known(Severity::Review),
                 reason,
             });
             issues.push(OutcomeReason::Review(finding_id));
@@ -404,20 +408,14 @@ pub(crate) fn measure(input: LaneQa<'_>) -> io::Result<(LaneMeasurement, Vec<Out
     if !short_findings.is_empty() {
         checks.insert(
             "script.short_duplicate".into(),
-            checks::CheckReceipt {
-                check_id: "script.short_duplicate".into(),
-                target: format!("voice:{speaker}"),
-                snapshot_sha256: track.snapshot.identity().to_hex(),
-                timeline_sha256: render.ir_sha256.clone(),
-                pcm_sha256: stem.pcm_sha256.clone(),
-                method: json!({"check": "script.short_duplicate"}),
-                required: false,
-                conditions: BTreeMap::new(),
-                state: "measured".into(),
-                reason: None,
-                value: None,
-                findings: short_findings,
-            },
+            checks::CheckReceipt::advisory(
+                "script.short_duplicate",
+                format!("voice:{speaker}"),
+                track.snapshot.identity().to_hex(),
+                render.ir_sha256.clone(),
+                stem.pcm_sha256.clone(),
+                short_findings,
+            ),
         );
     }
     let pcm = otohane_io::audio::Pcm24File::open(
@@ -703,29 +701,11 @@ pub(crate) struct PublishedSpeaker {
 }
 
 fn clone_check_for_speaker(speaker: &str, check: &checks::CheckReceipt) -> checks::CheckReceipt {
-    checks::CheckReceipt {
-        check_id: check.check_id.clone(),
-        target: check.target.clone(),
-        snapshot_sha256: check.snapshot_sha256.clone(),
-        timeline_sha256: check.timeline_sha256.clone(),
-        pcm_sha256: check.pcm_sha256.clone(),
-        method: check.method.clone(),
-        required: check.required,
-        conditions: check.conditions.clone(),
-        state: check.state.clone(),
-        reason: check.reason.clone(),
-        value: check.value.clone(),
-        findings: check
-            .findings
-            .iter()
-            .map(|f| checks::CheckFinding {
-                id: qualify_finding_id(speaker, &f.id),
-                fingerprint: f.fingerprint.clone(),
-                severity: f.severity.clone(),
-                reason: f.reason.clone(),
-            })
-            .collect(),
+    let mut qualified = check.clone();
+    for finding in &mut qualified.findings {
+        finding.id = qualify_finding_id(speaker, &finding.id);
     }
+    qualified
 }
 
 fn build_receipt_checks(
@@ -765,26 +745,20 @@ fn build_receipt_checks(
             ear_findings.push(checks::CheckFinding {
                 id,
                 fingerprint,
-                severity: "review".into(),
+                severity: Known(Severity::Review),
                 reason,
             });
         }
         all.insert(
             "speakers.ears".into(),
-            checks::CheckReceipt {
-                check_id: "speakers.ears".into(),
-                target: "mix".into(),
-                snapshot_sha256: snapshot_sha256.to_owned(),
-                timeline_sha256: timeline_sha256.to_owned(),
-                pcm_sha256: mix_pcm_sha256.to_owned(),
-                method: json!({"check": "speakers.ears"}),
-                required: false,
-                conditions: BTreeMap::new(),
-                state: "measured".into(),
-                reason: None,
-                value: None,
-                findings: ear_findings,
-            },
+            checks::CheckReceipt::advisory(
+                "speakers.ears",
+                "mix".into(),
+                snapshot_sha256.into(),
+                timeline_sha256.into(),
+                mix_pcm_sha256.into(),
+                ear_findings,
+            ),
         );
     }
     Ok(all)

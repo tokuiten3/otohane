@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use otohane_plan::{
+    decisions::Severity,
     snapshot::{AudioRole, ContentHash, InputSnapshot},
     timeline::TimelineIr,
 };
@@ -8,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     analysis::BoundCoverage,
-    checks::CheckReceipt,
+    checks::{CheckReceipt, CheckState, PublishedSeverity},
     line_coverage::{self, Status as CoverageStatus},
     se_program::InputDiagnostic,
 };
@@ -139,7 +140,7 @@ pub(super) enum Finding {
         #[serde(skip_serializing_if = "Option::is_none")]
         fingerprint: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        severity: Option<String>,
+        severity: Option<PublishedSeverity>,
         reason: String,
         recommendation: Recommendation,
     },
@@ -192,11 +193,11 @@ pub(super) fn render_source(snapshot: &InputSnapshot) -> Option<ContentHash> {
 
 fn geometry_trusted(checks: &BTreeMap<String, CheckReceipt>) -> bool {
     checks.get("voice.geometry").is_some_and(|check| {
-        check.state == "measured"
+        check.state == CheckState::Measured
             && !check
                 .findings
                 .iter()
-                .any(|finding| finding.severity == "stop")
+                .any(|finding| finding.severity == PublishedSeverity::Known(Severity::Stop))
     })
 }
 

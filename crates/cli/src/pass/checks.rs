@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use otohane_io::observations::method_document;
 use otohane_plan::{
-    decisions::Id,
+    decisions::{Id, Severity},
     measurement::{Finding, MeasurementResult, MeasurementState, RenderScope},
 };
 use otohane_render::{
@@ -24,7 +24,25 @@ use otohane_render::{
 pub(super) use otohane_render::cutcheck::script::SCRIPT_MATCH_CHECK;
 use serde_json::{json, Value};
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum CheckState {
+    Measured,
+    Unmeasured,
+    OutOfScope,
+    NotApplicable,
+    #[serde(untagged)]
+    Unknown(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum PublishedSeverity {
+    Known(Severity),
+    Unknown(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CheckReceipt {
     pub(super) check_id: String,
@@ -35,19 +53,45 @@ pub(super) struct CheckReceipt {
     pub(super) method: Value,
     pub(super) required: bool,
     pub(super) conditions: BTreeMap<String, String>,
-    pub(super) state: String,
+    pub(super) state: CheckState,
     pub(super) reason: Option<String>,
     pub(super) value: Option<Value>,
     pub(super) findings: Vec<CheckFinding>,
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CheckFinding {
     pub(super) id: String,
     pub(super) fingerprint: String,
-    pub(super) severity: String,
+    pub(super) severity: PublishedSeverity,
     pub(super) reason: String,
+}
+
+impl CheckReceipt {
+    pub(super) fn advisory(
+        check_id: &str,
+        target: String,
+        snapshot_sha256: String,
+        timeline_sha256: String,
+        pcm_sha256: String,
+        findings: Vec<CheckFinding>,
+    ) -> Self {
+        Self {
+            check_id: check_id.into(),
+            target,
+            snapshot_sha256,
+            timeline_sha256,
+            pcm_sha256,
+            method: json!({"check": check_id}),
+            required: false,
+            conditions: BTreeMap::new(),
+            state: CheckState::Measured,
+            reason: None,
+            value: None,
+            findings,
+        }
+    }
 }
 
 pub(super) fn final_asr_provider(checks: &BTreeMap<String, CheckReceipt>) -> Option<Value> {
@@ -251,11 +295,17 @@ pub(super) fn se_target(id: &str) -> String {
     format!("se:{id}")
 }
 
+const SEAM_PREFIX: &str = "seam:";
+
+pub(super) fn seam_index(scope: &str) -> Option<usize> {
+    scope.strip_prefix(SEAM_PREFIX)?.parse().ok()
+}
+
 pub(super) fn target_name(scope: &RenderScope) -> String {
     match scope {
         RenderScope::Mix => "mix".into(),
         RenderScope::Voice => "voice".into(),
-        RenderScope::Seam(index) => format!("seam:{index}"),
+        RenderScope::Seam(index) => format!("{SEAM_PREFIX}{index}"),
         RenderScope::SePlacement(id) => se_target(id.as_str()),
     }
 }
@@ -264,20 +314,21 @@ fn receipt_with_value<T>(
     result: &MeasurementResult<T>,
     value: impl FnOnce(&T) -> Value,
 ) -> (String, CheckReceipt) {
-    use otohane_plan::decisions::Severity;
     let context = result.context();
     let target = context.target();
     let scope = target_name(target.scope());
     let (state, reason, value) = match result.state() {
-        MeasurementState::Measured(metric) => ("measured", None, Some(value(metric))),
-        MeasurementState::Unmeasured { reason } => ("unmeasured", Some(reason.clone()), None),
+        MeasurementState::Measured(metric) => (CheckState::Measured, None, Some(value(metric))),
+        MeasurementState::Unmeasured { reason } => {
+            (CheckState::Unmeasured, Some(reason.clone()), None)
+        }
         MeasurementState::NotApplicable { reason }
             if context.check_id().as_str() == SCRIPT_MATCH_CHECK && !context.required() =>
         {
-            ("out_of_scope", Some(reason.clone()), None)
+            (CheckState::OutOfScope, Some(reason.clone()), None)
         }
         MeasurementState::NotApplicable { reason } => {
-            ("not_applicable", Some(reason.clone()), None)
+            (CheckState::NotApplicable, Some(reason.clone()), None)
         }
     };
     let findings = result
@@ -286,12 +337,7 @@ fn receipt_with_value<T>(
         .map(|finding| CheckFinding {
             id: finding.id().as_str().into(),
             fingerprint: finding.fingerprint().to_hex(),
-            severity: match finding.severity() {
-                Severity::Report => "report",
-                Severity::Review => "review",
-                Severity::Stop => "stop",
-            }
-            .into(),
+            severity: PublishedSeverity::Known(finding.severity()),
             reason: finding.reason().into(),
         })
         .collect();
@@ -307,15 +353,15 @@ fn receipt_with_value<T>(
             required: context.required(),
             conditions: {
                 let mut conditions = context.conditions().clone();
-                let capability = match (context.check_id().as_str(), state, context.required()) {
-                    (_, "out_of_scope", _) => "out_of_scope",
+                let capability = match (context.check_id().as_str(), &state, context.required()) {
+                    (_, CheckState::OutOfScope, _) => "out_of_scope",
                     (SCRIPT_MATCH_CHECK, _, _) | (_, _, false) => "optional",
                     _ => "required",
                 };
                 conditions.insert("capability".into(), capability.into());
                 conditions
             },
-            state: state.into(),
+            state,
             reason,
             value,
             findings,
@@ -419,5 +465,14 @@ mod tests {
             serde_json::to_vec(&(required_names(), sealed, Some("offline"))).unwrap(),
             serde_json::to_vec(&(required_names(), provider, Some("offline"))).unwrap()
         );
+    }
+
+    #[test]
+    fn published_seam_names_keep_numeric_aliases() {
+        assert_eq!(seam_index(&target_name(&RenderScope::Seam(1))), Some(1));
+        assert_eq!(seam_index("seam:01"), Some(1));
+        assert_eq!(seam_index("seam:+1"), Some(1));
+        assert_eq!(seam_index("seam-an-actor-001"), None);
+        assert_eq!(seam_index("se:1"), None);
     }
 }

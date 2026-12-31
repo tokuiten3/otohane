@@ -309,7 +309,7 @@ fn mechanical_ranges(receipt: &build_report::BuildReceipt) -> Vec<(u64, u64)> {
     };
     for check in receipt.checks.values().filter(|check| {
         !check.findings.is_empty()
-            && check.state == "measured"
+            && check.state == crate::pass::checks::CheckState::Measured
             && check.snapshot_sha256 == receipt.snapshot_sha256
             && check.timeline_sha256 == receipt.timeline_sha256
     }) {

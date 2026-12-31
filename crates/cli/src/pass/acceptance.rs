@@ -6,7 +6,7 @@ use std::{
 };
 
 use otohane_io::filesystem::{open_source, replace_file};
-use otohane_plan::decisions::{DecisionError, FindingInput, FindingRegistry, Id, Severity};
+use otohane_plan::decisions::{DecisionError, FindingInput, FindingRegistry, Id};
 use otohane_plan::edit::TrackDecisions;
 use otohane_plan::edit_v3::{AcceptedFindingV3, EditLedgerV3};
 use serde::{Deserialize, Serialize};
@@ -108,16 +108,13 @@ pub(super) fn evaluate(
         .values()
         .flat_map(|check| &check.findings)
         .map(|finding| {
-            let severity = match finding.severity.as_str() {
-                "review" => Severity::Review,
-                "stop" => Severity::Stop,
-                "report" => Severity::Report,
-                _ => return Err(DecisionError::Invalid("unknown published finding severity")),
+            let super::checks::PublishedSeverity::Known(severity) = &finding.severity else {
+                return Err(DecisionError::Invalid("unknown published finding severity"));
             };
             Ok(FindingInput {
                 id: finding.id.clone(),
                 fingerprint: finding.fingerprint.clone(),
-                severity,
+                severity: *severity,
             })
         })
         .collect::<Result<_, DecisionError>>()?;
@@ -340,6 +337,24 @@ mod tests {
         assert_eq!(verdict.status, Status::WaitingForUser);
         assert_eq!(verdict.status.exit_code(), 3);
         assert_eq!(verdict.reasons, vec![referral]);
+    }
+
+    #[test]
+    fn unknown_receipt_words_survive_decoding_until_validation() {
+        let mut doc = serde_json::to_value(report()).unwrap();
+        let check = &mut doc["checks"]["voice.seam.0.fade-choice"];
+        check["state"] = json!("other_state");
+        check["findings"][0]["severity"] = json!("other_severity");
+        let report: BuildReceipt = serde_json::from_value(doc.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&report).unwrap(), doc);
+        assert!(matches!(
+            evaluate(
+                &ledger(&[(PROTECTED, PROTECTED_FINGERPRINT)]),
+                None,
+                &report
+            ),
+            Err(DecisionError::Invalid("unknown published finding severity"))
+        ));
     }
 
     #[test]

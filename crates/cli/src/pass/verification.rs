@@ -24,7 +24,7 @@ use super::{
     acceptance,
     analysis::{load_analysis, LoadedAnalysis},
     build_report::{verify_report, BuildReceipt, REPORT_DIGEST, REPORT_FILE},
-    checks::{check_receipts, required_names, CheckReceipt, SCRIPT_MATCH_CHECK},
+    checks::{check_receipts, required_names, CheckReceipt, CheckState, SCRIPT_MATCH_CHECK},
     edit::{self, CheckedEdit, EDIT_FILE},
     gain_reference,
     identity::{script_match_contract, VoiceBuildIdentity},
@@ -275,7 +275,7 @@ fn verify_publication(
     let unmeasured = report
         .checks
         .get(SCRIPT_MATCH_CHECK)
-        .filter(|check| check.state == "unmeasured")
+        .filter(|check| check.state == CheckState::Unmeasured)
         .and_then(|check| check.reason.as_deref());
     let sealed_final_asr_provider = if !reusing && options.script_match.is_none() {
         super::checks::final_asr_provider(&report.checks)
@@ -385,10 +385,10 @@ fn required_checks_current(report: &BuildReceipt, ir: &TimelineIr, enabled: bool
         let capability = check.conditions.get("capability").map(String::as_str);
         let invalid_state = if enabled {
             capability != Some("optional")
-                || !matches!(check.state.as_str(), "measured" | "unmeasured")
+                || !matches!(check.state, CheckState::Measured | CheckState::Unmeasured)
         } else {
             capability != Some("out_of_scope")
-                || check.state != "out_of_scope"
+                || check.state != CheckState::OutOfScope
                 || check.reason.as_deref() != Some(otohane_render::cutcheck::script::OFF)
                 || check.value.is_some()
                 || !check.findings.is_empty()
@@ -416,7 +416,8 @@ fn dialogue_checks_current(report: &BuildReceipt, dialogue: Option<&DialogueEvid
         required_check(report, key, DIALOGUE_GAP_CHECK).filter(|check| check.target == "voice")
     };
     match dialogue {
-        None => voice_check(DIALOGUE_GAP_CHECK).is_some_and(|check| check.state == "unmeasured"),
+        None => voice_check(DIALOGUE_GAP_CHECK)
+            .is_some_and(|check| check.state == CheckState::Unmeasured),
         Some(evidence) => evidence
             .pairs
             .iter()
@@ -452,25 +453,22 @@ fn inspection_binding_matches(
 }
 
 fn verify_measurement_bindings(report: &BuildReceipt, ir: &TimelineIr) -> io::Result<()> {
+    let placements = ir
+        .se()
+        .iter()
+        .map(|placement| super::checks::se_target(placement.id().as_str()))
+        .collect::<std::collections::BTreeSet<_>>();
     for check in report.checks.values() {
         let bus = match check.target.as_str() {
             "mix" => "mix.geometry",
             "voice" => "voice.geometry",
             scope
-                if scope
-                    .strip_prefix("seam:")
-                    .and_then(|index| index.parse::<usize>().ok())
+                if super::checks::seam_index(scope)
                     .is_some_and(|index| index < ir.seams().len()) =>
             {
                 "voice.geometry"
             }
-            scope
-                if scope.strip_prefix("se:").is_some_and(|id| {
-                    ir.se()
-                        .iter()
-                        .any(|placement| placement.id().as_str() == id)
-                }) =>
-            {
+            scope if placements.contains(scope) => {
                 ContentHash::parse_hex(&check.pcm_sha256).or_invalid()?;
                 if check.snapshot_sha256 != report.snapshot_sha256
                     || check.timeline_sha256 != report.timeline_sha256
