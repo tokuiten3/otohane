@@ -45,6 +45,7 @@ tracks:
     otohane se resolve . --out se_labels.resolved.yaml --json
     otohane se audition . --out audition_out --steps -6,0,6 [--build-report FILE] [--cache FILE] [--record-verdict JSON] --json
     ```
+  - Missing effects: run `otohane se brief . --json` before requesting generation, then follow [audio-generation.md](audio-generation.md) for candidate comparison, staging, `otohane se import`, adoption, and the strict audition gate.
   - Declare `object` (and optional `target` / `site`) on related continuous and one-shot cues so `check` and `build` catch `se_stream_conflict`. `gain_reference_lufs` resolves in order: `se_labels` → `sounds` → `library.loudness_reference_lufs` → none. Library sounds with `review_state: unheard` produce warnings in `otohane se check` and appear in `otohane se resolve`'s `unheard` report list until marked `heard`; build-time SE audition gating is enforced via `otohane se audition` + `otohane check --require-se-audition`.
 - **N=1 independent track publication:** set `editing.voice.target_lufs` (for example `-23.0`) to publish tracks one at a time. The first published track freezes `<output>/.otohane/gain-reference.json`; subsequent tracks stop with `gain_reference_unreachable` if reaching `output_lufs` would exceed `-1.0 dBFS`.
 - **Four-stage hashes and `decisions/<track>.json`:** `ledger` (`edit_hash`), `se_overrides` (`build_hash`), `script_bindings` (`analysis_hash` / `edit_hash`), and `accepted_findings` / `heard_lines` (excluded from `build_hash` so accepting review findings never invalidates a build).
@@ -139,23 +140,8 @@ otohane check . --build-report build/.../build-report.json [--edit edit.json] --
 
 ## 5. Inspection helpers
 
-- **Machine readiness per capability:** `otohane doctor --json`
 - **Work status and cross-track SE divergence:** `otohane status . --json`
-- **Inspect scripts (`u2` / `u2m`):** `otohane script inspect script/Tr1.txt [--work .] --json`
-- **SE library management and audition:** `otohane se {index, check, resolve, audition}`
 - **Probe audio ranges and mint quiet boundaries:** `otohane probe . --track Tr1 --from source --analysis analysis --range 0:48000 [--mint] --out probe_dir --json`
 - **Excerpt clips by script lines:** `otohane excerpt . --track Tr1 --from build --lines 1-10 --out clips --json`
-- **Inspect finished audio offline:** follow [agent-asr.md](agent-asr.md) to populate `final-response.json` outside the pack between commands (`--mp4` also works on lane packs):
-
-```sh
-otohane pack asr --audio finished.wav --out final-asr --mp4 --json
-otohane transcript . --track Tr1 --audio finished.wav --asr-transcript final-response.json --out transcript_dir --json
-otohane excerpt . --track Tr1 --from final --audio finished.wav --asr-transcript final-response.json --lines 1-3 --out clips --json
-```
-
 - **Transcribe finished audio with configured ASR:** `otohane transcript . --track Tr1 --audio finished.wav --out transcript_dir --json`
-- **Align subtitles locally:** `otohane align --audio finished.wav --script script.txt --out align_dir --vtt --json`
-
-## Missing effects and audition
-
-Run `otohane se brief . --json` before requesting generation. For candidate comparison, staging, adoption and the strict audition gate follow [audio-generation.md](audio-generation.md).
+- **Inspect finished audio offline or time subtitles:** see [agent-asr.md](agent-asr.md) and [subtitle-alignment.md](subtitle-alignment.md).
