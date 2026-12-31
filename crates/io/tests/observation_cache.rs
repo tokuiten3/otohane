@@ -13,7 +13,6 @@ use otohane_io::{
 use otohane_plan::snapshot::ContentHash;
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
-use support::links;
 
 use support::lock::test_lock;
 use support::wave::write_pcm24;
@@ -131,7 +130,7 @@ fn envelope_cache_rejects_symlinks_and_cache_write_failure_is_nonfatal() {
         let external = temp.path().join("external");
         fs::write(&external, b"do not replace").unwrap();
         fs::remove_file(&entry).unwrap();
-        links::link_fixture(&external, &entry, true);
+        support::links::link_fixture(&external, &entry, true);
         assert!(cache.load_envelope(measured.key()).is_none());
         assert!(cache.store_envelope(&measured).is_err());
         assert_eq!(fs::read(&external).unwrap(), b"do not replace");

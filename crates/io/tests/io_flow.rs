@@ -13,7 +13,7 @@ use std::{
     io::{self, Write},
     path::Path,
 };
-use support::{links, wave};
+use support::wave;
 
 fn samples(container: wave::Container) -> Vec<u8> {
     wave::pcm(container, 48_000, 2, 16, 2, |frame, channel| {
@@ -88,7 +88,7 @@ fn rejects_invalid_source_and_unsafe_tree() {
     {
         let target = dir.path().join("tree");
         let result = publish_directory(&target, |p| {
-            links::link_fixture(&bad, p.join("link"), true);
+            support::links::link_fixture(&bad, p.join("link"), true);
             Ok(())
         });
         assert!(result.is_err());
