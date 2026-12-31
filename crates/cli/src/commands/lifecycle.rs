@@ -293,13 +293,7 @@ pub(super) fn run(args: &[String], json: bool) -> i32 {
             super::write_stdout(HELP);
             return 0;
         }
-        Ok(InstallRequest::Run(options)) => match crate::pass::prepare_resources() {
-            Ok(()) => install_local(&options),
-            Err(error) => (
-                Status::NotRun,
-                error_envelope(options.operation(), "RuntimeError", error.to_string(), None),
-            ),
-        },
+        Ok(InstallRequest::Run(options)) => install_local(&options),
         Err(payload) => (Status::NotRun, payload),
     };
     let report = if json {

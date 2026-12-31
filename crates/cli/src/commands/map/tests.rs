@@ -357,7 +357,6 @@ pub(in crate::commands) fn multi_speaker_fixture(
     asr_a: &[([i64; 2], &str)],
     asr_b: &[([i64; 2], &str)],
 ) -> io::Result<MultiSpeakerFixture> {
-    crate::pass::prepare_resources()?;
     let root = tempfile::tempdir()?;
     let dir = root.path();
     let rate = 48_000u32;

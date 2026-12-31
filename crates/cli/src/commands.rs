@@ -51,7 +51,7 @@ pub fn main() -> i32 {
     }
     let args: Vec<_> = env::args().skip(1).collect();
     if args.as_slice() == ["--build-provenance"] {
-        return match pass::prepare_resources().and_then(|()| pass::ExecutableIdentity::current()) {
+        return match pass::ExecutableIdentity::current() {
             Ok(identity) => {
                 write_stdout(
                     &serde_json::to_string(&identity).expect("serialize build provenance"),
@@ -200,17 +200,10 @@ fn dispatch(args: &[String], json: bool) -> Result<i32, VoicePassError> {
             print_artifacts(&report, json);
             return Ok(if complete { 0 } else { 2 });
         }
-        "propose" => {
-            pass::prepare_resources()?;
-            propose::run(rest)?
-        }
-        "mix" => {
-            pass::prepare_resources()?;
-            mix::run(rest)?
-        }
+        "propose" => propose::run(rest)?,
+        "mix" => mix::run(rest)?,
         "map" => {
             let input = arguments::MapArguments::parse(rest)?;
-            pass::prepare_resources()?;
             map::run(input)?
         }
         _ => return run_work_command(args, json),
@@ -224,7 +217,6 @@ fn run_work_command(args: &[String], json: bool) -> Result<i32, VoicePassError> 
     let command = match input.command {
         Command::Probe => {
             let request = probe::Request::try_from(input)?;
-            pass::prepare_resources()?;
             config::load(&request.work)?;
             print_artifacts(&request.run()?, json);
             return Ok(0);
@@ -239,7 +231,6 @@ fn run_work_command(args: &[String], json: bool) -> Result<i32, VoicePassError> 
     if input.draft {
         otohane_render::build_cache::BuildCache::disable_for_process();
     }
-    pass::prepare_resources()?;
     let config = config::load(&input.work)?;
     let _stage = (input.command == Command::Build).then(|| {
         otohane_render::build_timing::start(otohane_render::build_timing::TimingStage::Build)

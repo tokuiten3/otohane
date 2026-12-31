@@ -15,11 +15,6 @@ fn embedded() -> &'static EmbeddedAttestation {
     })
 }
 
-pub(crate) fn prepare_resources() -> io::Result<()> {
-    let _ = embedded();
-    Ok(())
-}
-
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ExecutableIdentity {
