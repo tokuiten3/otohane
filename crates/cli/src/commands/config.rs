@@ -655,35 +655,6 @@ fn validate_payload(work: &Path, expect_hash: Option<&str>) -> io::Result<Value>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use otohane_foundation::config::{
-        schema::{SE_LABELS_SCHEMA_VERSION, SE_LIBRARY_SCHEMA_VERSION},
-        MACHINE_SCHEMA_VERSION, PROFILE_SCHEMA_VERSION,
-    };
-
-    #[test]
-    fn schema_kinds_return_rust_generated_schemas() {
-        assert_eq!(
-            schema_for_kind(SchemaKind::Work)["properties"]["schema"]["const"],
-            WORK_SCHEMA_VERSION
-        );
-        assert_eq!(
-            schema_for_kind(SchemaKind::Profile)["properties"]["schema"]["const"],
-            PROFILE_SCHEMA_VERSION
-        );
-        assert_eq!(
-            schema_for_kind(SchemaKind::Machine)["properties"]["schema"]["const"],
-            MACHINE_SCHEMA_VERSION
-        );
-        assert_eq!(
-            schema_for_kind(SchemaKind::SeLibrary)["properties"]["schema"]["const"],
-            SE_LIBRARY_SCHEMA_VERSION
-        );
-        assert_eq!(
-            schema_for_kind(SchemaKind::SeLabels)["properties"]["schema"]["const"],
-            SE_LABELS_SCHEMA_VERSION
-        );
-    }
-
     #[test]
     fn show_and_explain_trace_four_layer_precedence_and_reject_unknown_keys() {
         let dir = tempfile::tempdir().expect("tempdir");

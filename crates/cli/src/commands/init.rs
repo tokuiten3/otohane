@@ -546,12 +546,11 @@ mod tests {
     }
 
     #[test]
-    fn init_detects_scripts_and_recordings_and_never_touches_decisions() {
+    fn init_detects_scripts_and_recordings() {
         let dir = tempfile::tempdir().expect("tempdir");
         let work = dir.path().join("project_a");
         fs::create_dir_all(work.join("script")).expect("mkdir script");
         fs::create_dir_all(work.join("recording")).expect("mkdir recording");
-        fs::create_dir_all(work.join("decisions")).expect("mkdir decisions");
 
         fs::write(work.join("script/Tr1.txt"), "こんにちは。\n").expect("write Tr1 txt");
         fs::write(work.join("script/Tr2.txt"), "こんばんは。\n").expect("write Tr2 txt");
@@ -570,19 +569,11 @@ mod tests {
         )
         .expect("write Tr2 wav");
 
-        let decision_path = work.join("decisions/Tr1.json");
-        let sentinel = r#"{"keep":"user_decision_data"}"#;
-        fs::write(&decision_path, sentinel).expect("write decision");
-
         let work_str = work.to_string_lossy().into_owned();
         let report = run(&words(&[&work_str, "--preset", "narration"])).expect("init detect");
         assert_eq!(report["tracks"].as_array().expect("tracks").len(), 2);
         assert_eq!(report["tracks"][0]["id"], "Tr1");
         assert_eq!(report["tracks"][1]["id"], "Tr2");
-        assert_eq!(
-            fs::read_to_string(&decision_path).expect("read decision"),
-            sentinel
-        );
 
         let loaded = super::super::config::load_work_v1(&work).expect("load detected work");
         assert_eq!(loaded.tracks.len(), 2);

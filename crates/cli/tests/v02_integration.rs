@@ -122,6 +122,8 @@ fn doctor_reports_capabilities_and_config_schema_covers_all_kinds() {
         .as_array()
         .expect("doctor checks must be an array");
     for required in [
+        "machine_home",
+        "secrets",
         "config_toml",
         "onnx_runtime",
         "ffmpeg",
