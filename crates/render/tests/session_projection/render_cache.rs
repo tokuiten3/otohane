@@ -111,6 +111,7 @@ pub(super) fn soundcraft_se_gain_only_rebuild_reuses_voice_and_matches_cold_buil
             &work.join(name).join("soundcraft"),
             &binary,
             Some(&dialogue),
+            (None, None),
         )
         .unwrap();
         (built, levels)
@@ -179,6 +180,7 @@ pub(super) fn soundcraft_se_gain_only_rebuild_reuses_voice_and_matches_cold_buil
             &final_ir,
             &sc,
             Some(&dialogue),
+            None,
         )
         .unwrap()
     };

@@ -175,7 +175,7 @@ pub fn render_with_work_and_qc_with_runtime(
         let qc = thread::scope(|scope| {
             let se_levels = scope.spawn(|| {
                 build_timing::measure(TimingStage::SeLevelQc, || {
-                    program::archive_se_levels_with_voice(
+                    program::archive_se_levels(
                         snapshot,
                         ir,
                         &soundcraft,

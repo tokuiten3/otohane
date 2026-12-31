@@ -285,21 +285,6 @@ pub fn setup_machine(
     offline: bool,
     home: Option<&Path>,
     temp_root: Option<&Path>,
-) -> std::result::Result<SetupMachineResult, SetupFailure> {
-    setup_machine_with_sources(
-        verify,
-        offline,
-        home,
-        temp_root,
-        &RuntimeSourceOverrides::default(),
-    )
-}
-
-pub fn setup_machine_with_sources(
-    verify: bool,
-    offline: bool,
-    home: Option<&Path>,
-    temp_root: Option<&Path>,
     sources: &RuntimeSourceOverrides,
 ) -> std::result::Result<SetupMachineResult, SetupFailure> {
     if verify && sources.has_overrides() {
@@ -1351,11 +1336,18 @@ api_key_file = "{}"
             onnx_dir: Some(onnx_dir),
             ort_lib: Some(ort_lib),
         };
-        let installed = setup_machine_with_sources(false, true, Some(&home), Some(&temp), &sources)
+        let installed = setup_machine(false, true, Some(&home), Some(&temp), &sources)
             .expect("install with explicit sources");
         assert_eq!(installed.status, "complete");
 
-        let verified = setup_machine(true, true, Some(&home), Some(&temp)).expect("verify");
+        let verified = setup_machine(
+            true,
+            true,
+            Some(&home),
+            Some(&temp),
+            &RuntimeSourceOverrides::default(),
+        )
+        .expect("verify");
         assert_eq!(verified.status, "complete");
 
         let diag = diagnose_machine(&home);
@@ -1428,15 +1420,27 @@ api_key_file = "{}"
         let bad_home = link_parent.join("home");
         let temp = base.join("temp");
 
-        let err = setup_machine(false, true, Some(&bad_home), Some(&temp))
-            .expect_err("symlink prefix home must fail");
+        let err = setup_machine(
+            false,
+            true,
+            Some(&bad_home),
+            Some(&temp),
+            &RuntimeSourceOverrides::default(),
+        )
+        .expect_err("symlink prefix home must fail");
         assert!(matches!(err, SetupFailure::Usage(ref u) if u.code == "unsafe_root_alias"));
         assert!(!real_parent.join("home").exists());
 
         let overlap_home = base.join("overlap-home");
         let overlap_temp = overlap_home.join("tmp");
-        let err = setup_machine(false, true, Some(&overlap_home), Some(&overlap_temp))
-            .expect_err("overlapping home/temp must fail");
+        let err = setup_machine(
+            false,
+            true,
+            Some(&overlap_home),
+            Some(&overlap_temp),
+            &RuntimeSourceOverrides::default(),
+        )
+        .expect_err("overlapping home/temp must fail");
         assert!(matches!(err, SetupFailure::Usage(ref u) if u.code == "unsafe_root_overlap"));
         assert!(!overlap_home.exists());
 
@@ -1483,25 +1487,30 @@ api_key_file = "{}"
             onnx_dir: Some(onnx_dir),
             ort_lib: Some(ort_lib),
         };
-        let err = setup_machine_with_sources(true, true, Some(&home), Some(&temp), &sources)
+        let err = setup_machine(true, true, Some(&home), Some(&temp), &sources)
             .expect_err("verify with overrides must fail");
         assert!(matches!(err, SetupFailure::Usage(ref u) if u.code == "usage_error"));
 
-        setup_machine_with_sources(false, true, Some(&home), Some(&temp), &sources)
-            .expect("initial install");
+        setup_machine(false, true, Some(&home), Some(&temp), &sources).expect("initial install");
 
         let lock = otohane_persistence::try_exclusive_lock(home.join("setup.lock"))
             .expect("lock setup.lock")
             .expect("acquired setup.lock");
-        let busy = setup_machine_with_sources(false, true, Some(&home), Some(&temp), &sources)
+        let busy = setup_machine(false, true, Some(&home), Some(&temp), &sources)
             .expect_err("concurrent setup must return setup_busy");
         assert!(matches!(busy, SetupFailure::Other(ref e) if e.kind == "setup_busy"));
         drop(lock);
 
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755))
             .expect("chmod home 0755");
-        let bad_perm = setup_machine(true, true, Some(&home), Some(&temp))
-            .expect_err("verify must reject non-private OTOHANE_HOME");
+        let bad_perm = setup_machine(
+            true,
+            true,
+            Some(&home),
+            Some(&temp),
+            &RuntimeSourceOverrides::default(),
+        )
+        .expect_err("verify must reject non-private OTOHANE_HOME");
         assert!(matches!(bad_perm, SetupFailure::Usage(ref u) if u.code == "unsafe_permissions"));
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700))
             .expect("restore home 0700");
@@ -1511,12 +1520,26 @@ api_key_file = "{}"
             .join(crate::local::RUNTIME_DIRECTORY_NAME)
             .join(crate::local::ACTIVE_RUNTIME);
         std::fs::write(&active_ptr, "corrupt-generation-pointer").expect("corrupt pointer");
-        assert!(setup_machine(true, true, Some(&home), Some(&temp)).is_err());
+        assert!(setup_machine(
+            true,
+            true,
+            Some(&home),
+            Some(&temp),
+            &RuntimeSourceOverrides::default()
+        )
+        .is_err());
 
-        let recovered = setup_machine_with_sources(false, true, Some(&home), Some(&temp), &sources)
+        let recovered = setup_machine(false, true, Some(&home), Some(&temp), &sources)
             .expect("install recovers corrupt current-generation");
         assert_eq!(recovered.status, "complete");
-        assert!(setup_machine(true, true, Some(&home), Some(&temp)).is_ok());
+        assert!(setup_machine(
+            true,
+            true,
+            Some(&home),
+            Some(&temp),
+            &RuntimeSourceOverrides::default()
+        )
+        .is_ok());
 
         let expanded =
             temp_root_candidate(Some(Path::new("~/otohane-temp-test"))).expect("tilde temp root");

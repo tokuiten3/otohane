@@ -361,10 +361,12 @@ pub(super) fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
         &soundcraft,
         &binary,
         Some(&dialogue),
+        (None, None),
     )
     .unwrap();
     let archived =
-        check_archived_se_levels(&track.snapshot, &qc_ir, &soundcraft, Some(&dialogue)).unwrap();
+        check_archived_se_levels(&track.snapshot, &qc_ir, &soundcraft, Some(&dialogue), None)
+            .unwrap();
     assert_eq!(results, archived);
     let delta = -3.5;
     let quieter_ir = make_qc_ir(delta);
@@ -377,6 +379,7 @@ pub(super) fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
         &quieter_output.join("soundcraft"),
         &binary,
         Some(&dialogue),
+        (None, None),
     )
     .unwrap();
     for (base, quieter) in results.iter().zip(&quieter_results) {
@@ -482,6 +485,7 @@ pub(super) fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
             &soundcraft,
             binary,
             None,
+            (None, None),
         )
         .unwrap()
     };

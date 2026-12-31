@@ -118,23 +118,6 @@ pub fn render_soundcraft_projection(
     binding: ProjectionBinding<'_>,
     binary: &Path,
     output: &Path,
-) -> Result<ProjectionRender, SoundcraftError> {
-    render_soundcraft_projection_with_context(
-        projection,
-        voice_source_id,
-        binding,
-        binary,
-        output,
-        None,
-    )
-}
-
-pub fn render_soundcraft_projection_with_context(
-    projection: &SessionProjection,
-    voice_source_id: &str,
-    binding: ProjectionBinding<'_>,
-    binary: &Path,
-    output: &Path,
     cache_context: Option<&RenderCacheContext>,
 ) -> Result<ProjectionRender, SoundcraftError> {
     render_selected_projection(

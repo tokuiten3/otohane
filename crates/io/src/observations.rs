@@ -21,8 +21,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::audio::{with_verified_audio, AudioReader};
-use crate::envelope_levels::read_verified_levels_with_window;
-use crate::observation_cache::ObservationCache;
 
 pub fn method_document(value: &MethodIdentity) -> Value {
     serde_json::to_value(value).expect("method identity is serializable")
@@ -97,18 +95,6 @@ pub fn observe_edit_envelope(
         ObservationValue::Envelope(AcousticEnvelope { windows }),
     )?;
     Ok((observation, audible))
-}
-
-pub fn pause_quiet_source(
-    audio: &AudioIdentity,
-    path: &Path,
-    extent: SourceRange,
-) -> io::Result<DisjointSpans<Source>> {
-    let window_frames = u32::try_from(edit_window_size(audio)?).map_err(crate::invalid)?;
-    let cache = ObservationCache::discover();
-    let levels =
-        read_verified_levels_with_window(path, audio.sha256(), &cache, |_| Ok(window_frames))?;
-    pause_quiet_from_levels(audio, extent, &levels)
 }
 
 pub fn pause_quiet_from_levels(

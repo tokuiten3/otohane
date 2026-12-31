@@ -25,7 +25,7 @@ use otohane_render::projection::session::{
     SeMediaReference, SeRegionProjection, SeTrackProjection, SessionProjection, MAX_SESSION_REGIONS,
 };
 use otohane_render::soundcraft::native::render::{
-    render_soundcraft_projection_with_context, ProjectionBinding, ProjectionRender,
+    render_soundcraft_projection, ProjectionBinding, ProjectionRender,
 };
 
 use crate::voice_lanes::{voice_lanes, voice_lanes_for_work, voice_projection, VoiceLane};
@@ -40,10 +40,9 @@ mod report;
 mod se_qc;
 
 pub use report::SeRenderReport;
-pub(crate) use se_qc::archive_se_levels_with_voice;
 pub use se_qc::{
-    archive_se_levels, check_archived_se_levels, check_archived_se_levels_with_limit, IsolatedPcm,
-    LevelMetrics, LoudnessRatio, RatioBasis, SePlacementMetric, SE_TRANSITION_IN_SILENCE,
+    archive_se_levels, check_archived_se_levels, IsolatedPcm, LevelMetrics, LoudnessRatio,
+    RatioBasis, SePlacementMetric, SE_TRANSITION_IN_SILENCE,
 };
 
 #[derive(Debug)]
@@ -171,7 +170,7 @@ pub(crate) fn render_session(
         )?;
     }
     set_stage(BuildStage::SoundCraft);
-    let soundcraft = render_soundcraft_projection_with_context(
+    let soundcraft = render_soundcraft_projection(
         &project,
         snapshot.bundle().render_voice().id().as_str(),
         ProjectionBinding {

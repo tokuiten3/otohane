@@ -107,10 +107,11 @@ pub(super) fn rendered_se_qc_detects_local_oversize_silent_crops_and_quiet_switc
             &sc,
             &binary,
             Some(&dialogue),
+            (None, None),
         )
         .unwrap();
         let readback =
-            check_archived_se_levels(&track.snapshot, &ir, &sc, Some(&dialogue)).unwrap();
+            check_archived_se_levels(&track.snapshot, &ir, &sc, Some(&dialogue), None).unwrap();
         assert_eq!(results, readback);
         results
     };

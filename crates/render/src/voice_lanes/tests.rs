@@ -258,6 +258,7 @@ fn soundcraft_rejects_overlapping_se_envelopes_before_opening_media() {
         },
         Path::new("unused-binary"),
         &fixture.dir.path().join("soundcraft"),
+        None,
     )
     .unwrap_err();
     assert!(

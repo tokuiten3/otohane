@@ -243,25 +243,6 @@ pub fn archive_se_levels(
     soundcraft: &Path,
     binary: &Path,
     dialogue: Option<&DialogueEvidence<'_>>,
-) -> io::Result<Vec<MeasurementResult<SePlacementMetric>>> {
-    archive_se_levels_with_voice(
-        snapshot,
-        ir,
-        rendered,
-        soundcraft,
-        binary,
-        dialogue,
-        (None, None),
-    )
-}
-
-pub(crate) fn archive_se_levels_with_voice(
-    snapshot: &InputSnapshot,
-    ir: &TimelineIr,
-    rendered: &ProjectionRender,
-    soundcraft: &Path,
-    binary: &Path,
-    dialogue: Option<&DialogueEvidence<'_>>,
     (voice, limit): (
         Option<(&crate::physical_qc::IdentifiedPcm<'_>, ContentHash)>,
         Option<f64>,
@@ -306,15 +287,6 @@ pub(crate) fn archive_se_levels_with_voice(
 }
 
 pub fn check_archived_se_levels(
-    snapshot: &InputSnapshot,
-    ir: &TimelineIr,
-    soundcraft: &Path,
-    dialogue: Option<&DialogueEvidence<'_>>,
-) -> io::Result<Vec<MeasurementResult<SePlacementMetric>>> {
-    check_archived_se_levels_with_limit(snapshot, ir, soundcraft, dialogue, None)
-}
-
-pub fn check_archived_se_levels_with_limit(
     snapshot: &InputSnapshot,
     ir: &TimelineIr,
     soundcraft: &Path,

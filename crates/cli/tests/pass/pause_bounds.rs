@@ -3,7 +3,9 @@ use std::{fs, path::Path};
 use crate::pass::test_support::write_wave;
 use otohane_io::{
     audio::{read_verified_pcm24, VerifiedPcm24},
-    observations::{observe_edit_envelope, pause_quiet_source},
+    envelope_levels::read_verified_levels_with_window,
+    observation_cache::ObservationCache,
+    observations::{observe_edit_envelope, pause_quiet_from_levels, pause_window_frames},
     snapshot::ProfileInput,
     work::PrepareOptions,
 };
@@ -186,15 +188,20 @@ fn render_pauses(fixture: PauseFixture) -> RenderedPauses {
     let clock = baseline.snapshot.bundle().clock();
     let range = |start, end| SourceRange::from_values(clock, start * UNIT, end * UNIT).unwrap();
     if !fragmented_room_tone {
-        let pause_quiet = pause_quiet_source(
-            baseline
-                .snapshot
-                .audio(otohane_plan::snapshot::AudioRole::Edit)
-                .unwrap(),
+        let audio = baseline
+            .snapshot
+            .audio(otohane_plan::snapshot::AudioRole::Edit)
+            .unwrap();
+        let window = pause_window_frames(audio.clock().rate().hz()).unwrap();
+        let levels = read_verified_levels_with_window(
             &edit_wav,
-            baseline.snapshot.bundle().extent(),
+            audio.sha256(),
+            &ObservationCache::discover(),
+            |_| Ok(window),
         )
         .unwrap();
+        let pause_quiet =
+            pause_quiet_from_levels(audio, baseline.snapshot.bundle().extent(), &levels).unwrap();
         assert!(!pause_quiet.intersects(range(13, 16)).unwrap());
     }
     let spans = |pairs: &[(i64, i64)]| {

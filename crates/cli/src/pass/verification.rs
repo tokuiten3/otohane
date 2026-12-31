@@ -19,7 +19,7 @@ use otohane_plan::{
 };
 use otohane_render::{
     dialogue_qc::DialogueEvidence,
-    program::check_archived_se_levels_with_limit,
+    program::check_archived_se_levels,
     voice_build::{measure_published, VoiceBuildError, VoiceQcInputs},
 };
 
@@ -609,7 +609,7 @@ fn remeasured_checks_match(
     )
     .map_err(VoicePassError::Publication)?;
     let local_voice_diff_lu = Some(context.work.resolved_settings.qc.local_voice_diff_lu);
-    measured.se_levels = check_archived_se_levels_with_limit(
+    measured.se_levels = check_archived_se_levels(
         snapshot,
         ir,
         &path.join("soundcraft"),

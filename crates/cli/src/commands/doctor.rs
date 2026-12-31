@@ -20,7 +20,7 @@ mod tests {
     use otohane_foundation::config::MACHINE_CONFIG_FILE;
     use otohane_perception::setup_machine::DOCTOR_SCHEMA_VERSION;
     #[cfg(unix)]
-    use otohane_perception::setup_machine::{setup_machine_with_sources, RuntimeSourceOverrides};
+    use otohane_perception::setup_machine::{setup_machine, RuntimeSourceOverrides};
     #[cfg(unix)]
     use serde_json::json;
 
@@ -155,7 +155,7 @@ api_key_file = "{}"
         let ort_lib = base.join("libonnxruntime.dylib");
         std::fs::write(&ort_lib, b"synthetic-ort").expect("write ort");
 
-        setup_machine_with_sources(
+        setup_machine(
             false,
             true,
             Some(&home),

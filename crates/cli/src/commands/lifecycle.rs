@@ -44,7 +44,7 @@ fn setup_machine(
     home: &str,
     sources: &RuntimeSourceOverrides,
 ) -> Result<Value, SetupFailure> {
-    otohane_perception::setup_machine::setup_machine_with_sources(
+    otohane_perception::setup_machine::setup_machine(
         verify,
         offline,
         Some(Path::new(home)),

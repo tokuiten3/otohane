@@ -204,6 +204,7 @@ fn soundcraft_producer_isolates_loop_regions_and_all_fade_segments() {
         },
         binary,
         &rendered,
+        None,
     )
     .unwrap();
     assert_eq!(
