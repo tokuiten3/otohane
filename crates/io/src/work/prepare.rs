@@ -10,6 +10,7 @@ use otohane_plan::{
     se::{GainDb, SePlacementId},
     snapshot::ContentHash,
 };
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -142,6 +143,10 @@ fn cue_layer_count(
     }
 }
 
+fn array_items<'a>(node: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    node[key].as_array().into_iter().flatten()
+}
+
 fn collect_anchor_to_cue_ids(
     script_path: &Path,
     cast: Option<&BTreeMap<String, otohane_foundation::config::CastMember>>,
@@ -149,7 +154,7 @@ fn collect_anchor_to_cue_ids(
 ) -> io::Result<BTreeMap<String, String>> {
     let mut map = BTreeMap::new();
     let inspect = crate::script::Script::inspect(script_path, cast)?;
-    let mut se_lines_iter = script.lines.iter().filter(|line| {
+    let script_lines = script.lines.iter().filter(|line| {
         matches!(
             line.kind,
             crate::script::LineKind::Se {
@@ -158,59 +163,24 @@ fn collect_anchor_to_cue_ids(
             }
         )
     });
-    let mut inspect_se_anchors = Vec::new();
-    for node in &inspect.timeline {
-        if let Some(se) = node.get("se") {
-            let action = se.get("action").and_then(|v| v.as_str());
-            if matches!(action, Some("once" | "stream_start")) {
-                let id = se.get("id").and_then(|v| v.as_str()).map(str::to_owned);
-                let anchor = se
-                    .get("anchor_id")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_owned);
-                inspect_se_anchors.push((id, anchor));
-            }
+    let inspected_events = inspect
+        .timeline
+        .iter()
+        .flat_map(|node| {
+            let line_events = array_items(node, "lines").flat_map(|l| array_items(l, "se_events"));
+            node.get("se")
+                .into_iter()
+                .chain(array_items(node, "se_events"))
+                .chain(line_events)
+        })
+        .filter(|event| matches!(event["action"].as_str(), Some("once" | "stream_start")));
+    for (event, script_line) in inspected_events.zip(script_lines) {
+        if let Some(anchor_id) = event["anchor_id"].as_str() {
+            map.insert(anchor_id.to_owned(), script_line.id.clone());
         }
-        if let Some(events) = node.get("se_events").and_then(|v| v.as_array()) {
-            for ev in events {
-                let action = ev.get("action").and_then(|v| v.as_str());
-                if matches!(action, Some("once" | "stream_start")) {
-                    let id = ev.get("id").and_then(|v| v.as_str()).map(str::to_owned);
-                    let anchor = ev
-                        .get("anchor_id")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_owned);
-                    inspect_se_anchors.push((id, anchor));
-                }
-            }
-        }
-        if let Some(lines) = node.get("lines").and_then(|v| v.as_array()) {
-            for line in lines {
-                if let Some(events) = line.get("se_events").and_then(|v| v.as_array()) {
-                    for ev in events {
-                        let action = ev.get("action").and_then(|v| v.as_str());
-                        if matches!(action, Some("once" | "stream_start")) {
-                            let id = ev.get("id").and_then(|v| v.as_str()).map(str::to_owned);
-                            let anchor = ev
-                                .get("anchor_id")
-                                .and_then(|v| v.as_str())
-                                .map(str::to_owned);
-                            inspect_se_anchors.push((id, anchor));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    for (inspect_id, anchor) in inspect_se_anchors {
-        let Some(script_line) = se_lines_iter.next() else {
-            break;
-        };
-        if let Some(anchor_id) = anchor {
-            map.insert(anchor_id, script_line.id.clone());
-        }
-        if let Some(id) = inspect_id {
-            map.entry(id).or_insert_with(|| script_line.id.clone());
+        if let Some(id) = event["id"].as_str() {
+            map.entry(id.to_owned())
+                .or_insert_with(|| script_line.id.clone());
         }
     }
     Ok(map)
