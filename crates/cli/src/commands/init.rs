@@ -1,8 +1,9 @@
-use super::cli_args::{validate_identifier, yaml::quote_yaml_scalar, InitArgs};
+use super::cli_args::{yaml::quote_yaml_scalar, InitArgs};
 use crate::util::invalid;
 use otohane_audio::media::wave::write_pcm24;
-use otohane_foundation::config::WORK_SCHEMA_VERSION;
+use otohane_foundation::config::{Preset, WORK_SCHEMA_VERSION};
 use otohane_io::se::library::SE_LABELS_SCHEMA_VERSION;
+use otohane_io::work::is_identifier;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -22,18 +23,14 @@ pub fn run(args: &[String]) -> io::Result<Value> {
     let yaml_path = dir.join("otohane.yaml");
     ensure_not_exists(&yaml_path, "otohane.yaml already exists")?;
 
-    let work_id = match parsed.work_id {
-        Some(id) => {
-            validate_identifier(&id)?;
-            id
-        }
-        None => derive_work_id(&dir, parsed.example),
-    };
+    let work_id = parsed
+        .work_id
+        .unwrap_or_else(|| derive_work_id(&dir, parsed.example));
 
     if parsed.example {
-        run_example(&dir, &work_id, &parsed.preset)
+        run_example(&dir, &work_id, parsed.preset)
     } else {
-        run_detect(&dir, &work_id, &parsed.preset)
+        run_detect(&dir, &work_id, parsed.preset)
     }
 }
 
@@ -71,9 +68,13 @@ fn ensure_not_exists(path: &Path, message: &str) -> io::Result<()> {
 
 fn derive_work_id(dir: &Path, example: bool) -> String {
     let fallback = if example { "example" } else { "work" };
-    let Some(raw) = dir.file_name().and_then(|name| name.to_str()) else {
-        return fallback.to_owned();
-    };
+    dir.file_name()
+        .and_then(|name| name.to_str())
+        .and_then(sanitize_identifier)
+        .unwrap_or_else(|| fallback.to_owned())
+}
+
+fn sanitize_identifier(raw: &str) -> Option<String> {
     let sanitized: String = raw
         .chars()
         .map(|ch| {
@@ -85,24 +86,17 @@ fn derive_work_id(dir: &Path, example: bool) -> String {
         })
         .collect();
     let trimmed = sanitized.trim_matches(['_', '.', '-']);
-    if let Some(first) = trimmed.bytes().next() {
-        if first.is_ascii_alphanumeric() && validate_identifier(trimmed).is_ok() {
-            return trimmed.to_owned();
-        }
-    }
-    fallback.to_owned()
+    is_identifier(trimmed).then(|| trimmed.to_owned())
 }
 
 fn create_new_text(path: &Path, content: &str) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
     let mut file = OpenOptions::new().create_new(true).write(true).open(path)?;
     file.write_all(content.as_bytes())?;
     file.sync_all()
 }
 
-fn run_example(dir: &Path, work_id: &str, preset: &str) -> io::Result<Value> {
+fn run_example(dir: &Path, work_id: &str, preset: Preset) -> io::Result<Value> {
+    let preset = preset.as_str();
     let script_path = dir.join("script.txt");
     let wav_path = dir.join("recording").join("Tr1.wav");
     let click_path = dir.join("se").join("click.wav");
@@ -110,7 +104,6 @@ fn run_example(dir: &Path, work_id: &str, preset: &str) -> io::Result<Value> {
     let yaml_path = dir.join("otohane.yaml");
 
     for (path, label) in [
-        (&yaml_path, "otohane.yaml already exists"),
         (&script_path, "script.txt already exists"),
         (&wav_path, "recording/Tr1.wav already exists"),
         (&click_path, "se/click.wav already exists"),
@@ -236,16 +229,17 @@ fn synthesize_example_click() -> Vec<i32> {
     samples
 }
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize)]
 struct DetectedTrack {
     id: String,
     script: String,
     audio: String,
 }
 
-fn run_detect(dir: &Path, work_id: &str, preset: &str) -> io::Result<Value> {
-    let scripts = detect_files(dir, "script", &["txt"])?;
-    let recordings = detect_files(dir, "recording", &["wav"])?;
+fn run_detect(dir: &Path, work_id: &str, preset: Preset) -> io::Result<Value> {
+    let preset = preset.as_str();
+    let scripts = detect_files(dir, "script", "txt")?;
+    let recordings = detect_files(dir, "recording", "wav")?;
     let tracks = pair_tracks(&scripts, &recordings)?;
     let has_se_labels = fs::symlink_metadata(dir.join("se_labels.yaml"))
         .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink());
@@ -270,17 +264,6 @@ fn run_detect(dir: &Path, work_id: &str, preset: &str) -> io::Result<Value> {
     let yaml_path = dir.join("otohane.yaml");
     create_new_text(&yaml_path, &yaml)?;
 
-    let track_json: Vec<Value> = tracks
-        .iter()
-        .map(|track| {
-            json!({
-                "id": track.id,
-                "script": track.script,
-                "audio": track.audio,
-            })
-        })
-        .collect();
-
     Ok(json!({
         "schema": "otohane.init.v1",
         "work_dir": dir,
@@ -290,23 +273,19 @@ fn run_detect(dir: &Path, work_id: &str, preset: &str) -> io::Result<Value> {
         "created": ["otohane.yaml"],
         "detected_scripts": scripts,
         "detected_recordings": recordings,
-        "tracks": track_json,
+        "tracks": tracks,
     }))
 }
 
-fn detect_files(dir: &Path, subdir: &str, extensions: &[&str]) -> io::Result<Vec<String>> {
-    let preferred = scan_dir_files(&dir.join(subdir), Some(subdir), extensions)?;
+fn detect_files(dir: &Path, subdir: &str, extension: &str) -> io::Result<Vec<String>> {
+    let preferred = scan_dir_files(&dir.join(subdir), Some(subdir), extension)?;
     if !preferred.is_empty() {
         return Ok(preferred);
     }
-    scan_dir_files(dir, None, extensions)
+    scan_dir_files(dir, None, extension)
 }
 
-fn scan_dir_files(
-    target: &Path,
-    prefix: Option<&str>,
-    extensions: &[&str],
-) -> io::Result<Vec<String>> {
+fn scan_dir_files(target: &Path, prefix: Option<&str>, extension: &str) -> io::Result<Vec<String>> {
     let entries = match fs::read_dir(target) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -329,11 +308,7 @@ fn scan_dir_files(
         let matches_ext = path
             .extension()
             .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| {
-                extensions
-                    .iter()
-                    .any(|allowed| ext.eq_ignore_ascii_case(allowed))
-            });
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(extension));
         if !matches_ext {
             continue;
         }
@@ -347,35 +322,16 @@ fn scan_dir_files(
     Ok(found)
 }
 
-fn file_stem_key(rel_path: &str) -> (String, String) {
-    let raw_stem = Path::new(rel_path)
+fn file_stem(path: &str) -> &str {
+    Path::new(path)
         .file_stem()
         .and_then(|stem| stem.to_str())
-        .unwrap_or("Tr1");
-    (raw_stem.to_ascii_lowercase(), raw_stem.to_owned())
+        .unwrap_or("Tr1")
 }
 
-fn sanitize_track_id(raw: &str, index: usize) -> String {
-    let sanitized: String = raw
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-') {
-                ch
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let trimmed = sanitized.trim_matches(['_', '.', '-']);
-    if !trimmed.is_empty() && validate_identifier(trimmed).is_ok() {
-        trimmed.to_owned()
-    } else {
-        format!("Tr{}", index + 1)
-    }
-}
-
+const TRACK_LABELS: [&str; 4] = ["track", "tr", "t", "トラック"];
 fn parse_track_number_token(token: &str) -> Option<u32> {
-    for prefix in ["track", "tr", "t", "トラック"] {
+    for prefix in TRACK_LABELS {
         if let Some(rest) = token.strip_prefix(prefix) {
             if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
                 return rest.parse::<u32>().ok();
@@ -396,7 +352,7 @@ fn extract_explicit_track_number(stem: &str) -> Option<u32> {
         .collect();
     for pair in tokens.windows(2).rev() {
         if let [label, digits] = pair {
-            if matches!(*label, "track" | "tr" | "t" | "トラック")
+            if TRACK_LABELS.contains(label)
                 && !digits.is_empty()
                 && digits.bytes().all(|b| b.is_ascii_digit())
             {
@@ -421,11 +377,11 @@ fn pair_tracks(scripts: &[String], recordings: &[String]) -> io::Result<Vec<Dete
         }]);
     }
     if scripts.len() == 1 && recordings.len() == 1 {
-        let (_, script_stem) = file_stem_key(&scripts[0]);
-        let (_, rec_stem) = file_stem_key(&recordings[0]);
+        let script_stem = file_stem(&scripts[0]);
+        let rec_stem = file_stem(&recordings[0]);
         if let (Some(script_num), Some(rec_num)) = (
-            extract_explicit_track_number(&script_stem),
-            extract_explicit_track_number(&rec_stem),
+            extract_explicit_track_number(script_stem),
+            extract_explicit_track_number(rec_stem),
         ) {
             if script_num != rec_num {
                 return Err(io::Error::new(
@@ -438,32 +394,51 @@ fn pair_tracks(scripts: &[String], recordings: &[String]) -> io::Result<Vec<Dete
             }
         }
         return Ok(vec![DetectedTrack {
-            id: sanitize_track_id(&rec_stem, 0),
+            id: sanitize_identifier(rec_stem).unwrap_or_else(|| "Tr1".into()),
             script: scripts[0].clone(),
             audio: recordings[0].clone(),
         }]);
     }
 
-    let mut by_key: BTreeMap<String, (String, Option<String>, Option<String>)> = BTreeMap::new();
-    for rec in recordings {
-        let (key, stem) = file_stem_key(rec);
-        let entry = by_key.entry(key).or_insert_with(|| (stem, None, None));
-        if entry.2.is_none() {
-            entry.2 = Some(rec.clone());
-        }
+    #[derive(Default)]
+    struct StemGroup {
+        stem: String,
+        script: Option<String>,
+        audio: Option<String>,
+    }
+    let mut by_key = BTreeMap::new();
+    for recording in recordings {
+        let stem = file_stem(recording);
+        let group = by_key
+            .entry(stem.to_ascii_lowercase())
+            .or_insert_with(|| StemGroup {
+                stem: stem.into(),
+                ..Default::default()
+            });
+        group.audio.get_or_insert_with(|| recording.clone());
     }
     for script in scripts {
-        let (key, stem) = file_stem_key(script);
-        let entry = by_key.entry(key).or_insert_with(|| (stem, None, None));
-        if entry.1.is_none() {
-            entry.1 = Some(script.clone());
-        }
+        let stem = file_stem(script);
+        let group = by_key
+            .entry(stem.to_ascii_lowercase())
+            .or_insert_with(|| StemGroup {
+                stem: stem.into(),
+                ..Default::default()
+            });
+        group.script.get_or_insert_with(|| script.clone());
     }
-
     let mut tracks = Vec::with_capacity(by_key.len());
     let mut used_ids = std::collections::BTreeSet::new();
-    for (idx, (_, (stem, script, audio))) in by_key.into_iter().enumerate() {
-        let base_id = sanitize_track_id(&stem, idx);
+    for (
+        idx,
+        StemGroup {
+            stem,
+            script,
+            audio,
+        },
+    ) in by_key.into_values().enumerate()
+    {
+        let base_id = sanitize_identifier(&stem).unwrap_or_else(|| format!("Tr{}", idx + 1));
         let mut id = base_id.clone();
         let mut suffix = 2usize;
         while !used_ids.insert(id.clone()) {

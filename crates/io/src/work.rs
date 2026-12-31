@@ -1,6 +1,6 @@
 mod config;
 pub mod document;
-pub use config::{profile, ProbeTrack};
+pub use config::{is_identifier, profile, ProbeTrack};
 mod markers;
 mod paths;
 mod prepare;

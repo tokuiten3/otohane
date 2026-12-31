@@ -1,4 +1,5 @@
 use crate::util::{invalid, InvalidResultExt};
+use otohane_foundation::config::Preset;
 use std::{collections::BTreeMap, io, path::PathBuf};
 
 pub(super) fn options<'a>(
@@ -38,10 +39,7 @@ pub fn extract_json_flag(args: &[String]) -> io::Result<(bool, Vec<String>)> {
 }
 
 pub(crate) fn validate_identifier(value: &str) -> io::Result<()> {
-    let mut bytes = value.bytes();
-    if !bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
-        || !bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-    {
+    if !otohane_io::work::is_identifier(value) {
         return Err(invalid(format!("invalid identifier: {value:?}")));
     }
     Ok(())
@@ -71,7 +69,7 @@ pub(crate) fn parse_step_offsets(value: Option<&str>) -> io::Result<Vec<f64>> {
 pub struct InitArgs {
     pub dir: PathBuf,
     pub work_id: Option<String>,
-    pub preset: String,
+    pub preset: Preset,
     pub example: bool,
 }
 
@@ -80,7 +78,7 @@ impl InitArgs {
         let mut cursor = ArgCursor::new(args);
         let mut dir: Option<PathBuf> = None;
         let mut work_id: Option<String> = None;
-        let mut preset: Option<String> = None;
+        let mut preset = None;
         let mut example = false;
 
         while let Some(word) = cursor.next() {
@@ -109,8 +107,7 @@ impl InitArgs {
                     let value = cursor
                         .value()
                         .ok_or_else(|| invalid("--preset に値が必要です"))?;
-                    otohane_foundation::config::Preset::parse(value).or_invalid()?;
-                    preset = Some(value.to_owned());
+                    preset = Some(Preset::parse(value).or_invalid()?);
                 }
                 flag if flag.starts_with('-') => {
                     return Err(invalid(format!("未対応の引数 {flag}")));
@@ -127,7 +124,7 @@ impl InitArgs {
         Ok(Self {
             dir: dir.unwrap_or_else(|| PathBuf::from(".")),
             work_id,
-            preset: preset.unwrap_or_else(|| "default".to_owned()),
+            preset: preset.unwrap_or_default(),
             example,
         })
     }
@@ -762,13 +759,13 @@ mod tests {
             InitArgs {
                 dir: PathBuf::from("my_work"),
                 work_id: Some("demo_01".to_owned()),
-                preset: "asmr".to_owned(),
+                preset: Preset::Asmr,
                 example: true,
             }
         );
         let default_init = InitArgs::parse(&[]).expect("default init");
         assert_eq!(default_init.dir, PathBuf::from("."));
-        assert_eq!(default_init.preset, "default");
+        assert_eq!(default_init.preset, Preset::Default);
         assert!(!default_init.example);
         assert!(InitArgs::parse(&words(&["--preset", "unknown"])).is_err());
         assert!(InitArgs::parse(&words(&["a", "b"])).is_err());

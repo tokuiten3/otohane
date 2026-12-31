@@ -53,11 +53,14 @@ impl AudioSpec {
     }
 }
 
-pub(super) fn identifier(s: &str) -> io::Result<()> {
+pub fn is_identifier(s: &str) -> bool {
     let mut bytes = s.bytes();
-    if !bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
-        || !bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-    {
+    bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+pub(super) fn identifier(s: &str) -> io::Result<()> {
+    if !is_identifier(s) {
         return Err(invalid("invalid identifier"));
     }
     Ok(())
