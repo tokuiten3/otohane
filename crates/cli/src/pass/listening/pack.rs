@@ -624,7 +624,8 @@ fn run_drop(args: &[String]) -> io::Result<Value> {
     let binding = ledger.binding();
     if binding.work_id().as_str() != work.work_id
         || binding.track_id().as_str() != lane.name
-        || binding.source_id().as_str() != format!("{}:edit", lane.project_id)
+        || binding.source_id().as_str()
+            != otohane_io::snapshot::source_media_id(&lane.project_id, "edit")
     {
         return Err(invalid("指定した作品・トラックと台帳が一致しません"));
     }

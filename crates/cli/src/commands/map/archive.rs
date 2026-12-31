@@ -7,9 +7,10 @@ use std::{
 };
 
 use otohane_io::{
-    analysis::{self, MarkerRecoveryKind, SourceAsrSegment},
+    analysis::{ArchivedAnalysis, MarkerRecoveryKind, Pulse, SourceAsrSegment},
     audio::with_verified_audio,
     script::Script,
+    snapshot::source_media_id,
     work::Track,
 };
 use otohane_plan::{
@@ -29,29 +30,6 @@ use crate::pass::dialogue_positions::{
 use crate::pass::{AnalysisSidecar, GapInputs, LineCoverageEvidence, SealedRevision};
 
 const SOURCE_CLOCK: u64 = 7;
-
-#[derive(Deserialize)]
-struct AnalysisEvidence {
-    provenance: Provenance,
-    observations: Vec<Observation>,
-}
-
-#[derive(Deserialize)]
-struct Provenance {
-    script_revision: String,
-}
-
-#[derive(Deserialize)]
-struct Observation {
-    pulses: Option<Vec<Pulse>>,
-}
-
-#[derive(Deserialize)]
-pub(super) struct Pulse {
-    pub at: i64,
-    pub start: i64,
-    pub end: i64,
-}
 
 #[derive(Deserialize)]
 struct DialogueEvidence {
@@ -154,24 +132,24 @@ impl Archive {
         let sealed = SealedRevision::read(&revision, latest)?;
         let analysis_id = sealed.id;
         let snapshot = sealed.snapshot;
-        let document = analysis::ArchivedAnalysis::decode(&sealed.bytes)?;
-        let (source_id, sha256, rate, frame_count) = document.source(work_id, &track.name)?;
-        if source_id != format!("{}:edit", track.project_id) {
-            return Err(invalid("解析が指定トラックの原音を参照していません"));
-        }
+        let document = ArchivedAnalysis::decode(&sealed.bytes)?;
+        let archived = document.source(work_id, &track.name)?;
+        archived.require_edit_of(&track.project_id)?;
+        let (rate, frame_count) = (archived.sample_rate, archived.frames);
         let source = SourceBinding::parse(BindingInput {
             work_id: work_id.into(),
             track_id: track.name.clone(),
-            source_id,
-            sha256: sha256.to_hex(),
+            source_id: archived.source_id,
+            sha256: archived.sha256.to_hex(),
             clock: Clock::new(SOURCE_CLOCK, SampleRate::new(rate).or_invalid()?).or_invalid()?,
             frame_count,
         })
         .map_err(invalid)?;
+        let script_matches = document.script_revision() == script.sha256;
+        let pulses = document.marker_pulses();
         let (discovery, dialogue_positions, asr) = document.bind(&source)?;
         let marker = discovery.marker.clone();
-        let archived: AnalysisEvidence = serde_json::from_slice(&sealed.bytes).or_invalid()?;
-        if archived.provenance.script_revision != script.sha256 {
+        if !script_matches {
             return Err(invalid("解析と現在の台本の SHA-256 が一致しません"));
         }
 
@@ -200,17 +178,9 @@ impl Archive {
         {
             return Err(invalid("解析の成果物がスナップショットと一致しません"));
         }
-        let mut pulses = Vec::new();
-        let mut observed_marker = false;
-        for observation in archived.observations {
-            if let Some(input) = observation.pulses {
-                observed_marker = true;
-                pulses.extend(input);
-            }
-        }
         match (&marker, &track.audio.marker) {
-            (Some(marker), Some(path)) if observed_marker => {
-                if marker.media_id().as_str() != format!("{}:marker", track.project_id) {
+            (Some(marker), Some(path)) if pulses.is_some() => {
+                if marker.media_id().as_str() != source_media_id(&track.project_id, "marker") {
                     return Err(invalid("解析が指定トラックの Marker を参照していません"));
                 }
                 with_verified_audio(path, marker.sha256(), |reader| {
@@ -233,7 +203,7 @@ impl Archive {
             discovery,
             dialogue_positions,
             asr,
-            pulses,
+            pulses: pulses.unwrap_or_default(),
             refined,
             matching_lines,
             cue_candidates,
@@ -256,12 +226,21 @@ impl Archive {
             })
     }
 
+    pub(super) fn asr_segment(&self, index: usize) -> Option<&SourceAsrSegment> {
+        let at = self.asr.binary_search_by_key(&index, |s| s.asr_index);
+        Some(&self.asr[at.ok()?])
+    }
+
     pub(super) fn voice_positions(&self) -> VoicePositions {
-        let frames = |r: SourceRange| [r.start().value(), r.end().value()];
         let mut speech: BTreeMap<_, Vec<_>> = self
             .dialogue_positions
             .iter()
-            .map(|(id, ranges)| (id.clone(), ranges.iter().copied().map(frames).collect()))
+            .map(|(id, ranges)| {
+                (
+                    id.clone(),
+                    ranges.iter().copied().map(planning::frames).collect(),
+                )
+            })
             .collect();
         let mut takes = BTreeMap::<_, Vec<_>>::new();
         for read in &self.refined {
@@ -275,41 +254,23 @@ impl Archive {
                     .or_default()
                     .push(read.coarse);
             }
-            let leading_verified = read
+            let mut segments = read
                 .asr_indices
                 .iter()
-                .find_map(|&index| {
-                    self.asr
-                        .binary_search_by_key(&index, |s| s.asr_index)
-                        .ok()
-                        .map(|at| &self.asr[at])
-                })
-                .is_some_and(|segment| {
-                    segment.position_verified
-                        && segment
-                            .raw_dialogue_id
-                            .as_ref()
-                            .is_none_or(|id| id == &read.dialogue_id)
-                });
-            if !leading_verified {
-                continue;
-            }
-            for &index in &read.asr_indices {
-                let Ok(at) = self.asr.binary_search_by_key(&index, |s| s.asr_index) else {
-                    continue;
-                };
-                let segment = &self.asr[at];
-                if segment.position_verified
+                .filter_map(|&index| self.asr_segment(index))
+                .peekable();
+            let verified = |segment: &&SourceAsrSegment| {
+                segment.position_verified
                     && segment
                         .raw_dialogue_id
                         .as_ref()
                         .is_none_or(|id| id == &read.dialogue_id)
-                {
-                    speech
-                        .entry(read.dialogue_id.clone())
-                        .or_default()
-                        .push(frames(segment.range));
-                }
+            };
+            if segments.peek().is_some_and(verified) {
+                speech
+                    .entry(read.dialogue_id.clone())
+                    .or_default()
+                    .extend(segments.filter(verified).map(|s| planning::frames(s.range)));
             }
         }
         if self.refined.is_empty() {
@@ -319,7 +280,7 @@ impl Archive {
                 .iter()
                 .filter(|s| s.position_verified && s.raw_dialogue_id.is_none())
             {
-                let range = frames(segment.range);
+                let range = planning::frames(segment.range);
                 let mut owners = candidates
                     .iter()
                     .filter(|(_, spans)| spans.contains(&range));

@@ -131,10 +131,6 @@ pub(super) fn frames(range: SourceRange) -> Span {
     [range.start().value(), range.end().value()]
 }
 
-pub(super) fn range_key(range: SourceRange) -> (i64, i64) {
-    (range.start().value(), range.end().value())
-}
-
 pub(super) fn source_range(
     binding: &otohane_plan::decisions::SourceBinding,
     [start, end]: Span,
@@ -361,7 +357,7 @@ fn reading_ranges<'a>(
             }));
     }
     for (line, mut takes) in explicit {
-        takes.sort_unstable_by_key(|&range| range_key(range));
+        takes.sort_unstable_by_key(|&range| frames(range));
         takes.dedup();
         let reads = reads.entry(line).or_default();
         reads.retain(|read| {
@@ -402,7 +398,7 @@ fn reading_ranges<'a>(
         }
     }
     for reads in reads.values_mut() {
-        reads.sort_by_key(|read| (range_key(read.range), read.basis));
+        reads.sort_by_key(|read| (frames(read.range), read.basis));
         reads.dedup_by_key(|read| read.range);
     }
 
@@ -791,8 +787,7 @@ fn recovered_reading_edges(archive: &Archive) -> io::Result<RecoveredReadingEdge
                     &recovery.original_asr_indices
                 };
                 for &index in indices {
-                    if let Ok(at) = archive.asr.binary_search_by_key(&index, |s| s.asr_index) {
-                        let segment = &archive.asr[at];
+                    if let Some(segment) = archive.asr_segment(index) {
                         let edge = segment.range.start().value();
                         if start < edge && edge < end {
                             superseded.insert(index);
@@ -841,10 +836,10 @@ fn performance_ranges(
                 let Some(reads) = reads.get(line.id.as_str()) else {
                     continue;
                 };
-                let Some((start, end)) = reads
+                let Some([start, end]) = reads
                     .iter()
-                    .map(|read| range_key(read.range))
-                    .reduce(|(a, b), (c, d)| (a.max(c), b.min(d)))
+                    .map(|read| frames(read.range))
+                    .reduce(|[a, b], [c, d]| [a.max(c), b.min(d)])
                 else {
                     continue;
                 };
@@ -952,7 +947,7 @@ pub(super) fn draft_segments(
     mut pieces: Vec<(SourceRange, SegmentKindV3)>,
     splits: &BTreeSet<i64>,
 ) -> io::Result<Vec<SegmentV3>> {
-    pieces.sort_by_key(|(range, _)| range_key(*range));
+    pieces.sort_by_key(|(range, _)| frames(*range));
     let mut segments = Vec::new();
     let mut cursor = 0;
     let mut push = |[start, end]: Span, kind| {
@@ -994,8 +989,7 @@ pub(super) fn draft_segments(
 #[cfg(test)]
 pub(super) mod recovery_tests {
     use super::*;
-    use crate::commands::map::archive::RecoveredReadReference;
-    use crate::commands::map::archive::RefinedRead;
+    use crate::commands::map::archive::{RecoveredReadReference, RefinedRead};
     use otohane_io::analysis::SourceAsrSegment;
     use otohane_plan::{
         decisions::BindingInput,

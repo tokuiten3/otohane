@@ -28,6 +28,10 @@ use std::{
     },
 };
 
+pub fn source_media_id(project_id: &str, role: &str) -> String {
+    format!("{project_id}:{role}")
+}
+
 #[derive(Debug, Clone)]
 pub struct AudioInput {
     pub id: String,

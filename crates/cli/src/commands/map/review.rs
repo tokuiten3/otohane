@@ -5,7 +5,11 @@ use otohane_perception::dialogue::kana::fold_text;
 use otohane_plan::edit_v3::{EditLedgerV3, SegmentKindV3};
 use serde::{Deserialize, Serialize};
 
-use super::{archive::Archive, planning::ShortRequest, Span};
+use super::{
+    archive::Archive,
+    planning::{self, ShortRequest},
+    Span,
+};
 use crate::util::intersects;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -144,7 +148,7 @@ pub(super) fn review(
         .resolved_segments()
         .filter(|(segment, _)| matches!(segment.kind, SegmentKindV3::Unreviewed { .. }))
         .map(|(segment, span)| {
-            let range = [span.start().value(), span.end().value()];
+            let range = planning::frames(span);
             let audible = intersects(audible, range);
             let asr_text: Vec<_> = archive
                 .asr

@@ -7,7 +7,6 @@ use otohane_io::script::{LineKind, Script};
 use otohane_perception::dialogue::kana::fold_text;
 use otohane_plan::{
     decisions::Id,
-    discovery::DiscoveryGroupKindInput,
     edit_v3::{
         DropContent, DropReasonV3, EditLedgerV3, SegmentAnnotationV3, SegmentKindV3, SegmentV3,
     },
@@ -17,15 +16,15 @@ use otohane_plan::{
 use serde::Serialize;
 
 use super::{
-    archive::{Archive, ArchivedCandidate},
+    archive::Archive,
     audio::Envelope,
     planning::{
         boundary_ids, crosses_marker, draft_id, draft_segments, dropped, frames, id, quiet_waits,
-        range_key, source_range, unique_line_text, Plan, DISTANT_TAKE_SECONDS,
+        source_range, unique_line_text, Plan, DISTANT_TAKE_SECONDS,
     },
     Span,
 };
-use crate::pass::facts::FactClass;
+use crate::pass::{dialogue_positions::dialogue_take_ranges, facts::FactClass};
 use crate::util::{invalid, InvalidResultExt};
 
 const COMPLETE_TAKE_PERCENT: usize = 80;
@@ -139,11 +138,7 @@ fn line_takes(archive: &Archive, script: &Script) -> io::Result<BTreeMap<String,
             .asr_indices
             .iter()
             .map(|index| {
-                let position = archive
-                    .asr
-                    .binary_search_by_key(index, |seg| seg.asr_index)
-                    .ok()?;
-                let seg = &archive.asr[position];
+                let seg = archive.asr_segment(*index)?;
                 seg.position_verified.then_some(seg.text.as_str())
             })
             .collect::<Option<String>>();
@@ -156,27 +151,9 @@ fn line_takes(archive: &Archive, script: &Script) -> io::Result<BTreeMap<String,
             },
         );
     }
-    let mut candidates = BTreeMap::new();
-    for candidate in archive.candidates() {
-        let ArchivedCandidate { id, range, .. } = candidate?;
-        candidates.insert(id, range);
-    }
-    for group in &archive.discovery.candidate_groups {
-        let (DiscoveryGroupKindInput::Take {
-            dialogue_id,
-            candidate_ids,
-        }
-        | DiscoveryGroupKindInput::DialogueKeep {
-            dialogue_id,
-            candidate_ids,
-        }) = &group.kind
-        else {
-            continue;
-        };
-        for range in candidate_ids
-            .iter()
-            .filter_map(|id| candidates.get(id.as_str()).copied())
-        {
+    for (line, spans) in dialogue_take_ranges(&archive.discovery) {
+        for span in spans {
+            let range = source_range(source, span)?;
             let heard: String = archive
                 .asr
                 .iter()
@@ -188,8 +165,8 @@ fn line_takes(archive: &Archive, script: &Script) -> io::Result<BTreeMap<String,
                 .map(|seg| seg.text.as_str())
                 .collect();
             if !heard.is_empty() {
-                let complete = complete(dialogue_id, &heard);
-                add(dialogue_id, Take { range, complete });
+                let complete = complete(line, &heard);
+                add(line, Take { range, complete });
             }
         }
     }
@@ -224,7 +201,7 @@ fn line_takes(archive: &Archive, script: &Script) -> io::Result<BTreeMap<String,
         }
     }
     for takes in takes.values_mut() {
-        takes.sort_unstable_by_key(|take| range_key(take.range));
+        takes.sort_unstable_by_key(|take| frames(take.range));
     }
     Ok(takes)
 }

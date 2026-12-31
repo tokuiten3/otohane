@@ -513,18 +513,15 @@ impl Source {
         let project = &track.project_id;
         let (revision, expected) = analysis_revision(analysis, project)?;
         let sealed = crate::pass::SealedRevision::read(&revision, expected)?;
-        let (source_id, sha256, sample_rate, frames) =
-            analysis::archived_source(&sealed.bytes, &track.work_id, &track.name)?;
-        if source_id != format!("{project}:edit") {
-            return Err(invalid("解析が指定トラックの原音を参照していません"));
-        }
+        let source = analysis::archived_source(&sealed.bytes, &track.work_id, &track.name)?;
+        source.require_edit_of(project)?;
         let cues = sealed.cue_candidates()?;
         Ok(Self {
             audio: Target {
                 audio,
-                sha256,
-                sample_rate,
-                frames,
+                sha256: source.sha256,
+                sample_rate: source.sample_rate,
+                frames: source.frames,
             },
             analysis_id: sealed.id,
             cues,

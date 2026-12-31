@@ -62,6 +62,22 @@ impl Document {
     }
 }
 
+pub struct ArchivedSource {
+    pub source_id: String,
+    pub sha256: ContentHash,
+    pub sample_rate: u32,
+    pub frames: i64,
+}
+
+impl ArchivedSource {
+    pub fn require_edit_of(&self, project_id: &str) -> io::Result<()> {
+        if self.source_id != crate::snapshot::source_media_id(project_id, "edit") {
+            return Err(invalid("解析が指定トラックの原音を参照していません"));
+        }
+        Ok(())
+    }
+}
+
 pub struct ArchivedAnalysis(Document);
 
 impl ArchivedAnalysis {
@@ -69,7 +85,7 @@ impl ArchivedAnalysis {
         decode_document(bytes).map(Self)
     }
 
-    pub fn source(&self, work: &str, track: &str) -> io::Result<(String, ContentHash, u32, i64)> {
+    pub fn source(&self, work: &str, track: &str) -> io::Result<ArchivedSource> {
         let document = &self.0;
         let source = &document.source;
         if document.schema != SCHEMA
@@ -82,12 +98,28 @@ impl ArchivedAnalysis {
                 "analysis does not identify the selected track and source",
             ));
         }
-        Ok((
-            source.source_id.clone(),
-            ContentHash::parse_hex(&source.sha256).map_err(invalid)?,
-            source.sample_rate,
-            source.frame_count,
-        ))
+        Ok(ArchivedSource {
+            source_id: source.source_id.clone(),
+            sha256: ContentHash::parse_hex(&source.sha256).map_err(invalid)?,
+            sample_rate: source.sample_rate,
+            frames: source.frame_count,
+        })
+    }
+
+    pub fn script_revision(&self) -> &str {
+        &self.0.provenance.script_revision
+    }
+
+    /// `None` when no observation carries a pulse record, even an empty one.
+    pub fn marker_pulses(&self) -> Option<Vec<Pulse>> {
+        self.0
+            .observations
+            .iter()
+            .filter_map(|observation| observation.pulses.clone())
+            .reduce(|mut all, pulses| {
+                all.extend(pulses);
+                all
+            })
     }
 
     pub fn bind(
@@ -108,11 +140,7 @@ pub fn decode_archived_with_dialogue_and_asr(
     ArchivedAnalysis::decode(bytes)?.bind(source)
 }
 
-pub fn archived_source(
-    bytes: &[u8],
-    work: &str,
-    track: &str,
-) -> io::Result<(String, ContentHash, u32, i64)> {
+pub fn archived_source(bytes: &[u8], work: &str, track: &str) -> io::Result<ArchivedSource> {
     ArchivedAnalysis::decode(bytes)?.source(work, track)
 }
 
@@ -268,12 +296,12 @@ enum Origin {
     Replay,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Pulse {
-    at: i64,
-    start: i64,
-    end: i64,
+pub struct Pulse {
+    pub at: i64,
+    pub start: i64,
+    pub end: i64,
     channel: u32,
 }
 

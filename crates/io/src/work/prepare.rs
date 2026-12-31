@@ -547,10 +547,13 @@ impl Work {
         use crate::{
             script::{CueMode, LineKind, Script},
             se::{Labels, Material},
-            snapshot::{load_snapshot, AudioInput, LoadedSnapshot, ProcessedInput, SnapshotInput},
+            snapshot::{
+                load_snapshot, source_media_id, AudioInput, LoadedSnapshot, ProcessedInput,
+                SnapshotInput,
+            },
         };
         let item = |role: &str, path: &PathBuf| AudioInput {
-            id: format!("{}:{role}", track.project_id),
+            id: source_media_id(&track.project_id, role),
             path: path.clone(),
         };
         let processed = match (&track.audio.processed, options.sync_profile) {

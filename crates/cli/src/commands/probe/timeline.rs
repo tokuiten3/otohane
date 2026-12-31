@@ -2,7 +2,10 @@ use crate::util::{invalid, merge_intervals, InvalidResultExt};
 use std::{collections::BTreeSet, io};
 
 use otohane_dsp::fade;
-use otohane_io::timeline::{self, Effect, Item, Span, TimelineDocument, Transition};
+use otohane_io::{
+    snapshot::source_media_id,
+    timeline::{self, Effect, Item, Span, TimelineDocument, Transition},
+};
 use otohane_plan::{
     snapshot::ContentHash,
     timeline::{FadeLaw, GapPurpose},
@@ -90,7 +93,7 @@ pub(super) fn decode(
     }
     let timeline = timeline::decode(bytes)?;
     if timeline.snapshot_sha256 != report.snapshot_sha256
-        || timeline.edit_audio()?.media_id != format!("{project}:edit")
+        || timeline.edit_audio()?.media_id != source_media_id(project, "edit")
     {
         return Err(foreign());
     }
