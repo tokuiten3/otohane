@@ -15,9 +15,9 @@ use otohane_plan::{decisions::SourceBinding, edit_v3::SpliceEdgeLevels, snapshot
 
 use serde::{Deserialize, Serialize};
 
-use super::Span;
 use crate::pass::SPLICE_ABSOLUTE_DBFS;
 use crate::wav;
+use otohane_io::timeline::Span;
 
 const DIGITAL_SILENCE: f32 = DIGITAL_SILENCE_DBFS as f32;
 const LISTEN_PEAK_DBFS: f64 = -1.0;

@@ -1,12 +1,9 @@
-use super::{add, LaneInput, Timeline};
+use super::{add, single_frame, LaneInput, Timeline};
 use crate::{
     invalid,
-    script::{cue_key, EventAnchor, Script},
+    script::{EventAnchor, Script},
 };
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    io,
-};
+use std::{collections::BTreeMap, io};
 
 impl Timeline {
     pub(super) fn resolve_events(
@@ -69,7 +66,7 @@ impl Timeline {
                                     c.source[0] <= p && p < c.source[1]
                                 }
                         })
-                        .map(|c| c.program[0] + (p - c.source[0]))
+                        .map(|c| c.program_frame(p))
                         .collect::<Vec<_>>();
                     match points.as_slice() {
                         [p] => Some(*p),
@@ -93,21 +90,14 @@ impl Timeline {
                         EventAnchor::Start => block().map(|span| span[0]),
                         EventAnchor::End => block().map(|span| span[1]),
                         EventAnchor::Cue(cue) => {
-                            let key = cue_key(utterance, cue);
-                            let mut points = BTreeSet::new();
-                            for (speaker, input) in inputs {
-                                for &p in input.cue_candidates.get(&key).into_iter().flatten() {
-                                    for c in &self.lanes[speaker].clips {
-                                        if c.utterance_id == utterance
-                                            && c.source[0] <= p
-                                            && p < c.source[1]
-                                        {
-                                            points.insert(c.program[0] + (p - c.source[0]));
-                                        }
-                                    }
-                                }
-                            }
-                            points.first().copied().filter(|_| points.len() == 1)
+                            single_frame(inputs.iter().flat_map(|(speaker, input)| {
+                                let points = input.cue_points(utterance, cue).unwrap_or_default();
+                                self.lanes[speaker]
+                                    .clips
+                                    .iter()
+                                    .filter(|c| c.utterance_id == utterance)
+                                    .flat_map(|c| points.iter().filter_map(|&p| c.program_at(p)))
+                            }))
                         }
                     }
                 }

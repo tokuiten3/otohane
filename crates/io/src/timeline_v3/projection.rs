@@ -1,5 +1,8 @@
-use super::{Span, Timeline, SCHEMA};
-use crate::invalid;
+use super::{Timeline, SCHEMA};
+use crate::{
+    invalid,
+    timeline::{intersection, Span},
+};
 use otohane_plan::{
     se::{GainDb, Pan, Playback},
     snapshot::ContentHash,
@@ -171,11 +174,12 @@ impl Timeline {
             for (index, c) in lane.clips.iter().enumerate() {
                 let mut source_read = c.source;
                 let mut program_read = c.program;
-                if let Some(f) = index.checked_sub(1).and_then(|i| lane.crossfades.get(&i)) {
+                let [incoming, outgoing] = lane.seam_crossfades(index);
+                if let Some(f) = incoming {
                     source_read[0] = f.right_read[0];
                     program_read[0] = f.program[0];
                 }
-                if let Some(f) = lane.crossfades.get(&index) {
+                if let Some(f) = outgoing {
                     source_read[1] = f.left_read[1];
                     program_read[1] = f.program[1];
                 }
@@ -184,21 +188,13 @@ impl Timeline {
                 } else {
                     program_read
                 };
-                let a = range[0].max(axis[0]);
-                let b = range[1].min(axis[1]);
-                if a >= b {
+                let Some([a, b]) = intersection(range, axis) else {
                     continue;
-                }
+                };
                 let project = |origin: i64| [origin + (a - axis[0]), origin + (b - axis[0])];
                 let program = project(program_read[0]);
                 let mut reads = Vec::new();
-                for (side, fade) in [
-                    (
-                        FadeSide::Right,
-                        index.checked_sub(1).and_then(|i| lane.crossfades.get(&i)),
-                    ),
-                    (FadeSide::Left, lane.crossfades.get(&index)),
-                ] {
+                for (side, fade) in [(FadeSide::Right, incoming), (FadeSide::Left, outgoing)] {
                     if let Some(f) =
                         fade.filter(|f| f.program[0] < program[1] && program[0] < f.program[1])
                     {
@@ -252,7 +248,7 @@ impl Timeline {
                         .iter()
                         .filter(|c| c.program[0] < *edge && *edge < c.program[1])
                     {
-                        let source = c.source[0] + (*edge - c.program[0]);
+                        let source = c.source_frame(*edge);
                         let quiet = lane
                             .quiet
                             .iter()
@@ -278,7 +274,7 @@ impl Timeline {
                                 .min(c.source[1])
                                 .min(quiet[1])
                         };
-                        let projected = c.program[0] + (boundary - c.source[0]);
+                        let projected = c.program_frame(boundary);
                         outer = if side == 0 {
                             outer.min(projected)
                         } else {

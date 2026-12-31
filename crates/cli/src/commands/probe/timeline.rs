@@ -4,7 +4,7 @@ use std::{collections::BTreeSet, io};
 use otohane_dsp::fade;
 use otohane_io::{
     snapshot::source_media_id,
-    timeline::{self, Effect, Item, Span, TimelineDocument, Transition},
+    timeline::{self, intersection, Effect, Item, Span, TimelineDocument, Transition},
 };
 use otohane_plan::{
     snapshot::ContentHash,
@@ -60,12 +60,6 @@ impl<'a> Base<'a> {
             },
         }
     }
-}
-
-fn intersect(a: Span, b: Span) -> Option<Span> {
-    let start = a[0].max(b[0]);
-    let end = a[1].min(b[1]);
-    (start < end).then_some([start, end])
 }
 
 fn shift([start, end]: Span, offset: i64) -> Span {
@@ -171,13 +165,13 @@ pub(super) fn project(
                 .into_iter()
                 .flatten()
                 .filter_map(|voice| {
-                    let source = intersect(range, shift(program, voice.source_offset))?;
+                    let source = intersection(range, shift(program, voice.source_offset))?;
                     covered.push(source);
                     Some(shift(source, -voice.source_offset))
                 })
                 .collect()
         } else {
-            intersect(program, range).into_iter().collect()
+            intersection(program, range).into_iter().collect()
         };
         for hit in merge_intervals(hits) {
             split_with_effects(timeline, hit, &base, report, &mut segments)?;
@@ -215,7 +209,7 @@ fn split_with_effects(
     let mut boundaries = BTreeSet::from(hit);
     let mut effects = Vec::new();
     for effect in &timeline.se {
-        let Some([start, end]) = intersect(hit, effect.program) else {
+        let Some([start, end]) = intersection(hit, effect.program) else {
             continue;
         };
         boundaries.extend([start, end]);
@@ -233,7 +227,7 @@ fn split_with_effects(
         let program = [pair[0], pair[1]];
         let se: Vec<_> = effects
             .iter()
-            .filter(|effect| intersect(program, effect.program).is_some())
+            .filter(|effect| intersection(program, effect.program).is_some())
             .map(|effect| project_effect(effect, program, timeline.program.sample_rate, report))
             .collect();
         let sources = match base {

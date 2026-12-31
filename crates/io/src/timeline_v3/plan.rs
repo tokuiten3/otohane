@@ -1,7 +1,8 @@
-use super::{add, frames, Clip, Lane, LaneInput, Span, Timeline, SCHEMA};
+use super::{add, frames, single_frame, Clip, Lane, LaneInput, Span, Timeline, SCHEMA};
 use crate::{
     invalid,
-    script::{cue_key, BlockKind, Script},
+    script::{BlockKind, Script},
+    timeline::intersection,
 };
 use otohane_foundation::config::FadeParams;
 use otohane_plan::interval::SourceRange;
@@ -80,11 +81,6 @@ fn intersecting(ranges: &[SourceRange], source: Span) -> impl Iterator<Item = Sp
                 r.end().value().min(source[1]),
             ]
         })
-}
-
-fn clipped(range: Span, source: Span) -> Option<Span> {
-    let span = [range[0].max(source[0]), range[1].min(source[1])];
-    (span[0] < span[1]).then_some(span)
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> io::Result<&'a str> {
@@ -184,7 +180,7 @@ impl LaneInput<'_> {
                         .get(id)
                         .into_iter()
                         .flatten()
-                        .filter_map(|&range| clipped(range, src))
+                        .filter_map(|&range| intersection(range, src))
                         .collect(),
                     acoustic,
                     fade_in,
@@ -271,26 +267,19 @@ fn cue_offset(
     let cue = anchor
         .strip_prefix("cue:")
         .ok_or_else(|| invalid("invalid parallel cue"))?;
-    let candidates = inputs[field(lead, "speaker")?]
-        .cue_candidates
-        .get(&cue_key(lead_id, cue))
+    let points = inputs[field(lead, "speaker")?]
+        .cue_points(lead_id, cue)
         .ok_or_else(|| invalid("unresolved parallel cue anchor"))?;
     let lead = parts
         .get(lead_id)
         .ok_or_else(|| invalid("missing parallel lead"))?;
-    let points = candidates
-        .iter()
-        .flat_map(|&point| {
-            lead.clips
-                .iter()
-                .filter(move |clip| clip.source[0] <= point && point < clip.source[1])
-                .map(move |clip| clip.program_frame(point))
-        })
-        .collect::<BTreeSet<_>>();
-    match points.first() {
-        Some(point) if points.len() == 1 => Ok(point - lead.onset(true)),
-        _ => Err(invalid("unresolved parallel cue anchor")),
-    }
+    let frame = single_frame(
+        lead.clips
+            .iter()
+            .flat_map(|clip| points.iter().filter_map(|&point| clip.program_at(point))),
+    )
+    .ok_or_else(|| invalid("unresolved parallel cue anchor"))?;
+    Ok(frame - lead.onset(true))
 }
 
 fn overrun_limit_ms(block: &Value) -> Option<f64> {
@@ -332,7 +321,7 @@ impl Lane {
             for ranges in std::iter::once(&mut clip.speech).chain(&mut clip.acoustic) {
                 *ranges = ranges
                     .iter()
-                    .filter_map(|&r| clipped(r, clip.source))
+                    .filter_map(|&r| intersection(r, clip.source))
                     .collect();
             }
             clip.block_id = id.into();
@@ -616,7 +605,7 @@ impl Timeline {
         }
         gaps.sort_by_key(|gap| gap.at);
         for gap in gaps.iter().rev() {
-            result.insert_gap(gap, inputs)?;
+            result.insert_gap(gap)?;
         }
         result.spacing_blocks = gaps.iter().map(|gap| gap.block.clone()).collect();
         result.resolve_events(script, inputs)?;
@@ -646,19 +635,17 @@ impl Timeline {
             return Ok(self.se_anchors[&gap.event]);
         }
         let mut candidates = BTreeSet::from([gap.at, gap.end]);
-        for (speaker, lane) in &self.lanes {
+        for lane in self.lanes.values() {
             for c in &lane.clips {
                 candidates.extend(c.program);
                 candidates.insert((c.program[0] + c.fade_in).saturating_add(1));
-                for p in c
-                    .protected_ranges()
-                    .map(|r| r[1])
-                    .chain(inputs[speaker].quiet.iter().map(|q| q[0]))
-                {
-                    if c.source[0] <= p && p < c.source[1] {
-                        candidates.insert(c.program_frame(p) + 1);
-                    }
-                }
+                candidates.extend(
+                    c.protected_ranges()
+                        .map(|r| r[1])
+                        .chain(lane.quiet.iter().map(|q| q[0]))
+                        .filter_map(|p| c.program_at(p))
+                        .map(|p| p + 1),
+                );
             }
             candidates.extend(
                 lane.crossfades
@@ -669,11 +656,7 @@ impl Timeline {
         let safe: Vec<i64> = candidates
             .range(gap.at..=gap.end)
             .copied()
-            .filter(|&p| {
-                self.lanes
-                    .iter()
-                    .all(|(s, l)| l.quiet_split(p, &inputs[s].quiet).is_ok())
-            })
+            .filter(|&p| self.lanes.values().all(|l| l.quiet_split(p).is_ok()))
             .collect();
         safe.iter()
             .copied()
@@ -687,17 +670,13 @@ impl Timeline {
             .ok_or_else(|| invalid("SpacingUnavailable"))
     }
 
-    fn insert_gap(
-        &mut self,
-        gap: &StandaloneGap,
-        inputs: &BTreeMap<String, LaneInput<'_>>,
-    ) -> io::Result<()> {
+    fn insert_gap(&mut self, gap: &StandaloneGap) -> io::Result<()> {
         let &StandaloneGap { at, length, .. } = gap;
         if length <= 0 {
             return Err(invalid("SpacingUnavailable"));
         }
-        for (speaker, lane) in &mut self.lanes {
-            lane.split_quiet(at, &inputs[speaker].quiet)?;
+        for lane in self.lanes.values_mut() {
+            lane.split_quiet(at)?;
             for program in lane
                 .clips
                 .iter_mut()

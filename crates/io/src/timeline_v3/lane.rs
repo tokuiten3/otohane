@@ -79,21 +79,13 @@ impl Lane {
                 protected,
             };
             for index in 0..self.clips.len() {
-                let start = self.clips[index].program[0];
-                let end = self.clips[index].program[1];
+                let [start, end] = self.clips[index].program;
                 let exposed_start = index == 0 || self.clips[index - 1].program[1] < start;
                 let exposed_end = self
                     .clips
                     .get(index + 1)
                     .is_none_or(|next| end < next.program[0]);
-                let prev_reserved = index
-                    .checked_sub(1)
-                    .and_then(|i| self.crossfades.get(&i))
-                    .map_or(0, |f| f.program[1] - start);
-                let next_reserved = self
-                    .crossfades
-                    .get(&index)
-                    .map_or(0, |f| end - f.program[0]);
+                let [prev_reserved, next_reserved] = self.reserved(index);
                 let c = &mut self.clips[index];
                 let source = SourceRange::from_values(measured.clock(), c.source[0], c.source[1])
                     .map_err(invalid)?;
@@ -130,12 +122,9 @@ impl Lane {
             {
                 continue;
             }
-            let start = index
-                .checked_sub(1)
-                .and_then(|i| self.crossfades.get(&i))
-                .map_or(c.program[0] + c.fade_in, |f| {
-                    f.program[1].max(c.program[0] + c.fade_in)
-                });
+            let faded_in = c.program[0] + c.fade_in;
+            let [incoming, _] = self.seam_crossfades(index);
+            let start = incoming.map_or(faded_in, |f| f.program[1].max(faded_in));
             self.clips[index].fade_out = frames(0.35, rate)?.min(c.program[1] - start);
         }
         self.validate_fades()
@@ -143,7 +132,21 @@ impl Lane {
     pub fn utterances(&self) -> impl Iterator<Item = &[Clip]> {
         self.clips.chunk_by(|a, b| a.utterance_id == b.utterance_id)
     }
-    pub(super) fn quiet_split(&self, at: i64, quiet: &[Span]) -> io::Result<Option<(usize, i64)>> {
+    pub fn seam_crossfades(&self, index: usize) -> [Option<&Crossfade>; 2] {
+        [
+            index.checked_sub(1).and_then(|i| self.crossfades.get(&i)),
+            self.crossfades.get(&index),
+        ]
+    }
+    fn reserved(&self, index: usize) -> [i64; 2] {
+        let [start, end] = self.clips[index].program;
+        let [incoming, outgoing] = self.seam_crossfades(index);
+        [
+            incoming.map_or(0, |f| f.program[1] - start),
+            outgoing.map_or(0, |f| end - f.program[0]),
+        ]
+    }
+    pub(super) fn quiet_split(&self, at: i64) -> io::Result<Option<(usize, i64)>> {
         if self
             .crossfades
             .values()
@@ -152,7 +155,7 @@ impl Lane {
             return Err(invalid("SpacingUnavailable"));
         }
         let edge_safe = |c: &Clip, w: Span| {
-            quiet.iter().any(|q| q[0] <= w[0] && w[1] <= q[1])
+            self.quiet.iter().any(|q| q[0] <= w[0] && w[1] <= q[1])
                 && !c.protected_ranges().any(|r| r[0] < w[1] && w[0] < r[1])
         };
         for pair in self.clips.windows(2) {
@@ -171,7 +174,7 @@ impl Lane {
             .enumerate()
             .filter(|(_, c)| c.program[0] < at && at < c.program[1])
         {
-            let source = c.source[0] + (at - c.program[0]);
+            let source = c.source_frame(at);
             let window = [
                 (source - 1).max(c.source[0]),
                 source.saturating_add(1).min(c.source[1]),
@@ -186,8 +189,8 @@ impl Lane {
         }
         Ok(split)
     }
-    pub(super) fn split_quiet(&mut self, at: i64, quiet: &[Span]) -> io::Result<()> {
-        if let Some((index, source)) = self.quiet_split(at, quiet)? {
+    pub(super) fn split_quiet(&mut self, at: i64) -> io::Result<()> {
+        if let Some((index, source)) = self.quiet_split(at)? {
             let declick = (3 * i64::from(self.sample_rate) + 500) / 1000;
             let ramp = |len: i64| {
                 let frames = declick.min(len.max(0));
@@ -197,14 +200,7 @@ impl Lane {
                     0
                 }
             };
-            let prev_reserved = index
-                .checked_sub(1)
-                .and_then(|i| self.crossfades.get(&i))
-                .map_or(0, |f| f.program[1] - self.clips[index].program[0]);
-            let next_reserved = self
-                .crossfades
-                .get(&index)
-                .map_or(0, |f| self.clips[index].program[1] - f.program[0]);
+            let [prev_reserved, next_reserved] = self.reserved(index);
             let left = &mut self.clips[index];
             let mut right = left.clone();
             left.source[1] = source;

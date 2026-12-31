@@ -4,6 +4,7 @@ use std::io;
 
 use otohane_io::analysis::SourceAsrSegment;
 use otohane_io::script::Script;
+use otohane_io::timeline::Span;
 use otohane_perception::dialogue::kana::{kana_axes, normalized_distance, KanaAxes};
 use otohane_perception::dialogue::looks_nonverbal;
 use otohane_perception::dialogue::performed_sound::is_nonlexical;
@@ -14,8 +15,6 @@ use otohane_plan::time::{Clock, Source};
 
 use super::source_frames;
 use crate::util::InvalidResultExt;
-
-type Span = [i64; 2];
 
 pub(crate) fn v3_dialogue_positions(
     script: &Script,

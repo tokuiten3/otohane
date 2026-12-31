@@ -8,6 +8,7 @@ use crate::util::invalid;
 use otohane_foundation::config::ContinuousSeOnset;
 use otohane_io::{
     script::{CueMode, Line, LineKind, SeCue},
+    timeline::intersection,
     work::PreparedTrack,
 };
 use otohane_plan::{
@@ -264,26 +265,19 @@ fn require_speaker_voice_overlap(
     start: i64,
     end: i64,
 ) -> io::Result<()> {
-    if start < end {
-        for lane in timeline.lanes.values() {
-            for clip in &lane.clips {
-                if clip.program[1] <= start || clip.program[0] >= end {
-                    continue;
-                }
-                for &[src_start, src_end] in clip.placement_ranges() {
-                    let active_start = src_start.max(clip.source[0]);
-                    let active_end = src_end.min(clip.source[1]);
-                    if active_start >= active_end {
-                        continue;
-                    }
-                    let prog_start = clip.program[0] + (active_start - clip.source[0]);
-                    let prog_end = clip.program[0] + (active_end - clip.source[0]);
-                    if prog_start < end && start < prog_end {
-                        return Ok(());
-                    }
-                }
-            }
-        }
+    let overlaps = timeline
+        .lanes
+        .values()
+        .flat_map(|lane| &lane.clips)
+        .any(|clip| {
+            clip.placement_ranges()
+                .iter()
+                .filter_map(|&range| intersection(range, clip.source))
+                .map(|active| active.map(|frame| clip.program_frame(frame)))
+                .any(|active| intersection(active, [start, end]).is_some())
+        });
+    if overlaps {
+        return Ok(());
     }
     Err(missing_overlap(line))
 }

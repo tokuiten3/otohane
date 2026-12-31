@@ -96,6 +96,11 @@ impl<'a> TimelineDocument<'a> {
 
 pub type Span = [i64; 2];
 
+pub fn intersection(a: Span, b: Span) -> Option<Span> {
+    let [start, end] = [a[0].max(b[0]), a[1].min(b[1])];
+    (start < end).then_some([start, end])
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct WireClock {
     pub id: u64,

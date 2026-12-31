@@ -23,11 +23,12 @@ use otohane_plan::{
 };
 use serde::Deserialize;
 
-use super::{planning, Span};
+use super::planning;
 use crate::pass::dialogue_positions::{
     bridge_mid_line_retake_gaps, dialogue_take_ranges, v3_dialogue_positions,
 };
 use crate::pass::{AnalysisSidecar, GapInputs, LineCoverageEvidence, SealedRevision};
+use otohane_io::timeline::Span;
 
 const SOURCE_CLOCK: u64 = 7;
 

@@ -302,7 +302,7 @@ impl Runner<'_> {
                             blocking: false,
                             finding: serde_json::json!({"kind":"acoustic_sync_onset","speaker":speaker,
                                 "block_id":clip.block_id,"utterance_id":clip.utterance_id,
-                                "source_frame":range[0],"program_frame":clip.program[0]+(range[0]-clip.source[0])}),
+                                "source_frame":range[0],"program_frame":clip.program_frame(range[0])}),
                         });
                     }
                 }
@@ -914,8 +914,7 @@ impl Runner<'_> {
                     gain_db: 0.,
                 });
                 for (index, clip) in lane.clips.iter().enumerate() {
-                    let incoming = index.checked_sub(1).and_then(|i| lane.crossfades.get(&i));
-                    let outgoing = lane.crossfades.get(&index);
+                    let [incoming, outgoing] = lane.seam_crossfades(index);
                     let start = incoming.map_or(clip.program[0], |f| f.program[1]);
                     let end = outgoing.map_or(clip.program[1], |f| f.program[1]);
                     project.regions.push(VoiceRegionProjection {

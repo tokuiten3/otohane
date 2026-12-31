@@ -425,7 +425,7 @@ pub(crate) fn measure(input: LaneQa<'_>) -> io::Result<(LaneMeasurement, Vec<Out
                 clip.placement_ranges()
             };
             for [start, end] in spans {
-                let project = |frame: i64| (clip.program[0] + (frame - clip.source[0])) as usize;
+                let project = |frame: i64| clip.program_frame(frame) as usize;
                 audible |= !pcm.silent(project(*start)..project(*end))?;
             }
         }

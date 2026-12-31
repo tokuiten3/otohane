@@ -32,21 +32,19 @@ fn fade_reads_contribute_both_sources_and_block_spacing_and_excerpt() {
         [json!([20, 21]), json!([50, 51]), json!([15, 16])]
     );
     assert!(timeline.excerpt("b0001", "b0001").is_err());
+    let lane = timeline.lanes.get_mut("a").unwrap();
+    lane.quiet = vec![[0, 100]];
     assert_eq!(
-        timeline
-            .lanes
-            .get_mut("a")
-            .unwrap()
-            .split_quiet(20, &[[0, 100]])
-            .unwrap_err()
-            .to_string(),
+        lane.split_quiet(20).unwrap_err().to_string(),
         "SpacingUnavailable"
     );
     let lane = timeline.lanes.get_mut("b").unwrap();
     lane.clips[0].acoustic = Some(vec![[15, 17], [22, 24]]);
-    assert!(lane.split_quiet(20, &[[0, 100]]).is_err());
-    assert!(lane.split_quiet(25, &[]).is_err());
-    lane.split_quiet(25, &[[18, 24]]).unwrap();
+    assert!(lane.split_quiet(25).is_err());
+    lane.quiet = vec![[0, 100]];
+    assert!(lane.split_quiet(20).is_err());
+    lane.quiet = vec![[18, 24]];
+    lane.split_quiet(25).unwrap();
     assert_eq!(lane.clips[0].source, [5, 20]);
     assert_eq!(lane.clips[1].source, [20, 25]);
     assert_eq!(lane.clips[0].placement_ranges(), [[15, 17]]);

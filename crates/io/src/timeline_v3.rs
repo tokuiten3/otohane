@@ -6,13 +6,12 @@ pub use projection::{FadeSide, ProjectedCrossfade, Projection};
 #[cfg(test)]
 mod tests;
 
-use crate::invalid;
+use crate::{invalid, script::cue_key, timeline::Span};
 use otohane_plan::{edit_v4::VoiceLedger, se::Playback, snapshot::ContentHash};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io};
 
 pub const SCHEMA: &str = "otohane.timeline.v3";
-pub type Span = [i64; 2];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,8 +41,14 @@ impl Clip {
     pub fn placement_ranges(&self) -> &[Span] {
         self.acoustic.as_deref().unwrap_or(&self.speech)
     }
-    fn program_frame(&self, source: i64) -> i64 {
+    pub fn program_frame(&self, source: i64) -> i64 {
         self.program[0] + (source - self.source[0])
+    }
+    fn program_at(&self, source: i64) -> Option<i64> {
+        (self.source[0] <= source && source < self.source[1]).then(|| self.program_frame(source))
+    }
+    fn source_frame(&self, program: i64) -> i64 {
+        self.source[0] + (program - self.program[0])
     }
 }
 
@@ -119,6 +124,19 @@ pub struct LaneInput<'a> {
     pub analysis_id: ContentHash,
     pub speech: BTreeMap<String, Vec<Span>>,
     pub cue_candidates: BTreeMap<String, Vec<i64>>,
+}
+
+impl LaneInput<'_> {
+    fn cue_points(&self, utterance: &str, cue: &str) -> Option<&[i64]> {
+        self.cue_candidates
+            .get(&cue_key(utterance, cue))
+            .map(Vec::as_slice)
+    }
+}
+
+fn single_frame(mut frames: impl Iterator<Item = i64>) -> Option<i64> {
+    let first = frames.next()?;
+    frames.all(|frame| frame == first).then_some(first)
 }
 
 fn add(a: i64, b: i64) -> io::Result<i64> {

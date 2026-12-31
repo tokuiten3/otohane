@@ -12,6 +12,7 @@ use otohane_io::{
     filesystem::publish_directory,
     observation_cache::ObservationCache,
     script::Script,
+    timeline::Span,
     work::{Track, Work},
 };
 use otohane_plan::decisions::{Id, SourceBinding};
@@ -40,7 +41,6 @@ use clips::{render_chapters, render_short, render_takes};
 use evidence::splice_edge_hints;
 pub(crate) use evidence::{analysis_id, edit_evidence, MapEditEvidence};
 
-type Span = [i64; 2];
 const DRAFT: &str = "edit.draft.json";
 const MANIFEST: &str = "map.json";
 const SCHEMA: &str = "otohane.map.v1";
