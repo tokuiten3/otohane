@@ -287,6 +287,22 @@ fn a_two_layer_rollout_verifies_the_mix_and_reconcile_maps_its_findings() {
     let se = &finding["se_reconciliation"];
     assert_eq!(se["status"], "placement_signal_observed");
     assert_eq!(se["candidates"][0]["placement_id"], "se:1:door");
+    assert_eq!(
+        se["candidates"][0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        [
+            "placement_id",
+            "asset_id",
+            "program",
+            "distance_frames",
+            "playback",
+            "measurement",
+            "qc_findings",
+        ]
+    );
     assert!(!finding["timeline_hits"].as_array().unwrap().is_empty());
 
     let earlier = case.earlier.to_str().unwrap();

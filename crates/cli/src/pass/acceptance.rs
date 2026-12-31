@@ -209,7 +209,10 @@ pub(super) fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workflow::OutcomeReason;
+    use crate::{
+        pass::{build_report::verified_mix_report_sealed, digest},
+        workflow::OutcomeReason,
+    };
     use serde_json::{json, Value};
 
     const FADE: &str = "voice.seam.fade-choice.0";
@@ -375,5 +378,24 @@ mod tests {
                 reason: "wrong fingerprint".into(),
             });
         assert!(evaluate_with_decisions(&base_ledger, Some(&bad), &report()).is_err());
+    }
+
+    #[test]
+    fn the_measurement_seal_survives_an_acceptance_update() {
+        let directory = tempfile::tempdir().unwrap();
+        let receipt = report();
+        let build = directory.path().join(&receipt.build_id);
+        std::fs::create_dir(&build).unwrap();
+        let path = build.join(REPORT_FILE);
+        let bytes = serde_json::to_vec_pretty(&receipt).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let seal = digest(&bytes).unwrap();
+        std::fs::write(build.join(REPORT_DIGEST), seal.to_hex()).unwrap();
+        assert_eq!(verified_mix_report_sealed(&path).unwrap().3, seal);
+
+        let verdict = evaluate(&ledger(&[(PROTECTED, PROTECTED_FINGERPRINT)]), &receipt).unwrap();
+        publish(&build, verdict.as_ref(), seal.to_hex().as_bytes()).unwrap();
+        assert_ne!(digest(&std::fs::read(&path).unwrap()).unwrap(), seal);
+        assert_eq!(verified_mix_report_sealed(&path).unwrap().3, seal);
     }
 }

@@ -10,6 +10,7 @@ use std::{
 
 use otohane_audio::output::wav::float_wave_header;
 use otohane_io::{audio::AudioReader, snapshot::hash_path};
+use otohane_plan::snapshot::ContentHash;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -18,14 +19,13 @@ use super::{digest, read};
 use crate::util::invalid;
 
 pub(crate) mod attest;
-pub(crate) mod evidence;
 pub(crate) mod facts;
 mod log_check;
 pub(crate) mod pack;
 mod receipt;
 pub(crate) mod reconcile;
 mod rollout;
-pub(crate) mod se_reconcile;
+mod se_reconcile;
 mod waveform;
 
 pub(crate) type Frames = (i64, i64);
@@ -263,6 +263,12 @@ pub(crate) fn hash_audio_range(reader: &mut AudioReader, range: Frames) -> io::R
     Ok(format!("{:x}", hasher.0.finalize()))
 }
 
+pub(super) fn normalized_hash(value: &str) -> io::Result<String> {
+    ContentHash::parse_hex(value)
+        .map(ContentHash::to_hex)
+        .map_err(|_| invalid("SHA-256 must be 64 hexadecimal characters"))
+}
+
 struct VoiceSpan {
     speaker: Option<String>,
     segment_id: Option<String>,
@@ -286,7 +292,7 @@ impl VoiceSpan {
 }
 
 fn published_voice_spans(dir: &Path, timeline_sha256: &str) -> io::Result<Vec<VoiceSpan>> {
-    let expected = evidence::normalized_hash(timeline_sha256)?;
+    let expected = normalized_hash(timeline_sha256)?;
     let bytes = match read(&dir.join("timeline.json")) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -441,13 +447,10 @@ pub(super) fn publish_json_exclusive<T: serde::Serialize>(
 }
 
 #[cfg(test)]
-pub(super) mod test_support {
-    use super::evidence::{normalized_hash, FrameRange, MixIdentity, ReviewSubject};
-    use super::se_reconcile::{
-        ReviewFindingId, SeMeasurementEvidence, SeMeasurementState, SePlacementEvidence,
-    };
+mod test_support {
+    use crate::pass::build_report::BuildReceipt;
 
-    pub(super) fn receipt(timeline: &str) -> crate::pass::build_report::BuildReceipt {
+    pub(super) fn receipt(timeline: &str) -> BuildReceipt {
         serde_json::from_value(serde_json::json!({
             "build_id": "aa".repeat(32), "snapshot_sha256": "s".repeat(64), "analysis_id": "n".repeat(64),
             "decisions_sha256": "d".repeat(64), "timeline_sha256": timeline, "status": "complete",
@@ -458,66 +461,26 @@ pub(super) mod test_support {
     }
 
     pub(super) fn sha(byte: char) -> String {
-        normalized_hash(&byte.to_string().repeat(64)).unwrap()
+        byte.to_string().repeat(64)
     }
+}
 
-    pub(super) fn mix(byte: char, frames: u64) -> MixIdentity {
-        MixIdentity {
-            mix_sha256: sha(byte),
-            sample_rate: 48_000,
-            channels: 2,
-            frames,
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256_rejects_invalid_values() {
+        for invalid in [
+            String::new(),
+            "a".repeat(63),
+            "a".repeat(65),
+            "z".repeat(64),
+            format!("{}g", "a".repeat(63)),
+        ] {
+            assert!(normalized_hash(&invalid).is_err(), "{invalid}");
         }
-    }
-
-    pub(super) fn whole_mix(frames: u64) -> ReviewSubject {
-        ReviewSubject::whole_mix(mix('a', frames))
-    }
-
-    pub(super) fn placement(
-        id: &str,
-        asset: String,
-        program: (u64, u64),
-        measurement: SeMeasurementEvidence,
-    ) -> SePlacementEvidence {
-        SePlacementEvidence {
-            placement_id: id.into(),
-            asset_id: asset,
-            program: FrameRange::new(program.0, program.1, 480_000).unwrap(),
-            context: super::se_reconcile::ConfiguredPlayback {
-                playback: otohane_plan::se::Playback::Once,
-                configured_gain_db: -6.0,
-            },
-            measurement,
-            qc_findings: Vec::new(),
-        }
-    }
-
-    pub(super) fn id(ordinal: u32) -> ReviewFindingId {
-        ReviewFindingId::new(&sha('e'), ordinal)
-    }
-
-    pub(super) fn measurement(
-        state: SeMeasurementState,
-        digital_zero: Option<bool>,
-    ) -> SeMeasurementEvidence {
-        SeMeasurementEvidence {
-            state,
-            eligible_windows: Some(8),
-            assessed_windows: Some(8),
-            active_windows: Some(7),
-            expected_active_windows: Some(7),
-            assessed_expected_windows: Some(7),
-            buried_windows: Some(0),
-            digital_zero,
-            with_voice: Some(otohane_render::program::LoudnessRatio {
-                basis: otohane_render::program::RatioBasis::Median,
-                windows: 6,
-                lu: -24.0,
-            }),
-            voice_reference_lufs: Some(-16.0),
-            activity_gate_lufs: Some(-40.0),
-            ..Default::default()
-        }
+        let upper = "A".repeat(64);
+        assert_eq!(normalized_hash(&upper).unwrap(), "a".repeat(64));
     }
 }

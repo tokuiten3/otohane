@@ -4,18 +4,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use otohane_io::audio::with_verified_audio;
+use otohane_io::audio::{with_verified_audio, AudioInfo};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
     attest::{MixAttestation, MixSectionStatus, MIX_ATTESTATION_SCHEMA},
-    enum_value,
-    evidence::{normalized_hash, MixIdentity, ReviewSubject},
-    merge_ranges,
+    enum_value, merge_ranges, normalized_hash,
     pack::{load_sealed_mix, MixPack, SealedMix, MIX_PACK_SCHEMA},
     publish_json_exclusive, published_voice_spans, receipt, reject_input_output_collision,
-    se_reconcile::{self, ReviewFindingId, SeEvidence, SeFindingReconciliation},
+    se_reconcile::{self, ReviewFindingId, SeFindingReconciliation},
     Frames,
 };
 use crate::commands::cli_args::ArgCursor;
@@ -239,30 +237,21 @@ fn sample_16k_to_frame(sample: u64, rate: u32) -> io::Result<i64> {
 }
 
 fn evaluate_post_mix_asr(
-    path: &Path,
-    mix: &SealedMix,
-    identity: &MixIdentity,
-) -> io::Result<PostMixAsrReport> {
-    let bytes = read(path)?;
-    evaluate_post_mix_asr_bytes(&bytes, &mix.build_id, &mix.timeline_sha256, identity)
-}
-
-fn evaluate_post_mix_asr_bytes(
     bytes: &[u8],
-    build_id: &str,
-    timeline_sha256: &str,
-    identity: &MixIdentity,
+    mix: &SealedMix,
+    info: AudioInfo,
 ) -> io::Result<PostMixAsrReport> {
     let sha256 = sha256_hex(bytes);
     let doc = otohane_persistence::strict_json_loads(bytes).map_err(invalid)?;
     let total_frames =
-        i64::try_from(identity.frames).map_err(|_| invalid("mix frame count overflow"))?;
-    let rate = identity.sample_rate;
+        i64::try_from(info.frames).map_err(|_| invalid("mix frame count overflow"))?;
+    let rate = info.sample_rate;
+    let mix_sha256 = mix.mix_sha.to_hex();
     let (covered, segment_count) =
         if doc.get("schema").and_then(Value::as_str) == Some("otohane.asr-response.v1") {
             let response: PackAsrResponse = serde_json::from_value(doc).map_err(invalid)?;
             if response.schema != "otohane.asr-response.v1"
-                || normalized_hash(&response.source_sha256)? != identity.mix_sha256
+                || normalized_hash(&response.source_sha256)? != mix_sha256
             {
                 return Err(invalid(
                     "完成音 ASR が指定の build / mix.wav に束縛されていません",
@@ -270,8 +259,8 @@ fn evaluate_post_mix_asr_bytes(
             }
             normalized_hash(&response.pack_sha256)?;
             normalized_hash(&response.prepared_pcm_sha256)?;
-            let expected_floor = (u128::from(identity.frames) * 16_000) / u128::from(rate);
-            let expected_ceil = (u128::from(identity.frames) * 16_000).div_ceil(u128::from(rate));
+            let expected_floor = (u128::from(info.frames) * 16_000) / u128::from(rate);
+            let expected_ceil = (u128::from(info.frames) * 16_000).div_ceil(u128::from(rate));
             let mut covered = Vec::new();
             let mut segments = 0usize;
             for window in &response.windows {
@@ -305,15 +294,15 @@ fn evaluate_post_mix_asr_bytes(
                     return Err(invalid("完成音 ASR の schema が不正です"));
                 }
             }
-            if normalized_hash(&transcript.mix_sha256)? != identity.mix_sha256
+            if normalized_hash(&transcript.mix_sha256)? != mix_sha256
                 || transcript
                     .build_id
                     .as_deref()
-                    .is_some_and(|id| id != build_id)
+                    .is_some_and(|id| id != mix.build_id)
                 || transcript
                     .timeline_sha256
                     .as_deref()
-                    .is_some_and(|sha| sha != timeline_sha256)
+                    .is_some_and(|sha| sha != mix.timeline_sha256)
                 || transcript.sample_rate.is_some_and(|sr| sr != rate)
             {
                 return Err(invalid(
@@ -994,20 +983,10 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
         }
         reject_input_output_collision(out, &inputs)?;
     }
-    let mix_identity = with_verified_audio(&mix.path, mix.mix_sha, |reader| {
-        let info = reader.info();
-        Ok(MixIdentity::new(
-            mix.mix_sha,
-            info.sample_rate,
-            info.channels,
-            info.frames,
-        ))
-    })?;
-    let subject = ReviewSubject::whole_mix(mix_identity.clone());
-    let report_seal = sha256_hex(read(&build_report_path)?);
-    let (se_evidence, se_reconciliation_error) =
-        match SeEvidence::load(&mix.dir, &mix.receipt, &report_seal, &subject) {
-            Ok(se) => (Some(se), None),
+    let info = with_verified_audio(&mix.path, mix.mix_sha, |reader| Ok(reader.info()))?;
+    let (se_placements, se_reconciliation_error) =
+        match se_reconcile::load_placements(&mix.dir, &mix.receipt, info.frames) {
+            Ok(placements) => (Some(placements), None),
             Err(error) => (None, Some(error.to_string())),
         };
     let voice_spans = published_voice_spans(&mix.dir, &mix.timeline_sha256)?;
@@ -1019,27 +998,23 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
             let raw = read(&dir.join("pack.json"))?;
             let pack: MixPack = serde_json::from_slice(&raw).map_err(invalid)?;
             if pack.schema != MIX_PACK_SCHEMA
-                || pack.mix_sha256 != mix_identity.mix_sha256
+                || pack.mix_sha256 != mix.mix_sha.to_hex()
                 || pack.build_id != mix.build_id
                 || (pack.sample_rate, pack.channels, pack.program_frames)
-                    != (
-                        mix_identity.sample_rate,
-                        mix_identity.channels,
-                        mix_identity.frames as i64,
-                    )
+                    != (info.sample_rate, info.channels, info.frames as i64)
             {
                 return Err(invalid("pack does not match the sealed build mix"));
             }
             Ok((sha256_hex(&raw), pack))
         })
         .transpose()?;
-    let rate = mix_identity.sample_rate;
+    let rate = info.sample_rate;
     let rate_f = f64::from(rate);
     let ranges = section_ranges(
         pack.as_ref().map(|(_, pack)| pack),
         &part_offsets,
         rate_f,
-        mix_identity.frames,
+        info.frames,
     )?;
     let build = Build {
         mix: &mix,
@@ -1111,8 +1086,7 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
             .findings
             .into_iter()
             .map(|item| {
-                let (seconds, frame, status) =
-                    locate(&item, active_ranges, rate_f, mix_identity.frames);
+                let (seconds, frame, status) = locate(&item, active_ranges, rate_f, info.frames);
                 Located {
                     run,
                     vote: vote.clone(),
@@ -1144,7 +1118,7 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
     let votes = tally_votes(&resolved);
     let post_mix_asr = post_mix_asr_path
         .as_deref()
-        .map(|path| evaluate_post_mix_asr(path, &mix, &mix_identity))
+        .map(|path| evaluate_post_mix_asr(&read(path)?, &mix, info))
         .transpose()?;
     let target = match &pack {
         Some((_, pack)) => pack
@@ -1152,7 +1126,7 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
             .iter()
             .map(|section| (section.program_range[0], section.program_range[1]))
             .collect(),
-        None => vec![(0, mix_identity.frames as i64)],
+        None => vec![(0, info.frames as i64)],
     };
     let uncovered_ranges = subtract(target, covered);
     let complete = !independent_runs.is_empty()
@@ -1214,7 +1188,7 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
             .unwrap_or_default();
 
         let se_reconciliation = if matches!(item.category, Category::Se | Category::Missing) {
-            se_evidence
+            se_placements
                 .as_ref()
                 .map(|se| se_reconcile::reconcile(finding_id.clone(), frame, rate, se))
         } else {
@@ -1245,7 +1219,7 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
     let report = ReconcileReport {
         schema: RECONCILE_SCHEMA,
         build_id: mix.build_id,
-        mix_sha256: mix_identity.mix_sha256,
+        mix_sha256: mix.mix_sha.to_hex(),
         timeline_sha256: mix.timeline_sha256,
         runs: independent_runs.len(),
         reference_inputs: reference_runs.len(),
@@ -1268,6 +1242,7 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use otohane_plan::snapshot::ContentHash;
 
     fn finding(section: &str, seconds: f64) -> ParsedFinding {
         ParsedFinding {
@@ -1382,16 +1357,29 @@ mod tests {
 
     #[test]
     fn post_mix_asr_accepts_pack_asr_and_transcript_formats_and_detects_gaps() {
-        let identity = super::super::test_support::mix('a', 96_000);
-        let build_id = "bb".repeat(32);
-        let timeline_sha = "cc".repeat(32);
+        let mix = SealedMix {
+            path: PathBuf::new(),
+            dir: PathBuf::new(),
+            build_id: "bb".repeat(32),
+            mix_sha: ContentHash::from([0xaa; 32]),
+            timeline_sha256: "cc".repeat(32),
+            script_path: None,
+            receipt: super::super::test_support::receipt(&"cc".repeat(32)),
+        };
+        let mix_sha = mix.mix_sha.to_hex();
+        let info = AudioInfo {
+            frames: 96_000,
+            sample_rate: 48_000,
+            channels: 2,
+            format: 3,
+        };
         let pack_sha = "dd".repeat(32);
         let pcm_sha = "ee".repeat(32);
 
         let full_pack_asr = serde_json::to_vec(&serde_json::json!({
             "schema": "otohane.asr-response.v1",
             "pack_sha256": pack_sha,
-            "source_sha256": identity.mix_sha256,
+            "source_sha256": mix_sha,
             "prepared_pcm_sha256": pcm_sha,
             "windows": [
                 {"window": 0, "start_sample": 0, "end_sample": 16_000, "start_ms": 0, "end_ms": 1000, "text": "はじめ"},
@@ -1399,8 +1387,8 @@ mod tests {
             ]
         }))
         .expect("serialize full_pack_asr");
-        let full = evaluate_post_mix_asr_bytes(&full_pack_asr, &build_id, &timeline_sha, &identity)
-            .expect("evaluate full_pack_asr");
+        let full =
+            evaluate_post_mix_asr(&full_pack_asr, &mix, info).expect("evaluate full_pack_asr");
         assert_eq!(full.state, PostMixAsrState::Measured);
         assert!(full.complete);
         assert!(full.uncovered_ranges.is_empty());
@@ -1409,7 +1397,7 @@ mod tests {
         let partial_pack_asr = serde_json::to_vec(&serde_json::json!({
             "schema": "otohane.asr-response.v1",
             "pack_sha256": pack_sha,
-            "source_sha256": identity.mix_sha256,
+            "source_sha256": mix_sha,
             "prepared_pcm_sha256": pcm_sha,
             "windows": [
                 {"window": 0, "start_sample": 0, "end_sample": 16_000, "start_ms": 0, "end_ms": 1000, "text": "はじめ"},
@@ -1417,36 +1405,33 @@ mod tests {
             ]
         }))
         .expect("serialize partial_pack_asr");
-        let partial =
-            evaluate_post_mix_asr_bytes(&partial_pack_asr, &build_id, &timeline_sha, &identity)
-                .expect("evaluate partial_pack_asr");
+        let partial = evaluate_post_mix_asr(&partial_pack_asr, &mix, info)
+            .expect("evaluate partial_pack_asr");
         assert_eq!(partial.state, PostMixAsrState::PartialCoverage);
         assert!(!partial.complete);
         assert_eq!(partial.uncovered_ranges, vec![[48_000, 96_000]]);
         assert_eq!(partial.segment_count, 1);
 
         let full_transcript = serde_json::to_vec(&serde_json::json!({
-            "mix_sha256": identity.mix_sha256,
+            "mix_sha256": mix_sha,
             "coverage": [[0, 48_000], [48_000, 96_000]],
             "segments": [{"text": "はじめ", "range": [0, 48_000]}]
         }))
         .expect("serialize full_transcript");
         let report =
-            evaluate_post_mix_asr_bytes(&full_transcript, &build_id, &timeline_sha, &identity)
-                .expect("evaluate full_transcript");
+            evaluate_post_mix_asr(&full_transcript, &mix, info).expect("evaluate full_transcript");
         assert_eq!(report.state, PostMixAsrState::Measured);
         assert!(report.complete);
         assert!(report.uncovered_ranges.is_empty());
 
         let gapped_transcript = serde_json::to_vec(&serde_json::json!({
-            "mix_sha256": identity.mix_sha256,
+            "mix_sha256": mix_sha,
             "coverage": [[0, 30_000], [60_000, 96_000]],
             "segments": [{"text": "はじめ", "range": [0, 30_000]}]
         }))
         .expect("serialize gapped_transcript");
-        let gapped =
-            evaluate_post_mix_asr_bytes(&gapped_transcript, &build_id, &timeline_sha, &identity)
-                .expect("evaluate gapped_transcript");
+        let gapped = evaluate_post_mix_asr(&gapped_transcript, &mix, info)
+            .expect("evaluate gapped_transcript");
         assert_eq!(gapped.state, PostMixAsrState::PartialCoverage);
         assert!(!gapped.complete);
         assert_eq!(gapped.uncovered_ranges, vec![[30_000, 60_000]]);
@@ -1457,20 +1442,15 @@ mod tests {
             "segments": []
         }))
         .expect("serialize wrong_sha");
-        assert!(
-            evaluate_post_mix_asr_bytes(&wrong_sha, &build_id, &timeline_sha, &identity).is_err()
-        );
+        assert!(evaluate_post_mix_asr(&wrong_sha, &mix, info).is_err());
 
         let out_of_bounds = serde_json::to_vec(&serde_json::json!({
-            "mix_sha256": identity.mix_sha256,
+            "mix_sha256": mix_sha,
             "coverage": [[0, 100_000]],
             "segments": []
         }))
         .expect("serialize out_of_bounds");
-        assert!(
-            evaluate_post_mix_asr_bytes(&out_of_bounds, &build_id, &timeline_sha, &identity)
-                .is_err()
-        );
+        assert!(evaluate_post_mix_asr(&out_of_bounds, &mix, info).is_err());
     }
 
     #[test]

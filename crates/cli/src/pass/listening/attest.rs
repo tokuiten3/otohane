@@ -10,9 +10,9 @@ use serde_json::{json, Value};
 
 use super::{
     ensure_output_writable,
-    evidence::normalized_hash,
     facts::{self, Authority, Confidence, DropFact, FactClass, FactStore, FACTS_SCHEMA},
     log_check::{verify_log, LogReport, MediaSpec},
+    normalized_hash,
     pack::{DropPack, MixPack, DROP_PACK_SCHEMA, MIX_PACK_SCHEMA},
     publish_json_bytes_exclusive,
     receipt::{self, Kind},

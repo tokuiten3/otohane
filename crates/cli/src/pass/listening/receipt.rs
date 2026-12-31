@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     attest::{self, DropAnswer, MixAnswer, MixAttestation},
-    evidence::normalized_hash,
     facts::{Authority, DropFact},
+    normalized_hash,
     pack::{DropPack, MixPack},
     write_audio_ranges, Frames,
 };

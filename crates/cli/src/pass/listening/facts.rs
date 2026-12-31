@@ -13,8 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{
-    evidence::normalized_hash,
-    hash_audio_range,
+    hash_audio_range, normalized_hash,
     receipt::{self, verified_drop_facts},
 };
 use crate::pass::read;
