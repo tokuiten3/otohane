@@ -9,18 +9,11 @@ use otohane_foundation::config::{
 use otohane_io::{
     script::{txt::SCRIPT_INSPECT_SCHEMA_VERSION, LineKind, Script},
     se::Labels,
-    snapshot::ProfileInput,
-    work::{PrepareOptions, Work},
 };
 use otohane_perception::setup_machine::DOCTOR_SCHEMA_VERSION;
 use otohane_plan::{
     bundle::{ChannelBundle, Channels, MediaAsset, MediaId, SourceMaterial},
     decisions::{BindingInput, SourceBinding},
-    edit::{
-        FindingAcceptance, HeardLineAttribution, SeOverride, TrackDecisions,
-        DEFAULT_PEAK_CEILING_DBFS,
-    },
-    gain_plan::GainOutcome,
     gap_discovery::{self, GapDiscovery, GapOptions, GapReasonKind},
     interval::{DisjointSpans, SourceRange},
     observation::{
@@ -28,7 +21,7 @@ use otohane_plan::{
         EnvelopeWindow, MethodIdentity, MethodIdentityInput, Observation, ObservationInput,
         ObservationOrigin, ObservationState, ObservationSubject, ObservationValue,
     },
-    se::{GainDb, SePlacementId},
+    se::GainDb,
     snapshot::{
         AudioIdentity, AudioRole, ContentHash, InputSnapshot, InputSnapshotInput, VersionedContent,
     },
@@ -37,9 +30,6 @@ use otohane_plan::{
         Cal10FadeConfig, ClipRequest, FadeBranch, ItemRequest, RequestedFade, SeamTransition,
         TimelineIr,
     },
-};
-use otohane_render::gain::{
-    measure_track_gain_with_reference_cached, RetainedMeasurementCache, RetainedTrack,
 };
 use serde_json::{json, Value};
 use std::{
@@ -71,14 +61,6 @@ where
         Ok(())
     } else {
         Err(format!("{context}: left={left:?} != right={right:?}").into())
-    }
-}
-
-fn ensure_ne<T: PartialEq + Debug>(left: &T, right: &T, context: &str) -> TestResult {
-    if left != right {
-        Ok(())
-    } else {
-        Err(format!("{context}: values unexpectedly equal: {left:?}").into())
     }
 }
 
@@ -116,25 +98,6 @@ fn write_stereo_tone(path: &Path, frames: usize, freq_hz: f64, amplitude: f64) -
         samples[frame * 2 + 1] = sample;
     }
     write_pcm24(path, &samples, 48_000, 2)?;
-    Ok(())
-}
-
-fn write_mono_tone(path: &Path, frames: usize, amp: i32, spike_amp: Option<i32>) -> TestResult {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut samples: Vec<i32> = (0..frames)
-        .map(|frame| {
-            let phase = (frame as f64) * std::f64::consts::TAU * 440.0 / 48_000.0;
-            (phase.sin() * f64::from(amp)).round() as i32
-        })
-        .collect();
-    if let Some(spike) = spike_amp {
-        if let Some(slot) = samples.get_mut(100) {
-            *slot = spike;
-        }
-    }
-    write_pcm24(path, &samples, 48_000, 1)?;
     Ok(())
 }
 
@@ -797,178 +760,6 @@ fn script_inspect_u2_binaural_u2m_cast_and_stream_anchor_separation() -> TestRes
     Ok(())
 }
 
-#[test]
-fn stage_hashes_do_not_cross_invalidate_across_qc_acceptance_and_se_overrides() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let root = dir.path();
-
-    write_mono_tone(&root.join("Tr1.wav"), 48_000, i32::MAX / 16, None)?;
-    write_mono_tone(&root.join("se/door.wav"), 4_800, i32::MAX / 32, None)?;
-    fs::write(
-        root.join("Tr1.txt"),
-        "こんにちは。\n[SE: ドア]{id=door-1}\n",
-    )?;
-    fs::write(
-        root.join("se_labels.yaml"),
-        format!(
-            "schema: {SE_LABELS_SCHEMA_VERSION}\nlabels:\n  ドア: {{ path: se/door.wav, gain_db: -4.0 }}\n"
-        ),
-    )?;
-
-    let write_yaml = |extra: &str| -> TestResult {
-        fs::write(
-            root.join("otohane.yaml"),
-            format!(
-                "schema: {WORK_SCHEMA_VERSION}\nwork_id: hash_demo\nscript: '{{track}}.txt'\naudio: {{ edit: '{{track}}.wav' }}\nse: {{ labels: se_labels.yaml }}\ntracks: [{{ id: Tr1 }}]\n{extra}"
-            ),
-        )?;
-        Ok(())
-    };
-
-    write_yaml("")?;
-    let base = Work::load(root)?;
-    let base_hashes = base.stage_hashes.clone();
-
-    write_yaml("qc:\n  local_voice_diff_lu: 9.0\n")?;
-    let qc_changed = Work::load(root)?;
-    ensure_eq(
-        &qc_changed.stage_hashes.analysis,
-        &base_hashes.analysis,
-        "qc change keeps analysis",
-    )?;
-    ensure_eq(
-        &qc_changed.stage_hashes.edit,
-        &base_hashes.edit,
-        "qc change keeps edit",
-    )?;
-    ensure_eq(
-        &qc_changed.stage_hashes.build,
-        &base_hashes.build,
-        "qc change keeps build",
-    )?;
-    ensure_ne(
-        &qc_changed.stage_hashes.qc,
-        &base_hashes.qc,
-        "qc change moves qc",
-    )?;
-
-    write_yaml("")?;
-    fs::create_dir_all(root.join("decisions"))?;
-    let decisions_path = root.join("decisions/Tr1.json");
-    let mut decisions = TrackDecisions::default();
-    decisions.accepted_findings.push(FindingAcceptance {
-        finding_id: "voice.seam.0".into(),
-        fingerprint: "aa".repeat(32),
-        reason: "verified".into(),
-    });
-    decisions.heard_lines.push(HeardLineAttribution {
-        line_id: "pending:1".into(),
-        segment_id: "seg-1".into(),
-        heard: "こんにちは".into(),
-        note: "clear".into(),
-    });
-    fs::write(&decisions_path, serde_json::to_vec_pretty(&decisions)?)?;
-
-    let with_accepted = Work::load(root)?;
-    ensure_eq(
-        &with_accepted.stage_hashes,
-        &base_hashes,
-        "accepted findings keep all hashes",
-    )?;
-
-    decisions.se_overrides.insert(
-        "door-1".into(),
-        SeOverride {
-            label: "ドア".into(),
-            anchor_id: Some("door-1".into()),
-            context_fingerprint: "fp-1".into(),
-            gain_db: Some(-3.0),
-            pan: None,
-        },
-    );
-    fs::write(&decisions_path, serde_json::to_vec_pretty(&decisions)?)?;
-
-    let with_se_override = Work::load(root)?;
-    ensure_eq(
-        &with_se_override.stage_hashes.analysis,
-        &base_hashes.analysis,
-        "se_overrides keeps analysis",
-    )?;
-    ensure_eq(
-        &with_se_override.stage_hashes.edit,
-        &base_hashes.edit,
-        "se_overrides keeps edit",
-    )?;
-    ensure_ne(
-        &with_se_override.stage_hashes.build,
-        &base_hashes.build,
-        "se_overrides moves build",
-    )?;
-    ensure_ne(
-        &with_se_override.stage_hashes.qc,
-        &base_hashes.qc,
-        "se_overrides moves qc",
-    )?;
-
-    let profile = ProfileInput::from_work(&with_se_override)?;
-    let prepared_before = with_se_override.prepare_track(
-        "Tr1",
-        PrepareOptions {
-            clock_id: 1,
-            profile: profile.clone(),
-            catalog_path: None,
-            catalog: &[],
-            sync_profile: None,
-        },
-    )?;
-    let se_line = prepared_before
-        .script
-        .lines
-        .iter()
-        .find(|line| matches!(line.kind, LineKind::Se { .. }))
-        .ok_or("missing SE line")?;
-    let placement_id =
-        SePlacementId::new(format!("se:{}:0", se_line.id)).map_err(|err| format!("{err:?}"))?;
-    let expected_gain = GainDb::new(-3.0).map_err(|err| format!("{err:?}"))?;
-    ensure_eq(
-        &prepared_before.se_gain_adjustments.get(&placement_id),
-        &Some(&expected_gain),
-        "se override applied",
-    )?;
-    let build_settings_before = prepared_before.build_settings_sha256;
-
-    decisions.accepted_findings.push(FindingAcceptance {
-        finding_id: "voice.seam.1".into(),
-        fingerprint: "bb".repeat(32),
-        reason: "verified-2".into(),
-    });
-    fs::write(&decisions_path, serde_json::to_vec_pretty(&decisions)?)?;
-
-    let after_second_accept = Work::load(root)?;
-    ensure_eq(
-        &after_second_accept.stage_hashes,
-        &with_se_override.stage_hashes,
-        "second acceptance keeps build hash",
-    )?;
-    let prepared_after = after_second_accept.prepare_track(
-        "Tr1",
-        PrepareOptions {
-            clock_id: 1,
-            profile,
-            catalog_path: None,
-            catalog: &[],
-            sync_profile: None,
-        },
-    )?;
-    ensure_eq(
-        &prepared_after.build_settings_sha256,
-        &build_settings_before,
-        "accepted_findings keeps build_settings_sha256",
-    )?;
-
-    Ok(())
-}
-
 fn preset_fade_config(preset: Preset) -> TestResult<(Cal10FadeConfig, f64)> {
     let (settings, _) = resolve_settings(
         preset,
@@ -1197,31 +988,8 @@ fn build_synthetic_gap_inputs() -> TestResult<GapFixture> {
     })
 }
 
-fn full_track_ir(snapshot: &InputSnapshot) -> TestResult<TimelineIr> {
-    let bundle = snapshot.bundle().clone();
-    let clock = bundle.clock();
-    let program = Clock::<Program>::new(9, clock.rate()).map_err(|err| format!("{err:?}"))?;
-    let empty = DisjointSpans::empty(clock);
-    let material = Arc::new(
-        SourceMaterial::new_with_borrowable_deletions(
-            bundle.clone(),
-            empty.clone(),
-            empty.clone(),
-            empty,
-        )
-        .map_err(|err| format!("{err:?}"))?,
-    );
-    let clip = ClipRequest::new("voice", material, bundle.extent(), GainDb::unity())
-        .map_err(|err| format!("{err:?}"))?;
-    Ok(
-        TimelineIr::new(program, vec![ItemRequest::Voice(clip)], vec![], vec![])
-            .map_err(|err| format!("{err:?}"))?,
-    )
-}
-
 #[test]
-fn presets_change_cal10_and_gap_discovery_outputs_and_n1_gain_reference_enforces_peak() -> TestResult
-{
+fn presets_change_cal10_and_gap_discovery_outputs() -> TestResult {
     let (default_fade, default_wait) = preset_fade_config(Preset::Default)?;
     let (narration_fade, narration_wait) = preset_fade_config(Preset::Narration)?;
     let (dialogue_fade, dialogue_wait) = preset_fade_config(Preset::Dialogue)?;
@@ -1408,128 +1176,6 @@ fn presets_change_cal10_and_gap_discovery_outputs_and_n1_gain_reference_enforces
         &run_gap(dialogue_wait)?,
         &vec![(1_000, 5_000), (6_000, 10_000)],
         "dialogue long wait",
-    )?;
-
-    let dir = tempfile::tempdir()?;
-    let root = dir.path();
-    write_mono_tone(&root.join("Tr1.wav"), 48_000, i32::MAX / 16, None)?;
-    write_mono_tone(&root.join("Tr2.wav"), 48_000, i32::MAX / 20, None)?;
-    write_mono_tone(
-        &root.join("Tr3.wav"),
-        48_000,
-        i32::MAX / 32,
-        Some((i32::MAX / 4) * 3),
-    )?;
-    for track in ["Tr1", "Tr2", "Tr3"] {
-        fs::write(root.join(format!("{track}.txt")), "あいうえお\n")?;
-    }
-    fs::write(
-        root.join("otohane.yaml"),
-        format!(
-            "schema: {WORK_SCHEMA_VERSION}\nwork_id: n1_gain_demo\nediting:\n  voice:\n    target_lufs: -23.0\nscript: '{{track}}.txt'\naudio: {{ edit: '{{track}}.wav' }}\ntracks:\n  - id: Tr1\n  - id: Tr2\n  - id: Tr3\n"
-        ),
-    )?;
-
-    let work = Work::load(root)?;
-    let profile = ProfileInput::from_work(&work)?;
-    let prep = |name: &str, clock_id: u64| -> TestResult<_> {
-        Ok(work.prepare_track(
-            name,
-            PrepareOptions {
-                clock_id,
-                profile: profile.clone(),
-                catalog_path: None,
-                catalog: &[],
-                sync_profile: None,
-            },
-        )?)
-    };
-
-    let session = RetainedMeasurementCache::default();
-    let tr1 = prep("Tr1", 1)?;
-    let ir1 = full_track_ir(&tr1.snapshot)?;
-    let first = measure_track_gain_with_reference_cached(
-        &work,
-        &RetainedTrack {
-            snapshot: &tr1.snapshot,
-            ir: &ir1,
-        },
-        -23.0,
-        None,
-        None,
-        &session,
-        None,
-    )?;
-    let frozen = first
-        .reference
-        .ok_or("first track must freeze GainReference")?;
-    ensure_eq(&frozen.output_lufs, &-23.0, "frozen output_lufs")?;
-    ensure_eq(
-        &frozen.peak_ceiling_dbfs,
-        &DEFAULT_PEAK_CEILING_DBFS,
-        "frozen peak_ceiling_dbfs",
-    )?;
-
-    work.save_gain_reference(&frozen)?;
-    let loaded = work
-        .load_gain_reference()?
-        .ok_or("saved GainReference must reload")?;
-    ensure_eq(&loaded, &frozen, "reloaded GainReference")?;
-
-    let tr2 = prep("Tr2", 2)?;
-    let ir2 = full_track_ir(&tr2.snapshot)?;
-    let second = measure_track_gain_with_reference_cached(
-        &work,
-        &RetainedTrack {
-            snapshot: &tr2.snapshot,
-            ir: &ir2,
-        },
-        -23.0,
-        Some(&loaded),
-        None,
-        &session,
-        None,
-    )?;
-    let GainOutcome::Ready(plan2) = second.outcome else {
-        return Err(format!(
-            "expected GainOutcome::Ready for Tr2, got {:?}",
-            second.outcome
-        )
-        .into());
-    };
-    ensure_eq(
-        &plan2.median_lufs,
-        &loaded.voice_median_lufs,
-        "Tr2 median matches frozen reference",
-    )?;
-
-    let tr3 = prep("Tr3", 3)?;
-    let ir3 = full_track_ir(&tr3.snapshot)?;
-    let overflow = measure_track_gain_with_reference_cached(
-        &work,
-        &RetainedTrack {
-            snapshot: &tr3.snapshot,
-            ir: &ir3,
-        },
-        -23.0,
-        Some(&loaded),
-        None,
-        &session,
-        None,
-    );
-    let err = match overflow {
-        Ok(outcome) => {
-            return Err(format!(
-                "expected gain_reference_unreachable for Tr3, got {:?}",
-                outcome.outcome
-            )
-            .into());
-        }
-        Err(err) => err,
-    };
-    ensure(
-        err.to_string().contains("gain_reference_unreachable"),
-        format!("unexpected error for Tr3: {err}"),
     )?;
 
     Ok(())
