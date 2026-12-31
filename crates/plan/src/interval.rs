@@ -88,20 +88,13 @@ impl<C: Coordinate> DisjointSpans<C> {
             return Err(Error::ClockMismatch);
         }
         spans.sort_by_key(|r| r.start().value());
-        let mut out: Vec<Interval<C>> = Vec::new();
-        for span in spans {
-            if let Some(last) = out.last_mut() {
-                if span.start().value() < last.end().value() {
-                    return Err(Error::Overlap);
-                }
-                if span.start() == last.end() {
-                    *last = Interval::new(last.start(), span.end())?;
-                    continue;
-                }
-            }
-            out.push(span);
+        if spans
+            .windows(2)
+            .any(|pair| pair[1].start().value() < pair[0].end().value())
+        {
+            return Err(Error::Overlap);
         }
-        Ok(Self { clock, spans: out })
+        Self::covering(clock, spans)
     }
     pub fn empty(clock: Clock<C>) -> Self {
         Self {
@@ -165,7 +158,7 @@ impl<C: Coordinate> DisjointSpans<C> {
             }
             out.push(span);
         }
-        Self::new(clock, out)
+        Ok(Self { clock, spans: out })
     }
     pub fn intersection(&self, other: &Self) -> Result<Self> {
         if self.clock != other.clock {
