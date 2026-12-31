@@ -8,6 +8,7 @@ use std::net::IpAddr;
 
 mod client;
 mod key;
+pub mod windows;
 pub use client::Client;
 pub(crate) use key::read_key;
 
@@ -92,6 +93,3 @@ pub(crate) fn validate_descriptor(value: &Value) -> Result<()> {
     }
     Ok(())
 }
-
-#[cfg(any(unix, windows))]
-pub mod windows;

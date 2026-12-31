@@ -1,30 +1,30 @@
 use crate::{digest::is_sha256_hex, Error, Result};
+use otohane_audio::media::audio_io::sound_info;
+use otohane_dsp::numeric::pairwise_sum;
 use serde::{Deserialize, Serialize};
-#[cfg(any(unix, windows))]
-use {
-    otohane_audio::media::audio_io::sound_info,
-    otohane_dsp::numeric::pairwise_sum,
-    serde_json::Value,
-    sha2::{Digest, Sha256},
-    std::fs::File,
-    std::io::{self, Read, Seek},
-    std::path::{Path, PathBuf},
-    std::time::Duration,
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    fs::File,
+    io::{self, Read, Seek},
+    path::{Path, PathBuf},
+    time::Duration,
 };
 
 pub const PREPARATION_SCHEMA: &str = "otohane.asr-preparation.v2";
 pub const FILTER_MONO: &str = "pan=mono|c0=c0,aresample=16000";
 pub const FILTER_STEREO: &str = "pan=mono|c0=0.5*c0+0.5*c1,aresample=16000";
-const MIN_S: f64 = 12.0;
-const MAX_S: f64 = 24.0;
-const RMS_WIN_MS: u64 = 20;
-const SMOOTH_MS: u64 = 200;
 const RATE: usize = 16_000;
-#[cfg(any(unix, windows))]
+const MIN_SECONDS: usize = 12;
+const MAX_SECONDS: usize = 24;
+const RMS_WIN_MS: usize = 20;
+const SMOOTH_MS: usize = 200;
+const MIN_SAMPLES: usize = MIN_SECONDS * RATE;
+const MAX_SAMPLES: usize = MAX_SECONDS * RATE;
+const WIN: usize = RATE * RMS_WIN_MS / 1000;
+const SMOOTH_FRAMES: usize = SMOOTH_MS / RMS_WIN_MS;
 pub(crate) const PREPARED_PCM_FMT: [u8; 16] =
     [1, 0, 1, 0, 0x80, 0x3e, 0, 0, 0, 0x7d, 0, 0, 2, 0, 16, 0];
-const WIN: usize = 320;
-#[cfg(any(unix, windows))]
 const DEFAULT_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(900);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -37,10 +37,10 @@ pub struct WindowPolicy {
 }
 
 pub const WINDOW_POLICY: WindowPolicy = WindowPolicy {
-    min_s: MIN_S,
-    max_s: MAX_S,
-    rms_win_ms: RMS_WIN_MS,
-    smooth_ms: SMOOTH_MS,
+    min_s: MIN_SECONDS as f64,
+    max_s: MAX_SECONDS as f64,
+    rms_win_ms: RMS_WIN_MS as u64,
+    smooth_ms: SMOOTH_MS as u64,
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -130,7 +130,6 @@ impl ObservationInput {
     }
 }
 
-#[cfg(any(unix, windows))]
 #[derive(Debug)]
 pub struct PreparedObservationInput {
     _directory: tempfile::TempDir,
@@ -138,7 +137,6 @@ pub struct PreparedObservationInput {
     pub input: ObservationInput,
 }
 
-#[cfg(any(unix, windows))]
 impl PreparedObservationInput {
     pub fn check_document(&self, document: &Value) -> Result<()> {
         let preparation: ObservationPreparation =
@@ -154,12 +152,10 @@ impl PreparedObservationInput {
     }
 }
 
-#[cfg(any(unix, windows))]
 fn file_sha256(path: &Path) -> Result<String> {
     crate::digest::file_sha256(&mut File::open(path)?, || Ok(()))
 }
 
-#[cfg(any(unix, windows))]
 pub(crate) fn prepared_pcm_range<R: Read + Seek>(reader: &mut R) -> Result<(u64, u64)> {
     let (fmt, (data_offset, data_size)) =
         otohane_audio::program::wav_readback::inspect_riff_wave(reader)
@@ -170,7 +166,6 @@ pub(crate) fn prepared_pcm_range<R: Read + Seek>(reader: &mut R) -> Result<(u64,
     Ok((data_offset, data_size))
 }
 
-#[cfg(any(unix, windows))]
 pub fn prepare_observation_input(
     source: &Path,
     source_sha256: &str,
@@ -190,7 +185,6 @@ pub fn prepare_observation_input(
     )
 }
 
-#[cfg(any(unix, windows))]
 fn prepare_with_timeout(
     source: &Path,
     source_sha256: &str,
@@ -284,7 +278,7 @@ fn prepare_with_timeout(
         let bytes = &block[..size];
         blob.update(bytes);
         pcm.update(bytes);
-        if samples_16k > 24 * RATE {
+        if samples_16k > MAX_SAMPLES {
             for frame in bytes.as_chunks::<2>().0.as_chunks::<WIN>().0 {
                 let samples = frame.map(|pair| f32::from(i16::from_le_bytes(pair)) / 32768.0);
                 levels.push(frame_level(&samples));
@@ -349,30 +343,31 @@ fn prepare_with_timeout(
     })
 }
 
-#[cfg(any(unix, windows))]
 fn frame_level(samples: &[f32; WIN]) -> f64 {
     let squared = samples.map(|sample| sample * sample);
     let rms = (pairwise_sum(&squared) / WIN as f32).sqrt().max(1e-10f32);
     f64::from(20.0f32 * rms.log10())
 }
 
-#[cfg(any(unix, windows))]
 fn windows_from_levels(n: usize, db: &[f64]) -> Vec<(usize, usize)> {
     let mut smooth = vec![0f64; db.len()];
     for (i, slot) in smooth.iter_mut().enumerate() {
-        let first = i.saturating_sub(5);
-        let end = (i + 5).min(db.len());
-        *slot = db[first..end].iter().map(|x| x * 0.1).sum();
+        let first = i.saturating_sub(SMOOTH_FRAMES / 2);
+        let end = (i + SMOOTH_FRAMES / 2).min(db.len());
+        *slot = db[first..end]
+            .iter()
+            .map(|x| x * (1.0 / SMOOTH_FRAMES as f64))
+            .sum();
     }
     let mut result = Vec::new();
     let mut start = 0;
     while start < n {
-        if n - start <= 24 * RATE {
+        if n - start <= MAX_SAMPLES {
             result.push((start, n));
             break;
         }
-        let lo = (start + 12 * RATE) / WIN;
-        let hi = (start + 24 * RATE) / WIN;
+        let lo = (start + MIN_SAMPLES) / WIN;
+        let hi = (start + MAX_SAMPLES) / WIN;
         let mut quiet = lo;
         for i in lo + 1..hi {
             if smooth[i] < smooth[quiet] {
@@ -390,24 +385,6 @@ fn windows_from_levels(n: usize, db: &[f64]) -> Vec<(usize, usize)> {
 #[cfg(unix)]
 mod tests {
     use super::*;
-    fn quiet_windows(samples: &[f32]) -> Result<Vec<(usize, usize)>> {
-        if samples.is_empty() || samples.iter().any(|x| !x.is_finite()) {
-            return Err(Error::value(
-                "prepared audio must be nonempty finite mono PCM",
-            ));
-        }
-        let n = samples.len();
-        if n <= 24 * RATE {
-            return Ok(vec![(0, n)]);
-        }
-        let db: Vec<_> = samples
-            .as_chunks::<WIN>()
-            .0
-            .iter()
-            .map(frame_level)
-            .collect();
-        Ok(windows_from_levels(n, &db))
-    }
     fn write_wav_s16(path: &Path, rate: u32, frames: &[i16]) {
         let mut bytes = Vec::new();
         let data = (frames.len() * 2) as u32;
@@ -528,9 +505,8 @@ mod tests {
     }
     #[test]
     fn covers_audio_and_uses_first_equal_minimum() {
-        let audio = vec![0.0; 50 * RATE];
         assert_eq!(
-            quiet_windows(&audio).unwrap(),
+            windows_from_levels(50 * RATE, &[-200.0; 50 * RATE / WIN]),
             vec![
                 (0, 12 * RATE),
                 (12 * RATE, 24 * RATE),
@@ -538,7 +514,5 @@ mod tests {
                 (36 * RATE, 50 * RATE)
             ]
         );
-        assert!(quiet_windows(&[]).is_err());
-        assert!(quiet_windows(&[f32::NAN]).is_err());
     }
 }
