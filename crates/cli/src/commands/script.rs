@@ -65,17 +65,16 @@ impl ScriptInspectArgs {
 
 pub(super) fn run(args: &[String]) -> io::Result<Value> {
     let parsed = ScriptInspectArgs::parse(args)?;
-    let cast: Option<BTreeMap<String, CastMember>> = match &parsed.cast {
+    let cast: BTreeMap<String, CastMember> = match &parsed.cast {
         CastSource::Work(work_dir) => extract_work_cast(work_dir)?,
         CastSource::Json(raw_json) => {
             let value: Value = serde_json::from_str(raw_json)
                 .map_err(|err| invalid(format!("invalid --cast JSON: {err}")))?;
-            let map = parse_cast_value(&value)?;
-            (!map.is_empty()).then_some(map)
+            parse_cast_value(&value)?
         }
-        CastSource::None => None,
+        CastSource::None => BTreeMap::new(),
     };
-    Script::inspect_json(&parsed.script, cast.as_ref()).or_invalid()
+    Script::inspect_json(&parsed.script, &cast).or_invalid()
 }
 
 #[cfg(test)]

@@ -139,7 +139,7 @@ impl ScriptInspectDocument {
 pub(super) fn from_compiled(
     script: &CompiledScript,
     text: &str,
-    cast: Option<&BTreeMap<String, CastMember>>,
+    cast: &BTreeMap<String, CastMember>,
 ) -> io::Result<ScriptInspectDocument> {
     let doc_val = script.raw();
     let mut inspect_cast = BTreeMap::new();
@@ -148,13 +148,13 @@ pub(super) fn from_compiled(
             let display_name = member["display_name"]
                 .as_str()
                 .or_else(|| member["name"].as_str())
-                .or_else(|| cast.and_then(|c| c.get(id)).map(|m| m.name.as_str()))
+                .or_else(|| cast.get(id).map(|m| m.name.as_str()))
                 .unwrap_or(id.as_str())
                 .to_owned();
             let acting = member["acting"]
                 .as_str()
                 .map(str::to_owned)
-                .or_else(|| cast.and_then(|c| c.get(id)).and_then(|m| m.acting.clone()));
+                .or_else(|| cast.get(id).and_then(|m| m.acting.clone()));
             inspect_cast.insert(
                 id.clone(),
                 InspectCastMember {
@@ -356,7 +356,7 @@ mod tests {
 葵：【正面・中】おはよう。
 凛：【右・近】おはよう！
 ";
-        let doc1 = parse_script_txt(original, Some(&cast)).expect("parse original");
+        let doc1 = parse_script_txt(original, &cast).expect("parse original");
 
         let edited_se_and_pause = "\
 トラック1：確認
@@ -365,7 +365,7 @@ mod tests {
 葵：【正面・中】おは[SE: 鳥の声]{id=bird-1}よう。
 凛[接続=即]：【右・近】おはよう！
 ";
-        let doc2 = parse_script_txt(edited_se_and_pause, Some(&cast)).expect("parse edited");
+        let doc2 = parse_script_txt(edited_se_and_pause, &cast).expect("parse edited");
         assert_eq!(dialogue_fingerprint(&doc1), dialogue_fingerprint(&doc2));
 
         let altered_dialogue = "\
@@ -374,7 +374,7 @@ mod tests {
 葵：【正面・中】こんばんは。
 凛：【右・近】おはよう！
 ";
-        let doc_bad = parse_script_txt(altered_dialogue, Some(&cast)).expect("parse altered");
+        let doc_bad = parse_script_txt(altered_dialogue, &cast).expect("parse altered");
         assert_ne!(dialogue_fingerprint(&doc1), dialogue_fingerprint(&doc_bad));
     }
 

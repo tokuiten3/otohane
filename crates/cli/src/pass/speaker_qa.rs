@@ -674,7 +674,7 @@ pub(crate) struct Publication<'a> {
     pub out: &'a Path,
     pub staging: Option<&'a Path>,
     pub track: &'a Track,
-    pub cast: Option<&'a BTreeMap<String, CastMember>>,
+    pub cast: &'a BTreeMap<String, CastMember>,
     pub edit: &'a Path,
     pub decisions: ContentHash,
     pub script: &'a Script,
@@ -1086,7 +1086,7 @@ impl VerifiedPublication {
 pub(crate) fn verify(
     root: &Path,
     track: &Track,
-    cast: Option<&BTreeMap<String, CastMember>>,
+    cast: &BTreeMap<String, CastMember>,
 ) -> io::Result<VerifiedPublication> {
     let super::build_report::VerifiedReport {
         build,

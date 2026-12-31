@@ -57,7 +57,7 @@ fn hash_se_catalog(
 
 fn collect_anchor_to_cue_ids(
     script_path: &Path,
-    cast: Option<&BTreeMap<String, CastMember>>,
+    cast: &BTreeMap<String, CastMember>,
     script: &Script,
     cue_ids: &BTreeSet<&str>,
 ) -> io::Result<BTreeMap<String, String>> {
@@ -98,7 +98,7 @@ fn collect_anchor_to_cue_ids(
 
 fn verify_recording_dialogue_fingerprint(
     track: &Track,
-    cast: Option<&BTreeMap<String, CastMember>>,
+    cast: &BTreeMap<String, CastMember>,
     decisions: Option<&TrackDecisions>,
 ) -> io::Result<()> {
     let Some(expected) =
@@ -130,7 +130,7 @@ struct SeOverrides {
 impl SeOverrides {
     fn resolve(
         track: &Track,
-        cast: Option<&BTreeMap<String, CastMember>>,
+        cast: &BTreeMap<String, CastMember>,
         script: &Script,
         decisions: Option<&TrackDecisions>,
     ) -> io::Result<Self> {
@@ -537,7 +537,7 @@ impl Work {
             }
             (None, None) => None,
         };
-        let cast = self.cast();
+        let cast = &self.cast;
         let editing = matches!(self.mode, WorkMode::Edit(_));
         let mut script = if editing {
             Script::load_with_cast(&track.script, cast)?
@@ -682,7 +682,7 @@ impl Work {
             return Ok(BTreeMap::new());
         }
         let decisions = super::load_track_decisions(&self.work_root, &track.name)?;
-        Ok(SeOverrides::resolve(track, self.cast(), script, decisions.as_ref())?.pans(script))
+        Ok(SeOverrides::resolve(track, &self.cast, script, decisions.as_ref())?.pans(script))
     }
 }
 
@@ -943,7 +943,7 @@ mod prepare_regression_tests {
         .unwrap();
         let work = Work::load(root).unwrap();
         let track = &work.tracks[0];
-        let script = Script::load_with_cast(&track.script, work.cast()).unwrap();
+        let script = Script::load_with_cast(&track.script, &work.cast).unwrap();
         let mut decisions = TrackDecisions::default();
         decisions.se_overrides.insert(
             "d".into(),
@@ -955,7 +955,7 @@ mod prepare_regression_tests {
                 pan: Some(0.5),
             },
         );
-        let applied = SeOverrides::resolve(track, work.cast(), &script, Some(&decisions)).unwrap();
+        let applied = SeOverrides::resolve(track, &work.cast, &script, Some(&decisions)).unwrap();
         let door = script
             .se_starts()
             .find(|(_, label, _)| *label == "扉")
@@ -1029,7 +1029,7 @@ mod prepare_regression_tests {
                 &PreparationContext::discover(),
             )
             .unwrap();
-        let applied: Vec<_> = Script::load_with_cast(&root.join("Tr1.txt"), work.cast())
+        let applied: Vec<_> = Script::load_with_cast(&root.join("Tr1.txt"), &work.cast)
             .unwrap()
             .lines
             .iter()
@@ -1164,7 +1164,7 @@ mod prepare_regression_tests {
         )
         .unwrap();
 
-        let inspected = Script::inspect(&root.join("Tr1.txt"), None).unwrap();
+        let inspected = Script::inspect(&root.join("Tr1.txt"), &BTreeMap::new()).unwrap();
         let fingerprint = crate::script::inspect::dialogue_fingerprint(&inspected);
         let mut decisions = TrackDecisions::default();
         decisions.script_bindings.recording_dialogue_sha256 = Some(fingerprint);

@@ -151,10 +151,6 @@ impl Work {
         &self.work_root
     }
 
-    pub fn cast(&self) -> Option<&BTreeMap<String, CastMember>> {
-        (!self.cast.is_empty()).then_some(&self.cast)
-    }
-
     pub fn gain_reference_path(&self) -> PathBuf {
         gain_reference_path(&self.output)
     }

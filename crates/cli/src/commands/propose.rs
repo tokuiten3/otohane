@@ -198,7 +198,7 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
             .collect();
         otohane_io::edit_v4::encode_draft(&work.work_id, &track.name, &voices)?
     } else {
-        let slots = Script::load_with_cast(&track.script, work.cast())?.voice_slots()?;
+        let slots = Script::load_with_cast(&track.script, &work.cast)?.voice_slots()?;
         let mut voices = BTreeMap::new();
         for (speaker, proposal) in track.voices.keys().zip(proposals) {
             let ledger = VoiceLedger::new(

@@ -188,7 +188,7 @@ impl Runner<'_> {
         let Some(directory) = directory else {
             return Ok(vec![]);
         };
-        let script = super::Script::load_with_cast(&track.script, self.work.cast())?;
+        let script = super::Script::load_with_cast(&track.script, &self.work.cast)?;
         pass::published_se_levels(&directory, &track.name, &script)
             .map_err(VoicePassError::InvalidReport)
     }
@@ -387,7 +387,7 @@ impl Runner<'_> {
     ) -> Result<VoicePassOutcome, VoicePassError> {
         let build = BuildId::parse_hex(&published.build_id)?;
         let root = self.paths(track).published_build(build);
-        let cast = self.work.cast();
+        let cast = &self.work.cast;
         let verified = pass::speaker_qa::verify(&root, track, cast)?;
         let config = &verified.config;
         published.locate(self.work.work_root())?;
@@ -561,7 +561,7 @@ impl Runner<'_> {
         if tracks.len() != inputs.len() {
             return Ok(false);
         }
-        let cast = self.work.cast();
+        let cast = &self.work.cast;
         for track in tracks {
             let Some(input) = inputs.get(&track.project_id) else {
                 return Ok(false);

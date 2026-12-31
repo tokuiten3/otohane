@@ -646,7 +646,8 @@ mod tests {
 
         let script = Script::load(&work.join("script.txt")).expect("load script");
         assert_eq!(script.se_cues().count(), 1);
-        let inspected = Script::inspect_json(&work.join("script.txt"), None).expect("inspect");
+        let inspected =
+            Script::inspect_json(&work.join("script.txt"), &Default::default()).expect("inspect");
         assert_eq!(inspected["mode"], "u2");
 
         let labels = Labels::load_in_work(&work.join("se_labels.yaml"), &work, &[])

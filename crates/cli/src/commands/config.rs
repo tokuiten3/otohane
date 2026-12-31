@@ -446,18 +446,15 @@ pub(super) fn parse_cast_value(value: &Value) -> io::Result<BTreeMap<String, Cas
     Ok(cast)
 }
 
-pub(super) fn extract_work_cast(
-    work_dir: &Path,
-) -> io::Result<Option<BTreeMap<String, CastMember>>> {
+pub(super) fn extract_work_cast(work_dir: &Path) -> io::Result<BTreeMap<String, CastMember>> {
     let (_, _, doc) = read_work_yaml(work_dir)?;
     let map = doc
         .as_object()
         .ok_or_else(|| invalid("otohane.yaml must be a YAML mapping"))?;
     let Some(cast_value) = map.get("cast") else {
-        return Ok(None);
+        return Ok(BTreeMap::new());
     };
-    let cast = parse_cast_value(cast_value)?;
-    Ok((!cast.is_empty()).then_some(cast))
+    parse_cast_value(cast_value)
 }
 
 impl WorkSeInfo {
@@ -466,7 +463,7 @@ impl WorkSeInfo {
             return Ok(None);
         };
         let path = self.root.join(expand_track_path(template, &track.id)?);
-        Script::load_with_cast(&path, (!self.cast.is_empty()).then_some(&self.cast)).map(Some)
+        Script::load_with_cast(&path, &self.cast).map(Some)
     }
 }
 

@@ -63,19 +63,19 @@ fn inspect_output_and_dialogue_fingerprint_are_stable() {
         (
             "solo.txt",
             "solo.inspect",
-            None,
+            &BTreeMap::new(),
             "60aefb56b450432eccc5358df6d460b65e4d47ae10431e614e894d49450a93d9",
         ),
         (
             "duet.txt",
             "duet.inspect",
-            Some(&cast),
+            &cast,
             "54609cc18877ca96fccede35c2c27560dc441044f9ae06c865ad4edfa8ddfb57",
         ),
         (
             "compiled.yaml",
             "compiled.inspect",
-            None,
+            &BTreeMap::new(),
             "c5192e95384f33f9e57f7c739db7005e8d635e7a7d8f105105fbe3b85feb0556",
         ),
     ] {
@@ -139,7 +139,7 @@ fn speaker_turns_report_the_line_that_breaks_them() {
         ("[同時]\n葵：あ\n葵：い\n", "3行: 同時話者が不正です"),
     ] {
         fs::write(&path, text).unwrap();
-        let error = Script::inspect(&path, Some(&cast)).unwrap_err();
+        let error = Script::inspect(&path, &cast).unwrap_err();
         assert_eq!(error.to_string(), expected, "{text:?}");
     }
 }

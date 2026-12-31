@@ -31,7 +31,7 @@ impl SessionLevels {
 }
 pub(super) fn session_levels(
     tracks: &[(&Track, Timeline)],
-    cast: Option<&BTreeMap<String, otohane_foundation::config::CastMember>>,
+    cast: &BTreeMap<String, otohane_foundation::config::CastMember>,
 ) -> io::Result<SessionLevels> {
     let mut measurements = BTreeMap::<Session, Vec<f64>>::new();
     let mut references = BTreeMap::new();
@@ -160,8 +160,8 @@ mod tests {
             let t=json!({"schema":"otohane.timeline.v3","program_clock":48000,"program_frames":48000,"lanes":lanes,"blocks":{"b0001":[0,48000],"b0002":[0,48000]}});
             (track,Timeline::decode(&serde_json::to_vec(&t).unwrap()).unwrap())
         }).collect::<Vec<_>>();
-        let all = session_levels(&tracks, None).unwrap();
-        let single = session_levels(&tracks[..1], None).unwrap();
+        let all = session_levels(&tracks, &BTreeMap::new()).unwrap();
+        let single = session_levels(&tracks[..1], &BTreeMap::new()).unwrap();
         assert_eq!(all.levels, single.levels);
         assert_eq!(all.levels[&("b".into(), "booth".into())], -42.);
         assert!((all.levels[&("a".into(), "booth".into())] + 23.).abs() < 0.2);

@@ -153,7 +153,7 @@ pub(crate) fn propose_lane(
     map_path: Option<&Path>,
     cache_path: Option<&Path>,
 ) -> io::Result<LaneProposal> {
-    let mut script = Script::load_with_cast(&lane.script, work.cast())?;
+    let mut script = Script::load_with_cast(&lane.script, &work.cast)?;
     let slots = match &lane.speaker {
         Some(speaker) => {
             let slots = script.voice_slots()?.remove(speaker);
@@ -250,7 +250,7 @@ struct PreparedLane {
 
 impl PreparedLane {
     fn load(work: &Work, analysis: &Path, track: Track) -> io::Result<Self> {
-        let mut script = Script::load_with_cast(&track.script, work.cast())?;
+        let mut script = Script::load_with_cast(&track.script, &work.cast)?;
         if let Some(speaker) = &track.speaker {
             script.retain_voice(speaker)?;
         }

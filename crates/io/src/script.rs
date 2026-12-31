@@ -270,19 +270,16 @@ impl Script {
     }
 
     pub fn load(path: &Path) -> io::Result<Self> {
-        Self::read_with_cast(path, None, true)
+        Self::read_with_cast(path, &BTreeMap::new(), true)
     }
 
-    pub fn load_with_cast(
-        path: &Path,
-        cast: Option<&BTreeMap<String, CastMember>>,
-    ) -> io::Result<Self> {
+    pub fn load_with_cast(path: &Path, cast: &BTreeMap<String, CastMember>) -> io::Result<Self> {
         Self::read_with_cast(path, cast, true)
     }
 
     pub fn inspect(
         path: &Path,
-        cast: Option<&BTreeMap<String, CastMember>>,
+        cast: &BTreeMap<String, CastMember>,
     ) -> io::Result<inspect::ScriptInspectDocument> {
         let mut text = String::new();
         open_source(path)?.read_to_string(&mut text)?;
@@ -301,18 +298,18 @@ impl Script {
 
     pub fn inspect_json(
         path: &Path,
-        cast: Option<&BTreeMap<String, CastMember>>,
+        cast: &BTreeMap<String, CastMember>,
     ) -> io::Result<serde_json::Value> {
         Self::inspect(path, cast)?.to_json()
     }
 
     pub fn load_without_se(path: &Path) -> io::Result<Self> {
-        Self::read_with_cast(path, None, false)
+        Self::read_with_cast(path, &BTreeMap::new(), false)
     }
 
     fn read_with_cast(
         path: &Path,
-        cast: Option<&BTreeMap<String, CastMember>>,
+        cast: &BTreeMap<String, CastMember>,
         interpret_cues: bool,
     ) -> io::Result<Self> {
         let mut text = String::new();
@@ -321,7 +318,7 @@ impl Script {
         if Self::is_compiled(path) {
             return compiled::load(&text, sha256, interpret_cues);
         }
-        if cast.is_some_and(|map| map.len() >= 2) {
+        if cast.len() >= 2 {
             let compiled = txt::parse_script_txt(&text, cast)?.into_compiled();
             return compiled::load_value(compiled, sha256, interpret_cues);
         }
@@ -398,7 +395,7 @@ mod tests {
         )
         .expect("write U2M");
         let cast = two_speaker_cast();
-        let mut script = Script::load_with_cast(&path, Some(&cast)).expect("load_with_cast");
+        let mut script = Script::load_with_cast(&path, &cast).expect("load_with_cast");
         assert!(script.compiled.is_some());
         let speakers = script.speakers().expect("speakers");
         assert_eq!(
@@ -414,7 +411,7 @@ mod tests {
         let mut other = script.clone();
         other.retain_voice("b").unwrap();
         assert!(other.pause_targets().is_empty());
-        let inspected = Script::inspect_json(&path, Some(&cast)).expect("inspect_json");
+        let inspected = Script::inspect_json(&path, &cast).expect("inspect_json");
         assert_eq!(inspected["schema"], inspect::SCRIPT_INSPECT_SCHEMA_VERSION);
         assert_eq!(inspected["mode"], "u2m");
         assert_eq!(inspected["track"], "Tr1");
@@ -438,7 +435,7 @@ mod tests {
         .expect("write u2 unified");
 
         let loaded = Script::load(&path).expect("Script::load u2");
-        let inspected = Script::inspect(&path, None).expect("Script::inspect u2");
+        let inspected = Script::inspect(&path, &BTreeMap::new()).expect("Script::inspect u2");
 
         let loaded_dialogues: Vec<&str> = loaded.dialogue().map(|(_, text)| text).collect();
         let inspect_dialogues: Vec<&str> = inspected
@@ -488,7 +485,7 @@ mod tests {
         )
         .expect("write bad binaural");
         assert!(Script::load(&bad_binaural).is_err());
-        assert!(Script::inspect(&bad_binaural, None).is_err());
+        assert!(Script::inspect(&bad_binaural, &BTreeMap::new()).is_err());
     }
 
     #[test]
@@ -606,7 +603,8 @@ timeline:
         assert_eq!(loaded.events["se0001"].angle, Some(90.0));
         assert_eq!(loaded.events["se0002"].angle, Some(0.0));
 
-        let inspected = Script::inspect(&lookahead_path, None).expect("inspect uppercase YAML");
+        let inspected =
+            Script::inspect(&lookahead_path, &BTreeMap::new()).expect("inspect uppercase YAML");
         assert_eq!(inspected.cast["a"].display_name, "葵");
         assert_eq!(inspected.timeline[0]["display_no"], 1);
         assert_eq!(inspected.timeline[3]["display_no"], 2);
@@ -710,7 +708,7 @@ timeline:
                 "Script::load must reject {name}"
             );
             assert!(
-                Script::inspect(&path, None).is_err(),
+                Script::inspect(&path, &BTreeMap::new()).is_err(),
                 "Script::inspect must reject {name}"
             );
         }
@@ -750,7 +748,7 @@ timeline:
             let err = Script::load(&path).expect_err(&format!("expected failure for {name}"));
             assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{name}: {err}");
             assert!(
-                Script::inspect(&path, None).is_err(),
+                Script::inspect(&path, &BTreeMap::new()).is_err(),
                 "Script::inspect must also reject {name}"
             );
         }
@@ -761,7 +759,8 @@ timeline:
             "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}}\ntimeline:\n  - {id: b0001, kind: utterance, speaker: a, text: はい}\n  - {id: b0002, kind: utterance, display_no: 1, speaker: a, text: はい}\n",
         )
         .expect("write missing+explicit yaml");
-        let inspected = Script::inspect(&collision_path, None).expect("inspect missing+explicit");
+        let inspected =
+            Script::inspect(&collision_path, &BTreeMap::new()).expect("inspect missing+explicit");
         assert_eq!(inspected.timeline[0]["display_no"], 2);
         assert_eq!(inspected.timeline[1]["display_no"], 1);
     }

@@ -1165,9 +1165,9 @@ pub(super) struct Cast {
 }
 
 impl Cast {
-    pub(super) fn parse(input: Option<&BTreeMap<String, CastMember>>) -> io::Result<Self> {
+    pub(super) fn parse(input: &BTreeMap<String, CastMember>) -> io::Result<Self> {
         let mut cast = Self::default();
-        for (id, member) in input.into_iter().flatten() {
+        for (id, member) in input {
             if id.trim().is_empty() || member.name.trim().is_empty() {
                 return Err(invalid("cast speaker ID and name must be non-empty"));
             }
@@ -1676,7 +1676,7 @@ impl TxtParser {
 
 pub(super) fn parse_script_txt(
     text: &str,
-    cast: Option<&BTreeMap<String, CastMember>>,
+    cast: &BTreeMap<String, CastMember>,
 ) -> io::Result<ScriptInspectDocument> {
     let mut parser = TxtParser::new(Cast::parse(cast)?);
     let mut raw_lines = Vec::new();
@@ -1741,7 +1741,7 @@ mod tests {
     #[test]
     fn mode_depends_strictly_on_cast_not_colons() {
         let text = "トラック1：挨拶\n【正面・中】\n注意：これは単一話者の台詞です。\n";
-        let doc = parse_script_txt(text, None).expect("parse U2 script");
+        let doc = parse_script_txt(text, &BTreeMap::new()).expect("parse U2 script");
         assert_eq!(doc.mode, ScriptMode::U2);
         assert_eq!(doc.track.as_deref(), Some("Tr1"));
         assert_eq!(doc.title.as_deref(), Some("挨拶"));
@@ -1759,7 +1759,7 @@ mod tests {
                 acting: None,
             },
         )]);
-        let doc_single = parse_script_txt(text, Some(&single_cast)).expect("parse single-cast U2");
+        let doc_single = parse_script_txt(text, &single_cast).expect("parse single-cast U2");
         assert_eq!(doc_single.mode, ScriptMode::U2);
         assert_eq!(doc_single.timeline[0]["speaker"], "solo_a");
         assert_eq!(
@@ -1803,7 +1803,7 @@ mod tests {
 [同時終わり]
 [SE#rain: 停止]{id=rain-stop}
 ";
-        let doc = parse_script_txt(text, Some(&cast)).expect("parse U2M script");
+        let doc = parse_script_txt(text, &cast).expect("parse U2M script");
         assert_eq!(doc.schema, SCRIPT_INSPECT_SCHEMA_VERSION);
         assert_eq!(doc.mode, ScriptMode::U2m);
         assert_eq!(doc.track.as_deref(), Some("Tr2"));
@@ -1906,7 +1906,7 @@ mod tests {
 凛：【右・近】そうだね。
 [SE#wind: 停止]{id=wind-close}
 ";
-        let doc = parse_script_txt(text, Some(&cast)).expect("parse stream vs anchor");
+        let doc = parse_script_txt(text, &cast).expect("parse stream vs anchor");
         let first_se = &doc.timeline[0]["se"];
         assert_eq!(first_se["stream"], "wind");
         assert_eq!(first_se["anchor_id"], "wind-open");
@@ -1931,7 +1931,7 @@ mod tests {
 葵：【正面・中】夜《よる》空《そら》と｜星空《ほしぞら》夜《よる》
 葵：｜夜[＊]空《よぞら》と｜夜[SE: 鐘]空《よぞら》
 ";
-        let doc = parse_script_txt(text, Some(&cast)).expect("parse valid ruby");
+        let doc = parse_script_txt(text, &cast).expect("parse valid ruby");
         let first = &doc.timeline[0];
         assert_eq!(first["text"], "夜空と星空夜");
         assert_eq!(
@@ -1964,7 +1964,7 @@ mod tests {
             "トラック1：不正\n葵：【正面・中】夜｜《よる》\n",
             "トラック1：不正\n葵：【正面・中】｜夜[空《よぞら》\n",
         ] {
-            let err = parse_script_txt(invalid_case, Some(&cast))
+            let err = parse_script_txt(invalid_case, &cast)
                 .expect_err(&format!("expected error for: {invalid_case}"));
             assert!(
                 err.to_string().contains("ルビ親文字"),
@@ -1985,7 +1985,7 @@ mod tests {
 ＋[＊]凛：【右・近】そうだね！
 [ｓｅ＃rain: 停止]
 ";
-        let doc = parse_script_txt(valid, Some(&cast)).expect("parse valid edge cases");
+        let doc = parse_script_txt(valid, &cast).expect("parse valid edge cases");
         assert_eq!(doc.timeline[0]["se"]["label"], "扉");
         assert_eq!(doc.timeline[1]["se"]["label"], "ベル");
         assert_eq!(doc.timeline[2]["mode"], "standalone_gap");
@@ -1998,7 +1998,7 @@ mod tests {
         assert_eq!(doc.timeline[4]["se"]["action"], "stream_stop");
 
         let u2_paren = "トラック1：括弧\n（静かに（少し）笑う）\n（笑）本当だよ（照）\n(laugh) really (blush)\n";
-        let u2_doc = parse_script_txt(u2_paren, None).expect("parse U2 parens");
+        let u2_doc = parse_script_txt(u2_paren, &BTreeMap::new()).expect("parse U2 parens");
         assert_eq!(u2_doc.timeline.len(), 2);
         assert_eq!(u2_doc.timeline[0]["direction"], "静かに（少し）笑う");
         assert_eq!(u2_doc.timeline[0]["text"], "（笑）本当だよ（照）");
@@ -2020,7 +2020,7 @@ mod tests {
             "トラック1：誤\n[SE#rain(1): 雨]\n葵：おはよう\n",
         ] {
             assert!(
-                parse_script_txt(invalid_case, Some(&cast)).is_err(),
+                parse_script_txt(invalid_case, &cast).is_err(),
                 "expected error for: {invalid_case}"
             );
         }
@@ -2041,7 +2041,7 @@ mod tests {
 [同時終わり]
 ";
         assert!(
-            parse_script_txt(zipped_invalid, Some(&cast)).is_err(),
+            parse_script_txt(zipped_invalid, &cast).is_err(),
             "zipped order starts #rain twice before stopping"
         );
 
@@ -2056,7 +2056,7 @@ mod tests {
 左
 [同時終わり]
 ";
-        let doc = parse_script_txt(zipped_valid, Some(&cast))
+        let doc = parse_script_txt(zipped_valid, &cast)
             .expect("zipped order starts on row 0 (b) and stops on row 1 (a)");
         crate::script::compiled::load_value(doc.into_compiled(), "00".to_owned(), true)
             .expect("compiled loader agrees with zipped stream order");
@@ -2066,7 +2066,7 @@ mod tests {
     fn u2m_treats_standalone_performance_note_as_non_speech() {
         let cast = two_speaker_cast();
         let text = "トラック1：演技メモ\n葵：こんにちは\n【笑い】\n凛：おはよう\n";
-        let doc = parse_script_txt(text, Some(&cast)).expect("parse U2M with performance note");
+        let doc = parse_script_txt(text, &cast).expect("parse U2M with performance note");
         let texts: Vec<&str> = doc
             .timeline
             .iter()
@@ -2087,7 +2087,7 @@ mod tests {
             "トラック1：ルビ\n｜漢《よ《み》\n",
         ] {
             assert!(
-                parse_script_txt(bad, None).is_err(),
+                parse_script_txt(bad, &BTreeMap::new()).is_err(),
                 "U2 must reject nested 《 in ruby reading: {bad}"
             );
         }
@@ -2096,11 +2096,11 @@ mod tests {
             "トラック1：ルビ\n葵：｜漢《よ《み》\n",
         ] {
             assert!(
-                parse_script_txt(bad, Some(&cast)).is_err(),
+                parse_script_txt(bad, &cast).is_err(),
                 "U2M must reject nested 《 in ruby reading: {bad}"
             );
         }
-        let nested_kanji = parse_script_txt("トラック1：ルビ\n漢《漢《み》\n", None)
+        let nested_kanji = parse_script_txt("トラック1：ルビ\n漢《漢《み》\n", &BTreeMap::new())
             .expect("outer 《 stays literal when inner kanji has valid ruby");
         let spans = nested_kanji.timeline[0]["ruby_spans"]
             .as_array()

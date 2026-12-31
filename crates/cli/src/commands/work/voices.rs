@@ -97,7 +97,7 @@ impl Runner<'_> {
     fn check_voice_track(&self, track: &Track) -> Result<CheckedVoiceTrack, VoicePassError> {
         let mut report = TrackResult::new(track, Status::Complete, vec![], vec![]);
         let ledger = self.edit_path(track, true, EditFile::Ledger)?;
-        let cast = self.work.cast();
+        let cast = &self.work.cast;
         let Some(edit) = ledger else {
             self.work.load_track_decisions(&track.name)?;
             return self.check_voice_sources(track, report);
@@ -362,7 +362,7 @@ impl Runner<'_> {
             );
             tracks.push((track, timeline.clone()));
         }
-        let measured_levels = voices_gain::session_levels(&tracks, self.work.cast())?;
+        let measured_levels = voices_gain::session_levels(&tracks, &self.work.cast)?;
         let target_lufs = self.work.resolved_settings.editing.voice.target_lufs;
         let existing_reference = self.work.load_gain_reference()?;
         pass::gain_reference::require_target(target_lufs, existing_reference.as_ref())
@@ -629,7 +629,7 @@ impl Runner<'_> {
     ) -> Result<ComputedTrack, VoicePassError> {
         let edit = &ready.edit;
         let evidence = &ready.evidence;
-        let cast = self.work.cast();
+        let cast = &self.work.cast;
         let script = Script::load_with_cast(&track.script, cast)?;
         let (projection, projection_sha256) =
             pass::speaker_qa::projection(&script, render.timeline)?;
@@ -762,7 +762,7 @@ impl Runner<'_> {
         temp: &Path,
     ) -> Result<VoiceProjection, VoicePassError> {
         let mut reasons = Vec::new();
-        let script = Script::load_with_cast(&track.script, self.work.cast())?;
+        let script = Script::load_with_cast(&track.script, &self.work.cast)?;
         let mut project = self.voice_projection(track, &timeline)?;
         apply_session_levels(&mut project, &track.voices, levels)?;
         let speakers = timeline
