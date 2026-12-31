@@ -159,11 +159,6 @@ pub(super) fn report_digest(report: &BuildReceipt) -> io::Result<String> {
     Ok(digest(&serde_json::to_vec_pretty(report).or_invalid()?)?.to_hex())
 }
 
-pub(crate) fn published_gain(path: &Path) -> io::Result<(BuildId, f64, f64)> {
-    let (build, _, report) = verified_mix_report(path)?;
-    Ok((build, report.gain.median_lufs, report.gain.common_gain_db))
-}
-
 pub(super) fn verified_mix_report(path: &Path) -> io::Result<(BuildId, ContentHash, BuildReceipt)> {
     verified_mix_report_sealed(path).map(|(build, mix, receipt, _)| (build, mix, receipt))
 }
@@ -203,6 +198,8 @@ pub(crate) struct ProbeBuild {
     pub snapshot_sha256: ContentHash,
     pub decisions_sha256: ContentHash,
     pub measured_status: Status,
+    pub voice_median_lufs: f64,
+    pub common_gain_db: f64,
     pub se_levels: BTreeMap<String, serde_json::Value>,
 }
 
@@ -241,6 +238,8 @@ pub(super) fn probe_build_report(path: &Path) -> io::Result<(ProbeBuild, BuildRe
             .acceptance
             .as_ref()
             .map_or(report.status, |accepted| accepted.verdict.status),
+        voice_median_lufs: report.gain.median_lufs,
+        common_gain_db: report.gain.common_gain_db,
         se_levels,
     };
     Ok((build, report))

@@ -33,8 +33,7 @@ pub use build::finish_edit;
 pub(crate) use build::{finish_edit_with_drop_energy_cached, BuildDestination};
 mod build_report;
 pub(crate) use build_report::{
-    mix_inputs, probe_build, published_gain, published_se_levels, ClipFrameRanges, ProbeBuild,
-    PublishedSeLevel,
+    mix_inputs, probe_build, published_se_levels, ClipFrameRanges, ProbeBuild, PublishedSeLevel,
 };
 mod checks;
 pub mod edit;

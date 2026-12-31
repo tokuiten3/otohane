@@ -59,6 +59,27 @@ struct MixReference {
     common_gain_db: f64,
 }
 
+struct MixErrors {
+    symlink: &'static str,
+    not_file: &'static str,
+    missing: &'static str,
+    digest: &'static str,
+}
+
+const EXPLICIT_MIX: MixErrors = MixErrors {
+    symlink: "指定された --build-report の mix.wav にシンボリックリンクは使えません",
+    not_file: "指定された --build-report の隣に有効な mix.wav がありません",
+    missing: "指定された --build-report の隣に mix.wav がありません",
+    digest: "指定された --build-report の mix.wav が記録された SHA-256 と一致しません",
+};
+
+const PUBLISHED_MIX: MixErrors = MixErrors {
+    symlink: "公開済みの mix.wav にシンボリックリンクは使えません",
+    not_file: "公開済みの mix.wav の形式が不正です",
+    missing: "公開済みの mix.wav がありません",
+    digest: "公開済みの mix.wav が記録された SHA-256 と一致しません",
+};
+
 impl MixReference {
     fn load_explicit(
         output: &Path,
@@ -89,16 +110,10 @@ impl MixReference {
                     "gain-reference.json の common_gain_db が許容範囲 [-30, 30] 外です",
                 ));
             }
-            let common_gain_db = quantize(common_requested).map_err(invalid)?;
-            if !(-30.0..=30.0).contains(&common_gain_db) {
-                return Err(invalid(
-                    "gain-reference.json の common_gain_db が許容範囲 [-30, 30] 外です",
-                ));
-            }
             return Ok(Self {
                 origin: MixOrigin::FrozenGainReference { path: frozen },
                 voice_median_lufs: data.voice_median_lufs,
-                common_gain_db,
+                common_gain_db: quantize(common_requested).map_err(invalid)?,
             });
         }
 
@@ -126,85 +141,51 @@ impl MixReference {
         let dir = canonical
             .parent()
             .ok_or_else(|| invalid("--build-report の親ディレクトリがありません"))?;
-        let mix_path = dir.join("mix.wav");
-        match fs::symlink_metadata(&mix_path) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(invalid(
-                    "指定された --build-report の mix.wav にシンボリックリンクは使えません",
-                ));
-            }
-            Ok(meta) if meta.is_file() => {}
-            Ok(_) => {
-                return Err(invalid(
-                    "指定された --build-report の隣に有効な mix.wav がありません",
-                ));
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(invalid(
-                    "指定された --build-report の隣に mix.wav がありません",
-                ));
-            }
-            Err(error) => return Err(error),
-        }
-        let probe = crate::pass::probe_build(&canonical)?;
-        let actual_mix_sha = otohane_io::snapshot::hash_path(&mix_path)?;
-        if actual_mix_sha != probe.mix_sha256 {
-            return Err(invalid(
-                "指定された --build-report の mix.wav が記録された SHA-256 と一致しません",
-            ));
-        }
-        let (build, voice_median_lufs, common_gain_db) = crate::pass::published_gain(&canonical)?;
         let project_id = dir
             .parent()
             .and_then(|parent| parent.file_name())
             .and_then(|name| name.to_str())
             .filter(|name| !name.is_empty())
-            .unwrap_or("explicit")
-            .to_owned();
-        Ok(Self {
-            origin: MixOrigin::PublishedBuild {
-                project_id,
-                build_id: build.to_hex(),
-            },
-            voice_median_lufs,
-            common_gain_db,
-        })
+            .unwrap_or("explicit");
+        Self::from_verified_build(&canonical, project_id, &EXPLICIT_MIX)
     }
 
     fn from_published_pointer(output: &Path, project: &str, pointer: &Path) -> io::Result<Self> {
         let publication: state::Published = crate::util::read_json(pointer)?;
         let build = BuildId::parse_hex(&publication.build_id)?;
-        let dir = output.join(project).join(build.to_hex());
-        let mix_path = dir.join("mix.wav");
-        match fs::symlink_metadata(&mix_path) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(invalid(
-                    "公開済みの mix.wav にシンボリックリンクは使えません",
-                ));
-            }
+        let report = output
+            .join(project)
+            .join(build.to_hex())
+            .join("build-report.json");
+        Self::from_verified_build(&report, project, &PUBLISHED_MIX)
+    }
+
+    fn from_verified_build(
+        report: &Path,
+        project_id: &str,
+        errors: &MixErrors,
+    ) -> io::Result<Self> {
+        let mix = report.with_file_name("mix.wav");
+        match fs::symlink_metadata(&mix) {
+            Ok(meta) if meta.file_type().is_symlink() => return Err(invalid(errors.symlink)),
             Ok(meta) if meta.is_file() => {}
-            Ok(_) => return Err(invalid("公開済みの mix.wav の形式が不正です")),
+            Ok(_) => return Err(invalid(errors.not_file)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(invalid("公開済みの mix.wav がありません"));
+                return Err(invalid(errors.missing));
             }
             Err(error) => return Err(error),
         }
-        let report_path = dir.join("build-report.json");
-        let probe = crate::pass::probe_build(&report_path)?;
-        let actual_mix_sha = otohane_io::snapshot::hash_path(&mix_path)?;
-        if actual_mix_sha != probe.mix_sha256 {
-            return Err(invalid(
-                "公開済みの mix.wav が記録された SHA-256 と一致しません",
-            ));
+        let build = crate::pass::probe_build(report)?;
+        if otohane_io::snapshot::hash_path(&mix)? != build.mix_sha256 {
+            return Err(invalid(errors.digest));
         }
-        let (build, voice_median_lufs, common_gain_db) = crate::pass::published_gain(&report_path)?;
         Ok(Self {
             origin: MixOrigin::PublishedBuild {
-                project_id: project.to_owned(),
-                build_id: build.to_hex(),
+                project_id: project_id.to_owned(),
+                build_id: build.id.to_hex(),
             },
-            voice_median_lufs,
-            common_gain_db,
+            voice_median_lufs: build.voice_median_lufs,
+            common_gain_db: build.common_gain_db,
         })
     }
 
