@@ -11,7 +11,7 @@ pub use non_lexical::non_lexical_drops;
 pub use voice::{plan_voice_v3, ReadyEditLedgerV3, VoicePlanInput};
 
 use crate::{
-    decisions::{Id, MarkerBinding, SourceBinding, SourcePoint},
+    decisions::{Id, MarkerBinding, SourceBinding},
     interval::SourceRange,
     time::{Clock, Source, SourceFrame},
     timeline::SeamCrossfadeOverride,
@@ -279,12 +279,6 @@ pub enum SeAnchorRole {
     Point,
     Start,
     Stop,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CueAnchor {
-    Resolved(SourcePoint),
-    Unresolved,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

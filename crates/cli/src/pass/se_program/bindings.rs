@@ -81,9 +81,7 @@ pub(in crate::pass) fn bind_ledger_anchors<'a>(
                 .and_then(|all| all.get(&cue))
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            let otohane_plan::edit_v3::CueAnchor::Resolved(point) =
-                ledger.cue_anchor(utterance, frames).map_err(invalid)?
-            else {
+            let Some(point) = ledger.cue_anchor(utterance, frames).map_err(invalid)? else {
                 return Err(invalid(format!(
                     "unresolved cue {key} at {}: manual source anchor required",
                     event.at

@@ -1253,7 +1253,6 @@ fn cal10_handles_stop_at_adjacent_noise_retake_and_unconfirmed_wait() {
 
 #[test]
 fn cue_anchor_requires_one_candidate_inside_its_utterances_retained_use() {
-    use otohane_plan::edit_v3::CueAnchor;
     let source = binding();
     let assigned = |name| SegmentKindV3::Use {
         order: None,
@@ -1275,12 +1274,9 @@ fn cue_anchor_requires_one_candidate_inside_its_utterances_retained_use() {
     )
     .unwrap();
     for candidates in [&[][..], &[40, 50, 60, 75], &[10, 20]] {
-        assert_eq!(
-            ledger.cue_anchor("b0001", candidates).unwrap(),
-            CueAnchor::Unresolved
-        );
+        assert_eq!(ledger.cue_anchor("b0001", candidates).unwrap(), None);
     }
-    let CueAnchor::Resolved(point) = ledger.cue_anchor("b0001", &[20, 45, 80]).unwrap() else {
+    let Some(point) = ledger.cue_anchor("b0001", &[20, 45, 80]).unwrap() else {
         panic!("unique retained CTC candidate")
     };
     assert_eq!(point.sample().value(), 20);

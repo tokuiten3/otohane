@@ -1,7 +1,7 @@
 use super::{
-    segment_at, AcceptedFindingV3, BoundaryCatalog, BoundaryOrigin, CueAnchor, EditLedgerV3,
-    HeardLineV3, OmittedLineV3, SeAnchorRole, SeAnchorV3, SeamCrossfadeV3, SegmentAnnotationV3,
-    SegmentKindV3, SegmentV3, SpliceEdge, SpliceEdgeDirection,
+    segment_at, AcceptedFindingV3, BoundaryCatalog, BoundaryOrigin, EditLedgerV3, HeardLineV3,
+    OmittedLineV3, SeAnchorRole, SeAnchorV3, SeamCrossfadeV3, SegmentAnnotationV3, SegmentKindV3,
+    SegmentV3, SpliceEdge, SpliceEdgeDirection,
 };
 use crate::{
     decisions::{MarkerBinding, SourceBinding, SourcePoint},
@@ -379,7 +379,8 @@ impl EditLedgerV3 {
             matches!(&segment.kind,SegmentKindV3::Use{lines,..} if lines.iter().any(|id|id.as_str()==line))
         })
     }
-    pub fn cue_anchor(&self, utterance: &str, frames: &[i64]) -> Result<CueAnchor> {
+    /// Returns `None` unless exactly one frame lies inside a retained use of the utterance.
+    pub fn cue_anchor(&self, utterance: &str, frames: &[i64]) -> Result<Option<SourcePoint>> {
         let mut selected = None;
         for (segment, range) in self.uses_for_line(utterance) {
             for &frame in frames
@@ -387,7 +388,7 @@ impl EditLedgerV3 {
                 .filter(|&&f| range.start().value() <= f && f < range.end().value())
             {
                 if selected.is_some() {
-                    return Ok(CueAnchor::Unresolved);
+                    return Ok(None);
                 }
                 let point =
                     SourcePoint::on_range(range.clock().at(frame)?, segment.id.clone(), range)
@@ -395,7 +396,7 @@ impl EditLedgerV3 {
                 selected = Some(point);
             }
         }
-        Ok(selected.map_or(CueAnchor::Unresolved, CueAnchor::Resolved))
+        Ok(selected)
     }
     pub(super) fn is_drop_clip(&self, index: usize, id: &str) -> bool {
         id == self.binding.clip_id("drop", index)

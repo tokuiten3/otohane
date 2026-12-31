@@ -316,17 +316,16 @@ pub(super) fn run(args: Arguments) -> io::Result<Value> {
     if let Some(cues) = cues {
         let mut results = serde_json::Map::new();
         for (cue, frames) in cues {
-            use otohane_plan::edit_v3::CueAnchor;
             let (utterance, _) = cue
                 .split_once(":cue:")
                 .ok_or_else(|| invalid("invalid inline cue key"))?;
             let result = if let Some(ledger) = &ledger {
                 match ledger.cue_anchor(utterance, &frames).map_err(invalid)? {
-                    CueAnchor::Resolved(point) => json!({
+                    Some(point) => json!({
                         "status": "resolved", "source_frame": point.sample().value(),
                         "segment": point.range_id().as_str(),
                     }),
-                    CueAnchor::Unresolved => json!({"status":"unresolved","source_frames":frames}),
+                    None => json!({"status":"unresolved","source_frames":frames}),
                 }
             } else {
                 let status = if frames.is_empty() {
