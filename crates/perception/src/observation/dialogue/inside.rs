@@ -3,10 +3,7 @@ use std::ops::Range;
 
 use otohane_plan::{
     interval::{DisjointSpans, SourceRange},
-    observation::{
-        AsrTranscript, CtcEmissions, CtcToken, Observation, ObservationState, ObservationValue,
-        LINE_READING_MIN_CTC_SCORE,
-    },
+    observation::{AsrTranscript, CtcEmissions, CtcToken, Observation, LINE_READING_MIN_CTC_SCORE},
     time::Source,
 };
 
@@ -579,10 +576,8 @@ fn locate_reading(
     }
     let target = crate::observation::line_reading::with_wildcards(labels);
     let observation = align_ctc(input.snapshot, emission, id, window, &target)?;
-    let located = match observation.state() {
-        ObservationState::Observed(ObservationValue::CtcAlignment(aligned))
-            if aligned.tokens.len() == target.len() =>
-        {
+    let located = match observation.ctc_alignment() {
+        Some(aligned) if aligned.tokens.len() == target.len() => {
             supported_line_range(&aligned.tokens[1..target.len() - 1], emissions)?
         }
         _ => None,

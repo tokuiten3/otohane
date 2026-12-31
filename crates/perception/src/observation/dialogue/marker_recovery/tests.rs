@@ -1,7 +1,7 @@
 use super::super::{DialogueOccurrence, InsideRead, RestartTarget, RestartWord};
 use super::*;
 use crate::test_scene::{self, hash, scores, Scene};
-use otohane_plan::observation::{ObservationState, ObservationValue};
+use otohane_plan::observation::ObservationValue;
 use otohane_plan::{
     observation::{
         AsrPositionEvidence, MarkerPulse, MarkerPulses, MethodIdentity, MethodIdentityInput,
@@ -221,11 +221,7 @@ impl Fixture {
     }
 
     fn transcript(&self, shape: Shape) -> AsrTranscript {
-        let ObservationState::Observed(ObservationValue::Asr(mut transcript)) =
-            self.asr.state().clone()
-        else {
-            panic!("fixture has another shape")
-        };
+        let mut transcript = self.asr.asr().unwrap().clone();
         if matches!(shape, Shape::Dropped | Shape::Twin) {
             transcript.segments.remove(3);
         }

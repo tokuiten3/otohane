@@ -12,7 +12,7 @@ use std::fs;
 #[test]
 #[ignore = "requires the real SoundCraft CLI"]
 fn continuous_switch_fades_reach_the_render_and_verify_pack() {
-    use otohane_plan::observation::{ChannelEnvelope, ObservationState};
+    use otohane_plan::observation::ChannelEnvelope;
     const START: i64 = 10_343;
     const SWITCH: i64 = 26_399;
     const STOP_ANCHOR: i64 = SWITCH + 120;
@@ -53,8 +53,7 @@ accent:
         .audible
         .difference(&DisjointSpans::new(clock, vec![quiet]).unwrap())
         .unwrap();
-    let ObservationState::Observed(ObservationValue::Envelope(levels)) = fixture.envelope.state()
-    else {
+    let Some(levels) = fixture.envelope.envelope() else {
         panic!("fixture must have a measured envelope");
     };
     let mut levels = levels.clone();

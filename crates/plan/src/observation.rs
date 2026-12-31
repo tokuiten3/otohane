@@ -405,6 +405,30 @@ impl Observation {
     pub fn state(&self) -> &ObservationState<ObservationValue> {
         &self.state
     }
+    pub fn asr(&self) -> Option<&AsrTranscript> {
+        match &self.state {
+            ObservationState::Observed(ObservationValue::Asr(value)) => Some(value),
+            _ => None,
+        }
+    }
+    pub fn ctc_emissions(&self) -> Option<&CtcEmissions> {
+        match &self.state {
+            ObservationState::Observed(ObservationValue::CtcEmissions(value)) => Some(value),
+            _ => None,
+        }
+    }
+    pub fn ctc_alignment(&self) -> Option<&CtcAlignment> {
+        match &self.state {
+            ObservationState::Observed(ObservationValue::CtcAlignment(value)) => Some(value),
+            _ => None,
+        }
+    }
+    pub fn envelope(&self) -> Option<&AcousticEnvelope> {
+        match &self.state {
+            ObservationState::Observed(ObservationValue::Envelope(value)) => Some(value),
+            _ => None,
+        }
+    }
     pub fn kind(&self) -> ObservationKind {
         match &self.state {
             ObservationState::Observed(value) => value.kind(),

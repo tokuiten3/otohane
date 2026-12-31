@@ -11,7 +11,7 @@ use otohane_io::snapshot::ProfileInput;
 use otohane_io::work::{PrepareOptions, PreparedTrack, Work};
 use otohane_plan::edit_v3::{DropReasonV3, ReadyEditLedgerV3};
 use otohane_plan::interval::{DisjointSpans, SourceRange};
-use otohane_plan::observation::{AsrTranscript, Observation, ObservationState, ObservationValue};
+use otohane_plan::observation::{AsrTranscript, Observation};
 use otohane_plan::snapshot::ContentHash;
 use otohane_plan::time::Source;
 use serde_json::{json, Value};
@@ -490,7 +490,7 @@ impl Fixture {
     }
 
     pub(crate) fn transcript(&self) -> AsrTranscript {
-        let ObservationState::Observed(ObservationValue::Asr(transcript)) = self.asr.state() else {
+        let Some(transcript) = self.asr.asr() else {
             panic!("fixture ASR")
         };
         transcript.clone()

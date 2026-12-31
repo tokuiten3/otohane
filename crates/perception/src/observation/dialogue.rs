@@ -2,9 +2,7 @@ use super::{align_ctc, plan_error};
 use crate::Result;
 use otohane_plan::decisions::{CandidateInput, DiscoveryGroupInput};
 use otohane_plan::interval::{DisjointSpans, SourceRange};
-use otohane_plan::observation::{
-    CtcEmissions, MarkerPulse, Observation, ObservationState, ObservationValue,
-};
+use otohane_plan::observation::{CtcEmissions, MarkerPulse, Observation};
 use otohane_plan::restart::RestartSplit;
 use otohane_plan::snapshot::InputSnapshot;
 use otohane_plan::time::Source;
@@ -65,14 +63,9 @@ pub struct DialogueInput<'a> {
 }
 
 impl<'a> DialogueInput<'a> {
-    fn emission_data(&self) -> Option<(&'a Observation, &'a CtcEmissions)> {
+    pub(super) fn emission_data(&self) -> Option<(&'a Observation, &'a CtcEmissions)> {
         let emission = self.emissions?;
-        match emission.state() {
-            ObservationState::Observed(ObservationValue::CtcEmissions(data)) => {
-                Some((emission, data))
-            }
-            _ => None,
-        }
+        Some((emission, emission.ctc_emissions()?))
     }
 
     pub(super) fn has_local_script_bindings(&self) -> bool {
@@ -286,7 +279,7 @@ fn cover(a: SourceRange, b: SourceRange) -> Result<SourceRange> {
 
 pub(super) fn envelope_coverage(envelope: &Observation) -> Result<DisjointSpans<Source>> {
     let extent = envelope.subject().range;
-    let ObservationState::Observed(ObservationValue::Envelope(value)) = envelope.state() else {
+    let Some(value) = envelope.envelope() else {
         return Ok(DisjointSpans::empty(extent.clock()));
     };
     merged(extent, value.windows.iter().map(|w| w.range).collect())

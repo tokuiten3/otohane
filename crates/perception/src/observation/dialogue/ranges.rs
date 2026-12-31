@@ -6,10 +6,7 @@ use std::{
 
 use otohane_plan::{
     interval::{DisjointSpans, SourceRange},
-    observation::{
-        AcousticEnvelope, AsrPositionEvidence, AsrTranscript, CtcEmissions, CtcToken, Observation,
-        ObservationState, ObservationValue,
-    },
+    observation::{AsrPositionEvidence, AsrTranscript, CtcEmissions, CtcToken, Observation},
     time::Source,
 };
 
@@ -95,23 +92,20 @@ pub(super) struct Valleys {
 impl Valleys {
     pub(super) fn new(envelope: &Observation) -> Self {
         let rate = i64::from(envelope.subject().range.clock().rate().hz());
-        let samples = match envelope.state() {
-            ObservationState::Observed(ObservationValue::Envelope(AcousticEnvelope {
-                windows,
-            })) => windows
-                .iter()
-                .map(|window| {
-                    let rms = window
-                        .channels
-                        .iter()
-                        .map(|channel| channel.rms)
-                        .fold(0.0, f64::max);
-                    let at = window.range.start().value() + window.range.len() / 2;
-                    (at, 20.0 * rms.max(f64::MIN_POSITIVE).log10())
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
+        let samples = envelope
+            .envelope()
+            .into_iter()
+            .flat_map(|envelope| &envelope.windows)
+            .map(|window| {
+                let rms = window
+                    .channels
+                    .iter()
+                    .map(|channel| channel.rms)
+                    .fold(0.0, f64::max);
+                let at = window.range.start().value() + window.range.len() / 2;
+                (at, 20.0 * rms.max(f64::MIN_POSITIVE).log10())
+            })
+            .collect();
         Self {
             samples,
             shoulder: rate * 2 / 5,
@@ -237,9 +231,7 @@ pub(super) fn resolve(
         else {
             continue;
         };
-        let ObservationState::Observed(ObservationValue::CtcAlignment(ctc)) =
-            scratch[alignment].state()
-        else {
+        let Some(ctc) = scratch[alignment].ctc_alignment() else {
             continue;
         };
         if ctc.tokens.len() != observed.len() {

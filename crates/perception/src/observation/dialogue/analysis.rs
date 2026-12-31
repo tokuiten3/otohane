@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{Error, Result};
 use otohane_foundation::config::ProjectConfig;
-use otohane_plan::observation::{ObservationKind, ObservationState, ObservationValue};
+use otohane_plan::observation::ObservationKind;
 use otohane_plan::snapshot::AudioRole;
 
 pub fn analyze_dialogue(
@@ -32,11 +32,10 @@ pub fn analyze_dialogue(
         ));
     }
     let quiet = measured.difference(input.audible).map_err(plan_error)?;
-    let transcript = match input.asr.state() {
-        ObservationState::Observed(ObservationValue::Asr(transcript)) => Some(transcript),
-        _ if input.occurrences.is_empty() && input.restart_targets.is_empty() => None,
-        _ => return Err(Error::value("dialogue targets require observed ASR")),
-    };
+    let transcript = input.asr.asr();
+    if transcript.is_none() && !(input.occurrences.is_empty() && input.restart_targets.is_empty()) {
+        return Err(Error::value("dialogue targets require observed ASR"));
+    }
     let mut output = DialogueAnalysis::new(input.protected.clone());
     let mut reads = ReadDiscovery::default();
     if let Some(transcript) = transcript {

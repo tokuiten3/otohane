@@ -225,11 +225,11 @@ pub fn build(
         asr_coverage,
         envelope_coverage,
     };
-    let ObservationState::Observed(ObservationValue::Asr(transcript)) = asr.state() else {
+    let Some(transcript) = asr.asr() else {
         return Ok(output);
     };
     output.unverified_speech = unverified_speech(transcript, asr.id());
-    let ObservationState::Observed(ObservationValue::Envelope(acoustics)) = envelope.state() else {
+    let Some(acoustics) = envelope.envelope() else {
         return Ok(output);
     };
     let ObservationState::Observed(measured) = &output.envelope_coverage else {

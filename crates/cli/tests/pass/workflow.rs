@@ -14,7 +14,7 @@ use otohane_io::work::PreparedTrack;
 use otohane_plan::{
     decisions::Id,
     interval::{DisjointSpans, SourceRange},
-    observation::{AsrPositionEvidence, ObservationState, ObservationValue},
+    observation::AsrPositionEvidence,
     snapshot::{AudioRole, ContentHash},
 };
 use serde_json::json;
@@ -394,7 +394,7 @@ fn synthetic_recorded_work_completes_one_workflow_pass() {
     fs::create_dir(&home).unwrap();
     let input = root.join("recording.json");
     fs::write(root.join("cutcheck-input.json"), recorded_bytes).unwrap();
-    let ObservationState::Observed(ObservationValue::Asr(source_asr)) = fixture.asr.state() else {
+    let Some(source_asr) = fixture.asr.asr() else {
         panic!("fixture needs raw ASR");
     };
     let bounds = |range: SourceRange| [range.start().value(), range.end().value()];

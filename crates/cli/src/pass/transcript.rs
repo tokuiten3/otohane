@@ -9,9 +9,7 @@ use otohane_io::{script::LineKind, work::PreparedTrack};
 use otohane_perception::observation::dialogue::DialogueRead;
 use otohane_plan::{
     bundle::Channels,
-    observation::{
-        AsrPositionEvidence, AsrTranscript, Observation, ObservationState, ObservationValue,
-    },
+    observation::{AsrPositionEvidence, AsrTranscript, Observation},
 };
 use serde::{Deserialize, Serialize};
 
@@ -188,7 +186,7 @@ pub(crate) fn build(
         ));
     }
     let evidence = finished_dialogue_evidence(track, audio, asr, local)?;
-    let ObservationState::Observed(ObservationValue::Asr(transcript)) = asr.state() else {
+    let Some(transcript) = asr.asr() else {
         return Err(invalid("finished transcript needs an ASR observation"));
     };
     let refined = verified_reads(transcript, evidence.refined);

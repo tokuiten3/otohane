@@ -470,7 +470,7 @@ fn observation_payload_hash(
         hash.update(text.as_bytes());
     };
     hash.update(b"otohane.gap-evidence.v2\0");
-    if let ObservationState::Observed(ObservationValue::Asr(asr)) = asr.state() {
+    if let Some(asr) = asr.asr() {
         hash.update((asr.coverage.spans().len() as u64).to_le_bytes());
         for &range in asr.coverage.spans() {
             add_range(&mut hash, range);
@@ -496,7 +496,7 @@ fn observation_payload_hash(
             }
         }
     }
-    if let ObservationState::Observed(ObservationValue::Envelope(envelope)) = envelope.state() {
+    if let Some(envelope) = envelope.envelope() {
         hash.update((envelope.windows.len() as u64).to_le_bytes());
         for window in &envelope.windows {
             add_range(&mut hash, window.range);

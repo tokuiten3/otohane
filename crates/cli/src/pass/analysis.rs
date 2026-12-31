@@ -18,7 +18,7 @@ use otohane_perception::observation::dialogue::{DialogueRead, MarkerRecoveryKind
 use otohane_plan::{
     gap_discovery::IndependentGapEvidence,
     interval::DisjointSpans,
-    observation::{Observation, ObservationState, ObservationValue},
+    observation::Observation,
     snapshot::{AudioRole, ContentHash, InputSnapshot},
     time::Source,
 };
@@ -59,7 +59,7 @@ pub(super) fn finished_dialogue_evidence(
     asr: &Observation,
     local: Option<&dialogue::RecordedDialogue>,
 ) -> io::Result<FinishedDialogueEvidence> {
-    let ObservationState::Observed(ObservationValue::Asr(transcript)) = asr.state() else {
+    let Some(transcript) = asr.asr() else {
         return Err(invalid("finished dialogue needs an ASR observation"));
     };
     let coarse = dialogue::aligned_positions(track, asr, local)?;
@@ -180,7 +180,7 @@ pub fn analyze_recorded(
     confirmed_clean: Option<&DisjointSpans<Source>>,
     output: &Path,
 ) -> io::Result<ContentHash> {
-    let ObservationState::Observed(ObservationValue::Envelope(levels)) = envelope.state() else {
+    let Some(levels) = envelope.envelope() else {
         return Err(invalid(
             "recorded voice analysis needs an envelope observation",
         ));
@@ -267,10 +267,10 @@ fn publish_analysis(
         local,
         additional,
     } = inputs;
-    let ObservationState::Observed(ObservationValue::Envelope(levels)) = envelope.state() else {
+    let Some(levels) = envelope.envelope() else {
         return Err(invalid("voice analysis needs an envelope observation"));
     };
-    let ObservationState::Observed(ObservationValue::Asr(transcript)) = asr.state() else {
+    let Some(transcript) = asr.asr() else {
         return Err(invalid("voice analysis needs an ASR observation"));
     };
     let mut coarse = dialogue::aligned_positions(track, asr, local)?;

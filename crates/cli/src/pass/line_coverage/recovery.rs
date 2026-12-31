@@ -6,7 +6,6 @@ use otohane_perception::dialogue::kana::reading_kana;
 use otohane_perception::observation::check_line_reading;
 use otohane_perception::observation::dialogue::{DialogueRead, MarkerRecoveryKind};
 use otohane_plan::interval::SourceRange;
-use otohane_plan::observation::{ObservationState, ObservationValue};
 
 use super::ctc::ctc_reading_usable;
 use super::reading::{clause_spans, spoken_clause};
@@ -98,9 +97,7 @@ pub(super) fn cue_candidates(
             index
         };
         let token_index = words[..index].iter().map(|w| w.phones.len()).sum::<usize>() + within;
-        let ObservationState::Observed(ObservationValue::CtcEmissions(emissions)) =
-            local.emissions.state()
-        else {
+        let Some(emissions) = local.emissions.ctc_emissions() else {
             continue;
         };
         for take in row.takes.iter().filter(|t| t.status == Status::Covered) {
@@ -120,23 +117,18 @@ pub(super) fn cue_candidates(
                 &labels,
             )
             .map_err(invalid)?;
-            if aligned.matched.is_some() {
-                if let ObservationState::Observed(ObservationValue::CtcAlignment(value)) =
-                    aligned.alignment.state()
-                {
-                    if let Some(token) = value
-                        .tokens
-                        .iter()
-                        .filter(|t| t.label != "*")
-                        .nth(token_index)
-                    {
-                        if token.log_probability.exp()
-                            >= otohane_plan::observation::LINE_READING_MIN_CTC_SCORE
-                        {
-                            frames.push(token.range.start().value());
-                        }
-                    }
-                }
+            let Some(value) = aligned.matched.and(aligned.alignment.ctc_alignment()) else {
+                continue;
+            };
+            let token = value
+                .tokens
+                .iter()
+                .filter(|t| t.label != "*")
+                .nth(token_index);
+            if let Some(token) = token.filter(|token| {
+                token.log_probability.exp() >= otohane_plan::observation::LINE_READING_MIN_CTC_SCORE
+            }) {
+                frames.push(token.range.start().value());
             }
         }
         frames.sort_unstable();

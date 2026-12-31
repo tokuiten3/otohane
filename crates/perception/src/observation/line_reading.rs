@@ -1,9 +1,6 @@
 use otohane_plan::{
     interval::SourceRange,
-    observation::{
-        CtcEmissions, CtcToken, Observation, ObservationState, ObservationValue,
-        LINE_READING_MIN_CTC_SCORE,
-    },
+    observation::{CtcEmissions, CtcToken, Observation, LINE_READING_MIN_CTC_SCORE},
     snapshot::InputSnapshot,
 };
 
@@ -45,11 +42,10 @@ pub fn check_line_reading(
     }
     let target = with_wildcards(labels);
     let alignment = super::align_ctc(snapshot, emission, id, window, &target)?;
-    let matched = match (alignment.state(), emission.state()) {
-        (
-            ObservationState::Observed(ObservationValue::CtcAlignment(value)),
-            ObservationState::Observed(ObservationValue::CtcEmissions(emissions)),
-        ) => lexical_score(&value.tokens, emissions, LINE_READING_MIN_CTC_SCORE)?,
+    let matched = match (alignment.ctc_alignment(), emission.ctc_emissions()) {
+        (Some(value), Some(emissions)) => {
+            lexical_score(&value.tokens, emissions, LINE_READING_MIN_CTC_SCORE)?
+        }
         _ => None,
     }
     .filter(supported);

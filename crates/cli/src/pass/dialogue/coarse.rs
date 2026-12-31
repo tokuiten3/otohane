@@ -10,9 +10,7 @@ use otohane_perception::dialogue::{
     kana::{fold_text, normalized_distance},
     text_alignment::{ScriptLine, Utterance, REPEAT_MAX_DISTANCE},
 };
-use otohane_plan::observation::{
-    AsrPositionEvidence, Observation, ObservationState, ObservationValue,
-};
+use otohane_plan::observation::{AsrPositionEvidence, Observation};
 
 use super::{CoarseAlignment, RecordedDialogue};
 
@@ -28,7 +26,7 @@ pub(in crate::pass) fn aligned_positions(
             "dialogue alignment requires ASR and script from the same snapshot",
         ));
     }
-    let ObservationState::Observed(ObservationValue::Asr(transcript)) = asr.state() else {
+    let Some(transcript) = asr.asr() else {
         return Ok(CoarseAlignment::default());
     };
     let script: Vec<_> = track

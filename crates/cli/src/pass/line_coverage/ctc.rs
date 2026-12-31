@@ -4,9 +4,7 @@ use std::io;
 use otohane_perception::dialogue::performed_sound::{classify_sound, SoundKind};
 use otohane_perception::observation::check_line_reading;
 use otohane_plan::interval::SourceRange;
-use otohane_plan::observation::{
-    AsrTranscript, CtcEmissions, Observation, ObservationState, ObservationValue,
-};
+use otohane_plan::observation::{AsrTranscript, CtcEmissions, Observation};
 use otohane_plan::snapshot::InputSnapshot;
 
 use super::reading::{clause_spans, clause_text, ctc_reading_kana_count};
@@ -96,9 +94,7 @@ pub(super) fn check_unbound_readings(
         else {
             continue;
         };
-        let ObservationState::Observed(ObservationValue::CtcEmissions(emissions)) =
-            local.emissions.state()
-        else {
+        let Some(emissions) = local.emissions.ctc_emissions() else {
             continue;
         };
         let kana_count = ctc_reading_kana_count(
@@ -134,10 +130,7 @@ pub(super) fn check_unbound_readings(
                 &labels,
             )
             .or_invalid()?;
-            if !matches!(
-                checked.alignment.state(),
-                ObservationState::Observed(ObservationValue::CtcAlignment(_))
-            ) {
+            if checked.alignment.ctc_alignment().is_none() {
                 incomplete = true;
                 continue;
             }

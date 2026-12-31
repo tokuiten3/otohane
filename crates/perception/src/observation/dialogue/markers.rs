@@ -44,9 +44,7 @@ pub(super) fn compare_marker(
             .iter()
             .find(|o| o.id() == &split.alignment_id)
             .expect("checked restart alignment");
-        if let ObservationState::Observed(ObservationValue::CtcAlignment(aligned)) =
-            alignment.state()
-        {
+        if let Some(aligned) = alignment.ctc_alignment() {
             if let Some(token) = aligned
                 .tokens
                 .iter()

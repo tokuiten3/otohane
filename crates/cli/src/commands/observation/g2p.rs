@@ -12,7 +12,7 @@ use otohane_perception::{
     replay::ReplayStore,
 };
 use otohane_plan::{
-    observation::{AsrPositionEvidence, Observation, ObservationState, ObservationValue},
+    observation::{AsrPositionEvidence, Observation},
     snapshot::ContentHash,
 };
 use serde::{Deserialize, Serialize};
@@ -68,7 +68,7 @@ impl G2pBinding {
         dictionary: ContentHash,
         edit: ContentHash,
     ) -> io::Result<Self> {
-        let ObservationState::Observed(ObservationValue::Asr(asr)) = voice.state() else {
+        let Some(asr) = voice.asr() else {
             return Err(invalid("G2P には照合済みの ASR が必要です"));
         };
         let range = |value: otohane_plan::interval::SourceRange| {
@@ -234,7 +234,7 @@ impl<'a> G2pInput<'a> {
         track: &'a PreparedTrack,
         voice: &'a Observation,
     ) -> io::Result<Self> {
-        let ObservationState::Observed(ObservationValue::Asr(asr)) = voice.state() else {
+        let Some(asr) = voice.asr() else {
             return Err(invalid("G2P には検証済みの ASR が必要です"));
         };
         Ok(Self::from_texts(
@@ -278,7 +278,7 @@ impl<'a> G2pInput<'a> {
         raw: RawG2p,
         dictionary: ContentHash,
     ) -> io::Result<G2p> {
-        let ObservationState::Observed(ObservationValue::Asr(asr)) = voice.state() else {
+        let Some(asr) = voice.asr() else {
             return Err(invalid("G2P には検証済みの ASR が必要です"));
         };
         let line_romanizations = self

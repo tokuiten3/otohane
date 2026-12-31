@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use otohane_plan::{
     interval::SourceRange,
-    observation::{AsrTranscript, CtcEmissions, Observation, ObservationState, ObservationValue},
+    observation::{AsrTranscript, CtcEmissions, Observation},
 };
 
 use super::{lexical_range, local_alignment, plan_error, DialogueInput};
@@ -102,8 +102,7 @@ pub(super) fn timed_words(
         return Ok(None);
     };
     let observation = &alignments[alignment];
-    let ObservationState::Observed(ObservationValue::CtcAlignment(aligned)) = observation.state()
-    else {
+    let Some(aligned) = observation.ctc_alignment() else {
         return Ok(None);
     };
     if aligned.tokens.len() != observed.len() {

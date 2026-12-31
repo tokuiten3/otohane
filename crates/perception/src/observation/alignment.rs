@@ -9,7 +9,7 @@ use otohane_plan::{
     observation::{
         CtcAlignment, CtcToken, MethodIdentity, MethodIdentityInput, Observation,
         ObservationFailureKind, ObservationKind, ObservationOrigin, ObservationProvenance,
-        ObservationProvenanceInput, ObservationState, ObservationValue,
+        ObservationProvenanceInput, ObservationValue,
     },
     snapshot::{ContentHash, InputSnapshot, VersionedContent},
 };
@@ -41,7 +41,7 @@ pub fn align_ctc(
         snapshot_id: snapshot.identity(),
         subject,
     };
-    let ObservationState::Observed(ObservationValue::CtcEmissions(value)) = emission.state() else {
+    let Some(value) = emission.ctc_emissions() else {
         return bind(
             snapshot,
             binding,

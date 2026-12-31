@@ -12,9 +12,7 @@ use otohane_perception::dialogue::{
     text_alignment::{observed_text_distance, REPEAT_MAX_DISTANCE},
 };
 use otohane_perception::observation::dialogue::DialogueSourceRange;
-use otohane_plan::observation::{
-    AsrPositionEvidence, AsrTranscript, Observation, ObservationState, ObservationValue,
-};
+use otohane_plan::observation::{AsrPositionEvidence, AsrTranscript, Observation};
 use serde::Serialize;
 
 use super::CoarseAlignment;
@@ -212,7 +210,7 @@ impl TailPickupDiscovery<'_> {
     }
 
     pub(super) fn source_ranges(&self, asr: &Observation) -> io::Result<Vec<DialogueSourceRange>> {
-        let ObservationState::Observed(ObservationValue::Asr(transcript)) = asr.state() else {
+        let Some(transcript) = asr.asr() else {
             return Err(invalid("tail pickup range requires its observed ASR"));
         };
         self.matches

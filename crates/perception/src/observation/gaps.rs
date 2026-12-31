@@ -9,7 +9,6 @@ use otohane_plan::{
     interval::{DisjointSpans, SourceRange},
     observation::{
         AcousticEnvelope, AsrPositionEvidence, AsrTranscript, CtcEmissions, CtcFrame, Observation,
-        ObservationState, ObservationValue,
     },
     snapshot::{ContentHash, VersionedContent},
     time::Source,
@@ -36,14 +35,7 @@ pub fn analyze_with_gaps(
     let mut dialogue = analyze_dialogue(input, project_config)?;
     let gap_protected = gap_only_protection(&input, &dialogue, scripted_segments)?;
     let mut evidence = recorded_evidence.to_vec();
-    let emission = input.emissions.and_then(|observation| {
-        let ObservationState::Observed(ObservationValue::CtcEmissions(frames)) =
-            observation.state()
-        else {
-            return None;
-        };
-        Some((observation, frames))
-    });
+    let emission = input.emission_data();
     let use_winners = emission
         .and_then(|(observation, _)| observation.method())
         .map(crate::conditions::framewise_gap_evidence)
@@ -65,10 +57,7 @@ pub fn analyze_with_gaps(
             .collect::<BTreeSet<_>>()
     });
     let unbound_unverified = script_segments.as_ref().and_then(|bound| {
-        let ObservationState::Observed(ObservationValue::Asr(transcript)) = input.asr.state()
-        else {
-            return None;
-        };
+        let transcript = input.asr.asr()?;
         Some(
             transcript
                 .segments
@@ -157,7 +146,7 @@ fn gap_only_protection(
         })
         .collect::<Result<Vec<_>>>()?;
     if input.has_local_script_bindings() {
-        if let ObservationState::Observed(ObservationValue::Asr(transcript)) = input.asr.state() {
+        if let Some(transcript) = input.asr.asr() {
             for &index in scripted_segments {
                 exclusions.push(
                     transcript
@@ -348,11 +337,7 @@ fn detect_ctc_conflicts(
     observation: &Observation,
     emissions: &CtcEmissions,
 ) -> Result<Vec<IndependentGapEvidence>> {
-    let (
-        ObservationState::Observed(ObservationValue::Asr(asr)),
-        ObservationState::Observed(ObservationValue::Envelope(envelope)),
-    ) = (input.asr.state(), input.envelope.state())
-    else {
+    let (Some(asr), Some(envelope)) = (input.asr.asr(), input.envelope.envelope()) else {
         return Ok(Vec::new());
     };
     let eligible = eligible_audio(
@@ -578,7 +563,7 @@ pub(crate) fn covered_frames(emissions: &CtcEmissions, range: SourceRange) -> Op
 mod tests {
     use super::*;
     use otohane_plan::{
-        observation::{AsrSegment, EnvelopeWindow},
+        observation::{AsrSegment, EnvelopeWindow, ObservationState, ObservationValue},
         time::{Clock, SampleRate},
     };
 

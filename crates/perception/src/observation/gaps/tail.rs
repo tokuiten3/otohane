@@ -1,7 +1,7 @@
 use otohane_plan::{
     gap_discovery::GapDiscovery,
     interval::{DisjointSpans, SourceRange},
-    observation::{AsrTranscript, Observation, ObservationState, ObservationValue},
+    observation::{AsrTranscript, Observation},
     time::Source,
 };
 
@@ -48,14 +48,10 @@ pub(super) fn ask_hidden_retake(
     let clock = extent.clock();
     let rate = i64::from(clock.rate().hz());
     let min_tail_frames = (rate * CAL_09_OPERATING_SCALE_MS + 500) / 1_000;
-    let transcript = match input.asr.state() {
-        ObservationState::Observed(ObservationValue::Asr(transcript)) => Some(transcript),
-        _ => None,
-    };
     let measured = envelope_coverage(input.envelope)?;
     let context = TailContext {
         input,
-        transcript,
+        transcript: input.asr.asr(),
         measured: &measured,
         emission,
         protected: &dialogue.protected,

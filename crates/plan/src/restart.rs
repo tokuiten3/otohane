@@ -5,7 +5,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::{
     decisions::Id,
     interval::{DisjointSpans, SourceRange},
-    observation::{Observation, ObservationState, ObservationValue, ASR_MAX_MORA_PER_SECOND},
+    observation::{Observation, ASR_MAX_MORA_PER_SECOND},
     snapshot::InputSnapshot,
     time::Source,
     Error, Result,
@@ -59,11 +59,7 @@ pub fn propose(
     {
         return Err(Error::OutOfBounds);
     }
-    let (
-        ObservationState::Observed(ObservationValue::Asr(transcript)),
-        ObservationState::Observed(ObservationValue::CtcAlignment(ctc)),
-    ) = (asr.state(), alignment.state())
-    else {
+    let (Some(transcript), Some(ctc)) = (asr.asr(), alignment.ctc_alignment()) else {
         return Ok(None);
     };
     let segment = transcript

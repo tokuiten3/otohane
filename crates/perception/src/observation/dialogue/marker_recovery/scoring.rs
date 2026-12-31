@@ -7,9 +7,7 @@ use super::{
 use crate::observation::line_reading;
 use crate::Result;
 use otohane_plan::interval::SourceRange;
-use otohane_plan::observation::{
-    CtcEmissions, CtcToken, Observation, ObservationState, ObservationValue, ASR_MIN_CTC_SCORE,
-};
+use otohane_plan::observation::{CtcEmissions, CtcToken, Observation, ASR_MIN_CTC_SCORE};
 
 const PREFIX_MIN_MEAN: f64 = 0.35;
 const ENTIRE_MIN_MEAN: f64 = 0.40;
@@ -62,8 +60,7 @@ pub(super) fn score_proposal(
     let target = crate::observation::line_reading::with_wildcards(labels);
     let alignment =
         crate::observation::align_ctc(input.snapshot, emission, id.clone(), window, &target)?;
-    let ObservationState::Observed(ObservationValue::CtcAlignment(aligned)) = alignment.state()
-    else {
+    let Some(aligned) = alignment.ctc_alignment() else {
         return Ok(None);
     };
     let semantic: Vec<CtcToken> = aligned

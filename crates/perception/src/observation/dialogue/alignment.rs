@@ -2,8 +2,7 @@ use super::{align_ctc, plan_error, DialogueInput, RestartTarget};
 use crate::{Error, Result};
 use otohane_plan::interval::{DisjointSpans, SourceRange};
 use otohane_plan::observation::{
-    AsrPositionEvidence, AsrTranscript, CtcEmissions, CtcToken, Observation, ObservationState,
-    ObservationValue, ASR_MIN_CTC_SCORE,
+    AsrPositionEvidence, AsrTranscript, CtcEmissions, CtcToken, Observation, ASR_MIN_CTC_SCORE,
 };
 use otohane_plan::restart::{self, RestartSplit, WordTimingInput};
 use otohane_plan::time::Source;
@@ -30,11 +29,8 @@ pub(super) fn local_alignment(
         labels
     };
     let aligned = align_ctc(input.snapshot, emission, id, range, target)?;
-    let lexical = match (aligned.state(), emission.state()) {
-        (
-            ObservationState::Observed(ObservationValue::CtcAlignment(value)),
-            ObservationState::Observed(ObservationValue::CtcEmissions(emissions)),
-        ) => lexical_range(&value.tokens, emissions)?,
+    let lexical = match (aligned.ctc_alignment(), emission.ctc_emissions()) {
+        (Some(value), Some(emissions)) => lexical_range(&value.tokens, emissions)?,
         _ => None,
     };
     let index = alignments.len();
@@ -56,7 +52,7 @@ pub(in crate::observation) fn ctc_labels_supported(
     {
         return Ok(false);
     }
-    if let ObservationState::Observed(ObservationValue::CtcEmissions(value)) = emission.state() {
+    if let Some(value) = emission.ctc_emissions() {
         if labels.iter().any(|label| {
             *label == "*"
                 || !value
@@ -116,8 +112,8 @@ pub(super) fn refine_restart(
         return Ok(None);
     };
     let observation = &alignments[alignment];
-    let (ObservationState::Observed(ObservationValue::CtcAlignment(aligned)), Some((_, emissions))) =
-        (observation.state(), input.emission_data())
+    let (Some(aligned), Some((_, emissions))) =
+        (observation.ctc_alignment(), input.emission_data())
     else {
         return Ok(None);
     };

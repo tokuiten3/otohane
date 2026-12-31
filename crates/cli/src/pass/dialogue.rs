@@ -20,9 +20,7 @@ use otohane_perception::observation::{
 use otohane_plan::{
     gap_discovery::{GapDiscovery, IndependentGapEvidence},
     interval::DisjointSpans,
-    observation::{
-        AsrPositionEvidence, AsrTranscript, Observation, ObservationState, ObservationValue,
-    },
+    observation::{AsrPositionEvidence, AsrTranscript, Observation},
     snapshot::ContentHash,
     time::Source,
 };
@@ -192,7 +190,7 @@ fn analyze_edits(
     additional: &[IndependentGapEvidence],
     project_config: &ProjectConfig,
 ) -> io::Result<(DialogueAnalysis, GapDiscovery)> {
-    let ObservationState::Observed(ObservationValue::Asr(transcript)) = input.asr.state() else {
+    let Some(transcript) = input.asr.asr() else {
         return Err(invalid("局所整列には記録済み ASR が必要です"));
     };
     let words: BTreeMap<_, _> = recorded
@@ -416,10 +414,9 @@ pub(super) fn refine(
         "recording_sha256": recorded.recording_sha256.to_hex(),
         "g2p_dictionary_sha256": recorded.g2p_dictionary_sha256.to_hex(),
         "marker": markers,
-        "ctc_peaks": match recorded.emissions.state() {
-            ObservationState::Observed(ObservationValue::CtcEmissions(ctc)) => otohane_render::cutcheck::ctc_boundary::peaks(ctc, track.snapshot.bundle().extent()),
-            _ => None,
-        },
+        "ctc_peaks": recorded.emissions.ctc_emissions().and_then(|ctc| {
+            otohane_render::cutcheck::ctc_boundary::peaks(ctc, track.snapshot.bundle().extent())
+        }),
         "reads": result.reads.iter().map(|read| {
             let mut value = json!({
                 "dialogue_id": read.dialogue_id, "asr_indices": read.segments, "coarse": range(read.coarse),

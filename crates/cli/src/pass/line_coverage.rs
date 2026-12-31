@@ -6,9 +6,7 @@ use std::io;
 use otohane_io::{script::LineKind, work::PreparedTrack};
 use otohane_perception::observation::dialogue::DialogueRead;
 use otohane_plan::{
-    observation::{
-        AsrPositionEvidence, AsrSegment, Observation, ObservationState, ObservationValue,
-    },
+    observation::{AsrPositionEvidence, AsrSegment, Observation},
     snapshot::AudioRole,
 };
 use serde::{Deserialize, Serialize};
@@ -322,10 +320,7 @@ pub(super) fn measure(
 ) -> io::Result<Document> {
     let mut document = Document::empty(track)?;
     let snapshot = &track.snapshot;
-    let transcript = match asr.state() {
-        ObservationState::Observed(ObservationValue::Asr(transcript)) => Some(transcript),
-        _ => None,
-    };
+    let transcript = asr.asr();
     let segments: &[AsrSegment] = transcript.map(|t| t.segments.as_slice()).unwrap_or(&[]);
     let mut claims: BTreeMap<usize, BTreeSet<&str>> = BTreeMap::new();
     for (line, groups) in &coarse.occurrences {

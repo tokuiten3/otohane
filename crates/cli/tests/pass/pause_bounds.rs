@@ -11,9 +11,7 @@ use otohane_io::{
 };
 use otohane_plan::{
     edit_v3::{DropReasonV3, SeAnchorRole},
-    observation::{
-        AcousticEnvelope, AsrPositionEvidence, ChannelEnvelope, ObservationState, ObservationValue,
-    },
+    observation::{AcousticEnvelope, AsrPositionEvidence, ChannelEnvelope, ObservationValue},
     snapshot::AudioRole,
     timeline::{FadeBranch, GapPurpose, SeamTransition, TimelineItem},
 };
@@ -234,8 +232,7 @@ fn render_pauses(fixture: PauseFixture) -> RenderedPauses {
     );
     let (envelope, audible_spans, window_frames) = if fragmented_room_tone {
         let (envelope, audible) = observe_edit_envelope(&baseline.snapshot, &edit_wav).unwrap();
-        let ObservationState::Observed(ObservationValue::Envelope(envelope)) = envelope.state()
-        else {
+        let Some(envelope) = envelope.envelope() else {
             panic!("expected an observed envelope");
         };
         let mut windows = envelope.windows.clone();
