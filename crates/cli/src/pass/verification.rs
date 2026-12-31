@@ -674,7 +674,6 @@ mod tests {
             output: &output,
             program_clock: voice_plan(clock).program_clock,
             work_gain_tracks: &[],
-            referrals: vec![],
             script_match: None,
         };
         let cache = PassCache::default();

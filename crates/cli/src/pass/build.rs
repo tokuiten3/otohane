@@ -14,7 +14,7 @@ use otohane_plan::{
     decisions::Id,
     edit::GainReference,
     edit_v3::{DropProof, EditLedgerV3, ReadyEditLedgerV3},
-    measurement::MeasurementState,
+    measurement::{MeasurementResult, MeasurementState},
     snapshot::ContentHash,
     timeline::TimelineIr,
 };
@@ -41,7 +41,7 @@ use super::{
     work_gain::{GainReceipt, GainReferencePolicy},
     ExecutableIdentity, VoicePassError, VoicePassOptions, VoicePassOutcome,
 };
-use crate::workflow::{self, BuildOutput, OutcomeReason, Status};
+use crate::workflow::{self, OutcomeReason, Status};
 
 #[derive(Clone, Copy)]
 pub enum BuildDestination<'a> {
@@ -50,7 +50,7 @@ pub enum BuildDestination<'a> {
 }
 
 pub fn finish_edit(
-    mut inputs: PublicationInputs<'_>,
+    inputs: PublicationInputs<'_>,
     ready: &ReadyEditLedgerV3,
     mut warnings: Vec<OutcomeReason>,
     drop_energy: Option<&DropEnergyCheck>,
@@ -66,9 +66,7 @@ pub fn finish_edit(
         if !non_quiet_drops.is_empty() {
             return Ok(VoicePassOutcome::incomplete(non_quiet_drops));
         }
-        if prepared.executable.checkout() == BuildCheckout::VerifiedClean
-            && inputs.options.referrals.is_empty()
-        {
+        if prepared.executable.checkout() == BuildCheckout::VerifiedClean {
             let publication = PublicationContext::new(&inputs, &prepared)?;
             if let Some(outcome) = publication.reuse(ready)? {
                 if let Some(reference) = &prepared.frozen_gain_reference {
@@ -93,19 +91,19 @@ pub fn finish_edit(
         gain,
         frozen_gain_reference,
     } = prepared;
-    let rendered = render_voice_pass(
+    let (staged, measurements) = render_voice_pass(
         track,
         &work,
         &archived,
         ready,
-        &mut inputs.options,
+        &inputs.options,
         program,
         gain,
     )?;
-    let (status, mut reasons, staged) = workflow::check_rendered_output(
+    let (status, mut reasons) = workflow::check_rendered_output(
         snapshot,
         &required_measurements(&inputs.options)?,
-        rendered,
+        &measurements,
     )
     .map_err(VoicePassError::Workflow)?;
     reasons.extend(warnings);
@@ -407,10 +405,10 @@ fn render_voice_pass(
     work: &Work,
     archived: &LoadedAnalysis,
     edit: &ReadyEditLedgerV3,
-    options: &mut VoicePassOptions<'_>,
+    options: &VoicePassOptions<'_>,
     program: PlannedSe,
     gain: GainReceipt,
-) -> Result<BuildOutput<Staged>, VoiceBuildError> {
+) -> Result<(Staged, Vec<MeasurementResult<()>>), VoiceBuildError> {
     let not_run = VoiceBuildError::NotRun;
     fs::create_dir_all(options.output).map_err(not_run)?;
     let scratch = tempfile::Builder::new()
@@ -481,9 +479,8 @@ fn render_voice_pass(
         .chain([erase(&reviews.script)])
         .collect::<io::Result<_>>()
         .map_err(quality_failure)?;
-    let referrals = std::mem::take(&mut options.referrals);
-    Ok(BuildOutput {
-        artifact: Staged {
+    Ok((
+        Staged {
             files: StagedFiles {
                 _scratch: scratch,
                 path,
@@ -512,8 +509,7 @@ fn render_voice_pass(
             reviews,
         },
         measurements,
-        referrals,
-    })
+    ))
 }
 
 fn voice_input_identity_with_fade(

@@ -319,7 +319,6 @@ fn render_pauses(fixture: PauseFixture) -> RenderedPauses {
         output: &output,
         program_clock: crate::pass::test_support::voice_plan(clock).program_clock,
         work_gain_tracks: &[],
-        referrals: vec![],
         script_match: None,
     };
     let (program, receipt, _) = resolve(

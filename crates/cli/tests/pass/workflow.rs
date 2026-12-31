@@ -2,17 +2,16 @@ use super::support::{
     analyze_and_map, assert_fields, binary, build_report, keep_edit, mutate_json, os_args,
     prepared, public_cli, public_report, read_json, recorded_asr, recorded_script_match,
     recording_command, recording_inputs, standard_script_match, voice_edit, write_continuous_wav,
-    write_json, write_stepped_wav, Fixture, FixtureSpec, JsonFields,
+    write_json, Fixture, FixtureSpec, JsonFields,
 };
 use std::{fs, path::Path};
 
 use otohane_cli::{
     pass::{ScriptMatchSource, VoicePassError, VoicePassOptions},
-    workflow::{OutcomeReason, Referral, ReferralCandidate, Status, WorkflowError},
+    workflow::{OutcomeReason, Status, WorkflowError},
 };
 use otohane_io::work::PreparedTrack;
 use otohane_plan::{
-    decisions::Id,
     interval::{DisjointSpans, SourceRange},
     observation::AsrPositionEvidence,
     snapshot::{AudioRole, ContentHash},
@@ -227,51 +226,7 @@ fn status_rejects_a_previous_build_when_the_current_choices_change() {
 }
 
 #[test]
-#[ignore = "requires the real headless SoundCraft CLI"]
-fn build_referral_is_bound_to_a_real_review_and_survives_in_the_report() {
-    let binary = binary();
-    let fixture = Fixture::with(FixtureSpec {
-        write_edit: &write_stepped_wav,
-        ..Default::default()
-    });
-    let mut options = fixture.options(&binary);
-    let id = |value: &str| Id::parse(value.into()).unwrap();
-    options.referrals.push(Referral {
-        subject_id: id("voice.seam.level-step.0"),
-        reason: "継ぎ目の音量差が大きく、判断を依頼した".into(),
-        candidates: vec![
-            ReferralCandidate {
-                id: id("listen"),
-                description: "継ぎ目を聴いて採否を確認する".into(),
-            },
-            ReferralCandidate {
-                id: id("redo"),
-                description: "区間の選択をやり直す".into(),
-            },
-        ],
-        recommended: id("listen"),
-    });
-    let result = fixture
-        .pass(&binary)
-        .options(options)
-        .build(&fixture.edit(false))
-        .unwrap();
-    assert_eq!(result.status.exit_code(), 3, "{:?}", result.reasons);
-    let root = result.artifact.unwrap();
-    let build_id = result.build_id.unwrap();
-    let status = fixture
-        .pass(&binary)
-        .check(&root.join("edit.json"), build_id, false)
-        .unwrap();
-    assert_eq!(status.status.exit_code(), 3);
-    assert_eq!(status.reasons, result.reasons);
-    assert!(status
-        .reasons
-        .iter()
-        .any(|reason| matches!(reason, OutcomeReason::Referred(_))));
-}
 
-#[test]
 fn missing_renderer_is_not_run_while_a_renderer_failure_stops_the_build() {
     use otohane_cli::workflow::ErrorReason;
     use otohane_render::voice_build::{BuildStage, VoiceBuildError};

@@ -40,12 +40,6 @@ pub struct ReferralCandidate {
     pub description: String,
 }
 
-#[derive(Debug)]
-pub struct BuildOutput<T> {
-    pub artifact: T,
-    pub measurements: Vec<MeasurementResult<()>>,
-    pub referrals: Vec<Referral>,
-}
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
 pub enum OutcomeReason {
@@ -112,7 +106,6 @@ pub(crate) fn observation_unavailable_reason(error: &std::io::Error) -> Option<&
 #[serde(rename_all = "snake_case")]
 pub enum ErrorReason {
     StaleInputs,
-    InvalidReferral,
     InvalidEdit,
     BuildNotRun,
     BuildStopped,
@@ -123,7 +116,6 @@ pub enum WorkflowError {
     StaleSnapshot,
     StaleBuildOutput,
     InvalidBuildOutput,
-    InvalidBuildReferral,
     Decision(DecisionError),
     Build(VoiceBuildError),
     BuildStopped(VoiceBuildError),
@@ -132,17 +124,15 @@ pub enum WorkflowError {
 impl WorkflowError {
     pub fn status(&self) -> Status {
         match self {
-            Self::BuildStopped(_)
-            | Self::StaleBuildOutput
-            | Self::InvalidBuildOutput
-            | Self::InvalidBuildReferral => Status::Incomplete,
+            Self::BuildStopped(_) | Self::StaleBuildOutput | Self::InvalidBuildOutput => {
+                Status::Incomplete
+            }
             _ => Status::NotRun,
         }
     }
     pub fn reason(&self) -> ErrorReason {
         match self {
             Self::StaleSnapshot | Self::StaleBuildOutput => ErrorReason::StaleInputs,
-            Self::InvalidBuildReferral => ErrorReason::InvalidReferral,
             Self::InvalidBuildOutput => ErrorReason::InvalidBuildOutput,
             Self::Decision(_) => ErrorReason::InvalidEdit,
             Self::Build(_) => ErrorReason::BuildNotRun,
@@ -151,14 +141,14 @@ impl WorkflowError {
     }
 }
 
-pub(crate) fn check_rendered_output<A>(
+pub(crate) fn check_rendered_output(
     current: &InputSnapshot,
     required_measurements: &BTreeSet<Id>,
-    output: BuildOutput<A>,
-) -> Result<(Status, Vec<OutcomeReason>, A), WorkflowError> {
+    measurements: &[MeasurementResult<()>],
+) -> Result<(Status, Vec<OutcomeReason>), WorkflowError> {
     let mut reasons = Vec::new();
     let mut reported = BTreeSet::new();
-    for result in &output.measurements {
+    for result in measurements {
         let context = result.context();
         if context.target().snapshot_id() != current.identity() {
             return Err(WorkflowError::StaleBuildOutput);
@@ -190,37 +180,12 @@ pub(crate) fn check_rendered_output<A>(
             .filter(|id| !reported.contains(id))
             .map(|id| OutcomeReason::RequiredMissing(id.as_str().into())),
     );
-    let has_referrals = !output.referrals.is_empty();
-    if !valid_referrals(&output.referrals, |id| {
-        reasons
-            .iter()
-            .any(|reason| matches!(reason, OutcomeReason::Review(review) if review == id))
-    }) {
-        return Err(WorkflowError::InvalidBuildReferral);
-    }
-    reasons.extend(output.referrals.into_iter().map(OutcomeReason::Referred));
-    let status = if has_referrals {
-        Status::WaitingForUser
-    } else if reasons.is_empty() {
+    let status = if reasons.is_empty() {
         Status::Complete
     } else {
         Status::Incomplete
     };
-    Ok((status, reasons, output.artifact))
-}
-
-fn valid_referrals(referrals: &[Referral], subject_exists: impl Fn(&str) -> bool) -> bool {
-    let mut subjects = BTreeSet::new();
-    referrals.iter().all(|referral| {
-        let mut candidates = BTreeSet::new();
-        subject_exists(referral.subject_id.as_str())
-            && subjects.insert(&referral.subject_id)
-            && !referral.reason.trim().is_empty()
-            && referral.candidates.iter().all(|candidate| {
-                !candidate.description.trim().is_empty() && candidates.insert(&candidate.id)
-            })
-            && candidates.contains(&referral.recommended)
-    })
+    Ok((status, reasons))
 }
 
 #[cfg(test)]

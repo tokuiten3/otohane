@@ -48,25 +48,6 @@ fn required_measurements() -> BTreeSet<Id> {
     [Id::parse("measurement".into()).unwrap()].into()
 }
 
-fn referral(subject: &str) -> Referral {
-    let recommended = Id::parse("keep".into()).unwrap();
-    Referral {
-        subject_id: Id::parse(subject.into()).unwrap(),
-        reason: "The evidence conflicts at the edit boundary.".into(),
-        candidates: vec![
-            ReferralCandidate {
-                id: recommended.clone(),
-                description: "Keep the first onset.".into(),
-            },
-            ReferralCandidate {
-                id: Id::parse("cut".into()).unwrap(),
-                description: "Remove the first onset.".into(),
-            },
-        ],
-        recommended,
-    }
-}
-
 fn measurement(
     snapshot: &InputSnapshot,
     state: MeasurementState<()>,
@@ -136,23 +117,6 @@ fn measurement_of_check(
     MeasurementResult::new(context, state, findings).unwrap()
 }
 
-fn check(
-    snapshot: &InputSnapshot,
-    required: &BTreeSet<Id>,
-    measurements: Vec<MeasurementResult<()>>,
-    referrals: Vec<Referral>,
-) -> Result<(Status, Vec<OutcomeReason>, &'static str), WorkflowError> {
-    check_rendered_output(
-        snapshot,
-        required,
-        BuildOutput {
-            artifact: "draft",
-            measurements,
-            referrals,
-        },
-    )
-}
-
 #[test]
 fn measurement_results_make_rendered_output_incomplete() {
     let snapshot = snapshot(3);
@@ -176,11 +140,10 @@ fn measurement_results_make_rendered_output_incomplete() {
             OutcomeReason::Review("finding".into()),
         ),
     ] {
-        let result = check(
+        let result = check_rendered_output(
             &snapshot,
             &required,
-            vec![measurement(&snapshot, state, severity)],
-            vec![],
+            &[measurement(&snapshot, state, severity)],
         )
         .unwrap();
         assert_eq!(
@@ -191,42 +154,14 @@ fn measurement_results_make_rendered_output_incomplete() {
 }
 
 #[test]
-fn build_waits_for_an_explicit_referral_on_a_review() {
-    let snapshot = snapshot(3);
-    let required = required_measurements();
-    let measured = measurement(
-        &snapshot,
-        MeasurementState::Measured(()),
-        Some(Severity::Review),
-    );
-    let run_with = |referrals| check(&snapshot, &required, vec![measured.clone()], referrals);
-    let valid = referral("finding");
-    let pending = run_with(vec![valid.clone()]).unwrap();
-    assert_eq!(pending.0.exit_code(), 3);
-    assert_eq!(
-        pending.1,
-        vec![
-            OutcomeReason::Review("finding".into()),
-            OutcomeReason::Referred(valid.clone())
-        ]
-    );
-    assert_eq!(run_with(vec![]).unwrap().0, Status::Incomplete);
-    for invalid in [vec![referral("unrelated")], vec![valid.clone(), valid]] {
-        let error = run_with(invalid).unwrap_err();
-        assert_eq!(
-            (error.status().exit_code(), error.reason()),
-            (2, ErrorReason::InvalidReferral)
-        );
-    }
-}
 
-#[test]
 fn required_measurements_are_selected_before_build() {
     let snapshot = snapshot(3);
     let mut required = required_measurements();
     let measured = measurement(&snapshot, MeasurementState::Measured(()), None);
-    let run_with =
-        |required: &BTreeSet<Id>, measurements| check(&snapshot, required, measurements, vec![]);
+    let run_with = |required: &BTreeSet<Id>, measurements: Vec<_>| {
+        check_rendered_output(&snapshot, required, &measurements)
+    };
 
     let complete = run_with(&required, vec![measured.clone()]).unwrap();
     assert_eq!(complete.0.exit_code(), 0);

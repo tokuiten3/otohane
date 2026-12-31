@@ -12,7 +12,7 @@ use otohane_plan::{
 };
 use otohane_render::voice_build::{BuildStage, VoiceBuildError};
 
-use crate::workflow::{self, OutcomeReason, Referral, Status, WorkflowError};
+use crate::workflow::{self, OutcomeReason, Status, WorkflowError};
 
 mod acceptance;
 mod acoustics;
@@ -80,7 +80,6 @@ pub struct VoicePassOptions<'a> {
     pub output: &'a Path,
     pub program_clock: Clock<Program>,
     pub work_gain_tracks: &'a [WorkGainTrack<'a>],
-    pub referrals: Vec<Referral>,
     pub script_match: Option<ScriptMatchSource<'a>>,
 }
 

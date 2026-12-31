@@ -12,17 +12,6 @@ pub(crate) fn write_wav(path: &Path, amplitude: f64, audible_head: i64) {
     write_wav_with_carrier(path, amplitude, audible_head, one_khz);
 }
 
-pub(crate) fn write_stepped_wav(path: &Path, audible_head: i64) {
-    write_wav_with_carrier(path, 1.0, audible_head, |frame| {
-        let level = match frame {
-            144_000..146_400 => 24_000.0,
-            47_040..48_960 | 335_040..336_960 => 800.0,
-            _ => 20.0,
-        };
-        one_khz(frame) * level
-    });
-}
-
 pub(crate) fn write_wav_with_carrier(
     path: &Path,
     amplitude: f64,

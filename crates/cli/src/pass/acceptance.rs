@@ -318,6 +318,31 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_referral_still_waits_after_an_unrelated_acceptance() {
+        let mut report = report();
+        let referral = OutcomeReason::Referred(crate::workflow::Referral {
+            subject_id: Id::parse("another-review".into()).unwrap(),
+            reason: "Choose a take".into(),
+            candidates: vec![crate::workflow::ReferralCandidate {
+                id: Id::parse("keep".into()).unwrap(),
+                description: "Keep this take".into(),
+            }],
+            recommended: Id::parse("keep".into()).unwrap(),
+        });
+        report.reasons.push(referral.clone());
+        let verdict = evaluate(
+            &ledger(&[(PROTECTED, PROTECTED_FINGERPRINT)]),
+            None,
+            &report,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(verdict.status, Status::WaitingForUser);
+        assert_eq!(verdict.status.exit_code(), 3);
+        assert_eq!(verdict.reasons, vec![referral]);
+    }
+
+    #[test]
     fn protected_fade_requires_only_one_acceptance() {
         let verdict = evaluate(
             &ledger(&[(PROTECTED, PROTECTED_FINGERPRINT)]),

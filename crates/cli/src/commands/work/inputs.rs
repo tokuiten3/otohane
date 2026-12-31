@@ -248,7 +248,6 @@ impl Runner<'_> {
             output: &self.work.output,
             program_clock: program_clock(prepared)?,
             work_gain_tracks,
-            referrals: vec![],
             script_match: self.script_match(transcripts)?,
         })
     }
