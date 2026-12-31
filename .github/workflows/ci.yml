@@ -73,7 +73,7 @@ jobs:
       - name: Unittest, rustfmt, Clippy, cargo test and TLC
         env:
           OTOHANE_PUBLIC_CHECKED: ${{ github.sha }}
-        run: python3 scripts/check --all --with-tests
+        run: python3 scripts/check --all
   windows:
     runs-on: windows-latest
     timeout-minutes: 90

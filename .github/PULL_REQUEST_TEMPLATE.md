@@ -5,7 +5,7 @@
 ## Verification
 
 - [ ] Added or updated regression tests using synthetic inputs only (no private recordings, credentials, or personal data)
-- [ ] Ran `python3 scripts/check --all --with-tests`
+- [ ] Ran `python3 scripts/check --all`
 - [ ] Ran `python3 scripts/check_public_hygiene.py --git-history`
 
 ## Licensing and DCO

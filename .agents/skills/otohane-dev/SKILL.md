@@ -30,10 +30,10 @@ cargo fmt --all
 cargo clippy --locked --all-targets -- -D warnings
 
 # Full repository verification suite (Rust tests, stdlib unittest, formal-check, markdown links, hygiene)
-python3 scripts/check --all --with-tests
+python3 scripts/check --all
 
 # Include SoundCraft integration tests when DSP, render, or build paths change
-python3 scripts/check --all --with-tests --soundcraft
+python3 scripts/check --all --soundcraft
 
 # License and dependency audit
 cargo deny check
