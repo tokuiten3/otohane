@@ -8,7 +8,7 @@ use std::{
 };
 
 use otohane_io::{
-    analysis::{self, SourceAsrSegment},
+    analysis::{self, MarkerRecoveryKind, SourceAsrSegment},
     audio::with_verified_audio,
     script::Script,
     work::Track,
@@ -72,7 +72,7 @@ pub(super) struct RefinedRead {
 
 #[derive(Deserialize)]
 pub(super) struct RecoveredReadReference {
-    pub kind: String,
+    pub kind: MarkerRecoveryKind,
     pub lexical: Span,
     pub original_asr_indices: Vec<usize>,
 }

@@ -14,7 +14,7 @@ use otohane_io::{
     observations::{observe_edit_envelope, observe_marker},
     work::{PreparedTrack, Work},
 };
-use otohane_perception::observation::dialogue::{DialogueRead, MarkerRecoveryKind};
+use otohane_perception::observation::dialogue::DialogueRead;
 use otohane_plan::{
     gap_discovery::IndependentGapEvidence,
     interval::DisjointSpans,
@@ -230,10 +230,7 @@ pub(super) fn recovered_positions(reads: &[DialogueRead]) -> Vec<RecoveredDialog
             let recovery = read.marker_recovery.as_ref()?;
             Some(RecoveredDialoguePosition {
                 dialogue_id: read.dialogue_id.clone(),
-                kind: match recovery.kind {
-                    MarkerRecoveryKind::Prefix => "prefix".into(),
-                    MarkerRecoveryKind::EntireReading => "entire_reading".into(),
-                },
+                kind: recovery.kind,
                 lexical: range(recovery.recovered_lexical),
                 retained: range(read.retained.unwrap_or(read.coarse)),
                 missing: range(recovery.missing_lexical),

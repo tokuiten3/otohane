@@ -24,7 +24,7 @@ mod words;
 pub(super) use alignment::ctc_labels_supported;
 use alignment::{lexical_range, local_alignment};
 pub use analysis::analyze_dialogue;
-pub use marker_recovery::{MarkerRecoveryEvidence, MarkerRecoveryKind};
+pub use marker_recovery::MarkerRecoveryEvidence;
 pub use ranges::{DialogueBoundary, DialogueSourceRange};
 
 pub struct DialogueOccurrence<'a> {

@@ -3,7 +3,7 @@ use otohane_foundation::config::ProjectConfig;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
-use otohane_io::{script::LineKind, work::PreparedTrack};
+use otohane_io::{analysis::MarkerRecoveryKind, script::LineKind, work::PreparedTrack};
 use otohane_perception::observation::dialogue::DialogueRead;
 use otohane_plan::{
     observation::{AsrPositionEvidence, AsrSegment, Observation},
@@ -67,7 +67,7 @@ pub(super) struct Take {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct MarkerRecoveryCoverage {
-    pub(super) kind: String,
+    pub(super) kind: MarkerRecoveryKind,
     pub(super) emission_id: String,
     pub(super) alignment_id: String,
     pub(super) marker_frame: i64,

@@ -286,7 +286,8 @@ pub(super) fn merge_source_spans(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use otohane_perception::observation::dialogue::{MarkerRecoveryEvidence, MarkerRecoveryKind};
+    use otohane_io::analysis::MarkerRecoveryKind;
+    use otohane_perception::observation::dialogue::MarkerRecoveryEvidence;
     use otohane_plan::{
         observation::{AsrPositionEvidence, AsrSegment},
         time::SampleRate,

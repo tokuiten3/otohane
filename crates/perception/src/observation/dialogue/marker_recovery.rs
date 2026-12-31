@@ -5,6 +5,7 @@ use competition::resolve_competition;
 use scoring::score_proposal;
 use std::collections::BTreeSet;
 
+use otohane_io::analysis::MarkerRecoveryKind;
 use otohane_plan::{
     interval::{DisjointSpans, SourceRange},
     observation::{AsrTranscript, CtcEmissions, Observation},
@@ -16,12 +17,6 @@ use super::{
     MarkerRelation,
 };
 use crate::Result;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MarkerRecoveryKind {
-    Prefix,
-    EntireReading,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkerRecoveryEvidence {

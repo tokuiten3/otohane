@@ -12,7 +12,7 @@ pub(super) use otohane_perception::dialogue::looks_nonverbal;
 use otohane_perception::observation::{
     dialogue::{
         analyze_dialogue, DialogueAnalysis, DialogueInput, DialogueMarkers, DialogueOccurrence,
-        DialogueRead, MarkerRecoveryKind, MarkerRelation, RestartTarget, RestartWord,
+        DialogueRead, MarkerRelation, RestartTarget, RestartWord,
     },
     gaps::analyze_with_gaps,
 };
@@ -417,10 +417,7 @@ fn evidence_document(
             });
             if let Some(recovery) = &read.marker_recovery {
                 value["marker_recovery"] = json!({
-                "kind": match recovery.kind {
-                    MarkerRecoveryKind::Prefix => "prefix",
-                    MarkerRecoveryKind::EntireReading => "entire_reading",
-                },
+                "kind": recovery.kind,
                 "marker_frame": recovery.marker_frame,
                 "marker_channel": recovery.marker_channel,
                 "search_window": range(recovery.search_window),
@@ -484,6 +481,7 @@ fn labels(text: &str) -> Vec<&str> {
 mod recovery_tests {
     use super::*;
     use crate::pass::test_support::DialogueFixture;
+    use otohane_io::analysis::MarkerRecoveryKind;
 
     const FRAMES: i64 = 768_000;
     const MARKER: i64 = 432_000;

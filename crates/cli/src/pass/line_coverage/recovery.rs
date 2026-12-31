@@ -5,7 +5,7 @@ use otohane_io::script::cue_key;
 use otohane_io::work::PreparedTrack;
 use otohane_perception::dialogue::kana::reading_kana;
 use otohane_perception::observation::check_line_reading;
-use otohane_perception::observation::dialogue::{DialogueRead, MarkerRecoveryKind};
+use otohane_perception::observation::dialogue::DialogueRead;
 use otohane_plan::interval::SourceRange;
 
 use super::ctc::ctc_reading_usable;
@@ -154,10 +154,7 @@ pub(super) fn apply_marker_recoveries(
             continue;
         };
         let evidence = MarkerRecoveryCoverage {
-            kind: match recovery.kind {
-                MarkerRecoveryKind::Prefix => "prefix".into(),
-                MarkerRecoveryKind::EntireReading => "entire_reading".into(),
-            },
+            kind: recovery.kind,
             emission_id: recovery.emission_id.clone(),
             alignment_id: recovery.alignment_id.clone(),
             marker_frame: recovery.marker_frame,
@@ -215,9 +212,8 @@ pub(super) fn apply_marker_recoveries(
 mod recovery_tests {
     use super::*;
     use crate::pass::line_coverage::Document;
-    use otohane_perception::observation::dialogue::{
-        DialogueRead, MarkerRecoveryEvidence, MarkerRecoveryKind,
-    };
+    use otohane_io::analysis::MarkerRecoveryKind;
+    use otohane_perception::observation::dialogue::{DialogueRead, MarkerRecoveryEvidence};
     use otohane_plan::time::{Clock, SampleRate, Source};
     use serde_json::json;
 

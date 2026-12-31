@@ -156,11 +156,18 @@ struct Document {
     recovered_dialogue_positions: Vec<RecoveredDialoguePosition>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkerRecoveryKind {
+    Prefix,
+    EntireReading,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecoveredDialoguePosition {
     pub dialogue_id: String,
-    pub kind: String,
+    pub kind: MarkerRecoveryKind,
     pub lexical: [i64; 2],
     pub retained: [i64; 2],
     pub missing: [i64; 2],
@@ -515,7 +522,6 @@ impl Document {
         for recovered in &self.recovered_dialogue_positions {
             check_id(&recovered.dialogue_id)?;
             if !dialogue.contains(recovered.dialogue_id.as_str())
-                || !matches!(recovered.kind.as_str(), "prefix" | "entire_reading")
                 || recovered.mean_probability_x10000 > 10_000
                 || recovered.supported_tokens > recovered.total_tokens
                 || recovered.total_tokens == 0
@@ -530,7 +536,7 @@ impl Document {
                 frames(recovered.retained)?,
                 frames(recovered.missing)?,
             );
-            let prefix = recovered.kind == "prefix";
+            let prefix = recovered.kind == MarkerRecoveryKind::Prefix;
             if !extent.contains(retained).map_err(invalid)?
                 || !retained.contains(lexical).map_err(invalid)?
                 || !lexical.contains(missing).map_err(invalid)?

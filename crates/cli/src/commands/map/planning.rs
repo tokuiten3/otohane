@@ -5,7 +5,10 @@ use std::{
     io,
 };
 
-use otohane_io::script::{LineKind, Script};
+use otohane_io::{
+    analysis::MarkerRecoveryKind,
+    script::{LineKind, Script},
+};
 use otohane_perception::dialogue::kana::fold_text;
 use otohane_plan::{
     decisions::Id,
@@ -780,7 +783,7 @@ fn recovered_reading_edges(archive: &Archive) -> io::Result<RecoveredReadingEdge
     let mut lexical = Vec::new();
     for read in &archive.refined {
         if let Some(recovery) = &read.marker_recovery {
-            if recovery.kind == "prefix" {
+            if recovery.kind == MarkerRecoveryKind::Prefix {
                 let [start, end] = recovery.lexical;
                 let indices = if recovery.original_asr_indices.is_empty() {
                     &read.asr_indices
@@ -999,7 +1002,7 @@ pub(super) mod recovery_tests {
         time::{Clock, SampleRate, Source},
     };
 
-    pub(crate) fn archive(recovery: Option<(&str, Vec<usize>)>) -> Archive {
+    pub(crate) fn archive(recovery: Option<(MarkerRecoveryKind, Vec<usize>)>) -> Archive {
         let clock = Clock::<Source>::new(7, SampleRate::new(48_000).unwrap()).unwrap();
         let raw = BindingInput {
             work_id: "work".into(),
@@ -1029,7 +1032,7 @@ pub(super) mod recovery_tests {
                 alignment_observation_id: None,
                 marker_recovery: recovery.map(|(kind, original_asr_indices)| {
                     RecoveredReadReference {
-                        kind: kind.into(),
+                        kind,
                         lexical: [336_000, 504_000],
                         original_asr_indices,
                     }
@@ -1041,7 +1044,7 @@ pub(super) mod recovery_tests {
 
     #[test]
     fn a_completed_prefix_suppresses_only_the_displaced_reading_edge() {
-        let with_recovery = archive(Some(("prefix", vec![0])));
+        let with_recovery = archive(Some((MarkerRecoveryKind::Prefix, vec![0])));
         let RecoveredReadingEdges {
             superseded,
             lexical,
@@ -1185,7 +1188,7 @@ pub(super) mod recovery_tests {
     #[test]
     fn the_map_offers_the_recovered_onset_and_keeps_the_asr_end() {
         let edges = reading_edges(&plan(
-            &archive(Some(("prefix", vec![0]))),
+            &archive(Some((MarkerRecoveryKind::Prefix, vec![0]))),
             &Default::default(),
         ));
         assert!(edges.contains(&336_000), "{edges:?}");
@@ -1202,7 +1205,7 @@ pub(super) mod recovery_tests {
 
     #[test]
     fn a_whole_line_recovery_does_not_suppress_an_asr_onset() {
-        let with_entire = archive(Some(("entire_reading", Vec::new())));
+        let with_entire = archive(Some((MarkerRecoveryKind::EntireReading, Vec::new())));
         let RecoveredReadingEdges {
             superseded,
             lexical,
