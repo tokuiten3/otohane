@@ -564,7 +564,7 @@ pub(super) fn blocks(report_path: &Path, range: &str, out: &Path) -> io::Result<
         out,
         LAYOUT,
         [audio.as_path(), report_path, &timeline_path],
-        Some([REPORT.into(), name.clone().into()].into()),
+        [REPORT.into(), name.clone().into()].into(),
     )?;
     let staged_path = delivery.directory().join(&name);
     let mut staged = fs::File::create(&staged_path)?;
@@ -639,15 +639,13 @@ pub(super) fn run_with_fade(
         inputs.out,
         LAYOUT,
         std::iter::once(target.audio.as_path()).chain(inputs.protected.iter().copied()),
-        Some(
-            inputs
-                .selection
-                .clips
-                .iter()
-                .map(|clip| format!("{}.wav", clip.id).into())
-                .chain(std::iter::once(REPORT.into()))
-                .collect(),
-        ),
+        inputs
+            .selection
+            .clips
+            .iter()
+            .map(|clip| format!("{}.wav", clip.id).into())
+            .chain(std::iter::once(REPORT.into()))
+            .collect(),
     )?;
     let stage = delivery.directory();
     let MeasuredClips {

@@ -1,5 +1,7 @@
 use crate::util::invalid;
-use otohane_persistence::{durable_mkdirs, lock_directory, open_source, sha256_stable_file};
+use otohane_persistence::{
+    durable_mkdirs, lock_directory, open_source, sha256_stable_file, sync_directory,
+};
 use otohane_plan::snapshot::ContentHash;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -25,7 +27,7 @@ pub(super) struct FileSet {
     _lock: File,
     previous: Inventory,
     layout: Layout,
-    allowed: Option<BTreeSet<PathBuf>>,
+    allowed: BTreeSet<PathBuf>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -53,10 +55,6 @@ pub(super) fn existing_hash(path: &Path) -> io::Result<Option<ContentHash>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
-}
-
-fn sync_dir(path: &Path) -> io::Result<()> {
-    otohane_persistence::sync_directory(path)
 }
 
 fn parent(path: &Path) -> io::Result<&Path> {
@@ -94,13 +92,13 @@ impl FileSet {
         out: &Path,
         layout: Layout,
         inputs: impl IntoIterator<Item = &'a Path>,
-        allowed: Option<BTreeSet<PathBuf>>,
+        allowed: BTreeSet<PathBuf>,
     ) -> io::Result<Self> {
         durable_mkdirs(out, 0o755)?;
         let root = fs::canonicalize(out)?;
         let lock = lock_directory(&root)?;
         let pending = root.join(layout.pending);
-        check_directory(&root, allowed.as_ref(), &pending)?;
+        check_directory(&root, &allowed, &pending)?;
         let inputs = inputs
             .into_iter()
             .map(|path| {
@@ -165,7 +163,7 @@ impl FileSet {
 
     pub(super) fn commit(self) -> io::Result<()> {
         let stage = self.directory();
-        check_directory(&self.root, self.allowed.as_ref(), stage)?;
+        check_directory(&self.root, &self.allowed, stage)?;
         let current = (self.layout.inventory)(stage)?;
         if current.is_empty() {
             return Err(invalid("公開用レポートが生成されていません"));
@@ -214,12 +212,12 @@ impl FileSet {
         serde_json::to_writer(&journal, &plan)?;
         journal.sync_all()?;
         for directory in directories.into_iter().rev() {
-            sync_dir(&directory)?;
+            sync_directory(&directory)?;
         }
-        sync_dir(stage)?;
+        sync_directory(stage)?;
         let pending = self.root.join(self.layout.pending);
         otohane_foundation::platform::rename(stage, &pending)?;
-        sync_dir(&self.root)?;
+        sync_directory(&self.root)?;
         plan.finish(&self.layout, &self.root, &pending)
     }
 
@@ -241,22 +239,15 @@ impl FileSet {
     }
 }
 
-fn check_directory(
-    root: &Path,
-    allowed: Option<&BTreeSet<PathBuf>>,
-    staging: &Path,
-) -> io::Result<()> {
-    if let Some(allowed) = allowed {
-        for entry in fs::read_dir(root)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            if name != ".DS_Store" && entry.path() != staging && !allowed.contains(Path::new(&name))
-            {
-                return Err(invalid(format!(
-                    "--out に抜粋の出力でないファイルがあります: {}",
-                    name.to_string_lossy()
-                )));
-            }
+fn check_directory(root: &Path, allowed: &BTreeSet<PathBuf>, staging: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name != ".DS_Store" && entry.path() != staging && !allowed.contains(Path::new(&name)) {
+            return Err(invalid(format!(
+                "--out に抜粋の出力でないファイルがあります: {}",
+                name.to_string_lossy()
+            )));
         }
     }
     Ok(())
@@ -319,14 +310,14 @@ impl Journal {
                     }
                 }
             }
-            sync_dir(parent(&dest)?)?;
-            sync_dir(parent(&staged)?)?;
+            sync_directory(parent(&dest)?)?;
+            sync_directory(parent(&staged)?)?;
         }
         retire_files(retire)?;
         let trash = tempfile::tempdir_in(root)?;
         otohane_foundation::platform::rename(pending, trash.path().join("done"))?;
-        sync_dir(trash.path())?;
-        sync_dir(root)?;
+        sync_directory(trash.path())?;
+        sync_directory(root)?;
         Ok(())
     }
 }
@@ -339,7 +330,7 @@ fn retire_files(retire: Option<Vec<(&Entry, PathBuf)>>) -> io::Result<()> {
             }
             fs::remove_file(&path)?;
         }
-        sync_dir(parent(&path)?)?;
+        sync_directory(parent(&path)?)?;
     }
     Ok(())
 }
