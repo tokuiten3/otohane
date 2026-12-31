@@ -302,7 +302,7 @@ fn evaluate_post_mix_asr(
                 || transcript
                     .timeline_sha256
                     .as_deref()
-                    .is_some_and(|sha| sha != mix.timeline_sha256)
+                    .is_some_and(|sha| *sha != mix.receipt.timeline_sha256)
                 || transcript.sample_rate.is_some_and(|sr| sr != rate)
             {
                 return Err(invalid(
@@ -955,7 +955,7 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
             Ok(placements) => (Some(placements), None),
             Err(error) => (None, Some(error.to_string())),
         };
-    let voice_spans = published_voice_spans(&mix.dir, &mix.timeline_sha256)?;
+    let voice_spans = published_voice_spans(&mix)?;
     let mech_ranges = mechanical_ranges(&mix.receipt);
 
     let pack = pack_dir
@@ -1186,7 +1186,7 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
         schema: RECONCILE_SCHEMA,
         build_id: mix.build_id,
         mix_sha256: mix.mix_sha.to_hex(),
-        timeline_sha256: mix.timeline_sha256,
+        timeline_sha256: mix.receipt.timeline_sha256,
         runs: independent_runs.len(),
         reference_inputs: reference_runs.len(),
         independent_models: distinct_models.len(),
@@ -1317,8 +1317,6 @@ mod tests {
             dir: PathBuf::new(),
             build_id: "bb".repeat(32),
             mix_sha: ContentHash::from([0xaa; 32]),
-            timeline_sha256: "cc".repeat(32),
-            script_path: None,
             receipt: super::super::test_support::receipt(&"cc".repeat(32)),
         };
         let mix_sha = mix.mix_sha.to_hex();

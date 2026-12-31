@@ -304,9 +304,9 @@ impl VoiceSpan {
     }
 }
 
-fn published_voice_spans(dir: &Path, timeline_sha256: &str) -> io::Result<Vec<VoiceSpan>> {
-    let expected = normalized_hash(timeline_sha256)?;
-    let bytes = match read(&dir.join("timeline.json")) {
+fn published_voice_spans(mix: &pack::SealedMix) -> io::Result<Vec<VoiceSpan>> {
+    let expected = normalized_hash(&mix.receipt.timeline_sha256)?;
+    let bytes = match read(&mix.dir.join("timeline.json")) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),

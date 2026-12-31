@@ -896,8 +896,6 @@ pub(super) struct SealedMix {
     pub dir: PathBuf,
     pub build_id: String,
     pub mix_sha: ContentHash,
-    pub timeline_sha256: String,
-    pub script_path: Option<PathBuf>,
     pub receipt: build_report::BuildReceipt,
 }
 
@@ -922,7 +920,7 @@ pub(super) fn load_sealed_mix(report: &Path) -> io::Result<SealedMix> {
         if value["schema"] != "otohane.mix.v1" || value["preview"] != false {
             return Err(invalid("pack mix requires a full mix report"));
         }
-        let (build, dry, mut receipt, _) = build_report::verified_mix_report_sealed(source)?;
+        let (build, dry, receipt) = build_report::verified_mix_report(source)?;
         if value["build_id"] != build.to_hex() || value["source_mix_sha256"] != dry.to_hex() {
             return Err(invalid("source build mismatch"));
         }
@@ -931,19 +929,11 @@ pub(super) fn load_sealed_mix(report: &Path) -> io::Result<SealedMix> {
         if value["render"]["wavs"]["mix"]["wav"]["wav_sha256"] != mix_sha.to_hex() {
             return Err(invalid("finished mix SHA mismatch"));
         }
-        receipt.output_wav_sha256.clear();
-        receipt
-            .output_wav_sha256
-            .insert("mix".into(), mix_sha.to_hex());
-        let source_dir = source.parent().unwrap_or(Path::new("."));
-        let script_path = find_build_script(source_dir);
         return Ok(SealedMix {
             path,
-            dir: source_dir.to_path_buf(),
+            dir: source.parent().unwrap_or(Path::new(".")).to_path_buf(),
             build_id: build.to_hex(),
             mix_sha,
-            timeline_sha256: receipt.timeline_sha256.clone(),
-            script_path,
             receipt,
         });
     }
@@ -952,15 +942,12 @@ pub(super) fn load_sealed_mix(report: &Path) -> io::Result<SealedMix> {
             "expected build-report.json or mix-report.json path",
         ));
     }
-    let (build, mix_sha, receipt, _) = build_report::verified_mix_report_sealed(&report)?;
-    let script_path = find_build_script(&dir);
+    let (build, mix_sha, receipt) = build_report::verified_mix_report(&report)?;
     Ok(SealedMix {
         path: dir.join("mix.wav"),
         dir,
         build_id: BuildId::to_hex(build),
         mix_sha,
-        timeline_sha256: receipt.timeline_sha256.clone(),
-        script_path,
         receipt,
     })
 }
@@ -1043,7 +1030,7 @@ struct TimelineSlice {
 }
 
 fn timeline_slices(mix: &SealedMix) -> io::Result<Vec<TimelineSlice>> {
-    Ok(published_voice_spans(&mix.dir, &mix.timeline_sha256)?
+    Ok(published_voice_spans(mix)?
         .into_iter()
         .filter(|span| span.program[1] > span.program[0] && span.source[1] > span.source[0])
         .map(|span| {
@@ -1303,24 +1290,18 @@ fn run_mix(args: &[String]) -> io::Result<Value> {
         return Err(invalid("pack output directory must be new"));
     }
 
-    let (script_text, script_sha256) = if no_script {
-        (None, None)
-    } else if let Some(path) = explicit_script
-        .as_deref()
-        .or(current.script_path.as_deref())
-    {
-        let bytes = read(path)?;
-        let text =
-            String::from_utf8(bytes.clone()).map_err(|_| invalid("script file must be UTF-8"))?;
-        (Some(text), Some(sha256_hex(&bytes)))
+    let script_path = if no_script {
+        None
     } else {
-        (None, None)
+        explicit_script.or_else(|| find_build_script(&current.dir))
     };
-
-    let script = script_text
-        .map(|text| {
-            let spans = published_voice_spans(&current.dir, &current.timeline_sha256)?;
-            Ok::<_, io::Error>((text, spans))
+    let script = script_path
+        .map(|path| {
+            let bytes = read(&path)?;
+            let sha256 = sha256_hex(&bytes);
+            let text =
+                String::from_utf8(bytes).map_err(|_| invalid("script file must be UTF-8"))?;
+            Ok::<_, io::Error>((sha256, text, published_voice_spans(&current)?))
         })
         .transpose()?;
 
@@ -1387,7 +1368,7 @@ fn run_mix(args: &[String]) -> io::Result<Value> {
                 let wav_sha256 = hash_path(&wav_abs)?.to_hex();
                 let (mp4_rel, mp4_sha256, mp4_duration_seconds) =
                     encode_movie(stage, &wav_rel, mp4)?;
-                let excerpt = script.as_ref().and_then(|(text, voice_spans)| {
+                let excerpt = script.as_ref().and_then(|(_, text, voice_spans)| {
                     script_excerpt_for_range(text, voice_spans, range, total_frames)
                 });
                 let script_file = if let Some(ref body) = excerpt {
@@ -1424,7 +1405,7 @@ fn run_mix(args: &[String]) -> io::Result<Value> {
                 schema: MIX_PACK_SCHEMA.into(),
                 build_id: current.build_id.clone(),
                 mix_sha256: current.mix_sha.to_hex(),
-                timeline_sha256: current.timeline_sha256.clone(),
+                timeline_sha256: current.receipt.timeline_sha256.clone(),
                 sample_rate: info.sample_rate,
                 channels: info.channels,
                 program_frames: total_frames,
@@ -1432,7 +1413,7 @@ fn run_mix(args: &[String]) -> io::Result<Value> {
                 overlap_seconds: overlap_sec,
                 diff_from_build_id: previous.as_ref().map(|p| p.build_id.clone()),
                 diff_from_mix_sha256: previous.as_ref().map(|p| p.mix_sha.to_hex()),
-                script_sha256: script_sha256.clone(),
+                script_sha256: script.as_ref().map(|(sha256, _, _)| sha256.clone()),
                 unchanged,
                 sections,
                 files,
