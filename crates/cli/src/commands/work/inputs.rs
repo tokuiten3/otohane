@@ -25,10 +25,11 @@ impl Runner<'_> {
         otohane_io::work::state_dir(&self.work.output)
     }
 
-    pub(super) fn attempt_path(&self, track: &Track) -> PathBuf {
-        self.state_root()
-            .join("attempts")
-            .join(format!("{}.json", track.project_id))
+    pub(super) fn paths<'a>(&'a self, track: &'a Track) -> state::TrackPaths<'a> {
+        state::TrackPaths {
+            output: &self.work.output,
+            project_id: &track.project_id,
+        }
     }
 
     pub(super) fn edit_reference(

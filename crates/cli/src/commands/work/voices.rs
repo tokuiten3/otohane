@@ -717,7 +717,6 @@ impl Runner<'_> {
                 pass::gain_reference::stage(staging_root, &track.project_id, &reference)?;
             }
             let pending_build = PendingBuild {
-                state: self.state_path(track),
                 staged_artifact,
                 published: Published {
                     analysis_root: store_path(

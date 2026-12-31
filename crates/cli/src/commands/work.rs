@@ -327,7 +327,7 @@ pub(super) fn run(
     if args.command == Command::Build && !args.draft {
         for track in &selected {
             write_json(
-                &runner.attempt_path(track),
+                &runner.paths(track).attempt(),
                 &Attempt {
                     status: Status::Incomplete,
                     reasons: vec![OutcomeReason::BuildUnfinished],
@@ -339,7 +339,7 @@ pub(super) fn run(
     let attempts = if args.command == Command::Status {
         selected
             .iter()
-            .map(|track| maybe_read(&runner.attempt_path(track)))
+            .map(|track| maybe_read(&runner.paths(track).attempt()))
             .collect::<io::Result<Vec<_>>>()?
     } else {
         vec![None; selected.len()]

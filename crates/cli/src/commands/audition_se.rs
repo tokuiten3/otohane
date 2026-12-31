@@ -96,7 +96,11 @@ impl MixReference {
         }
 
         for project in projects {
-            let pointer = otohane_io::work::state_dir(output).join(format!("{project}.json"));
+            let pointer = super::state::TrackPaths {
+                output,
+                project_id: project,
+            }
+            .latest();
             match fs::symlink_metadata(&pointer) {
                 Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
                     return Self::from_published_pointer(output, project, &pointer);

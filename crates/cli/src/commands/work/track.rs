@@ -6,7 +6,6 @@ impl Runner<'_> {
         track: &Track,
         attempt: Option<&Attempt>,
     ) -> Result<ComputedTrack, VoicePassError> {
-        let state = self.state_path(track);
         Ok(match &self.args.command {
             Command::Analyze { .. } => {
                 let mut artifacts = Vec::new();
@@ -52,7 +51,7 @@ impl Runner<'_> {
                 selection,
                 out,
             } => {
-                let outcome = self.excerpt(track, &state, source, selection, out)?;
+                let outcome = self.excerpt(track, source, selection, out)?;
                 ComputedTrack::from_result(TrackResult::new(
                     track,
                     outcome.status,
@@ -64,10 +63,10 @@ impl Runner<'_> {
                 ComputedTrack::from_result(self.transcript(track, out)?)
             }
             Command::Status => {
-                ComputedTrack::from_result(self.publication_result(track, &state, false, attempt)?)
+                ComputedTrack::from_result(self.publication_result(track, false, attempt)?)
             }
             Command::Check(CheckTarget::Reports(_)) => {
-                ComputedTrack::from_result(self.publication_result(track, &state, true, attempt)?)
+                ComputedTrack::from_result(self.publication_result(track, true, attempt)?)
             }
             Command::Check(CheckTarget::Inputs { .. }) => {
                 ComputedTrack::from_result(self.check(track)?)
@@ -75,7 +74,7 @@ impl Runner<'_> {
             Command::Build if !track.voices.is_empty() => self.build_voices(track)?,
             Command::Build => {
                 let prepared = self.prepared(track)?;
-                self.build(track, &state, &prepared)?
+                self.build(track, &prepared)?
             }
         })
     }
@@ -142,7 +141,7 @@ impl Runner<'_> {
     fn build(
         &self,
         track: &Track,
-        state: &Path,
+
         prepared: &PreparedTrack,
     ) -> Result<ComputedTrack, VoicePassError> {
         let (ledger, mut reference) = self
@@ -195,7 +194,6 @@ impl Runner<'_> {
                     .map(|staging| staging.path().join(&track.project_id).join(build.to_hex()))
                     .filter(|staged| outcome.artifact.as_ref() == Some(staged));
                 Some(PendingBuild {
-                    state: state.to_path_buf(),
                     staged_artifact,
                     published: Published {
                         analysis_root: store_path(self.work.work_root(), &root)?,

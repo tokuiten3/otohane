@@ -3,7 +3,34 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use otohane_io::build_artifacts::BuildId;
 use otohane_plan::snapshot::ContentHash;
+pub(super) struct TrackPaths<'a> {
+    pub output: &'a Path,
+    pub project_id: &'a str,
+}
+impl TrackPaths<'_> {
+    pub fn attempt(&self) -> PathBuf {
+        otohane_io::work::state_dir(self.output)
+            .join("attempts")
+            .join(format!("{}.json", self.project_id))
+    }
+    pub fn latest(&self) -> PathBuf {
+        otohane_io::work::state_dir(self.output).join(format!("{}.json", self.project_id))
+    }
+    pub fn build_references(&self) -> PathBuf {
+        otohane_io::work::state_dir(self.output)
+            .join("builds")
+            .join(self.project_id)
+    }
+    pub fn build_reference(&self, build: BuildId) -> PathBuf {
+        self.build_references()
+            .join(format!("{}.json", build.to_hex()))
+    }
+    pub fn published_build(&self, build: BuildId) -> PathBuf {
+        self.output.join(self.project_id).join(build.to_hex())
+    }
+}
 use serde::{Deserialize, Serialize};
 
 use crate::workflow::{OutcomeReason, Status};

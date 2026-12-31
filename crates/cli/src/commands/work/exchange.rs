@@ -90,7 +90,7 @@ impl Runner<'_> {
     pub(super) fn excerpt(
         &self,
         track: &Track,
-        state: &Path,
+
         source: &ExcerptSource,
         request: &ExcerptSelection,
         out: &Path,
@@ -100,7 +100,7 @@ impl Runner<'_> {
                 self.report_build(track, path)?;
                 path.clone()
             } else {
-                let outcome = self.published(track, state, false)?;
+                let outcome = self.published(track, false)?;
                 outcome
                     .artifact
                     .ok_or_else(|| invalid("missing published multi-speaker build"))?
@@ -134,7 +134,6 @@ impl Runner<'_> {
         let resolved = match source {
             ExcerptSource::Build { report } => self.published_excerpt_target(
                 track,
-                state,
                 &prepared,
                 report.as_deref(),
                 selection.clips.iter().any(|clip| {
@@ -165,7 +164,7 @@ impl Runner<'_> {
     fn published_excerpt_target(
         &self,
         track: &Track,
-        state: &Path,
+
         prepared: &PreparedTrack,
         report: Option<&Path>,
         uses_lines: bool,
@@ -173,11 +172,11 @@ impl Runner<'_> {
         let outcome = if let Some(path) = report {
             let build = self.report_build(track, path)?;
             let reference = self
-                .published_reference(track, state, build)?
+                .published_reference(track, build)?
                 .ok_or_else(|| invalid("指定した公開済み build の解析参照がありません"))?;
             self.verify_publication(track, reference, true)?
         } else {
-            self.published(track, state, false)?
+            self.published(track, false)?
         };
         let (Status::Complete, Some(dir), Some(build)) =
             (outcome.status, outcome.artifact, outcome.build_id)
@@ -188,7 +187,7 @@ impl Runner<'_> {
             .into());
         };
         let mut published = self
-            .published_reference(track, state, build)?
+            .published_reference(track, build)?
             .ok_or_else(|| invalid("公開済み build の解析参照がありません"))?;
         published.locate(self.work.work_root())?;
         let report_path = dir.join("build-report.json");

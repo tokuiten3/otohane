@@ -11,7 +11,6 @@ use std::{
     path::{Path, PathBuf},
 };
 pub(super) struct PendingBuild {
-    pub(super) state: PathBuf,
     pub(super) staged_artifact: Option<PathBuf>,
     pub(super) published: Published,
 }
@@ -102,7 +101,7 @@ impl Runner<'_> {
         }
         if self.args.command == Command::Build && !self.args.draft {
             write_json(
-                &self.attempt_path(track),
+                &self.paths(track).attempt(),
                 &Attempt {
                     status: result.status,
                     reasons: result.reasons.clone(),
@@ -150,10 +149,12 @@ impl Runner<'_> {
             let (report, build) = report_path(path)?;
             let mut matches = selected.iter().filter(|track| {
                 report
-                    == output
-                        .join(&track.project_id)
-                        .join(build.to_hex())
-                        .join("build-report.json")
+                    == state::TrackPaths {
+                        output: &output,
+                        project_id: &track.project_id,
+                    }
+                    .published_build(build)
+                    .join("build-report.json")
             });
             let track = matches
                 .next()
@@ -178,7 +179,7 @@ impl Runner<'_> {
         let directory = if let Some(path) = result.artifacts.first() {
             Some(path.clone())
         } else if matches!(self.args.command, Command::Check(_)) && result.error.is_none() {
-            self.published(track, &self.state_path(track), false)
+            self.published(track, false)
                 .ok()
                 .and_then(|outcome| outcome.artifact)
         } else {
@@ -192,18 +193,13 @@ impl Runner<'_> {
             .map_err(VoicePassError::InvalidReport)
     }
 
-    pub(super) fn state_path(&self, track: &Track) -> PathBuf {
-        self.state_root().join(format!("{}.json", track.project_id))
-    }
-
     pub(super) fn publication_result(
         &self,
         track: &Track,
-        state: &Path,
         check_report: bool,
         attempt: Option<&Attempt>,
     ) -> Result<TrackResult, VoicePassError> {
-        let outcome = self.published(track, state, check_report)?;
+        let outcome = self.published(track, check_report)?;
         let ambiguous = outcome
             .reasons
             .contains(&OutcomeReason::AmbiguousPublishedBuild);
@@ -223,20 +219,14 @@ impl Runner<'_> {
         track: &Track,
         pending: PendingBuild,
     ) -> Result<Option<(PathBuf, PathBuf)>, VoicePassError> {
-        let build = BuildId::parse_hex(&pending.published.build_id)?;
-        let build_reference_dir = self.build_references(track);
-        let build_reference_path = self.build_reference(track, build);
         let staged_gain_reference = self
             .staging
             .as_ref()
             .map(|staging| pass::gain_reference::staged_path(staging.path(), &track.project_id));
         let targets = CommitTargets {
-            output: &self.work.output,
+            paths: self.paths(track),
             target_lufs: self.work.resolved_settings.editing.voice.target_lufs,
             staged_gain_reference,
-            project_id: &track.project_id,
-            build_reference_dir: &build_reference_dir,
-            build_reference_path: &build_reference_path,
         };
         commit_build_with_writer(targets, pending, write_json)
     }
@@ -244,27 +234,26 @@ impl Runner<'_> {
     pub(super) fn published(
         &self,
         track: &Track,
-        state: &Path,
         check_report: bool,
     ) -> Result<VoicePassOutcome, VoicePassError> {
         let requested = &self.requested_builds;
         if let Some(build) = requested.get(&track.name) {
             let build = *build;
             let published = self
-                .published_reference(track, state, build)?
+                .published_reference(track, build)?
                 .ok_or_else(|| invalid("指定した公開済みbuildの解析参照がありません"))?;
             if BuildId::parse_hex(&published.build_id)? != build {
                 return Err(invalid("指定した公開済みbuildと解析参照のIDが一致しません").into());
             }
             return self.verify_publication(track, published, check_report);
         }
-        if let Some(published) = maybe_read(state)? {
+        if let Some(published) = maybe_read(&self.paths(track).latest())? {
             return self.verify_publication(track, published, false);
         }
 
         let mut matches = Vec::new();
         let mut fallback = VoicePassOutcome::incomplete([OutcomeReason::MissingReport]);
-        for published in state::build_references(&self.build_references(track))? {
+        for published in state::build_references(&self.paths(track).build_references())? {
             match self.verify_publication(track, published, false) {
                 Ok(verified) if verified.artifact.is_some() => matches.push(verified),
                 Ok(outcome)
@@ -300,15 +289,12 @@ impl Runner<'_> {
     pub(super) fn published_reference(
         &self,
         track: &Track,
-        state: &Path,
         build: BuildId,
     ) -> io::Result<Option<Published>> {
-        match maybe_read(&self.build_reference(track, build))? {
+        match maybe_read(&self.paths(track).build_reference(build))? {
             Some(published) => Ok(Some(published)),
-            None => {
-                Ok(maybe_read::<Published>(state)?
-                    .filter(|latest| latest.build_id == build.to_hex()))
-            }
+            None => Ok(maybe_read::<Published>(&self.paths(track).latest())?
+                .filter(|latest| latest.build_id == build.to_hex())),
         }
     }
 
@@ -400,11 +386,7 @@ impl Runner<'_> {
         update_acceptance: bool,
     ) -> Result<VoicePassOutcome, VoicePassError> {
         let build = BuildId::parse_hex(&published.build_id)?;
-        let root = self
-            .work
-            .output
-            .join(&track.project_id)
-            .join(build.to_hex());
+        let root = self.paths(track).published_build(build);
         let cast = self.work.cast();
         let verified = pass::speaker_qa::verify(&root, track, cast)?;
         let config = &verified.config;
@@ -521,10 +503,8 @@ impl Runner<'_> {
             && transcripts.is_none()
             && sealed_report_uses_final_asr(
                 &self
-                    .work
-                    .output
-                    .join(&track.project_id)
-                    .join(build.to_hex())
+                    .paths(track)
+                    .published_build(build)
                     .join("build-report.json"),
             )
         {
@@ -678,22 +658,9 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn build_references(&self, track: &Track) -> PathBuf {
-        self.state_root().join("builds").join(&track.project_id)
-    }
-
-    fn build_reference(&self, track: &Track, build: BuildId) -> PathBuf {
-        self.build_references(track)
-            .join(format!("{}.json", build.to_hex()))
-    }
-
     pub(super) fn report_build(&self, track: &Track, report: &Path) -> io::Result<BuildId> {
         let (report, build) = report_path(report)?;
-        let expected = self
-            .work
-            .output
-            .join(&track.project_id)
-            .join(build.to_hex());
+        let expected = self.paths(track).published_build(build);
         if report != fs::canonicalize(expected)?.join("build-report.json") {
             return Err(invalid(
                 "--build-report が対象トラックの公開済みbuildと一致しません",
@@ -704,12 +671,9 @@ impl Runner<'_> {
 }
 
 struct CommitTargets<'a> {
-    output: &'a Path,
+    paths: state::TrackPaths<'a>,
     target_lufs: Option<f64>,
     staged_gain_reference: Option<PathBuf>,
-    project_id: &'a str,
-    build_reference_dir: &'a Path,
-    build_reference_path: &'a Path,
 }
 
 fn lock_publication(output: &Path) -> io::Result<otohane_persistence::AcquiredLock> {
@@ -758,19 +722,19 @@ fn commit_build_with_writer<F>(
 where
     F: FnMut(&Path, &Published) -> io::Result<()>,
 {
-    let _publication_lock = lock_publication(targets.output)?;
-    let gain_reference_path = otohane_io::work::gain_reference_path(targets.output);
+    let paths = targets.paths;
+    let build = BuildId::parse_hex(&pending.published.build_id)?;
+    let state = paths.latest();
+    let build_reference = paths.build_reference(build);
+    let _publication_lock = lock_publication(paths.output)?;
+    let gain_reference_path = otohane_io::work::gain_reference_path(paths.output);
     let PendingBuild {
-        state,
         staged_artifact,
         published,
     } = pending;
-    let build = BuildId::parse_hex(&published.build_id)?;
     if let Some(previous) = maybe_read::<Published>(&state)? {
         let previous_id = BuildId::parse_hex(&previous.build_id)?;
-        let reference = targets
-            .build_reference_dir
-            .join(format!("{}.json", previous_id.to_hex()));
+        let reference = paths.build_reference(previous_id);
         if previous_id != build && !reference.exists() {
             write_meta(&reference, &previous).map_err(VoicePassError::Publication)?;
         }
@@ -814,7 +778,7 @@ where
         }
     }
     let published_artifact = if let Some(staged) = staged_artifact {
-        let final_path = targets.output.join(targets.project_id).join(build.to_hex());
+        let final_path = paths.published_build(build);
         let parent = final_path
             .parent()
             .ok_or_else(|| invalid("published build path has no parent directory"))?;
@@ -840,10 +804,10 @@ where
     } else {
         None
     };
-    let build_ref_existed = targets.build_reference_path.exists();
+    let build_ref_existed = build_reference.exists();
     let rollback = |remove_build_ref: bool| {
         if remove_build_ref && !build_ref_existed {
-            let _ = fs::remove_file(targets.build_reference_path);
+            let _ = fs::remove_file(&build_reference);
         }
         if let Some((staged, final_path)) = &published_artifact {
             let _ = otohane_persistence::move_path(final_path, staged);
@@ -852,7 +816,7 @@ where
             let _ = fs::remove_file(&gain_reference_path);
         }
     };
-    if let Err(error) = write_meta(targets.build_reference_path, &published) {
+    if let Err(error) = write_meta(&build_reference, &published) {
         rollback(false);
         return Err(VoicePassError::Publication(error));
     }
@@ -946,13 +910,65 @@ mod tests {
         assert!(sentinel.is_file());
     }
 
-    fn sample_pending(
-        state: PathBuf,
-        staged_artifact: Option<PathBuf>,
-        build_hex: &str,
-    ) -> PendingBuild {
+    struct CommitFixture {
+        staging: PublicationStaging,
+        _temp: tempfile::TempDir,
+        output: PathBuf,
+        project: &'static str,
+        build: BuildId,
+        staged_dir: PathBuf,
+    }
+    impl CommitFixture {
+        fn new(project: &'static str, digit: &str) -> Self {
+            let temp = tempfile::tempdir().unwrap();
+            let output = temp.path().join("build");
+            let staging = PublicationStaging::create(&output).unwrap();
+            let build = BuildId::parse_hex(&digit.repeat(64)).unwrap();
+            let staged_dir = staging.path().join(project).join(build.to_hex());
+            fs::create_dir_all(&staged_dir).unwrap();
+            Self {
+                staging,
+                _temp: temp,
+                output,
+                project,
+                build,
+                staged_dir,
+            }
+        }
+        fn paths(&self) -> state::TrackPaths<'_> {
+            state::TrackPaths {
+                output: &self.output,
+                project_id: self.project,
+            }
+        }
+        fn reference(&self) -> PathBuf {
+            self.paths().build_reference(self.build)
+        }
+        fn staged_reference(&self) -> PathBuf {
+            pass::gain_reference::staged_path(self.staging.path(), self.project)
+        }
+        fn gain_path(&self) -> PathBuf {
+            otohane_io::work::gain_reference_path(&self.output)
+        }
+        fn targets(&self, staged_gain_reference: Option<PathBuf>) -> CommitTargets<'_> {
+            CommitTargets {
+                paths: self.paths(),
+                target_lufs: Some(-23.),
+                staged_gain_reference,
+            }
+        }
+        fn pending(&self) -> PendingBuild {
+            sample_pending(Some(self.staged_dir.clone()), &self.build.to_hex())
+        }
+        fn assert_not_published(&self) {
+            assert!(self.staged_dir.is_dir());
+            assert!(!self.paths().published_build(self.build).exists());
+            assert!(!self.paths().latest().exists());
+            assert!(!self.reference().exists());
+        }
+    }
+    fn sample_pending(staged_artifact: Option<PathBuf>, build_hex: &str) -> PendingBuild {
         PendingBuild {
-            state,
             staged_artifact,
             published: Published {
                 analysis_root: PathBuf::from("analysis"),
@@ -967,44 +983,22 @@ mod tests {
 
     #[test]
     fn commit_build_rejects_gain_reference_conflict_before_moving_artifact() {
-        let temp = tempfile::tempdir().unwrap();
-        let output = temp.path().join("build");
-        let state_root = output.join(STATE_DIR);
-        let gain_ref_path = state_root.join("gain-reference.json");
+        let fixture = CommitFixture::new("Tr2", "a");
+        let gain_ref_path = fixture.gain_path();
         let first = otohane_plan::edit::GainReference::new(-26.0, -23.0, -1.0).unwrap();
         let drifted = otohane_plan::edit::GainReference::new(-24.5, -23.0, -1.0).unwrap();
         otohane_io::work::save_gain_reference(&gain_ref_path, &first).unwrap();
 
-        let staging = PublicationStaging::create(&output).unwrap();
-        let build_hex = "a".repeat(64);
-        let staged_dir = staging.path().join("Tr2").join(&build_hex);
-        fs::create_dir_all(&staged_dir).unwrap();
-        fs::write(staged_dir.join("marker.txt"), b"staged-artifact").unwrap();
-        let staged_ref = staging.path().join("gain-reference-Tr2.json");
+        fs::write(fixture.staged_dir.join("marker.txt"), b"staged-artifact").unwrap();
+        let staged_ref = fixture.staged_reference();
         otohane_io::work::save_gain_reference(&staged_ref, &drifted).unwrap();
 
-        let state_path = state_root.join("Tr2.json");
-        let build_ref_dir = state_root.join("builds/Tr2");
-        let build_ref_path = build_ref_dir.join(format!("{build_hex}.json"));
-        let targets = CommitTargets {
-            output: &output,
-            target_lufs: Some(-23.0),
-            staged_gain_reference: Some(staged_ref),
-            project_id: "Tr2",
-            build_reference_dir: &build_ref_dir,
-            build_reference_path: &build_ref_path,
-        };
-        let err = commit_build_with_writer(
-            targets,
-            sample_pending(state_path.clone(), Some(staged_dir.clone()), &build_hex),
-            write_json,
-        )
-        .unwrap_err();
+        let targets = fixture.targets(Some(staged_ref));
+        let err = commit_build_with_writer(targets, fixture.pending(), write_json).unwrap_err();
         assert_eq!(err.outcome_reason(), OutcomeReason::Stop("gain".into()));
-        assert!(!output.join("Tr2").join(&build_hex).exists());
-        assert!(staged_dir.join("marker.txt").is_file());
-        assert!(!build_ref_path.exists());
-        assert!(!state_path.exists());
+        fixture.assert_not_published();
+        assert!(fixture.staged_dir.join("marker.txt").is_file());
+
         assert_eq!(
             otohane_io::work::load_gain_reference(&gain_ref_path).unwrap(),
             Some(first)
@@ -1013,18 +1007,12 @@ mod tests {
 
     #[test]
     fn commit_build_rejects_missing_or_drifted_existing_gain_reference_before_move() {
-        let temp = tempfile::tempdir().unwrap();
-        let output = temp.path().join("build");
-        let state_root = output.join(STATE_DIR);
-        let gain_ref_path = state_root.join("gain-reference.json");
+        let fixture = CommitFixture::new("Tr2", "b");
+        let gain_ref_path = fixture.gain_path();
 
-        let staging = PublicationStaging::create(&output).unwrap();
-        let build_hex = "b".repeat(64);
-        let staged_dir = staging.path().join("Tr2").join(&build_hex);
-        fs::create_dir_all(&staged_dir).unwrap();
         let expected_ref = otohane_plan::edit::GainReference::new(-26.0, -23.0, -1.0).unwrap();
         fs::write(
-            staged_dir.join("build-report.json"),
+            fixture.staged_dir.join("build-report.json"),
             serde_json::to_vec(&serde_json::json!({
                 "gain": { "gain_reference": expected_ref }
             }))
@@ -1032,46 +1020,17 @@ mod tests {
         )
         .unwrap();
 
-        let state_path = state_root.join("Tr2.json");
-        let build_ref_dir = state_root.join("builds/Tr2");
-        let build_ref_path = build_ref_dir.join(format!("{build_hex}.json"));
-        let targets = CommitTargets {
-            output: &output,
-            target_lufs: Some(-23.0),
-            staged_gain_reference: None,
-            project_id: "Tr2",
-            build_reference_dir: &build_ref_dir,
-            build_reference_path: &build_ref_path,
-        };
-        let err = commit_build_with_writer(
-            targets,
-            sample_pending(state_path.clone(), Some(staged_dir.clone()), &build_hex),
-            write_json,
-        )
-        .unwrap_err();
+        let targets = fixture.targets(None);
+        let err = commit_build_with_writer(targets, fixture.pending(), write_json).unwrap_err();
         assert_eq!(err.outcome_reason(), OutcomeReason::Stop("gain".into()));
-        assert!(!output.join("Tr2").join(&build_hex).exists());
-        assert!(staged_dir.is_dir());
+        fixture.assert_not_published();
 
         let drifted = otohane_plan::edit::GainReference::new(-25.0, -23.0, -1.0).unwrap();
         otohane_io::work::save_gain_reference(&gain_ref_path, &drifted).unwrap();
-        let targets = CommitTargets {
-            output: &output,
-            target_lufs: Some(-23.0),
-            staged_gain_reference: None,
-            project_id: "Tr2",
-            build_reference_dir: &build_ref_dir,
-            build_reference_path: &build_ref_path,
-        };
-        let err = commit_build_with_writer(
-            targets,
-            sample_pending(state_path, Some(staged_dir.clone()), &build_hex),
-            write_json,
-        )
-        .unwrap_err();
+        let targets = fixture.targets(None);
+        let err = commit_build_with_writer(targets, fixture.pending(), write_json).unwrap_err();
         assert_eq!(err.outcome_reason(), OutcomeReason::Stop("gain".into()));
-        assert!(!output.join("Tr2").join(&build_hex).exists());
-        assert!(staged_dir.is_dir());
+        fixture.assert_not_published();
     }
 
     #[test]
@@ -1116,18 +1075,17 @@ mod tests {
                 otohane_io::work::save_gain_reference(&staged_ref, staged).unwrap();
             }
             let build_hex = "e".repeat(64);
-            let build_ref_dir = state_root.join("builds/Tr1");
             let state_path = state_root.join("Tr1.json");
             let err = commit_build_with_writer(
                 CommitTargets {
-                    output: &output,
+                    paths: state::TrackPaths {
+                        output: &output,
+                        project_id: "Tr1",
+                    },
                     target_lufs,
                     staged_gain_reference: Some(staged_ref),
-                    project_id: "Tr1",
-                    build_reference_dir: &build_ref_dir,
-                    build_reference_path: &build_ref_dir.join(format!("{build_hex}.json")),
                 },
-                sample_pending(state_path.clone(), None, &build_hex),
+                sample_pending(None, &build_hex),
                 write_json,
             )
             .unwrap_err();
@@ -1147,94 +1105,57 @@ mod tests {
     #[test]
     fn commit_build_rolls_back_moved_artifact_and_new_gain_reference_on_metadata_failure() {
         for fail_on_state in [false, true] {
-            let temp = tempfile::tempdir().unwrap();
-            let output = temp.path().join("build");
-            let state_root = output.join(STATE_DIR);
-            let gain_ref_path = state_root.join("gain-reference.json");
+            let fixture = CommitFixture::new("Tr1", "c");
+            let gain_ref_path = fixture.gain_path();
             let first = otohane_plan::edit::GainReference::new(-26.0, -23.0, -1.0).unwrap();
 
-            let staging = PublicationStaging::create(&output).unwrap();
-            let build_hex = "c".repeat(64);
-            let staged_dir = staging.path().join("Tr1").join(&build_hex);
-            fs::create_dir_all(&staged_dir).unwrap();
-            fs::write(staged_dir.join("marker.txt"), b"payload").unwrap();
-            let staged_ref = staging.path().join("gain-reference-Tr1.json");
+            fs::write(fixture.staged_dir.join("marker.txt"), b"payload").unwrap();
+            let staged_ref = fixture.staged_reference();
             otohane_io::work::save_gain_reference(&staged_ref, &first).unwrap();
 
-            let state_path = state_root.join("Tr1.json");
-            let build_ref_dir = state_root.join("builds/Tr1");
-            let build_ref_path = build_ref_dir.join(format!("{build_hex}.json"));
-            let targets = CommitTargets {
-                output: &output,
-                target_lufs: Some(-23.0),
-                staged_gain_reference: Some(staged_ref),
-                project_id: "Tr1",
-                build_reference_dir: &build_ref_dir,
-                build_reference_path: &build_ref_path,
-            };
+            let targets = fixture.targets(Some(staged_ref));
             let fail_target = if fail_on_state {
-                state_path.clone()
+                fixture.paths().latest()
             } else {
-                build_ref_path.clone()
+                fixture.reference()
             };
-            let err = commit_build_with_writer(
-                targets,
-                sample_pending(state_path.clone(), Some(staged_dir.clone()), &build_hex),
-                |path, value| {
-                    if path == fail_target {
-                        Err(io::Error::other("injected metadata write failure"))
-                    } else {
-                        write_json(path, value)
-                    }
-                },
-            )
+            let err = commit_build_with_writer(targets, fixture.pending(), |path, value| {
+                if path == fail_target {
+                    Err(io::Error::other("injected metadata write failure"))
+                } else {
+                    write_json(path, value)
+                }
+            })
             .unwrap_err();
             assert_eq!(
                 err.outcome_reason(),
                 OutcomeReason::Stop("publication".into())
             );
-            assert!(!output.join("Tr1").join(&build_hex).exists());
-            assert!(staged_dir.join("marker.txt").is_file());
-            assert!(!build_ref_path.exists());
-            assert!(!state_path.exists());
+            fixture.assert_not_published();
+            assert!(fixture.staged_dir.join("marker.txt").is_file());
+
             assert!(!gain_ref_path.exists());
         }
     }
 
     #[test]
     fn commit_build_preserves_preexisting_gain_reference_on_metadata_rollback() {
-        let temp = tempfile::tempdir().unwrap();
-        let output = temp.path().join("build");
-        let state_root = output.join(STATE_DIR);
-        let gain_ref_path = state_root.join("gain-reference.json");
+        let fixture = CommitFixture::new("Tr2", "d");
+        let gain_ref_path = fixture.gain_path();
         let existing = otohane_plan::edit::GainReference::new(-26.0, -23.0, -1.0).unwrap();
         otohane_io::work::save_gain_reference(&gain_ref_path, &existing).unwrap();
 
-        let staging = PublicationStaging::create(&output).unwrap();
-        let build_hex = "d".repeat(64);
-        let staged_dir = staging.path().join("Tr2").join(&build_hex);
-        fs::create_dir_all(&staged_dir).unwrap();
-        fs::write(staged_dir.join("marker.txt"), b"payload").unwrap();
+        fs::write(fixture.staged_dir.join("marker.txt"), b"payload").unwrap();
 
-        let state_path = state_root.join("Tr2.json");
-        let build_ref_dir = state_root.join("builds/Tr2");
-        let build_ref_path = build_ref_dir.join(format!("{build_hex}.json"));
-        let targets = CommitTargets {
-            output: &output,
-            target_lufs: Some(-23.0),
-            staged_gain_reference: None,
-            project_id: "Tr2",
-            build_reference_dir: &build_ref_dir,
-            build_reference_path: &build_ref_path,
-        };
-        assert!(commit_build_with_writer(
-            targets,
-            sample_pending(state_path.clone(), Some(staged_dir.clone()), &build_hex),
-            |_, _| Err(io::Error::other("injected failure")),
-        )
-        .is_err());
-        assert!(!output.join("Tr2").join(&build_hex).exists());
-        assert!(staged_dir.join("marker.txt").is_file());
+        let targets = fixture.targets(None);
+        assert!(
+            commit_build_with_writer(targets, fixture.pending(), |_, _| Err(io::Error::other(
+                "injected failure"
+            )),)
+            .is_err()
+        );
+        fixture.assert_not_published();
+        assert!(fixture.staged_dir.join("marker.txt").is_file());
         assert_eq!(
             otohane_io::work::load_gain_reference(&gain_ref_path).unwrap(),
             Some(existing)
