@@ -607,6 +607,13 @@ mod tests {
         }
     }
     #[test]
+    fn key_document_hash_is_stable() {
+        assert_eq!(
+            sha256_json(&json!({"key":"fixture"})).unwrap(),
+            "3c285d3e62799b87501033554c47ff08140b5e2c7b2e66a047d39a881e3a404b"
+        );
+    }
+    #[test]
     fn verified_payloads_and_damaged_entries() {
         for (name, replacement, reason) in [
             ("voice.wav", Some(b"abcdeX".as_slice()), PayloadHashMismatch),

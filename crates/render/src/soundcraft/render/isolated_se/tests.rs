@@ -290,3 +290,80 @@ fn soundcraft_producer_isolates_loop_regions_and_all_fade_segments() {
         .to_string()
         .contains("renderer changed"));
 }
+
+#[test]
+fn voice_crossfade_and_se_session_bytes_are_stable() {
+    let dir = tempfile::tempdir().unwrap();
+    let make = |name: &str, frames: usize| {
+        let path = dir.path().join(name);
+        write_stereo_f32(&path, &vec![0.; frames * 2]);
+        let hash = file_sha256(&path).unwrap();
+        (path, hash)
+    };
+    let (voice, a) = make("voice.wav", 96000);
+    let (se, b) = make("tap.wav", 48000);
+    let (other, c) = make("other.wav", 96000);
+    let mut p = isolated_se_projection(&voice, &se, &other, &a, &b, &c);
+    let mut incoming = p.regions[0].clone();
+    p.regions[0].frame_count = 48000;
+    p.regions[0].fade_out_frames = 480;
+    p.regions[0].fade_out_type = 5;
+    incoming.region_id = "v1".into();
+    incoming.program_start_frame = 48000;
+    incoming.source_start_frame = 48000;
+    incoming.frame_count = 48000;
+    p.regions.push(incoming);
+    session::validate_session_inputs(&p).unwrap();
+    let root = dir.path().join("session");
+    let s = session::write_projection_session(&p, &root).unwrap();
+    let bytes = std::fs::read(&s.session_path).unwrap();
+    let document: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(session::json_bytes(&document).unwrap(), bytes);
+    let normalized = |bytes: Vec<u8>| {
+        let mut text = String::from_utf8(bytes).unwrap();
+        let path = serde_json::to_string(&session::absolute(&voice).unwrap()).unwrap();
+        assert!(text.contains(&path));
+        text = text.replace(&path, "\"voice.wav\"");
+        ContentHash::of(text.as_bytes()).to_hex()
+    };
+    let stem = super::super::stems::stem_document(&s, "voice").unwrap();
+    let mut renderer = IsolatedSeRenderer {
+        binary: PathBuf::new(),
+        document,
+        placements: s.placements,
+        frame_count: 96000,
+        renderer_binary_sha256: a,
+        bound_media: s
+            .media
+            .iter()
+            .map(|m| (m.id, (root.join(&m.path), m.content_sha256.clone())))
+            .collect(),
+    };
+    for src in renderer.document["sources"].as_array_mut().unwrap() {
+        let path = root.join(src["path"].as_str().unwrap());
+        src["path"] = json!(path);
+    }
+    let mut key = renderer
+        .isolated_session(&["target:0".into(), "target:1".into()])
+        .unwrap()
+        .document;
+    key["tracks"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|track| track["kind"] == "Master" || track["mixer"]["mute"] != json!(true));
+    for source in key["sources"].as_array_mut().unwrap() {
+        source["path"] = json!("content-sha256-bound");
+    }
+    assert_eq!(
+        [
+            normalized(bytes),
+            normalized(session::json_bytes(&stem).unwrap()),
+            sha256_json(&key).unwrap()
+        ],
+        [
+            "6e72f12a51326a76d8788a6d50f8d70dda0bbcdab2d0fa45f8ef42e8e1df811c",
+            "6f89f8437190725f71e4f186d45654199ac27092026eeb427a9dcbe7127c3df2",
+            "37fa1efc3b59424c9ba32ba074bd5fa5fa5d73236d6da897a90fe4f8e46fd398"
+        ]
+    );
+}
