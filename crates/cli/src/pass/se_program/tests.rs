@@ -430,18 +430,29 @@ fn spacing_activity_uses_breath_instead_of_a_spike_after_se() {
         ),
         10 * i64::from(RATE)
     );
-    let normal = timing_fixture(true);
-    let boundary = retained_boundary(
-        &normal.next,
-        &normal.ready,
-        &normal.ordinary,
-        &normal.ir,
-        Some(&normal.spacing),
-        false,
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(boundary.0.value(), 7 * i64::from(RATE));
+}
+
+#[test]
+fn retained_boundary_program_frame_is_the_mapped_source_point() {
+    let mid_clip = timing_fixture(true);
+    let clip_start = timing_fixture(false);
+    for (fixture, audible, expected) in [
+        (&mid_clip, Some(&mid_clip.spacing), 7),
+        (&clip_start, None, 5),
+    ] {
+        let (source, program) = retained_boundary(
+            &fixture.next,
+            &fixture.ready,
+            &fixture.ordinary,
+            &fixture.ir,
+            audible,
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(source.value(), expected * i64::from(RATE));
+        assert_eq!(fixture.ir.map_source_point(source).unwrap(), Some(program));
+    }
 }
 
 #[test]
