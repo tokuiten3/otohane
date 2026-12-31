@@ -173,7 +173,7 @@ pub(super) fn emission_fixture(
     for value in &row {
         digest.update(value.to_le_bytes());
     }
-    let matrix_sha256 = ContentHash::parse_hex(&format!("{:x}", digest.finalize())).unwrap();
+    let matrix_sha256 = ContentHash::from(digest);
     let mut identity = document()["identity"]["aligner"]["emission"].clone();
     identity["stride_frames_16k"] = json!(320);
     identity["torch_build_digest"] = json!("original");

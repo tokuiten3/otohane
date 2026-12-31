@@ -18,7 +18,7 @@ pub(in crate::pass) fn check_offset_boost(
             MeasurementState,
         },
         observation::{MethodIdentity, MethodIdentityInput},
-        snapshot::VersionedContent,
+        snapshot::{ContentHash, VersionedContent},
     };
     use serde_json::json;
 
@@ -83,7 +83,7 @@ pub(in crate::pass) fn check_offset_boost(
     let finding = Finding::new(
         FindingInput {
             id,
-            fingerprint: crate::pass::digest(&material)?,
+            fingerprint: ContentHash::of(&material),
             severity: Severity::Review,
             reason,
         },

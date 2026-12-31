@@ -209,10 +209,8 @@ pub(super) fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        pass::{build_report::verified_mix_report_sealed, digest},
-        workflow::OutcomeReason,
-    };
+    use crate::{pass::build_report::verified_mix_report_sealed, workflow::OutcomeReason};
+    use otohane_plan::snapshot::ContentHash;
     use serde_json::{json, Value};
 
     const FADE: &str = "voice.seam.fade-choice.0";
@@ -389,13 +387,13 @@ mod tests {
         let path = build.join(REPORT_FILE);
         let bytes = serde_json::to_vec_pretty(&receipt).unwrap();
         std::fs::write(&path, &bytes).unwrap();
-        let seal = digest(&bytes).unwrap();
+        let seal = ContentHash::of(&bytes);
         std::fs::write(build.join(REPORT_DIGEST), seal.to_hex()).unwrap();
         assert_eq!(verified_mix_report_sealed(&path).unwrap().3, seal);
 
         let verdict = evaluate(&ledger(&[(PROTECTED, PROTECTED_FINGERPRINT)]), &receipt).unwrap();
         publish(&build, verdict.as_ref(), seal.to_hex().as_bytes()).unwrap();
-        assert_ne!(digest(&std::fs::read(&path).unwrap()).unwrap(), seal);
+        assert_ne!(ContentHash::of(std::fs::read(&path).unwrap()), seal);
         assert_eq!(verified_mix_report_sealed(&path).unwrap().3, seal);
     }
 }

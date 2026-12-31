@@ -1,9 +1,5 @@
 use otohane_plan::snapshot::ContentHash;
-use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
-pub(crate) fn hash(bytes: &[u8]) -> ContentHash {
-    ContentHash::parse_hex(&format!("{:x}", Sha256::digest(bytes))).unwrap()
-}
 
 pub(crate) fn wave(path: &Path, rate: u32, channels: u16, frames: u32) -> ContentHash {
     wave_with_level(path, rate, channels, frames, |_| 1)
@@ -50,5 +46,5 @@ pub(crate) fn wave_samples(
         }
     }
     fs::write(path, &wav).unwrap();
-    hash(&wav)
+    ContentHash::of(&wav)
 }

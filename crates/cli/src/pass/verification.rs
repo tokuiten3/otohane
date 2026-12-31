@@ -254,9 +254,9 @@ fn verify_publication(
     let binding = build_decisions_binding(decisions_hash, context.gain, settings)?;
     let expected_id_with_provider = |unmeasured, sealed_provider: Option<&str>| {
         let contract = if let Some(provider) = sealed_provider {
-            super::digest(
-                &serde_json::to_vec(&(required_names(), provider, unmeasured)).or_invalid()?,
-            )?
+            ContentHash::of(
+                serde_json::to_vec(&(required_names(), provider, unmeasured)).or_invalid()?,
+            )
         } else {
             script_match_contract(context.options.script_match.as_ref(), unmeasured)?
         };

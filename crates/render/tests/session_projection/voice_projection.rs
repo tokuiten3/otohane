@@ -1,8 +1,8 @@
 use super::fixtures::{binary, prepare, render, timeline_ir};
-use super::test_wave::{hash, wave};
+use super::test_wave::wave;
 use otohane_plan::bundle::SourceMaterial;
 use otohane_plan::interval::{DisjointSpans, SourceRange};
-use otohane_plan::snapshot::AudioRole;
+use otohane_plan::snapshot::{AudioRole, ContentHash};
 use otohane_plan::timeline::{FadeLaw, SeamRequest, TransitionRequest};
 use std::fs;
 
@@ -73,7 +73,7 @@ fn soundcraft_renders_the_same_ir_with_the_edit_lane_only() {
     assert_eq!(mix.pcm_sha256, rendered.wavs["voice"].pcm_sha256);
     assert_eq!(
         rendered.wavs["se"].pcm_sha256,
-        hash(&vec![0; ir.length() as usize * 6]).to_hex()
+        ContentHash::of(vec![0_u8; ir.length() as usize * 6]).to_hex()
     );
     assert!(rendered
         .placements

@@ -96,7 +96,7 @@ fn bind_emission(
             log_probs: row.iter().copied().map(f64::from).collect(),
         });
     }
-    if digest.finalize().as_slice() != raw.matrix_sha256.as_bytes() {
+    if ContentHash::from(digest) != raw.matrix_sha256 {
         return Err(Error::value("emission matrix digest mismatch"));
     }
     let provenance = worker_provenance(&json!({"aligner":{

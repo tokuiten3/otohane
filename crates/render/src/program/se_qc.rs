@@ -332,7 +332,7 @@ pub fn check_archived_se_levels(
             }
             let path = stem_base(soundcraft, placement);
             let bytes = fs::read(path.with_extension("json"))?;
-            if receipt_hash(&bytes) != *expected {
+            if ContentHash::of(&bytes) != *expected {
                 return Err(invalid(
                     "archived SE stem receipt hash differs from the program receipt",
                 ));
@@ -650,10 +650,6 @@ fn isolated_proof(origin: i64, regions: Vec<String>, wave: &WavReadback) -> Isol
     }
 }
 
-fn receipt_hash(bytes: &[u8]) -> ContentHash {
-    ContentHash::from(<[u8; 32]>::from(Sha256::digest(bytes)))
-}
-
 fn isolate(
     renderer: &IsolatedSeRenderer,
     placement: &SePlacement,
@@ -699,7 +695,7 @@ fn isolate(
     })?;
     fs::write(dest.with_extension("json"), &bytes)?;
     let proof = isolated_proof(origin, receipt.region_ids, &receipt.wav);
-    Ok((bus, proof, receipt_hash(&bytes)))
+    Ok((bus, proof, ContentHash::of(&bytes)))
 }
 
 fn range(placement: &SePlacement) -> [i64; 2] {

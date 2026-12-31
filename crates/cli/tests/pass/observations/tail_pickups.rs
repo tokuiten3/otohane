@@ -4,6 +4,7 @@ use super::fixtures::{
 use crate::support::*;
 use otohane_plan::edit_v3::DropReasonV3;
 use otohane_plan::interval::SourceRange;
+use otohane_plan::snapshot::ContentHash;
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -225,7 +226,7 @@ fn assert_tail_pickups(case: &ReplayCase, report: &serde_json::Value) {
     recorded_asr["segments"][5]["range"][1] = json!(348_000);
     let recorded_asr = serde_json::to_vec(&recorded_asr).unwrap();
     let mut local = local.clone();
-    local["asr_sha256"] = json!(hash(&recorded_asr).to_hex());
+    local["asr_sha256"] = json!(ContentHash::of(&recorded_asr).to_hex());
     fs::write(root.join("asr.json"), recorded_asr).unwrap();
     write_json(root.join("local.json"), &local);
     let report = case.analyze();

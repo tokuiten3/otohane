@@ -51,7 +51,7 @@ impl Document {
         let channels = self.marker_channels(marker)?;
         let (input, dialogue_positions, source_asr) =
             self.bind(snapshot.source_binding(), channels)?;
-        let analysis_id = analysis_identity(snapshot.identity(), &bytes)?;
+        let analysis_id = analysis_identity(snapshot.identity(), &bytes);
         Ok(AnalysisArtifact {
             bytes,
             input,
@@ -124,12 +124,12 @@ fn decode_document(bytes: &[u8]) -> io::Result<Document> {
     })
 }
 
-pub fn analysis_identity(snapshot: ContentHash, bytes: &[u8]) -> io::Result<ContentHash> {
+pub fn analysis_identity(snapshot: ContentHash, bytes: &[u8]) -> ContentHash {
     let mut hash = Sha256::new();
     hash.update(b"otohane.analysis.v3\0");
     hash.update(snapshot.as_bytes());
     hash.update(bytes);
-    Ok(ContentHash::from(<[u8; 32]>::from(hash.finalize())))
+    hash.into()
 }
 
 #[derive(Deserialize, Serialize)]

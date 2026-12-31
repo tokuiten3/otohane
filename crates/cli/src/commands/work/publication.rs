@@ -372,15 +372,13 @@ impl Runner<'_> {
                     .as_deref()
                     .map(pass::facts::verified_bytes)
                     .transpose()?
-                    .map(|b| pass::digest(&b))
-                    .transpose()?
-                    .map(ContentHash::to_hex);
+                    .map(|bytes| ContentHash::of(bytes).to_hex());
                 let recorded = self.transcripts(&lane)?;
                 let transcript = match self.script_match(recorded.as_ref())? {
                     Some(source) => Some(source.input_sha256()?),
                     None => match verified.sealed_final_asr_provider(speaker) {
                         Some(provider) => Some(
-                            pass::digest(&serde_json::to_vec(&provider).or_invalid()?)?.to_hex(),
+                            ContentHash::of(serde_json::to_vec(&provider).or_invalid()?).to_hex(),
                         ),
                         None => None,
                     },
@@ -620,10 +618,7 @@ impl Runner<'_> {
                     .as_deref()
                     .map(pass::facts::verified_bytes)
                     .transpose()?
-                    .as_deref()
-                    .map(pass::digest)
-                    .transpose()?
-                    .map(ContentHash::to_hex);
+                    .map(|bytes| ContentHash::of(bytes).to_hex());
                 let archive_root = lane_locator
                     .map(|locator| locator.archive_root.as_path())
                     .unwrap_or_else(|| Path::new(""));

@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 
 use otohane_plan::{decisions::Id, edit_v3::DropProof, snapshot::ContentHash};
 
-use super::{checks::required_names, digest, work_gain::GainReceipt, ScriptMatchSource};
+use super::{checks::required_names, work_gain::GainReceipt, ScriptMatchSource};
 
 pub(super) fn bound_hash(domain: &[u8], parts: &[&[u8]]) -> ContentHash {
     let mut digest = Sha256::new();
@@ -13,7 +13,7 @@ pub(super) fn bound_hash(domain: &[u8], parts: &[&[u8]]) -> ContentHash {
     for part in parts {
         digest.update(part);
     }
-    ContentHash::from(<[u8; 32]>::from(digest.finalize()))
+    ContentHash::from(digest)
 }
 
 pub(super) fn script_match_contract(
@@ -29,7 +29,7 @@ pub(super) fn script_match_contract(
         }
         None => serde_json::to_vec(&(required_names(), None::<String>)),
     };
-    digest(&contract.or_invalid()?)
+    Ok(ContentHash::of(contract.or_invalid()?))
 }
 
 pub(super) fn drop_proof_contract(
@@ -39,9 +39,9 @@ pub(super) fn drop_proof_contract(
     if proofs.is_empty() {
         return Ok(existing);
     }
-    digest(
-        &serde_json::to_vec(&("otohane.drop-proofs.v1", existing.to_hex(), proofs)).or_invalid()?,
-    )
+    Ok(ContentHash::of(
+        serde_json::to_vec(&("otohane.drop-proofs.v1", existing.to_hex(), proofs)).or_invalid()?,
+    ))
 }
 
 pub(super) fn build_decisions_binding(
@@ -79,7 +79,7 @@ mod tests {
             transcribe: Box::new(|_, _, _, _, _| Ok(json!(null))),
         });
         let names = r#"["mix.geometry","voice.geometry","mix.saturation","mix.true_peak","voice.cutcheck.alignment","voice.cutcheck.source-ctc-boundary","voice.script_check"]"#;
-        let evidence_sha256 = digest(evidence.as_bytes()).unwrap().to_hex();
+        let evidence_sha256 = ContentHash::of(&evidence).to_hex();
         for (source, unmeasured, binding) in [
             (None, Some("offline"), "null".to_owned()),
             (
@@ -96,7 +96,7 @@ mod tests {
         ] {
             assert_eq!(
                 script_match_contract(source, unmeasured).unwrap(),
-                digest(format!("[{names},{binding}]").as_bytes()).unwrap()
+                ContentHash::of(format!("[{names},{binding}]"))
             );
         }
     }

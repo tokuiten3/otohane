@@ -5,9 +5,10 @@ use std::{
 };
 
 use crate::support::{
-    delivered, file_sha, hash, pcm16, read_json as read, recorded_segments, recorded_tracks,
+    delivered, file_sha, pcm16, read_json as read, recorded_segments, recorded_tracks,
     recording_command, returned_wav, write_frames, write_json as write, Rollout, View, RATE,
 };
+use otohane_plan::snapshot::ContentHash;
 use serde_json::{json, Value};
 
 fn write_stereo_f32_wav(path: &Path, rate: u32, samples: &[f32]) {
@@ -45,7 +46,7 @@ fn synthetic_sealed_build(
     });
     let timeline_bytes = serde_json::to_vec_pretty(&timeline_doc).unwrap();
     fs::write(dir.join("timeline.json"), &timeline_bytes).unwrap();
-    let timeline_sha = hash(&timeline_bytes).to_hex();
+    let timeline_sha = ContentHash::of(&timeline_bytes).to_hex();
     fs::write(dir.join("script.txt"), script_text).unwrap();
     let placements_doc = json!({
         "schema": "otohane.se-placements.v2",
@@ -96,7 +97,7 @@ fn synthetic_sealed_build(
     fs::write(&report_path, &report_bytes).unwrap();
     fs::write(
         dir.join("build-report.sha256"),
-        hash(&report_bytes).to_hex(),
+        ContentHash::of(&report_bytes).to_hex(),
     )
     .unwrap();
     report_path
@@ -794,9 +795,13 @@ fn a_mix_pack_cannot_declare_another_sample_rate() {
     let seal = |pack: &Value| {
         let bytes = serde_json::to_vec_pretty(pack).unwrap();
         fs::write(case.path("mix-pack/pack.json"), &bytes).unwrap();
-        fs::write(case.path("mix-pack/pack.sha256"), hash(&bytes).to_hex()).unwrap();
+        fs::write(
+            case.path("mix-pack/pack.sha256"),
+            ContentHash::of(&bytes).to_hex(),
+        )
+        .unwrap();
         let mut bound = answer.clone();
-        bound["pack_sha256"] = json!(hash(&bytes).to_hex());
+        bound["pack_sha256"] = json!(ContentHash::of(&bytes).to_hex());
         bound["sections"][0] =
             json!({"section_id": "section-001", "status": "pass", "findings": []});
         write(case.path("verdicts.json"), &bound);

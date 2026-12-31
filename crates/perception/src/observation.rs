@@ -7,7 +7,6 @@ use otohane_plan::{
     snapshot::{AudioIdentity, ContentHash, InputSnapshot},
 };
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 mod alignment;
@@ -76,8 +75,7 @@ impl Binding {
             return Err(Error::value("source binding mismatch"));
         }
         let identity = serde_json::json!({"schema":schema, "source_sha256":audio.sha256().to_hex(), "source_range":[range.start().value(),range.end().value()], "sample_rate":audio.clock().rate().hz(), "method":method_projection});
-        let digest = Sha256::digest(serde_json::to_vec(&identity)?);
-        Ok(Some(ContentHash::from(<[u8; 32]>::from(digest))))
+        Ok(Some(ContentHash::of(serde_json::to_vec(&identity)?)))
     }
 }
 

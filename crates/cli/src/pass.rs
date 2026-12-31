@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::util::{invalid, sha256_hex};
+use crate::util::invalid;
 use otohane_io::{build_artifacts::BuildId, filesystem::open_source};
 use otohane_plan::{
     decisions::DecisionError,
@@ -270,10 +270,6 @@ pub(crate) fn read(path: &Path) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
     open_source(path)?.read_to_end(&mut data)?;
     Ok(data)
-}
-
-pub(crate) fn digest(bytes: &[u8]) -> io::Result<ContentHash> {
-    ContentHash::parse_hex(&sha256_hex(bytes)).map_err(invalid)
 }
 
 fn source_frames(span: otohane_plan::interval::SourceRange) -> [i64; 2] {

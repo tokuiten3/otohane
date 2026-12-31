@@ -34,7 +34,7 @@ use serde_json::{json, Value};
 use super::{
     analysis::load_analysis,
     dialogue_positions::v3_dialogue_positions,
-    digest, drop_levels,
+    drop_levels,
     finding::FindingFormat,
     publication, read,
     work_gain::{GainReceipt, PassCache, VoicePlanner},
@@ -477,7 +477,7 @@ pub(super) fn encode(ledger: &EditLedgerV3) -> io::Result<Vec<u8>> {
 }
 
 pub(crate) fn identity(ledger: &EditLedgerV3) -> io::Result<ContentHash> {
-    digest(&encode(ledger)?)
+    Ok(ContentHash::of(encode(ledger)?))
 }
 
 pub(super) fn dialogue_lines(

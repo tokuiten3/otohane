@@ -32,7 +32,7 @@ use crate::commands::cli_args::ArgCursor;
 use crate::pass::{
     build_report,
     destinations::{pack_destination_outside, WorkPaths},
-    digest, read,
+    read,
 };
 use crate::util::{invalid, overlaps, sha256_hex, write_json};
 
@@ -903,7 +903,7 @@ pub(super) fn load_sealed_mix(report: &Path) -> io::Result<SealedMix> {
         .to_path_buf();
     if report.file_name().and_then(|n| n.to_str()) == Some("mix-report.json") {
         let bytes = read(&report)?;
-        let seal = digest(&bytes)?;
+        let seal = ContentHash::of(&bytes);
         if read(&dir.join("mix-report.sha256"))? != seal.to_hex().as_bytes() {
             return Err(invalid("mix report digest mismatch"));
         }

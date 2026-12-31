@@ -2,7 +2,7 @@ use crate::util::{invalid, InvalidResultExt};
 use std::{collections::BTreeMap, io};
 
 use otohane_io::{analysis::AnalysisArtifact, script::Script, work::PreparedTrack};
-use otohane_plan::{edit_v3::ReadyEditLedgerV3, interval::SourceRange};
+use otohane_plan::{edit_v3::ReadyEditLedgerV3, interval::SourceRange, snapshot::ContentHash};
 use otohane_render::{
     cutcheck::script::{
         CloudScriptMatch, RecordedScriptMatch, ScriptMatchEvidence, ScriptMatchInputs,
@@ -21,7 +21,7 @@ impl ScriptMatchSource<'_> {
     pub(crate) fn input_sha256(&self) -> io::Result<String> {
         let hash = match self {
             Self::Recorded(recorded) => recorded.sha256(),
-            Self::Live(runtime) => super::digest(&serde_json::to_vec(&runtime.provider)?)?,
+            Self::Live(runtime) => ContentHash::of(serde_json::to_vec(&runtime.provider)?),
         };
         Ok(hash.to_hex())
     }

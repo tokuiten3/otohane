@@ -94,7 +94,7 @@ impl Model {
             labels,
             blank_index: 0,
             rows,
-            matrix_sha256: ContentHash::from(<[u8; 32]>::from(hash.finalize())),
+            matrix_sha256: ContentHash::from(hash),
             model_sha256: ContentHash::parse_hex(
                 self.identity["model_file_digest"]
                     .as_str()

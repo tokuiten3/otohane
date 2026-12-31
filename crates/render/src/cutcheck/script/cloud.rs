@@ -3,6 +3,7 @@ use crate::{
     build_timing::{self, TimingStage},
     invalid, readings,
 };
+use sha2::{Digest, Sha256};
 
 type Transcribe =
     dyn Fn(&Path, ContentHash, u32, usize, Option<&Value>) -> io::Result<Value> + Send + Sync;

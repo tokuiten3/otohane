@@ -68,7 +68,7 @@ impl Fixture {
         })
         .unwrap();
         let snapshot = InputSnapshot::new(InputSnapshotInput {
-            identity: hash(config.as_bytes()),
+            identity: ContentHash::of(config.as_bytes()),
             source,
             bundle: bundle.clone(),
             audio,
@@ -76,9 +76,13 @@ impl Fixture {
                 .unwrap()
                 .analysis_config_for_track("Tr1")
                 .unwrap(),
-            script: hash(b"synthetic"),
-            profile: VersionedContent::new("profile".into(), "v1".into(), hash(b"profile"))
-                .unwrap(),
+            script: ContentHash::of(b"synthetic"),
+            profile: VersionedContent::new(
+                "profile".into(),
+                "v1".into(),
+                ContentHash::of(b"profile"),
+            )
+            .unwrap(),
             se_labels: None,
             se_catalog: None,
         })

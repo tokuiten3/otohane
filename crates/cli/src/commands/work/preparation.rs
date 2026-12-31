@@ -32,7 +32,7 @@ fn hash_archive_tree(root: &Path) -> io::Result<ContentHash> {
         bytes.extend_from_slice(relative.as_bytes());
         bytes.extend_from_slice(&fs::read(&path)?);
     }
-    pass::digest(&bytes)
+    Ok(ContentHash::of(&bytes))
 }
 
 impl Runner<'_> {
@@ -128,8 +128,9 @@ impl Runner<'_> {
                 ledger,
                 drop_heard: paths
                     .drop_heard
-                    .map(|path| pass::digest(&pass::facts::verified_bytes(path)?))
-                    .transpose()?,
+                    .map(pass::facts::verified_bytes)
+                    .transpose()?
+                    .map(ContentHash::of),
                 catalog,
                 decisions,
             })

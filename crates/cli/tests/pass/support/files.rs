@@ -47,10 +47,5 @@ pub(crate) fn save_pretty_json(path: impl AsRef<Path>, value: &Value) {
 }
 
 pub(crate) fn file_sha(path: &Path) -> String {
-    hash(&fs::read(path).unwrap()).to_hex()
-}
-
-pub(crate) fn hash(bytes: &[u8]) -> ContentHash {
-    use sha2::{Digest, Sha256};
-    ContentHash::parse_hex(&format!("{:x}", Sha256::digest(bytes))).unwrap()
+    ContentHash::of(fs::read(path).unwrap()).to_hex()
 }

@@ -4,6 +4,7 @@ use super::{
 };
 use otohane_foundation::config::{AsrProviderEntry, AsrProviderKind};
 use otohane_perception::{cloud_asr, observation_windows::*, replay::ReplayStore};
+use otohane_plan::snapshot::ContentHash;
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -28,9 +29,12 @@ fn public_machine_observations_bind_local_and_replay() {
         local_record["snapshot_sha256"],
         track.snapshot.identity().to_hex()
     );
-    assert_eq!(local_record["asr_sha256"], hash(fixture_asr).to_hex());
+    assert_eq!(
+        local_record["asr_sha256"],
+        ContentHash::of(fixture_asr).to_hex()
+    );
     let store = ReplayStore::new(case.root().join("native-replay"));
-    let key = hash(fixture_asr).to_hex();
+    let key = ContentHash::of(fixture_asr).to_hex();
     store
         .publish(&key, fixture_asr, local_record.clone())
         .unwrap();
@@ -87,7 +91,7 @@ fn installed_cloud_asr_replays_and_switches_only_on_terminal_provider_failure() 
     assert_eq!(response["document"]["windows"][0]["text"], text);
     let store = ReplayStore::new(case.root().join("cloud-replay"));
     let data = serde_json::to_vec(&response).unwrap();
-    let key = hash(&data).to_hex();
+    let key = ContentHash::of(&data).to_hex();
     store
         .publish(&key, &data, client.descriptor().clone())
         .unwrap();

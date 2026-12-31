@@ -53,7 +53,7 @@ impl StableText {
         let mut text = String::new();
         source.file().read_to_string(&mut text)?;
         let stamp = source.stamp()?;
-        let sha256 = ContentHash::from(<[u8; 32]>::from(Sha256::digest(text.as_bytes())));
+        let sha256 = ContentHash::of(text.as_bytes());
         Ok(Self {
             text,
             stamp,
@@ -165,7 +165,7 @@ fn catalog_identity(entries: &[CatalogEntry]) -> ContentHash {
         hash.update(entry.channels.to_le_bytes());
         hash.update(entry.frames.to_le_bytes());
     }
-    ContentHash::from(<[u8; 32]>::from(hash.finalize()))
+    ContentHash::from(hash)
 }
 
 impl AssetKey {

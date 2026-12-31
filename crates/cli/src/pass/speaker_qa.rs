@@ -1,6 +1,4 @@
-use super::{
-    checks, digest, edit, script_match, script_review, ScriptMatchSource, VoicePassOptions,
-};
+use super::{checks, edit, script_match, script_review, ScriptMatchSource, VoicePassOptions};
 use crate::util::invalid;
 use otohane_io::{
     timeline_v3::{Lane, Timeline},
@@ -165,7 +163,7 @@ fn review_finding(
 ) -> io::Result<(String, String, Value)> {
     let mut detail =
         json!({"id":id,"speaker":speaker,"reason":reason,"blocks":scope,"target_pcm":pcm});
-    let fingerprint = digest(&serde_json::to_vec(&(&detail, observation))?)?.to_hex();
+    let fingerprint = ContentHash::of(serde_json::to_vec(&(&detail, observation))?).to_hex();
     otohane_plan::decisions::Id::parse(id.into()).map_err(invalid)?;
     detail["fingerprint"] = json!(fingerprint);
     detail["acceptance"] = Value::Null;
@@ -551,14 +549,16 @@ pub(crate) fn projection(
             timeline.program_clock
         );
     }
-    let sha = digest(output.as_bytes())?.to_hex();
+    let sha = ContentHash::of(output.as_bytes()).to_hex();
     Ok((output, sha))
 }
 
 fn normalized_edit(bytes: &[u8], script: &Script) -> io::Result<ContentHash> {
     otohane_persistence::strict_json_loads(bytes)?;
     let ledgers = otohane_io::edit_v4::decode(bytes, &script.voice_slots()?)?;
-    digest(&otohane_io::edit_v4::encode_without_accepts(&ledgers)?)
+    Ok(ContentHash::of(
+        otohane_io::edit_v4::encode_without_accepts(&ledgers)?,
+    ))
 }
 pub(crate) fn decision_hash(path: &Path, script: &Script) -> io::Result<ContentHash> {
     normalized_edit(&super::read(path)?, script)
@@ -865,7 +865,7 @@ pub(crate) fn publish(input: Publication<'_>) -> Result<PublishedSpeaker, super:
         "gain_reference":gain_reference,
         "local_voice_diff_lu":local_limit
     });
-    let analysis = digest(&serde_json::to_vec(&analysis_config).map_err(invalid)?)?;
+    let analysis = ContentHash::of(serde_json::to_vec(&analysis_config).map_err(invalid)?);
     let measured_status = if reasons.iter().all(|reason| {
         matches!(
             reason,
@@ -879,8 +879,8 @@ pub(crate) fn publish(input: Publication<'_>) -> Result<PublishedSpeaker, super:
     } else {
         Status::Incomplete
     };
-    let check_contract = digest(
-        &serde_json::to_vec(&(
+    let check_contract = ContentHash::of(
+        serde_json::to_vec(&(
             "otohane.multi-speaker.check-contract.v2",
             local_limit.to_bits(),
             &speakers,
@@ -888,7 +888,7 @@ pub(crate) fn publish(input: Publication<'_>) -> Result<PublishedSpeaker, super:
             measured_status,
         ))
         .map_err(invalid)?,
-    )?;
+    );
     let build = BuildId::from_inputs_bound_to_decisions(
         BuildInputs {
             snapshot: hash(&render.snapshot_sha256)?,
@@ -953,7 +953,7 @@ pub(crate) fn publish(input: Publication<'_>) -> Result<PublishedSpeaker, super:
         .as_ref()
         .map_or_else(|| reasons.to_vec(), |verdict| verdict.reasons.clone());
     let report_bytes = serde_json::to_vec_pretty(&receipt).map_err(invalid)?;
-    let seal = digest(&report_bytes)?.to_hex();
+    let seal = ContentHash::of(&report_bytes).to_hex();
     let existing = out.join(build.to_hex());
     if existing.exists() {
         verify(&existing, track, cast)?;
@@ -999,7 +999,7 @@ pub(crate) fn publish(input: Publication<'_>) -> Result<PublishedSpeaker, super:
                 otohane_io::edit_v4::encode_without_accepts(&decoded)?,
             )?;
             let bytes = super::read(&track.script)?;
-            if digest(&bytes)?.to_hex() != script.sha256 {
+            if ContentHash::of(&bytes).to_hex() != script.sha256 {
                 return Err(invalid("script changed during render"));
             }
             Script::archive(&track.script, &bytes, stage)?;
@@ -1153,7 +1153,7 @@ pub(crate) fn verify(
     }
     let verified_bytes = |name: &str, expected: &str| -> io::Result<Vec<u8>> {
         let bytes = super::read(&root.join(name))?;
-        if digest(&bytes)?.to_hex() != expected {
+        if ContentHash::of(&bytes).to_hex() != expected {
             return Err(invalid(format!("speaker build digest mismatch: {name}")));
         }
         Ok(bytes)

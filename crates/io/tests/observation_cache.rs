@@ -106,7 +106,7 @@ fn envelope_cache_roundtrip_preserves_bits_and_recovers_from_corruption() {
     recover();
 
     let mut wrong_method = *cold.key();
-    wrong_method.method_sha256 = hash_bytes(b"different method");
+    wrong_method.method_sha256 = ContentHash::of(b"different method");
     assert!(cache.load_envelope(&wrong_method).is_none());
     let mut wrong_geometry = *cold.key();
     wrong_geometry.frames += 1;
@@ -309,8 +309,8 @@ fn sync_cache_roundtrip_validates_full_proof_and_recovers_from_corruption() {
             .collect(),
         status: SyncStatus::Synchronized,
     };
-    let edit = hash_bytes(b"edit");
-    let processed = hash_bytes(b"processed");
+    let edit = ContentHash::of(b"edit");
+    let processed = ContentHash::of(b"processed");
     let method = sync_method_identity(profile);
     let temp = tempfile::tempdir().unwrap();
     let cache = ObservationCache::with_root_for_testing(temp.path().join("cache"));
@@ -501,8 +501,4 @@ fn pause_quiet_cold_and_persistent_warm_reads_are_identical() {
             cache_misses: 1
         }
     );
-}
-
-fn hash_bytes(bytes: &[u8]) -> ContentHash {
-    ContentHash::parse_hex(&format!("{:x}", Sha256::digest(bytes))).unwrap()
 }

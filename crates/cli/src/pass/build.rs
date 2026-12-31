@@ -33,7 +33,6 @@ use super::{
     analysis::LoadedAnalysis,
     build_report::{restore_report, BuildReceipt, EXECUTABLE_FILE, REPORT_DIGEST, REPORT_FILE},
     checks::{check_receipts, erase, erase_with_findings, required_measurements},
-    digest,
     edit::{self, DropEnergyCheck, EDIT_FILE},
     gain_reference,
     identity::{build_decisions_binding, drop_proof_contract, script_match_contract},
@@ -313,7 +312,7 @@ fn publish_voice_pass(
         return Ok(result);
     };
     let report = serde_json::to_vec_pretty(&receipt).or_invalid()?;
-    let seal = digest(&report)?.to_hex();
+    let seal = ContentHash::of(&report).to_hex();
     let edit_bytes = edit::encode(&active)?;
     let publication_output = match staging {
         Some(root) if !output.join(id.to_hex()).exists() => root.join(&definition.project_id),
@@ -377,10 +376,10 @@ fn publish_voice_pass(
 pub(super) fn qc_policy_contract(existing: ContentHash, work: &Work) -> io::Result<ContentHash> {
     let raw = work.resolved_settings.qc.local_voice_diff_lu;
     let limit = if raw == 0.0 { 0.0 } else { raw };
-    digest(
-        &serde_json::to_vec(&("otohane.qc-policy.v1", existing.to_hex(), limit.to_bits()))
+    Ok(ContentHash::of(
+        serde_json::to_vec(&("otohane.qc-policy.v1", existing.to_hex(), limit.to_bits()))
             .or_invalid()?,
-    )
+    ))
 }
 
 struct Staged {

@@ -1,8 +1,9 @@
 use super::fixtures::{finding, Case, Scenario, BUILD_EDIT_ARGS, FRAMES, TRACK_MAP};
 use crate::support::{
-    artifact_path, assert_fields, hash, read_json as read, source_edge, write_json as write,
-    JsonFields, LedgerMutator, Rollout, RATE,
+    artifact_path, assert_fields, read_json as read, source_edge, write_json as write, JsonFields,
+    LedgerMutator, Rollout, RATE,
 };
+use otohane_plan::snapshot::ContentHash;
 use serde_json::{json, Value};
 use std::fs;
 
@@ -461,7 +462,7 @@ fn recorded_answer(
             })
         })
         .collect();
-    let sha = hash(&fs::read(root.join("pack.json")).unwrap()).to_hex();
+    let sha = ContentHash::of(fs::read(root.join("pack.json")).unwrap()).to_hex();
     let mut answer = json!({"pack_sha256": sha, "verdicts": verdicts});
     if let Some(model) = model {
         answer["model"] = json!(model);
@@ -585,7 +586,7 @@ fn a_pack_cannot_declare_away_part_of_its_audio() {
     reel["sample_rate"] = json!(RATE * 2);
     reel["duration_seconds"] = json!(half);
     let bytes = serde_json::to_vec_pretty(&forged).unwrap();
-    let pack_sha = hash(&bytes).to_hex();
+    let pack_sha = ContentHash::of(&bytes).to_hex();
     fs::write(root.join("all/pack.json"), &bytes).unwrap();
     fs::write(root.join("all/pack.sha256"), &pack_sha).unwrap();
     let name = genuine["reels"][0]["wav"].text();
@@ -630,8 +631,12 @@ fn a_pack_cannot_declare_away_part_of_its_audio() {
     write(root.join("all/pack.json"), &genuine);
     let sealed = fs::read(root.join("all/pack.json")).unwrap();
     let mut owned = answer.clone();
-    owned["pack_sha256"] = json!(hash(&sealed).to_hex());
-    fs::write(root.join("all/pack.sha256"), hash(&sealed).to_hex()).unwrap();
+    owned["pack_sha256"] = json!(ContentHash::of(&sealed).to_hex());
+    fs::write(
+        root.join("all/pack.sha256"),
+        ContentHash::of(&sealed).to_hex(),
+    )
+    .unwrap();
     write(root.join("verdicts.json"), &owned);
     accepted(
         &case,
@@ -658,22 +663,22 @@ fn a_pack_cannot_declare_away_part_of_its_audio() {
         fs::create_dir(&staged).unwrap();
         let pack = serde_json::to_vec(&pack).unwrap();
         let mut answer = answer.clone();
-        answer["pack_sha256"] = json!(hash(&pack).to_hex());
+        answer["pack_sha256"] = json!(ContentHash::of(&pack).to_hex());
         let verdicts = serde_json::to_vec(&answer).unwrap();
         let mut receipt = read(receipts.join(&genuine_id).join("receipt.json"));
         receipt["files"] = json!({
-            "pack.json": hash(&pack).to_hex(), "verdicts.json": hash(&verdicts).to_hex(),
+            "pack.json": ContentHash::of(&pack).to_hex(), "verdicts.json": ContentHash::of(&verdicts).to_hex(),
         });
         let receipt = serde_json::to_vec(&receipt).unwrap();
-        let id = hash(&receipt).to_hex();
+        let id = ContentHash::of(&receipt).to_hex();
         fs::write(staged.join("pack.json"), &pack).unwrap();
         fs::write(staged.join("verdicts.json"), &verdicts).unwrap();
         fs::write(staged.join("receipt.json"), &receipt).unwrap();
         fs::rename(&staged, receipts.join(&id)).unwrap();
         for fact in facts["facts"].rows_mut() {
             fact["receipt_sha256"] = json!(id);
-            fact["pack_sha256"] = json!(hash(&pack).to_hex());
-            fact["evidence_sha256"] = json!(hash(&verdicts).to_hex());
+            fact["pack_sha256"] = json!(ContentHash::of(&pack).to_hex());
+            fact["evidence_sha256"] = json!(ContentHash::of(&verdicts).to_hex());
         }
         write(root.join("facts.json"), &facts);
         let report = check_facts(&case, "facts.json", 4);
@@ -717,7 +722,7 @@ fn a_later_report_never_loses_the_evidence_it_replaces() {
                 })
             })
             .collect();
-        let sha = hash(&fs::read(root.join("all/pack.json")).unwrap()).to_hex();
+        let sha = ContentHash::of(fs::read(root.join("all/pack.json")).unwrap()).to_hex();
         write(
             root.join("answer.json"),
             &json!({"pack_sha256": sha, "verdicts": verdicts}),
@@ -842,7 +847,7 @@ fn merged_facts_keep_the_log_that_proved_each_range() {
     );
     let both = read(root.join("both.json"));
     let logs: Vec<_> = [&first, &second]
-        .map(|log| hash(&fs::read(root.join(log)).unwrap()).to_hex())
+        .map(|log| ContentHash::of(fs::read(root.join(log)).unwrap()).to_hex())
         .to_vec();
     let recorded: Vec<_> = both["facts"]
         .rows()
@@ -919,7 +924,7 @@ fn attest_refuses_existing_wav_and_input_collisions_and_is_idempotent() {
                 })
             })
             .collect();
-        let sha = hash(&fs::read(root.join("all/pack.json")).unwrap()).to_hex();
+        let sha = ContentHash::of(fs::read(root.join("all/pack.json")).unwrap()).to_hex();
         json!({"pack_sha256": sha, "verdicts": rows})
     };
     write(root.join("verdicts.json"), &verdicts_for("noise"));

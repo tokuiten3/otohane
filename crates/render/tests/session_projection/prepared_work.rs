@@ -1,7 +1,8 @@
 use super::fixtures::{binary, prepare_with_sync};
-use super::test_wave::{hash, wave, wave_samples, wave_with_level};
+use super::test_wave::{wave, wave_samples, wave_with_level};
 use otohane_plan::interval::{DisjointSpans, SourceRange};
 use otohane_plan::se::GainDb;
+use otohane_plan::snapshot::ContentHash;
 use otohane_plan::time::Clock;
 use otohane_plan::timeline::{FadeLaw, SeamRequest, TransitionRequest};
 use std::{fs, path::Path};
@@ -157,18 +158,18 @@ fn check_prepared_work(processed: bool) {
         );
         return;
     }
-    let artifact_hash = hash(&fs::read(output.join("timeline.json")).unwrap());
+    let artifact_hash = ContentHash::of(fs::read(output.join("timeline.json")).unwrap());
     assert_eq!(evidence.timeline_sha256, artifact_hash);
     assert_eq!(evidence.soundcraft.ir_sha256, artifact_hash.to_hex());
     assert_eq!(ir.length(), 168_000);
     let mix = output.join("soundcraft/mix.wav");
     let voice = output.join("soundcraft/voice.wav");
     assert_eq!(
-        hash(&fs::read(&mix).unwrap()).to_hex(),
+        ContentHash::of(fs::read(&mix).unwrap()).to_hex(),
         evidence.soundcraft.wavs["mix"].wav_sha256
     );
     assert_eq!(
-        hash(&fs::read(&voice).unwrap()).to_hex(),
+        ContentHash::of(fs::read(&voice).unwrap()).to_hex(),
         evidence.soundcraft.wavs["voice"].wav_sha256
     );
     for id in [

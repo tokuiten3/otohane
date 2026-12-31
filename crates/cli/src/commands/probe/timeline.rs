@@ -10,7 +10,6 @@ use otohane_plan::{
 use serde_json::{json, Value};
 
 use super::{Axis, ProbeBuild};
-use crate::pass::digest;
 
 #[derive(Clone, Copy)]
 struct Contribution<'a> {
@@ -80,7 +79,7 @@ pub(super) fn decode(
     report: &ProbeBuild,
     project: &str,
 ) -> io::Result<TimelineDocument<'static>> {
-    if digest(bytes)? != report.timeline_sha256 {
+    if ContentHash::of(bytes) != report.timeline_sha256 {
         return Err(invalid(
             "timeline.json が build-report の SHA-256 と一致しません",
         ));

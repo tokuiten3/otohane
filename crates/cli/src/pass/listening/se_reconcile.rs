@@ -1,6 +1,7 @@
 use std::{fs, io, path::Path};
 
 use otohane_plan::se::Playback;
+use otohane_plan::snapshot::ContentHash;
 use otohane_render::program::LoudnessRatio;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -8,7 +9,6 @@ use serde_json::Value;
 use super::super::{
     build_report,
     checks::CheckReceipt,
-    digest,
     publication::{SE_PLACEMENTS_FILE, SE_PLACEMENTS_SCHEMA},
     read,
 };
@@ -137,7 +137,7 @@ pub(super) fn load_placements(
 ) -> io::Result<Vec<SePlacement>> {
     let timeline_bytes = read(&build_dir.join("timeline.json"))?;
     let timeline_sha = normalized_hash(&receipt.timeline_sha256)?;
-    if digest(&timeline_bytes)?.to_hex() != timeline_sha {
+    if ContentHash::of(&timeline_bytes).to_hex() != timeline_sha {
         return Err(invalid(
             "SE timeline does not match the sealed build report",
         ));
@@ -614,7 +614,7 @@ mod tests {
         }]);
         let timeline = serde_json::to_vec(&json!({"se": se.clone()})).unwrap();
         fs::write(build.join("timeline.json"), &timeline).unwrap();
-        let timeline_sha = digest(&timeline).unwrap().to_hex();
+        let timeline_sha = ContentHash::of(&timeline).to_hex();
         let mut report_receipt = receipt(timeline_sha.as_str());
         report_receipt.checks.insert(
             "se.placement.level.se:abc:0".into(),

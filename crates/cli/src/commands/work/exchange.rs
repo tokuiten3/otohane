@@ -158,7 +158,7 @@ impl Runner<'_> {
             }
             let timeline_path = dir.join("timeline.json");
             let timeline_bytes = pass::read(&timeline_path)?;
-            if pass::digest(&timeline_bytes)? != report.timeline_sha256 {
+            if ContentHash::of(&timeline_bytes) != report.timeline_sha256 {
                 return Err(invalid("抜粋の timeline が build と一致しません").into());
             }
             protected.extend([report_path, timeline_path]);
@@ -206,7 +206,7 @@ impl Runner<'_> {
                 let (asr, local) = self.final_dialogue_observations(track, &prepared)?;
                 let evidence =
                     pass::excerpt_observations(&prepared, &track.audio.edit, &asr, local.as_ref())?;
-                let id = pass::digest(&serde_json::to_vec(&evidence).or_invalid()?)?.to_hex();
+                let id = ContentHash::of(serde_json::to_vec(&evidence).or_invalid()?).to_hex();
                 ("final", id, evidence)
             } else {
                 let root = self.analysis_root(track);

@@ -534,7 +534,7 @@ fn write_report(out: &Path, report: &Value) -> io::Result<()> {
 pub(super) fn blocks(report_path: &Path, range: &str, out: &Path) -> io::Result<Outcome> {
     let report = crate::pass::probe_build(report_path)?;
     let bytes = crate::pass::read(&report_path.with_file_name("timeline.json"))?;
-    if crate::pass::digest(&bytes)? != report.timeline_sha256 {
+    if ContentHash::of(&bytes) != report.timeline_sha256 {
         return Err(invalid("excerpt timeline digest differs from build report"));
     }
     let timeline = otohane_io::timeline_v3::Timeline::decode(&bytes)?;

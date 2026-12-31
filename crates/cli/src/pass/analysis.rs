@@ -24,7 +24,7 @@ use otohane_plan::{
 };
 
 use super::{
-    acoustics, dialogue, dialogue_gaps, digest, line_coverage, read, se_boundaries, GapInputs,
+    acoustics, dialogue, dialogue_gaps, line_coverage, read, se_boundaries, GapInputs,
     VoicePassError,
 };
 use crate::workflow::WorkflowError;
@@ -313,7 +313,7 @@ fn publish_analysis(
     let alignments;
     let refined_protection;
     let (protected, evidence) = if let Some((local, refined)) = local.zip(refinement) {
-        let hash = digest(&refined.file)?;
+        let hash = ContentHash::of(&refined.file);
         dialogue_extra = Some(refined.file);
         let result = refined.result;
         reads = result.reads;
@@ -382,7 +382,7 @@ fn publish_analysis(
     let mut files = vec![(ANALYSIS_FILE, document.bytes.as_slice())];
     for kind in AnalysisSidecar::ORDER {
         if let Some(bytes) = sidecars[&kind] {
-            let hash = digest(bytes)?;
+            let hash = ContentHash::of(bytes);
             id = kind.identity(id, hash)?;
             *kind.recorded_mut(&mut receipt) = Some(hash.to_hex());
             files.push((kind.filename(), bytes));
@@ -479,7 +479,7 @@ impl AnalysisSidecar {
     ) -> Result<(Vec<u8>, ContentHash), E> {
         let file = self.filename();
         let bytes = read(&directory.join(file))?;
-        let hash = digest(&bytes)?;
+        let hash = ContentHash::of(&bytes);
         if expected != hash.to_hex() {
             return Err(mismatch(file));
         }
@@ -536,7 +536,7 @@ impl SealedRevision {
             return Err(stale(RECEIPT_FILE));
         }
         let bytes = read(&path.join(ANALYSIS_FILE))?;
-        let mut id = analysis::analysis_identity(snapshot, &bytes)?;
+        let mut id = analysis::analysis_identity(snapshot, &bytes);
         let mut sidecars = BTreeMap::new();
         for kind in AnalysisSidecar::ORDER {
             if let Some(expected) = kind.recorded(&receipt) {

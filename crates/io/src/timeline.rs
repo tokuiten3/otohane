@@ -10,7 +10,6 @@ use otohane_plan::{
     },
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{borrow::Cow, io};
 
 pub const SCHEMA: &str = "otohane.timeline.v2";
@@ -62,7 +61,7 @@ pub fn encode(snapshot: &InputSnapshot, ir: &TimelineIr) -> io::Result<TimelineA
     };
     let mut bytes = serde_json::to_vec(&document).map_err(io::Error::other)?;
     bytes.push(b'\n');
-    let sha256 = ContentHash::from(<[u8; 32]>::from(Sha256::digest(&bytes)));
+    let sha256 = ContentHash::of(&bytes);
     Ok(TimelineArtifact { bytes, sha256 })
 }
 

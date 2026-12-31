@@ -291,7 +291,7 @@ fn read_retained(
             integrated = meter.finish().map_err(invalid)?.integrated_lufs;
         }
     }
-    let pcm_sha = ContentHash::parse_hex(&format!("{:x}", pcm.finalize())).map_err(invalid)?;
+    let pcm_sha = ContentHash::from(pcm);
     let state = match integrated {
         Some(lufs) if max_peak > 0.0 => MeasurementState::Measured(RetainedVoice {
             integrated_lufs: FiniteValue::new(lufs).map_err(invalid)?,

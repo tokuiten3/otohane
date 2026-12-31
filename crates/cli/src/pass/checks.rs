@@ -331,7 +331,7 @@ pub(super) fn mix_review<'a>(
     use otohane_plan::{
         measurement::{FindingInput, MeasurementContext, MeasurementContextInput},
         observation::{MethodIdentity, MethodIdentityInput},
-        snapshot::VersionedContent,
+        snapshot::{ContentHash, VersionedContent},
     };
     let mix = physical
         .iter()
@@ -372,7 +372,7 @@ pub(super) fn mix_review<'a>(
         let finding = Finding::new(
             FindingInput {
                 id,
-                fingerprint: super::digest(&material)?,
+                fingerprint: ContentHash::of(&material),
                 severity,
                 reason,
             },

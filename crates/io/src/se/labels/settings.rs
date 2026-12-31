@@ -6,7 +6,6 @@ use crate::{
     settings_hash::settings_hash,
 };
 use otohane_plan::snapshot::ContentHash;
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Read},
@@ -62,7 +61,7 @@ pub(super) fn analysis_parsed_labels_hash(
         );
     }
     let bytes = serde_json::to_vec(&("otohane-se-labels-analysis-v1", &map)).map_err(invalid)?;
-    Ok(ContentHash::from(<[u8; 32]>::from(Sha256::digest(bytes))))
+    Ok(ContentHash::of(bytes))
 }
 
 pub(crate) fn hash_analysis_labels(path: &Path) -> io::Result<ContentHash> {

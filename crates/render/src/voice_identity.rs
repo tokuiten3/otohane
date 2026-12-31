@@ -7,7 +7,6 @@ use otohane_plan::{
     },
 };
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::io;
 
 #[derive(Serialize)]
@@ -199,5 +198,5 @@ pub(crate) fn voice_timeline_identity(
     };
     let document = serde_json::to_value(identity).map_err(io::Error::other)?;
     let bytes = serde_json::to_vec(&document).map_err(io::Error::other)?;
-    Ok(ContentHash::from(<[u8; 32]>::from(Sha256::digest(bytes))))
+    Ok(ContentHash::of(bytes))
 }

@@ -1,6 +1,5 @@
 use crate::envelope_levels::{
-    hex32, EnvelopeKey, EnvelopeLevels, EnvelopeRole, WindowLevels, ENVELOPE_SCHEMA,
-    MAX_ENVELOPE_WINDOWS,
+    EnvelopeKey, EnvelopeLevels, EnvelopeRole, WindowLevels, ENVELOPE_SCHEMA, MAX_ENVELOPE_WINDOWS,
 };
 use otohane_dsp::synchronization::{DetectorVersion, SyncProfile, SyncReport};
 use otohane_foundation::single_flight::SingleFlight;
@@ -69,7 +68,7 @@ impl ObservationCache {
         let root = self.root.as_ref()?;
         Some(
             root.join("envelope")
-                .join(format!("{}.bin", hex32(&envelope_key_digest(key)))),
+                .join(format!("{}.bin", envelope_key_digest(key).to_hex())),
         )
     }
 
@@ -151,7 +150,7 @@ impl ObservationCache {
         let root = self.root.as_ref()?;
         Some(
             root.join("processed-sync")
-                .join(format!("{}.json", hex32(&sync_key_digest(key)))),
+                .join(format!("{}.json", sync_key_digest(key).to_hex())),
         )
     }
 
@@ -172,14 +171,14 @@ impl ObservationCache {
         let payload = serde_json::to_vec(report)?;
         let wrapper = SyncCacheFile {
             schema: SYNC_SCHEMA,
-            key_sha256: hex32(&sync_key_digest(key)),
+            key_sha256: sync_key_digest(key).to_hex(),
             edit_sha256: key.edit_sha256.to_hex(),
             processed_sha256: key.processed_sha256.to_hex(),
             sample_rate: key.sample_rate,
             channels: key.channels,
             frames: key.frames,
             method_sha256: key.method_sha256.to_hex(),
-            payload_sha256: hex32(&Sha256::digest(&payload).into()),
+            payload_sha256: ContentHash::of(&payload).to_hex(),
             report: report.clone(),
         };
         let bytes = serde_json::to_vec_pretty(&wrapper)?;
@@ -222,7 +221,7 @@ struct SyncCacheFile {
 impl SyncCacheFile {
     fn matches(&self, key: &SyncCacheKey) -> bool {
         self.schema == SYNC_SCHEMA
-            && self.key_sha256 == hex32(&sync_key_digest(key))
+            && self.key_sha256 == sync_key_digest(key).to_hex()
             && self.edit_sha256 == key.edit_sha256.to_hex()
             && self.processed_sha256 == key.processed_sha256.to_hex()
             && self.sample_rate == key.sample_rate
@@ -234,7 +233,7 @@ impl SyncCacheFile {
     fn valid(&self, key: &SyncCacheKey) -> bool {
         self.matches(key)
             && serde_json::to_vec(&self.report)
-                .is_ok_and(|payload| hex32(&Sha256::digest(&payload).into()) == self.payload_sha256)
+                .is_ok_and(|payload| ContentHash::of(&payload).to_hex() == self.payload_sha256)
             && self.report.validate_proof(key.frames, key.channels).is_ok()
     }
 }
@@ -257,11 +256,10 @@ pub fn sync_method_identity(profile: SyncProfile) -> ContentHash {
     ] {
         hash.update(value.to_bits().to_le_bytes());
     }
-    let digest: [u8; 32] = hash.finalize().into();
-    ContentHash::from(digest)
+    hash.into()
 }
 
-fn envelope_key_digest(key: &EnvelopeKey) -> [u8; 32] {
+fn envelope_key_digest(key: &EnvelopeKey) -> ContentHash {
     let mut hash = Sha256::new();
     hash.update(b"otohane.envelope-cache-key.v1\0");
     hash.update(key.source_sha256.as_bytes());
@@ -273,10 +271,10 @@ fn envelope_key_digest(key: &EnvelopeKey) -> [u8; 32] {
     hash.update(key.frames.to_le_bytes());
     hash.update(key.window_frames.to_le_bytes());
     hash.update(key.method_sha256.as_bytes());
-    hash.finalize().into()
+    hash.into()
 }
 
-fn sync_key_digest(key: &SyncCacheKey) -> [u8; 32] {
+fn sync_key_digest(key: &SyncCacheKey) -> ContentHash {
     let mut hash = Sha256::new();
     hash.update(b"otohane.processed-sync-cache-key.v1\0");
     hash.update(key.edit_sha256.as_bytes());
@@ -285,7 +283,7 @@ fn sync_key_digest(key: &SyncCacheKey) -> [u8; 32] {
     hash.update((key.channels as u64).to_le_bytes());
     hash.update((key.frames as u64).to_le_bytes());
     hash.update(key.method_sha256.as_bytes());
-    hash.finalize().into()
+    hash.into()
 }
 
 fn observation_root() -> io::Result<PathBuf> {
@@ -458,7 +456,7 @@ fn write_cache_file(
 fn append_envelope_header(out: &mut Vec<u8>, key: &EnvelopeKey, count: u64) {
     out.extend_from_slice(ENVELOPE_MAGIC);
     out.extend_from_slice(&ENVELOPE_SCHEMA.to_le_bytes());
-    out.extend_from_slice(&envelope_key_digest(key));
+    out.extend_from_slice(envelope_key_digest(key).as_bytes());
     out.extend_from_slice(key.source_sha256.as_bytes());
     out.extend_from_slice(key.method_sha256.as_bytes());
     out.push(match key.audio_role {
@@ -493,8 +491,8 @@ fn serialize_envelope(levels: &EnvelopeLevels) -> Vec<u8> {
             out.extend_from_slice(&value.to_bits().to_le_bytes());
         }
     }
-    let checksum: [u8; 32] = Sha256::digest(&out).into();
-    out.extend_from_slice(&checksum);
+    let checksum = ContentHash::of(&out);
+    out.extend_from_slice(checksum.as_bytes());
     out
 }
 
@@ -503,8 +501,8 @@ fn parse_envelope(bytes: &[u8], key: &EnvelopeKey) -> Result<EnvelopeLevels, ()>
         return Err(());
     }
     let checksum_at = bytes.len() - 32;
-    let actual: [u8; 32] = Sha256::digest(&bytes[..checksum_at]).into();
-    if actual != <[u8; 32]>::try_from(&bytes[checksum_at..]).map_err(|_| ())? {
+    let (content, checksum) = bytes.split_at(checksum_at);
+    if ContentHash::of(content).as_bytes() != checksum {
         return Err(());
     }
     let count = key.window_count().ok_or(())?;

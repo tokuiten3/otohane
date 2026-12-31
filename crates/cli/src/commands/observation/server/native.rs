@@ -410,7 +410,7 @@ api_key_file = "secrets/gemini.key"
         assert_eq!(routes.entries[1].descriptor()["model"], "toml-backup");
         assert_eq!(
             routes.entries[1].descriptor()["prompt_sha256"],
-            digest("作品固有プロンプト".as_bytes()).unwrap().to_hex()
+            ContentHash::of("作品固有プロンプト".as_bytes()).to_hex()
         );
         assert_eq!(routes.ffmpeg, Some(ffmpeg));
     }

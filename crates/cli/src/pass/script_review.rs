@@ -9,11 +9,10 @@ use otohane_perception::dialogue::{
 use otohane_plan::{
     decisions::ResolvedSpan,
     measurement::{MeasurementResult, MeasurementTarget},
+    snapshot::ContentHash,
     timeline::TimelineIr,
 };
 use otohane_render::cutcheck::script_review::{self, Input, Line, ScriptReview, Utterance};
-
-use super::digest;
 
 pub(super) fn measure(
     track: &PreparedTrack,
@@ -30,7 +29,7 @@ pub(super) fn measure(
         ),
         (
             "retake_markers_sha256".into(),
-            digest(&serde_json::to_vec(markers).or_invalid()?)?.to_hex(),
+            ContentHash::of(serde_json::to_vec(markers).or_invalid()?).to_hex(),
         ),
     ]);
     let Some(segments) = analysis.source_asr.as_deref() else {
@@ -56,7 +55,7 @@ pub(super) fn measure(
     );
     conditions.insert(
         "source_readings_sha256".into(),
-        digest(&serde_json::to_vec(&readings).or_invalid()?)?.to_hex(),
+        ContentHash::of(serde_json::to_vec(&readings).or_invalid()?).to_hex(),
     );
     let reading = |index: usize| kana_axes(&readings[index]).pronunciation.chars().collect();
     let ids: BTreeMap<_, _> = dialogue

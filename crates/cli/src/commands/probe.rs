@@ -154,7 +154,7 @@ impl Build {
         }
         let header: Header = serde_json::from_slice(&bytes).map_err(invalid)?;
         let timeline = if header.schema == timeline_v3::SCHEMA {
-            if crate::pass::digest(&bytes)? != report.timeline_sha256 {
+            if ContentHash::of(&bytes) != report.timeline_sha256 {
                 return Err(invalid("timeline digest differs from build report"));
             }
             let timeline = timeline_v3::Timeline::decode(&bytes)?;

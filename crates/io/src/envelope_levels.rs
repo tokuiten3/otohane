@@ -137,8 +137,7 @@ pub fn method_identity() -> ContentHash {
     hash.update(b"rust-riff normalized f64 PCM\0");
     hash.update(b"fixed windows from frame zero; partial-final retained\0");
     hash.update(b"mono mirrors left; mean=sum(sample*sample)/frames; rms=sqrt(mean).min(peak)\0");
-    let digest: [u8; 32] = hash.finalize().into();
-    ContentHash::from(digest)
+    hash.into()
 }
 
 pub fn measure(reader: &mut AudioReader, key: EnvelopeKey) -> std::io::Result<EnvelopeLevels> {
@@ -375,8 +374,4 @@ fn read_levels(
         verify_input()?;
     }
     Ok(levels)
-}
-
-pub fn hex32(bytes: &[u8; 32]) -> String {
-    ContentHash::from(*bytes).to_hex()
 }

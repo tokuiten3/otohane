@@ -93,8 +93,9 @@ impl Runner<'_> {
             .transpose()?;
         let decisions = ledgers
             .as_ref()
-            .map(|all| pass::digest(&otohane_io::edit_v4::encode_without_accepts(all)?))
-            .transpose()?;
+            .map(otohane_io::edit_v4::encode_without_accepts)
+            .transpose()?
+            .map(ContentHash::of);
         let track_decisions = self.work.load_track_decisions(&track.name)?;
         let mut matched_heard_indices = BTreeSet::new();
         let mut inputs = BTreeMap::new();
@@ -134,9 +135,7 @@ impl Runner<'_> {
                 .transpose()?;
             let heard_hash = manifest
                 .as_deref()
-                .map(pass::digest)
-                .transpose()?
-                .map(ContentHash::to_hex);
+                .map(|bytes| ContentHash::of(bytes).to_hex());
             let mut lane_edit = if let Some(facts) = &heard {
                 let bytes = otohane_io::edit_v3::encode_edit_v3(voice.edit())?;
                 pass::facts::apply_to_ledger(bytes.as_bytes(), facts, &lane.audio.edit)?
@@ -660,7 +659,7 @@ impl Runner<'_> {
             let mut ears = Vec::new();
             for finding in &bounce.ear_findings {
                 let bytes = serde_json::to_vec(finding).map_err(invalid)?;
-                let fingerprint = pass::digest(&bytes)?.to_hex();
+                let fingerprint = ContentHash::of(&bytes).to_hex();
                 let id = format!(
                     "{}.{}.{}.{}.{}-{}",
                     finding.check,
@@ -815,7 +814,7 @@ impl Runner<'_> {
             .iter()
             .map(|(s, l)| (s, &l.snapshot_sha256))
             .collect();
-        let snapshot = pass::digest(&serde_json::to_vec(&identities).map_err(invalid)?)?;
+        let snapshot = ContentHash::of(serde_json::to_vec(&identities).map_err(invalid)?);
         let mut se_raw_gains = BTreeMap::new();
 
         if script.se_cues().next().is_some() {
@@ -849,7 +848,7 @@ impl Runner<'_> {
                 .collect();
             timeline.program_frames = effects.length();
             project.program_frame_count = effects.length().into();
-            let hash = pass::digest(&serde_json::to_vec(timeline).map_err(invalid)?)?;
+            let hash = ContentHash::of(serde_json::to_vec(timeline).map_err(invalid)?);
             let media = otohane_render::program::project_speaker_effects(
                 &prepared,
                 &effects,
@@ -870,7 +869,7 @@ impl Runner<'_> {
                 });
             }
         }
-        let hash = pass::digest(&serde_json::to_vec(timeline).map_err(invalid)?)?;
+        let hash = ContentHash::of(serde_json::to_vec(timeline).map_err(invalid)?);
         Ok((project, speakers, snapshot, hash, se_raw_gains))
     }
 

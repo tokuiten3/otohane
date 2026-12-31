@@ -158,7 +158,7 @@ impl IdentifiedPcm {
             hash.unwrap_or_else(|| pcm_hash(file.info.sample_rate, file.info.channels as usize));
         Ok(Self {
             file: Arc::new(file),
-            sha256: ContentHash::from(<[u8; 32]>::from(hash.finalize())),
+            sha256: ContentHash::from(hash),
         })
     }
 
@@ -466,7 +466,7 @@ pub(crate) fn finding_with_id(
     Finding::new(
         FindingInput {
             id,
-            fingerprint: ContentHash::from(<[u8; 32]>::from(hash.finalize())),
+            fingerprint: ContentHash::from(hash),
             severity,
             reason,
         },

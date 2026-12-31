@@ -4,7 +4,6 @@ use super::{
     VoicePlanner,
 };
 use crate::pass::edit;
-use crate::util::invalid;
 use otohane_foundation::single_flight::SingleFlight;
 use otohane_plan::{pause_bounds::PausePlan, se::GainDb, snapshot::ContentHash};
 use otohane_render::gain::RetainedMeasurementCache;
@@ -61,13 +60,11 @@ impl VoicePlanner<'_> {
         ] {
             plan.update(ms.to_bits().to_le_bytes());
         }
-        let plan_inputs_sha256 =
-            ContentHash::parse_hex(&format!("{:x}", plan.finalize())).map_err(invalid)?;
         Ok(RetainedPlanKey {
             snapshot_sha256: self.track.snapshot.identity(),
             analysis_id: self.archive.analysis_id,
             decisions_sha256: edit::identity(self.ready.ledger())?,
-            plan_inputs_sha256,
+            plan_inputs_sha256: plan.into(),
             build_settings_sha256: self.track.build_settings_sha256,
         })
     }

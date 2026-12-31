@@ -11,7 +11,6 @@ use otohane_plan::{
         RequestedFade, SeamRequest, SilentGap, TimelineIr, TransitionRequest,
     },
 };
-use sha2::{Digest, Sha256};
 use std::{fs, path::Path, sync::Arc};
 const OUTPUT_RATE: u32 = 48_000;
 pub fn hash(n: u8) -> ContentHash {
@@ -183,8 +182,7 @@ fn scanned<T>(
         .map(|sample| ((sample * 8_388_608.0).round() as i32) << 8)
         .collect();
     otohane_audio::media::wave::write_pcm24(&path, &samples, rate, 2).unwrap();
-    let bytes = fs::read(&path).unwrap();
-    let digest = ContentHash::from(<[u8; 32]>::from(Sha256::digest(bytes)));
+    let digest = ContentHash::of(fs::read(&path).unwrap());
     Scanned {
         wav: scan(&path, digest).unwrap(),
         _directory: directory,

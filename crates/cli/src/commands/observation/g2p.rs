@@ -1,9 +1,6 @@
 use crate::util::{invalid, InvalidResultExt};
 use crate::{
-    pass::{
-        dialogue::{RecordedDialogue, RecordedWord},
-        digest,
-    },
+    pass::dialogue::{RecordedDialogue, RecordedWord},
     workflow::observation_unavailable,
 };
 use otohane_io::work::PreparedTrack;
@@ -57,7 +54,7 @@ const G2P_REPLAY_SCHEMA: &str = "otohane.bound-dialogue-g2p-replay.v1";
 const G2P_CACHE: &str = "otohane.dialogue-g2p-cache.v6";
 
 fn json_digest(value: &impl Serialize) -> io::Result<ContentHash> {
-    digest(&serde_json::to_vec(value).or_invalid()?)
+    Ok(ContentHash::of(serde_json::to_vec(value).or_invalid()?))
 }
 
 impl G2pBinding {

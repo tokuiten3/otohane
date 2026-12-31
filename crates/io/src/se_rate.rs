@@ -105,7 +105,7 @@ impl RateKey {
             origin_sha256,
             origin_rate,
             target_rate,
-            filter_sha256: digest(taps),
+            filter_sha256: taps.into(),
             runtime: Runtime {
                 implementation: "otohane-rust-polyphase".into(),
                 crate_version: env!("CARGO_PKG_VERSION").into(),
@@ -117,12 +117,8 @@ impl RateKey {
 
     fn sha256(&self) -> io::Result<ContentHash> {
         let document = strict_json_dumps(&serde_json::to_value(self)?)?;
-        Ok(digest(Sha256::new_with_prefix(document)))
+        Ok(ContentHash::of(document))
     }
-}
-
-fn digest(hash: Sha256) -> ContentHash {
-    ContentHash::from(<[u8; 32]>::from(hash.finalize()))
 }
 
 fn source_subtype(info: AudioInfo) -> &'static str {

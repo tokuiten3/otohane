@@ -194,9 +194,7 @@ impl Work {
     fn load_inputs(root: &Path, mode: InputMode<'_>) -> io::Result<Self> {
         let config = resolve_input(&super::config_path(root))?;
         let text = read(&config)?;
-        let config_file_sha256 =
-            ContentHash::parse_hex(&format!("{:x}", Sha256::digest(text.as_bytes())))
-                .map_err(invalid)?;
+        let config_file_sha256 = ContentHash::of(&text);
         let raw = parse_work_document(&text)?;
         Self::load_v1(root, config, config_file_sha256, raw, mode)
     }
@@ -215,7 +213,7 @@ impl Work {
             digest.update(b"otohane.work-config-files.v1\0");
             digest.update(config_file_sha256.as_bytes());
             digest.update(Sha256::digest(profile_text.as_bytes()));
-            ContentHash::from(<[u8; 32]>::from(digest.finalize()))
+            ContentHash::from(digest)
         } else {
             config_file_sha256
         };

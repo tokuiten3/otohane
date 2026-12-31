@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{destinations::resolve_path_lexically, digest, read};
+use super::{destinations::resolve_path_lexically, read};
 use crate::util::{invalid, merge_intervals};
 
 pub(crate) mod attest;
@@ -298,7 +298,7 @@ fn published_voice_spans(mix: &pack::SealedMix) -> io::Result<Vec<VoiceSpan>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
-    if digest(&bytes)?.to_hex() != expected {
+    if ContentHash::of(&bytes).to_hex() != expected {
         return Err(invalid(
             "timeline.json does not match the sealed build report",
         ));

@@ -3,10 +3,7 @@ use super::{
     ObservationInputs, RawG2p,
 };
 use crate::util::{invalid, InvalidResultExt};
-use crate::{
-    pass::{dialogue::RecordedDialogue, digest},
-    workflow::observation_unavailable,
-};
+use crate::{pass::dialogue::RecordedDialogue, workflow::observation_unavailable};
 use otohane_io::work::PreparedTrack;
 use otohane_perception::{
     asr_alignment::{aligner_identity, RawTranscript},
@@ -109,7 +106,7 @@ fn installed_method(
     let parameters = conditions.to_string();
     MethodIdentity::new(MethodIdentityInput {
         implementation: VersionedContent::contract(schema, "v1").or_invalid()?,
-        parameters_hash: digest(parameters.as_bytes())?,
+        parameters_hash: ContentHash::of(parameters.as_bytes()),
         parameters: BTreeMap::from([
             (parameter.into(), parameters),
             ("preprocessing".into(), "mono-16k-v1".into()),

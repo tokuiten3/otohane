@@ -94,7 +94,7 @@ fn public_replay_links_local_ctc_marker_protection_and_take_groups() {
     assert_eq!(evidence["restarts"], json!([]));
     let analyze_args = os_args!["--out", analysis];
     case.settings["tracks"]["Tr1"]["protected"] = json!([]);
-    case.settings["g2p_dictionary_sha256"] = json!(hash(b"another dictionary").to_hex());
+    case.settings["g2p_dictionary_sha256"] = json!(ContentHash::of(b"another dictionary").to_hex());
     case.save();
     let different_dictionary = case.run("analyze", &analyze_args, 4);
     assert!(different_dictionary["tracks"][0]["error"]
@@ -112,7 +112,7 @@ fn public_replay_links_local_ctc_marker_protection_and_take_groups() {
     let consecutive = serde_json::to_vec(&consecutive).unwrap();
     fs::write(root.join("asr.json"), &consecutive).unwrap();
     let mut consecutive_local = local.clone();
-    consecutive_local["asr_sha256"] = json!(hash(&consecutive).to_hex());
+    consecutive_local["asr_sha256"] = json!(ContentHash::of(&consecutive).to_hex());
     consecutive_local["line_romanizations"][other_line] = json!("anokoto");
     consecutive_local["segment_words"] = json!({});
     write_json(root.join("local.json"), &consecutive_local);
@@ -157,7 +157,7 @@ fn public_replay_links_local_ctc_marker_protection_and_take_groups() {
             matching_local["segment_words"] = json!({});
         }
         let recorded_asr = serde_json::to_vec(&recorded_asr).unwrap();
-        matching_local["asr_sha256"] = json!(hash(&recorded_asr).to_hex());
+        matching_local["asr_sha256"] = json!(ContentHash::of(&recorded_asr).to_hex());
         fs::write(root.join("asr.json"), recorded_asr).unwrap();
         write_json(root.join("local.json"), &matching_local);
         let (with_unverified, evidence) = read_report(&case.analyze());

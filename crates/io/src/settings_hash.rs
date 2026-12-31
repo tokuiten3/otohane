@@ -74,7 +74,7 @@ pub(crate) fn domain_hash(domain: &[u8], bytes: &[u8]) -> ContentHash {
     let mut hash = Sha256::new();
     hash.update(domain);
     hash.update(bytes);
-    ContentHash::from(<[u8; 32]>::from(hash.finalize()))
+    ContentHash::from(hash)
 }
 
 #[cfg(test)]

@@ -328,9 +328,9 @@ second: {asset: accent, object: brush, source_start_s: 0, source_end_s: 0.4, gai
     };
     let mut local = json!({
         "schema":"otohane.v2-recorded-local-alignment.v1",
-        "snapshot_sha256":snapshot.identity().to_hex(),"asr_sha256":hash(&asr).to_hex(),
+        "snapshot_sha256":snapshot.identity().to_hex(),"asr_sha256":ContentHash::of(&asr).to_hex(),
         "replay_dir":"ctc-cache","emission_method":method_document(&method),
-        "g2p_dictionary_sha256":hash(b"synthetic OpenJTalk dictionary").to_hex(),
+        "g2p_dictionary_sha256":ContentHash::of(b"synthetic OpenJTalk dictionary").to_hex(),
         "line_romanizations":readings,"segment_words":words,
     });
     if cue {

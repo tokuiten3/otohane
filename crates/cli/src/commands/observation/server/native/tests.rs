@@ -81,7 +81,7 @@ fn sample_wav(dir: &Path) -> (PathBuf, ContentHash) {
     let mut bytes = otohane_audio::output::wav::pcm24_wave_header(4800, 48000, 2).unwrap();
     bytes.resize(bytes.len() + 4800 * 6, 0);
     fs::write(&wav, &bytes).unwrap();
-    let hash = digest(&bytes).unwrap();
+    let hash = ContentHash::of(&bytes);
     (wav, hash)
 }
 

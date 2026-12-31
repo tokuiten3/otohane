@@ -27,7 +27,15 @@ impl From<[u8; 32]> for ContentHash {
         Self(digest)
     }
 }
+impl From<Sha256> for ContentHash {
+    fn from(hasher: Sha256) -> Self {
+        Self(hasher.finalize().into())
+    }
+}
 impl ContentHash {
+    pub fn of(bytes: impl AsRef<[u8]>) -> Self {
+        Self(Sha256::digest(bytes).into())
+    }
     pub fn parse_hex(value: &str) -> Result<Self> {
         if value.len() != 64 {
             return Err(Error::Invalid("invalid SHA256"));
@@ -95,14 +103,12 @@ impl VersionedContent {
     }
     /// Identity of a method whose behavior is named by its version, not by its source bytes.
     pub fn contract(name: &str, version: &str) -> Result<Self> {
-        let hash: [u8; 32] = Sha256::new()
+        let hasher = Sha256::new()
             .chain_update(b"otohane.contract.v1\0")
             .chain_update((name.len() as u64).to_le_bytes())
             .chain_update(name)
-            .chain_update(version)
-            .finalize()
-            .into();
-        Self::new(name.into(), version.into(), hash.into())
+            .chain_update(version);
+        Self::new(name.into(), version.into(), hasher.into())
     }
     pub fn id(&self) -> &Id {
         &self.id

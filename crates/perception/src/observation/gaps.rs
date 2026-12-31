@@ -11,7 +11,7 @@ use otohane_plan::{
     observation::{
         AcousticEnvelope, AsrPositionEvidence, AsrTranscript, CtcEmissions, CtcFrame, Observation,
     },
-    snapshot::{ContentHash, VersionedContent},
+    snapshot::VersionedContent,
     time::Source,
 };
 use sha2::{Digest, Sha256};
@@ -472,8 +472,7 @@ fn detector_identity(observation: &Observation) -> Result<VersionedContent> {
             }
         }
     }
-    let digest = ContentHash::from(<[u8; 32]>::from(hash.finalize()));
-    VersionedContent::new("ctc-gap-conflict".into(), "v1".into(), digest).map_err(Error::from)
+    VersionedContent::new("ctc-gap-conflict".into(), "v1".into(), hash.into()).map_err(Error::from)
 }
 
 fn compare_gap(

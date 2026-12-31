@@ -121,7 +121,7 @@ fn hash_file_inner(file: &mut File, preparation: bool) -> io::Result<ContentHash
         }
         hash.update(&buffer[..n]);
     }
-    Ok(ContentHash::from(<[u8; 32]>::from(hash.finalize())))
+    Ok(ContentHash::from(hash))
 }
 pub fn hash_path(path: &std::path::Path) -> io::Result<ContentHash> {
     let mut source = StableSource::open(path)?;
@@ -744,7 +744,7 @@ pub(crate) fn load_snapshot(
         }
     }
     let snapshot = InputSnapshot::new(InputSnapshotInput {
-        identity: ContentHash::from(<[u8; 32]>::from(fields.finalize())),
+        identity: ContentHash::from(fields),
         source,
         bundle,
         audio,

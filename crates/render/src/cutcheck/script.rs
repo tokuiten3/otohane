@@ -15,7 +15,6 @@ use otohane_plan::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::physical_qc::{finding, method_identity};
 
@@ -122,7 +121,7 @@ impl RecordedScriptMatch {
         ] {
             ContentHash::parse_hex(hash).map_err(invalid)?;
         }
-        let sha256 = ContentHash::from(<[u8; 32]>::from(Sha256::digest(bytes)));
+        let sha256 = ContentHash::of(bytes);
         let conditions = RecordedConditions::from_document(&document);
         Ok(Self {
             document,

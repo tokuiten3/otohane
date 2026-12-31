@@ -164,7 +164,7 @@ impl Pcm24File {
             consume(info, start, &samples[..n])?;
         }
         io::copy(file, &mut hash)?;
-        if ContentHash::from(<[u8; 32]>::from(hash.finalize())) != expected {
+        if ContentHash::from(hash) != expected {
             return Err(crate::invalid("audio differs from the recorded SHA-256"));
         }
         source.verify()?;

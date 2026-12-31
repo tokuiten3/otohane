@@ -1,4 +1,4 @@
-use crate::util::{invalid, read_json, sha256_hex, InvalidResultExt};
+use crate::util::{invalid, read_json, InvalidResultExt};
 use std::{
     collections::BTreeMap,
     env,
@@ -163,7 +163,7 @@ impl RecordedLocalAlignment {
         .ok_or_else(|| invalid("原音・モデル・条件が一致する記録済み CTC emission がありません"))?;
         Ok(RecordedDialogue {
             emissions,
-            recording_sha256: ContentHash::parse_hex(&sha256_hex(bytes)).or_invalid()?,
+            recording_sha256: ContentHash::of(bytes),
             g2p_dictionary_sha256: dictionary_hash,
             line_romanizations: recorded.line_romanizations,
             line_phones: recorded.line_phones,
@@ -448,7 +448,7 @@ impl RecordedInput {
         {
             return Err(invalid("記録済みASRがこの原音に束縛されていません"));
         }
-        let digest = ContentHash::parse_hex(&sha256_hex(bytes)).or_invalid()?;
+        let digest = ContentHash::of(bytes);
         let version = VersionedContent::new(
             "recorded-asr".into(),
             "otohane.v2-recorded-asr.v1".into(),

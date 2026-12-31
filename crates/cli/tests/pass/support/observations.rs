@@ -1,5 +1,4 @@
 use super::audio::{FRAMES, RATE};
-use super::files::hash;
 use otohane_io::work::PreparedTrack;
 use otohane_plan::bundle::Channels;
 use otohane_plan::interval::{DisjointSpans, SourceRange};
@@ -27,17 +26,11 @@ pub(crate) fn synthetic_ctc_files() -> [(&'static str, &'static [u8]); 4] {
 }
 
 pub(crate) fn synthetic_ctc_model_digest() -> ContentHash {
-    use sha2::{Digest, Sha256};
-
     let files: Vec<_> = synthetic_ctc_files()
         .into_iter()
-        .map(|(name, bytes)| (name, format!("{:x}", Sha256::digest(bytes))))
+        .map(|(name, bytes)| (name, ContentHash::of(bytes).to_hex()))
         .collect();
-    ContentHash::parse_hex(&format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&files).unwrap())
-    ))
-    .unwrap()
+    ContentHash::of(serde_json::to_vec(&files).unwrap())
 }
 
 pub(crate) fn recorded(
@@ -296,7 +289,7 @@ pub(crate) fn synthetic_method<const N: usize>(
     MethodIdentity::new(MethodIdentityInput {
         implementation,
         runtime,
-        parameters_hash: hash(conditions.as_bytes()),
+        parameters_hash: ContentHash::of(conditions.as_bytes()),
         parameters: BTreeMap::from([
             (key.into(), conditions),
             ("preprocessing".into(), "mono-16k-v1".into()),
@@ -349,7 +342,7 @@ pub(crate) fn publish_synthetic_ctc(
     }
     let method = synthetic_method(
         "fixture-ctc",
-        &hash(b"fixture-ctc").to_hex(),
+        &ContentHash::of(b"fixture-ctc").to_hex(),
         None,
         "ctc_conditions_v1",
         ctc_conditions_from_worker(&worker, 16_000)
@@ -375,7 +368,7 @@ pub(crate) fn publish_synthetic_ctc(
         labels,
         blank_index: 0,
         rows,
-        matrix_sha256: hash(&matrix),
+        matrix_sha256: ContentHash::of(&matrix),
         model_sha256: model_sha,
         source_sha256: snapshot.audio(AudioRole::Edit).unwrap().sha256(),
         sample_rate: RATE,
@@ -431,14 +424,14 @@ pub(crate) fn record_source_ctc(
         vec!["-".into(), "a".into()],
         rows,
     );
-    let dictionary = hash(b"synthetic OpenJTalk dictionary").to_hex();
+    let dictionary = ContentHash::of(b"synthetic OpenJTalk dictionary").to_hex();
     let file = format!("ctc-{}.json", name.replace(':', "-"));
     super::files::write_json(
         root.join(&file),
         &json!({
             "schema":"otohane.v2-recorded-local-alignment.v1",
             "snapshot_sha256":track.snapshot.identity().to_hex(),
-            "asr_sha256":hash(&asr).to_hex(),
+            "asr_sha256":ContentHash::of(&asr).to_hex(),
             "replay_dir":"ctc-cache",
             "emission_method":otohane_io::observations::method_document(&ctc.method),
             "g2p_dictionary_sha256":dictionary,

@@ -11,13 +11,13 @@ use otohane_io::{
 use otohane_plan::{
     decisions::{ResolvedSpan, SpanAction},
     measurement::MeasurementState,
-    snapshot::InputSnapshot,
+    snapshot::{ContentHash, InputSnapshot},
 };
 use otohane_render::voice_build::VoiceBuildEvidence;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::{build_report::BuildReceipt, digest, read};
+use super::{build_report::BuildReceipt, read};
 use crate::workflow::Status;
 
 pub(super) const SE_PLACEMENTS_FILE: &str = "se-placements.json";
@@ -139,7 +139,7 @@ pub(super) fn write_public_views(
     write_json(&engine_manifest, &engine)?;
 
     let script = read(&track.script)?;
-    if digest(&script)? != snapshot.script() {
+    if ContentHash::of(&script) != snapshot.script() {
         return Err(invalid("script was changed during the build"));
     }
     let script_path = otohane_io::script::Script::archive(&track.script, &script, stage)?;

@@ -66,8 +66,7 @@ impl BuildId {
         {
             hash.update(input.as_bytes());
         }
-        let hash = ContentHash::from(<[u8; 32]>::from(hash.finalize()));
-        Self(hash)
+        Self(ContentHash::from(hash))
     }
 
     pub fn to_hex(self) -> String {

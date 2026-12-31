@@ -16,7 +16,7 @@ use otohane_plan::{edit_v3::DropProof, se::Playback, snapshot::ContentHash};
 use otohane_render::program::{LoudnessRatio, SE_LEVEL_CHECK};
 
 use super::{
-    acceptance, checks::CheckReceipt, digest, post_build::Inspection, read, se_program,
+    acceptance, checks::CheckReceipt, post_build::Inspection, read, se_program,
     work_gain::GainReceipt, ExecutableIdentity,
 };
 use crate::workflow::{OutcomeReason, Status};
@@ -93,7 +93,7 @@ pub(super) fn restore_report(path: &Path, expected: &[u8]) -> io::Result<Vec<u8>
         Err(error) => return Err(error),
     }
     let restored;
-    let bytes = if seal == digest(expected)?.to_hex().as_bytes() {
+    let bytes = if seal == ContentHash::of(expected).to_hex().as_bytes() {
         expected
     } else {
         let executable = match read(&path.join(EXECUTABLE_FILE)) {
@@ -106,7 +106,7 @@ pub(super) fn restore_report(path: &Path, expected: &[u8]) -> io::Result<Vec<u8>
         let mut report: BuildReceipt = serde_json::from_slice(expected).or_invalid()?;
         report.executable = Some(executable);
         restored = serde_json::to_vec_pretty(&report).or_invalid()?;
-        if seal != digest(&restored)?.to_hex().as_bytes() {
+        if seal != ContentHash::of(&restored).to_hex().as_bytes() {
             return Err(evidence_differs());
         }
         &restored
@@ -144,7 +144,7 @@ pub(super) fn verify_report(bytes: &[u8], seal: &[u8]) -> io::Result<BuildReceip
         report.reasons.clone_from(&accepted.measured_reasons);
         report_digest(&report)?
     } else {
-        digest(bytes)?.to_hex()
+        ContentHash::of(bytes).to_hex()
     };
     if measured_sha256.as_bytes() != seal {
         return Err(report_integrity(
@@ -156,7 +156,7 @@ pub(super) fn verify_report(bytes: &[u8], seal: &[u8]) -> io::Result<BuildReceip
 }
 
 pub(super) fn report_digest(report: &BuildReceipt) -> io::Result<String> {
-    Ok(digest(&serde_json::to_vec_pretty(report).or_invalid()?)?.to_hex())
+    Ok(ContentHash::of(serde_json::to_vec_pretty(report).or_invalid()?).to_hex())
 }
 
 pub(super) fn verified_mix_report(path: &Path) -> io::Result<(BuildId, ContentHash, BuildReceipt)> {
@@ -309,7 +309,7 @@ pub(crate) fn published_se_levels(
         playback: Playback,
     }
     let timeline = read(&directory.join("timeline.json"))?;
-    if digest(&timeline)?.to_hex() != report.timeline_sha256 {
+    if ContentHash::of(&timeline).to_hex() != report.timeline_sha256 {
         return Err(report_integrity(
             "SE timeline does not match the build report",
         ));

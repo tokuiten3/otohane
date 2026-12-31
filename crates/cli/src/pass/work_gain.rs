@@ -206,15 +206,12 @@ fn measure_gain(
             digest.update(b"otohane.retained-voice-edit-state.v1\0");
             digest.update(plan.analysis.as_bytes());
             digest.update(plan.decisions.as_bytes());
-            let hash =
-                ContentHash::parse_hex(&format!("{:x}", digest.finalize())).map_err(invalid)?;
-            Ok((
+            (
                 plan.snapshot.source_binding().track_id().as_str().into(),
-                hash,
-            ))
+                ContentHash::from(digest),
+            )
         })
-        .collect::<io::Result<BTreeMap<_, _>>>()
-        .map_err(not_run)?;
+        .collect::<BTreeMap<_, _>>();
     let state = options.output.join(work.state_dir_name());
     let existing = otohane_io::work::load_gain_reference(&otohane_io::work::gain_reference_path(
         options.output,

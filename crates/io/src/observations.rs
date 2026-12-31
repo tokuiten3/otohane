@@ -18,7 +18,6 @@ use otohane_plan::{
     time::Source,
 };
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::audio::{with_verified_audio, AudioReader};
 
@@ -379,9 +378,7 @@ fn acquired(
 
 fn method(name: &str, parameters: BTreeMap<String, String>) -> io::Result<MethodIdentity> {
     let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
-    let parameters_hash = ContentHash::from(<[u8; 32]>::from(Sha256::digest(
-        serde_json::to_vec(&parameters).map_err(invalid)?,
-    )));
+    let parameters_hash = ContentHash::of(serde_json::to_vec(&parameters).map_err(invalid)?);
     MethodIdentity::new(MethodIdentityInput {
         implementation: VersionedContent::contract(name, "v1").map_err(invalid)?,
         runtime: VersionedContent::contract("native", &platform).map_err(invalid)?,

@@ -13,7 +13,6 @@ use otohane_plan::{
     },
     snapshot::{ContentHash, InputSnapshot, VersionedContent},
 };
-use sha2::{Digest, Sha256};
 
 pub fn align_ctc(
     snapshot: &InputSnapshot,
@@ -204,7 +203,7 @@ fn alignment_method(
         ("alignment_star_logp".into(), STAR_LOGP.to_string()),
     ]);
     let parameters_json = serde_json::to_vec(&parameters)?;
-    let parameters_hash = ContentHash::from(<[u8; 32]>::from(Sha256::digest(parameters_json)));
+    let parameters_hash = ContentHash::of(parameters_json);
     let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
     MethodIdentity::new(MethodIdentityInput {
         implementation: VersionedContent::contract("native-ctc-alignment", "v1")?,

@@ -6,7 +6,21 @@ use otohane_plan::{
     snapshot::{AudioIdentity, AudioRole, ContentHash, InputSnapshot},
     time::{Clock, SampleRate},
 };
+use sha2::{Digest, Sha256};
 use support::{hash, snapshot_input, source};
+
+#[test]
+fn content_hash_of_bytes_matches_the_sha256_vector_and_incremental_hashing() {
+    let hash = ContentHash::of(b"abc");
+    assert_eq!(
+        hash.to_hex(),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(
+        ContentHash::from(Sha256::new().chain_update(b"a").chain_update(b"bc")),
+        hash
+    );
+}
 
 #[test]
 fn content_hash_checks_format_and_normalizes_without_claiming_to_hash_content() {
