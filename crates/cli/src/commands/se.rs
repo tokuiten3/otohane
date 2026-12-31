@@ -1,5 +1,7 @@
+use super::cli_args::{flag_error, positional_path};
+use crate::util::args::{switch, ArgCursor, FlagError};
 mod preparation;
-use super::{audition_se::run_explicit, cli_args::SeCommand, config::extract_work_se_info};
+use super::{audition_se::run_explicit, config::extract_work_se_info};
 use crate::util::{invalid, InvalidResultExt};
 use otohane_foundation::config::MachineConfig;
 use otohane_io::{
@@ -19,9 +21,184 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const HELP: &str = "se: se brief WORK [--machine-home DIR] は未割当の確認、se import WAV --label NAME --out DIR は新規下書きの作成。\n  SE庫の生成・検証・台本解決・試聴を行います。\n  otohane se index <DIR> --out <FILE> [--json]\n  otohane se check <LIBRARY> [--json]\n  otohane se resolve <WORK> [--out <FILE>] [--force] [--machine-home DIR] [--json]\n  otohane se audition <WORK> --out <DIR> [--build-report FILE] [--steps DB,...] [--cache FILE] [--record-verdict JSON] [--json]";
+pub(super) const HELP: &str = "se: se brief WORK [--machine-home DIR] は未割当の確認、se import WAV --label NAME --out DIR は新規下書きの作成。\n  SE庫の生成・検証・台本解決・試聴を行います。\n  otohane se index <DIR> --out <FILE> [--json]\n  otohane se check <LIBRARY> [--json]\n  otohane se resolve <WORK> [--out <FILE>] [--force] [--machine-home DIR] [--json]\n  otohane se audition <WORK> --out <DIR> [--build-report FILE] [--steps DB,...] [--cache FILE] [--record-verdict JSON] [--json]";
 
-pub fn run(args: &[String]) -> io::Result<Value> {
+fn parse_step_offsets(value: Option<&str>) -> io::Result<Vec<f64>> {
+    let mut offsets = Vec::new();
+    for part in value.unwrap_or_default().split(',') {
+        let offset = part
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|offset| offset.is_finite())
+            .ok_or_else(|| invalid("--steps には有限の dB 差をカンマ区切りで指定してください"))?
+            + 0.0;
+        if offsets.contains(&offset) {
+            return Err(invalid(format!(
+                "--steps の dB 差が重複しています: {offset}"
+            )));
+        }
+        offsets.push(offset);
+    }
+    Ok(offsets)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum SeCommand {
+    Index {
+        dir: PathBuf,
+        out: PathBuf,
+    },
+    Check {
+        library: PathBuf,
+    },
+    Resolve {
+        work: PathBuf,
+        out: Option<PathBuf>,
+        machine_home: Option<PathBuf>,
+        force: bool,
+    },
+    Audition(super::audition_se::AuditionRequest),
+}
+
+impl SeCommand {
+    fn parse(args: &[String]) -> io::Result<Self> {
+        let mut cursor = ArgCursor::new(args);
+        let sub = cursor.next().ok_or_else(|| invalid(HELP))?;
+        if cursor.has_inline_value() {
+            return Err(invalid(HELP));
+        }
+
+        match sub {
+            "index" => {
+                let mut dir: Option<PathBuf> = None;
+                let mut out: Option<PathBuf> = None;
+                while let Some(word) = cursor.next() {
+                    match word {
+                        "--out" => {
+                            let value = cursor.single(word, &out).map_err(flag_error)?;
+                            out = Some(PathBuf::from(value));
+                        }
+                        flag if flag.starts_with('-') => {
+                            return Err(flag_error(FlagError::Unknown(flag)))
+                        }
+                        positional => {
+                            positional_path(&mut dir, positional)?;
+                        }
+                    }
+                }
+                let dir = dir.ok_or_else(|| invalid(HELP))?;
+                let out = out.ok_or_else(|| invalid("--out が必要です"))?;
+                Ok(Self::Index { dir, out })
+            }
+            "check" => {
+                let mut library: Option<PathBuf> = None;
+                while let Some(word) = cursor.next() {
+                    if word.starts_with('-') {
+                        return Err(invalid(format!("未対応の引数 {word}")));
+                    }
+                    positional_path(&mut library, word)?;
+                }
+                let library = library.ok_or_else(|| invalid(HELP))?;
+                Ok(Self::Check { library })
+            }
+            "resolve" => {
+                let mut work: Option<PathBuf> = None;
+                let mut out: Option<PathBuf> = None;
+                let mut machine_home: Option<PathBuf> = None;
+                let mut force = false;
+                while let Some(word) = cursor.next() {
+                    let bare = !cursor.has_inline_value();
+                    match word {
+                        "--force" if bare => {
+                            switch(word, &mut force).map_err(flag_error)?;
+                        }
+                        "--out" => {
+                            let value = cursor.single(word, &out).map_err(flag_error)?;
+                            out = Some(PathBuf::from(value));
+                        }
+                        "--machine-home" => {
+                            let value = cursor.single(word, &machine_home).map_err(flag_error)?;
+                            machine_home = Some(PathBuf::from(value));
+                        }
+                        flag if flag.starts_with('-') => {
+                            return Err(flag_error(FlagError::Unknown(flag)))
+                        }
+                        positional => {
+                            positional_path(&mut work, positional)?;
+                        }
+                    }
+                }
+                let work = work.ok_or_else(|| invalid(HELP))?;
+                Ok(Self::Resolve {
+                    work,
+                    out,
+                    machine_home,
+                    force,
+                })
+            }
+            "audition" => {
+                let mut work: Option<PathBuf> = None;
+                let mut out: Option<PathBuf> = None;
+                let mut build_report: Option<PathBuf> = None;
+                let mut steps: Option<Vec<f64>> = None;
+                let mut cache: Option<PathBuf> = None;
+                let mut record_verdict: Option<PathBuf> = None;
+
+                while let Some(word) = cursor.next() {
+                    match word {
+                        "--out" => {
+                            let value = cursor.single(word, &out).map_err(flag_error)?;
+                            out = Some(PathBuf::from(value));
+                        }
+                        "--build-report" => {
+                            let value = cursor.single(word, &build_report).map_err(flag_error)?;
+                            build_report = Some(PathBuf::from(value));
+                        }
+                        "--steps" => {
+                            if steps.is_some() {
+                                return Err(invalid("引数が重複しています --steps"));
+                            }
+                            steps = Some(parse_step_offsets(cursor.next())?);
+                        }
+                        "--cache" => {
+                            let value = cursor.single(word, &cache).map_err(flag_error)?;
+                            cache = Some(PathBuf::from(value));
+                        }
+                        "--record-verdict" => {
+                            let value = cursor.single(word, &record_verdict).map_err(flag_error)?;
+                            record_verdict = Some(PathBuf::from(value));
+                        }
+                        flag if flag.starts_with('-') => {
+                            return Err(flag_error(FlagError::Unknown(flag)))
+                        }
+                        positional => {
+                            positional_path(&mut work, positional)?;
+                        }
+                    }
+                }
+                let work = work.ok_or_else(|| invalid(HELP))?;
+                let out = out.ok_or_else(|| invalid("--out が必要です"))?;
+                if record_verdict.is_some() && cache.is_none() {
+                    return Err(invalid("--record-verdict には --cache が必要です"));
+                }
+                Ok(Self::Audition(super::audition_se::AuditionRequest {
+                    work,
+                    out,
+                    build_report,
+                    steps: steps.unwrap_or_default(),
+                    cache: cache.map(|path| super::audition_se::AuditionCache {
+                        path,
+                        record_verdict,
+                    }),
+                }))
+            }
+            _ => Err(invalid(HELP)),
+        }
+    }
+}
+
+pub(super) fn run(args: &[String]) -> io::Result<Value> {
     if matches!(args.first().map(String::as_str), Some("brief" | "import")) {
         return preparation::run(args);
     }
@@ -202,13 +379,83 @@ fn publish_labels(path: &Path, doc: &impl serde::Serialize, replace: bool) -> io
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parse_se_commands() {
+        let idx =
+            SeCommand::parse(&words(&["index", "audio", "--out", "lib.yaml"])).expect("se index");
+        assert_eq!(
+            idx,
+            SeCommand::Index {
+                dir: PathBuf::from("audio"),
+                out: PathBuf::from("lib.yaml"),
+            }
+        );
+        let res = SeCommand::parse(&words(&[
+            "resolve",
+            "work",
+            "--out",
+            "se_labels.resolved.yaml",
+            "--force",
+        ]))
+        .expect("se resolve with force");
+        assert_eq!(
+            res,
+            SeCommand::Resolve {
+                work: PathBuf::from("work"),
+                out: Some(PathBuf::from("se_labels.resolved.yaml")),
+                machine_home: None,
+                force: true,
+            }
+        );
+        assert!(SeCommand::parse(&words(&["resolve", "work", "--force", "--force"])).is_err());
+        assert!(SeCommand::parse(&words(&["resolve", "work", "--force=true"])).is_err());
+        let aud = SeCommand::parse(&words(&[
+            "audition",
+            "work",
+            "--out",
+            "out",
+            "--build-report",
+            "rep.json",
+            "--steps",
+            "-6,0,6",
+        ]))
+        .expect("se audition");
+        assert!(matches!(
+            aud,
+            SeCommand::Audition(request) if request.build_report.is_some()
+        ));
+        assert!(SeCommand::parse(&words(&[
+            "audition",
+            "work",
+            "--out",
+            "out",
+            "--record-verdict",
+            "v.json"
+        ]))
+        .is_err());
+    }
+    #[test]
+    fn step_offsets_accept_signed_finite_values_and_reject_invalid_lists() {
+        assert_eq!(
+            parse_step_offsets(Some("-6, -0, +6, 12.5")).unwrap(),
+            [-6.0, 0.0, 6.0, 12.5]
+        );
+        for invalid in [
+            None,
+            Some(""),
+            Some("0,"),
+            Some("NaN"),
+            Some("inf"),
+            Some("0,-0"),
+        ] {
+            assert!(parse_step_offsets(invalid).is_err(), "{invalid:?}");
+        }
+    }
     use otohane_audio::media::wave::write_pcm24;
     use otohane_foundation::config::MACHINE_CONFIG_FILE;
     use otohane_io::se::Labels;
 
-    fn words(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| (*s).to_owned()).collect()
-    }
+    use crate::util::args::words;
 
     fn write_test_wav(path: &Path, frames: usize) {
         if let Some(parent) = path.parent() {

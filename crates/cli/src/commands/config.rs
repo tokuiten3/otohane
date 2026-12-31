@@ -1,4 +1,5 @@
-use super::cli_args::{validate_identifier, ConfigCommand, SchemaKind};
+use super::cli_args::{flag_error, positional_path, validate_identifier};
+use crate::util::args::{ArgCursor, FlagError};
 use crate::util::{invalid, sha256_hex, InvalidResultExt};
 use otohane_foundation::config::{
     params::{
@@ -549,6 +550,129 @@ pub(super) fn resolve_work_v1(work: &WorkV1) -> io::Result<ResolvedWorkConfig> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SchemaKind {
+    Work,
+    Profile,
+    Machine,
+    SeLibrary,
+    SeLabels,
+}
+
+impl SchemaKind {
+    fn parse(raw: &str) -> io::Result<Self> {
+        match raw {
+            "work" => Ok(Self::Work),
+            "profile" => Ok(Self::Profile),
+            "machine" => Ok(Self::Machine),
+            "se-library" => Ok(Self::SeLibrary),
+            "se-labels" => Ok(Self::SeLabels),
+            _ => Err(invalid(format!(
+                "unknown schema kind {raw:?}; expected one of: work, profile, machine, se-library, se-labels"
+            ))),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ConfigCommand {
+    Schema {
+        kind: SchemaKind,
+    },
+    Show {
+        work: PathBuf,
+    },
+    Explain {
+        work: PathBuf,
+        key: Option<String>,
+    },
+    Validate {
+        work: PathBuf,
+        expect_hash: Option<String>,
+    },
+}
+
+impl ConfigCommand {
+    fn parse(args: &[String], json: bool) -> io::Result<Self> {
+        let mut cursor = ArgCursor::new(args);
+        let sub = cursor.next().ok_or_else(|| invalid(HELP))?;
+        if cursor.has_inline_value() {
+            return Err(invalid(HELP));
+        }
+
+        match sub {
+            "schema" => {
+                let mut kind: Option<SchemaKind> = None;
+                while let Some(word) = cursor.next() {
+                    match word {
+                        "--kind" => {
+                            let value = cursor.single(word, &kind).map_err(flag_error)?;
+                            kind = Some(SchemaKind::parse(value)?);
+                        }
+                        other => return Err(invalid(format!("未対応の引数 {other}"))),
+                    }
+                }
+                Ok(Self::Schema {
+                    kind: kind.unwrap_or(SchemaKind::Work),
+                })
+            }
+            "show" => {
+                let mut work: Option<PathBuf> = None;
+                while let Some(word) = cursor.next() {
+                    if word.starts_with('-') {
+                        return Err(invalid(format!("未対応の引数 {word}")));
+                    }
+                    positional_path(&mut work, word)?;
+                }
+                let work = work.ok_or_else(|| invalid(HELP))?;
+                Ok(Self::Show { work })
+            }
+            "explain" => {
+                let mut work: Option<PathBuf> = None;
+                let mut key: Option<String> = None;
+                while let Some(word) = cursor.next() {
+                    if word.starts_with('-') {
+                        return Err(invalid(format!("未対応の引数 {word}")));
+                    }
+                    if work.is_none() {
+                        work = Some(PathBuf::from(word));
+                    } else if key.is_none() {
+                        key = Some(word.to_owned());
+                    } else {
+                        return Err(invalid(format!("余分な位置引数 {word}")));
+                    }
+                }
+                let work = work.ok_or_else(|| invalid(HELP))?;
+                Ok(Self::Explain { work, key })
+            }
+            "validate" => {
+                let mut work: Option<PathBuf> = None;
+                let mut expect_hash: Option<String> = None;
+                while let Some(word) = cursor.next() {
+                    match word {
+                        "--expect-hash" => {
+                            let value = cursor.single(word, &expect_hash).map_err(flag_error)?;
+                            expect_hash = Some(value.to_owned());
+                        }
+                        flag if flag.starts_with('-') => {
+                            return Err(flag_error(FlagError::Unknown(flag)))
+                        }
+                        positional => {
+                            positional_path(&mut work, positional)?;
+                        }
+                    }
+                }
+                let work = work.ok_or_else(|| invalid(HELP))?;
+                if !json {
+                    return Err(invalid(HELP));
+                }
+                Ok(Self::Validate { work, expect_hash })
+            }
+            _ => Err(invalid(HELP)),
+        }
+    }
+}
+
 fn schema_for_kind(kind: SchemaKind) -> Value {
     match kind {
         SchemaKind::Work => work_schema(),
@@ -666,6 +790,32 @@ fn validate_payload(work: &Path, expect_hash: Option<&str>) -> io::Result<Value>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::args::words;
+    #[test]
+    fn parse_config_commands() {
+        assert_eq!(
+            ConfigCommand::parse(&words(&["schema"]), false).expect("config schema zero-flag"),
+            ConfigCommand::Schema {
+                kind: SchemaKind::Work,
+            }
+        );
+        assert_eq!(
+            ConfigCommand::parse(&words(&["schema", "--kind", "work"]), true)
+                .expect("config schema"),
+            ConfigCommand::Schema {
+                kind: SchemaKind::Work,
+            }
+        );
+        assert_eq!(
+            ConfigCommand::parse(&words(&["explain", "work", "editing.fade.cut_in_ms"]), true)
+                .expect("config explain"),
+            ConfigCommand::Explain {
+                work: PathBuf::from("work"),
+                key: Some("editing.fade.cut_in_ms".to_owned()),
+            }
+        );
+    }
+
     #[test]
     fn show_and_explain_trace_four_layer_precedence_and_reject_unknown_keys() {
         let dir = tempfile::tempdir().expect("tempdir");

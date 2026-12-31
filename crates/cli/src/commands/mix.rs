@@ -1,6 +1,7 @@
-use super::cli_args::{required, ArgCursor, FlagError};
+use super::cli_args::required;
 use super::{arguments::frame_range, recording::Settings, state::normalize_output_path};
 use crate::pass::mix_inputs;
+use crate::util::args::{ArgCursor, FlagError};
 use crate::util::{invalid, read_json, InvalidResultExt};
 use otohane_render::soundcraft::{render::mix, session};
 use serde_json::{json, Value};
@@ -144,9 +145,7 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
 mod tests {
     use super::*;
 
-    fn words(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| (*s).to_owned()).collect()
-    }
+    use crate::util::args::words;
 
     #[test]
     fn negative_loudness_and_peak_limits_parse_with_space_or_equals() {

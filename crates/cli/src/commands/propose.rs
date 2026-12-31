@@ -1,3 +1,4 @@
+use crate::util::args::ArgCursor;
 use std::{
     collections::BTreeMap,
     fs, io,
@@ -11,10 +12,7 @@ use otohane_io::{
 use otohane_plan::edit_v4::VoiceLedger;
 use serde_json::{json, Value};
 
-use super::{
-    cli_args::{validate_identifier, ArgCursor},
-    map,
-};
+use super::{cli_args::validate_identifier, map};
 use crate::pass::destinations::{speaker_map_manifest, WorkPaths};
 use crate::util::invalid;
 

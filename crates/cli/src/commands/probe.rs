@@ -1,3 +1,4 @@
+use crate::util::args::ArgCursor;
 use otohane_audio::output::wav::{append_pcm24, pcm24_wave_header, riff_padding};
 use std::{
     collections::BTreeMap,
@@ -28,7 +29,6 @@ use tempfile::NamedTempFile;
 
 use super::{
     arguments::{frame_range, push_id, reject_switch_value, HELP},
-    cli_args::ArgCursor,
     map::audio::Envelope,
 };
 use crate::{

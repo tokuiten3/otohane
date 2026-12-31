@@ -30,7 +30,7 @@ fn set_once<'a, T>(
     slot: &mut Option<T>,
     flag: &'a str,
     help: &str,
-    cursor: &mut crate::commands::cli_args::ArgCursor<'a>,
+    cursor: &mut crate::util::args::ArgCursor<'a>,
     parse: impl FnOnce(&'a str) -> io::Result<T>,
 ) -> io::Result<()> {
     let value = cursor
@@ -41,10 +41,10 @@ fn set_once<'a, T>(
 }
 
 fn set_switch(slot: &mut bool, flag: &str) -> io::Result<()> {
-    crate::commands::cli_args::switch(flag, slot).map_err(|error| flag_error(error, ""))
+    crate::util::args::switch(flag, slot).map_err(|error| flag_error(error, ""))
 }
-fn flag_error(error: crate::commands::cli_args::FlagError<'_>, help: &str) -> io::Error {
-    use crate::commands::cli_args::FlagError;
+fn flag_error(error: crate::util::args::FlagError<'_>, help: &str) -> io::Error {
+    use crate::util::args::FlagError;
     match error {
         FlagError::Unknown(flag) => invalid(format!("unsupported argument {flag}\n{help}")),
         FlagError::Duplicate(flag) => invalid(format!("duplicate {flag}")),

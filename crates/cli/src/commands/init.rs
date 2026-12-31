@@ -1,5 +1,6 @@
-use super::cli_args::{yaml::quote_yaml_scalar, InitArgs};
-use crate::util::invalid;
+use super::cli_args::{flag_error, positional_path, validate_identifier};
+use crate::util::args::{switch, ArgCursor, FlagError};
+use crate::util::{invalid, InvalidResultExt};
 use otohane_audio::media::wave::write_pcm24;
 use otohane_foundation::config::{Preset, WORK_SCHEMA_VERSION};
 use otohane_io::se::library::SE_LABELS_SCHEMA_VERSION;
@@ -11,13 +12,128 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
 };
+use yaml::quote_yaml_scalar;
 
-pub const HELP: &str = "init: 作品ディレクトリに最小構成の otohane.yaml を生成します。\n  otohane init [DIR] [--work-id ID] [--preset default|narration|dialogue|asmr] [--example] [--json]";
+pub(super) const HELP: &str = "init: 作品ディレクトリに最小構成の otohane.yaml を生成します。\n  otohane init [DIR] [--work-id ID] [--preset default|narration|dialogue|asmr] [--example] [--json]";
 
 const EXAMPLE_RATE: u32 = 48_000;
 const EXAMPLE_CHANNELS: u16 = 2;
 
-pub fn run(args: &[String]) -> io::Result<Value> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InitArgs {
+    dir: PathBuf,
+    work_id: Option<String>,
+    preset: Preset,
+    example: bool,
+}
+
+impl InitArgs {
+    fn parse(args: &[String]) -> io::Result<Self> {
+        let mut cursor = ArgCursor::new(args);
+        let mut dir: Option<PathBuf> = None;
+        let mut work_id: Option<String> = None;
+        let mut preset = None;
+        let mut example = false;
+
+        while let Some(word) = cursor.next() {
+            let bare = !cursor.has_inline_value();
+            match word {
+                "--example" if bare => {
+                    switch(word, &mut example).map_err(flag_error)?;
+                }
+                "--work-id" => {
+                    let value = cursor.single(word, &work_id).map_err(flag_error)?;
+                    validate_identifier(value)?;
+                    work_id = Some(value.to_owned());
+                }
+                "--preset" => {
+                    let value = cursor.single(word, &preset).map_err(flag_error)?;
+                    preset = Some(Preset::parse(value).or_invalid()?);
+                }
+                flag if flag.starts_with('-') => return Err(flag_error(FlagError::Unknown(flag))),
+                positional => {
+                    positional_path(&mut dir, positional)?;
+                }
+            }
+        }
+
+        Ok(Self {
+            dir: dir.unwrap_or_else(|| PathBuf::from(".")),
+            work_id,
+            preset: preset.unwrap_or_default(),
+            example,
+        })
+    }
+}
+
+mod yaml {
+    fn looks_like_number(text: &str) -> bool {
+        let s = text.strip_prefix(['+', '-']).unwrap_or(text);
+        if s.is_empty() {
+            return false;
+        }
+        let mut chars = s.chars();
+        let Some(first) = chars.next() else {
+            return false;
+        };
+        if !first.is_ascii_digit() && first != '.' {
+            return false;
+        }
+        s.bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-'))
+    }
+
+    pub(super) fn quote_yaml_scalar(text: &str) -> String {
+        let needs_quote = text.is_empty()
+            || text.trim() != text
+            || matches!(
+                text,
+                "null"
+                    | "Null"
+                    | "NULL"
+                    | "~"
+                    | "true"
+                    | "True"
+                    | "TRUE"
+                    | "false"
+                    | "False"
+                    | "FALSE"
+                    | "y"
+                    | "Y"
+                    | "n"
+                    | "N"
+                    | "yes"
+                    | "Yes"
+                    | "YES"
+                    | "no"
+                    | "No"
+                    | "NO"
+                    | "on"
+                    | "On"
+                    | "ON"
+                    | "off"
+                    | "Off"
+                    | "OFF"
+            )
+            || looks_like_number(text)
+            || text.starts_with([
+                '-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"',
+                '%', '@', '`',
+            ])
+            || text.contains(": ")
+            || text.contains(" #")
+            || text.chars().any(|c| {
+                c.is_control() || matches!(c, '\n' | '\r' | '\t' | '{' | '}' | '[' | ']' | ',')
+            });
+        if needs_quote {
+            serde_json::to_string(text).unwrap_or_else(|_| format!("\"{text}\""))
+        } else {
+            text.to_owned()
+        }
+    }
+}
+
+pub(super) fn run(args: &[String]) -> io::Result<Value> {
     let parsed = InitArgs::parse(args)?;
     let dir = ensure_work_dir(&parsed.dir)?;
     let yaml_path = dir.join("otohane.yaml");
@@ -456,10 +572,44 @@ fn pair_tracks(scripts: &[String], recordings: &[String]) -> io::Result<Vec<Dete
 mod tests {
     use super::*;
     use otohane_io::{audio::open_audio, script::Script, se::Labels};
-
-    fn words(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| (*s).to_owned()).collect()
+    #[test]
+    fn parse_init_options() {
+        let init = InitArgs::parse(&words(&[
+            "my_work",
+            "--work-id",
+            "demo_01",
+            "--preset=asmr",
+            "--example",
+        ]))
+        .expect("init parse");
+        assert_eq!(
+            init,
+            InitArgs {
+                dir: PathBuf::from("my_work"),
+                work_id: Some("demo_01".to_owned()),
+                preset: Preset::Asmr,
+                example: true,
+            }
+        );
+        let default_init = InitArgs::parse(&[]).expect("default init");
+        assert_eq!(default_init.dir, PathBuf::from("."));
+        assert_eq!(default_init.preset, Preset::Default);
+        assert!(!default_init.example);
+        assert!(InitArgs::parse(&words(&["--preset", "unknown"])).is_err());
+        assert!(InitArgs::parse(&words(&["a", "b"])).is_err());
     }
+    #[test]
+    fn quote_yaml_scalar_quotes_ambiguous_values() {
+        assert_eq!(yaml::quote_yaml_scalar("demo"), "demo");
+        assert_eq!(yaml::quote_yaml_scalar("yes"), "\"yes\"");
+        assert_eq!(yaml::quote_yaml_scalar("123"), "\"123\"");
+        assert_eq!(
+            yaml::quote_yaml_scalar("script/{track}.txt"),
+            "\"script/{track}.txt\""
+        );
+    }
+
+    use crate::util::args::words;
 
     #[test]
     fn init_example_creates_verifiable_work_and_refuses_overwrite() {

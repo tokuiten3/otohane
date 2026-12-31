@@ -9,12 +9,12 @@ mod align;
 mod arguments;
 mod audio;
 mod audition_se;
-pub mod cli_args;
+mod cli_args;
 mod config;
-pub mod doctor;
+mod doctor;
 pub(crate) mod excerpt;
 mod file_set;
-pub mod init;
+mod init;
 mod lifecycle;
 pub(crate) mod map;
 mod mix;
@@ -23,8 +23,8 @@ pub(crate) mod probe;
 pub(crate) mod propose;
 mod recording;
 mod report;
-pub mod script;
-pub mod se;
+mod script;
+mod se;
 mod se_divergence;
 mod state;
 mod transcript;
@@ -251,9 +251,7 @@ fn print_artifacts(report: &serde_json::Value, json: bool) {
 mod tests {
     use super::*;
 
-    fn words(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| (*s).to_owned()).collect()
-    }
+    use crate::util::args::words;
 
     #[test]
     fn flag_errors_preserve_command_dialects() {
@@ -313,6 +311,26 @@ mod tests {
                 error(&format!("{command} --out=O --other")),
                 format!("unsupported argument --other\n{help}")
             );
+        }
+    }
+
+    #[test]
+    fn help_texts_stay_in_sync_with_v02_flags_and_decisions_layout() {
+        let help = help_text(&words(&["--help"])).unwrap();
+        for needle in [
+            "config validate <WORK> --json [--expect-hash SHA256]",
+            "se resolve <WORK> [--out <FILE>] [--force] [--machine-home DIR] [--json]",
+            "[--drop-heard PATH] [--final-asr]",
+            "(--build-report FILE | --mix-report FILE)",
+            "[--post-mix-asr FILE]",
+            "otohane map <work> --track ID [--speaker ID] [--analysis DIR] [--out DIR]",
+            "otohane propose <work> --track ID [--analysis DIR]",
+            "decisions/<track>.json",
+            "se_overrides",
+            "accepted_findings",
+            "heard_lines",
+        ] {
+            assert!(help.contains(needle), "HELP missing {needle}");
         }
     }
 

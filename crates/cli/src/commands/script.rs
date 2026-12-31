@@ -1,29 +1,79 @@
-use super::{
-    cli_args::ScriptInspectArgs,
-    config::{extract_work_cast, parse_cast_value},
-};
+use super::cli_args::{flag_error, positional_path};
+use super::config::{extract_work_cast, parse_cast_value};
+use crate::util::args::{ArgCursor, FlagError};
 use crate::util::{invalid, InvalidResultExt};
 use otohane_foundation::config::CastMember;
 use otohane_io::script::Script;
 use serde_json::Value;
-use std::{collections::BTreeMap, io};
+use std::{collections::BTreeMap, io, path::PathBuf};
 
-pub const HELP: &str = "script: 台本ファイルを解析し、話者・定位・発話・SE構造を JSON で出力します。\n  otohane script inspect <FILE> [--work WORK | --cast JSON] [--json]";
+pub(super) const HELP: &str = "script: 台本ファイルを解析し、話者・定位・発話・SE構造を JSON で出力します。\n  otohane script inspect <FILE> [--work WORK | --cast JSON] [--json]";
 
-pub fn run(args: &[String]) -> io::Result<Value> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScriptInspectArgs {
+    script: PathBuf,
+    cast: CastSource,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CastSource {
+    None,
+    Work(PathBuf),
+    Json(String),
+}
+impl ScriptInspectArgs {
+    fn parse(args: &[String]) -> io::Result<Self> {
+        let mut cursor = ArgCursor::new(args);
+        match cursor.next() {
+            Some("inspect") if !cursor.has_inline_value() => {}
+            _ => return Err(invalid(HELP)),
+        }
+
+        let mut script: Option<PathBuf> = None;
+        let mut work: Option<PathBuf> = None;
+        let mut cast_json: Option<String> = None;
+
+        while let Some(word) = cursor.next() {
+            match word {
+                "--work" => {
+                    let value = cursor.single(word, &work).map_err(flag_error)?;
+                    work = Some(PathBuf::from(value));
+                }
+                "--cast" => {
+                    let value = cursor.single(word, &cast_json).map_err(flag_error)?;
+                    cast_json = Some(value.to_owned());
+                }
+                flag if flag.starts_with('-') => return Err(flag_error(FlagError::Unknown(flag))),
+                positional => {
+                    positional_path(&mut script, positional)?;
+                }
+            }
+        }
+
+        let cast = match (work, cast_json) {
+            (Some(_), Some(_)) => return Err(invalid("--work と --cast は同時に指定できません")),
+            (Some(path), None) => CastSource::Work(path),
+            (None, Some(json)) => CastSource::Json(json),
+            _ => CastSource::None,
+        };
+        Ok(Self {
+            script: script.ok_or_else(|| invalid(HELP))?,
+            cast,
+        })
+    }
+}
+
+pub(super) fn run(args: &[String]) -> io::Result<Value> {
     let parsed = ScriptInspectArgs::parse(args)?;
-    let cast: Option<BTreeMap<String, CastMember>> = match (&parsed.work, &parsed.cast_json) {
-        (Some(work_dir), None) => extract_work_cast(work_dir)?,
-        (None, Some(raw_json)) => {
+    let cast: Option<BTreeMap<String, CastMember>> = match &parsed.cast {
+        CastSource::Work(work_dir) => extract_work_cast(work_dir)?,
+        CastSource::Json(raw_json) => {
             let value: Value = serde_json::from_str(raw_json)
                 .map_err(|err| invalid(format!("invalid --cast JSON: {err}")))?;
             let map = parse_cast_value(&value)?;
             (!map.is_empty()).then_some(map)
         }
-        (None, None) => None,
-        (Some(_), Some(_)) => {
-            return Err(invalid("--work と --cast は同時に指定できません"));
-        }
+        CastSource::None => None,
     };
     Script::inspect_json(&parsed.script, cast.as_ref()).or_invalid()
 }
@@ -32,11 +82,27 @@ pub fn run(args: &[String]) -> io::Result<Value> {
 mod tests {
     use super::*;
     use otohane_io::script::inspect::SCRIPT_INSPECT_SCHEMA_VERSION;
+    #[test]
+    fn parse_script_inspection() {
+        let script =
+            ScriptInspectArgs::parse(&words(&["inspect", "script.txt", "--work", "work_dir"]))
+                .expect("script inspect");
+        assert_eq!(script.script, PathBuf::from("script.txt"));
+        assert_eq!(script.cast, CastSource::Work(PathBuf::from("work_dir")));
+        assert!(ScriptInspectArgs::parse(&words(&[
+            "inspect",
+            "script.txt",
+            "--work",
+            "w",
+            "--cast",
+            "{}"
+        ]))
+        .is_err());
+    }
+
     use std::fs;
 
-    fn words(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| (*s).to_owned()).collect()
-    }
+    use crate::util::args::words;
 
     #[test]
     fn script_inspect_handles_u2_and_u2m_with_work_cast_or_none() {

@@ -23,7 +23,7 @@ use otohane_perception::{
 use serde::Serialize;
 use serde_json::Value;
 
-use super::cli_args::{switch, ArgCursor, FlagError};
+use crate::util::args::{switch, ArgCursor, FlagError};
 use crate::util::{invalid, sha256_hex, InvalidResultExt};
 
 const SCHEMA: &str = "otohane.align.v1";

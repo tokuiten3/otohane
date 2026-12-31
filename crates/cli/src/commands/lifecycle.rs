@@ -201,7 +201,7 @@ enum InstallRequest {
 fn parse_install_args(args: &[String]) -> Result<InstallRequest, InstallFailure> {
     let reject = |message: &str| Err(InstallFailure::new("install", "ValueError", message, None));
     let duplicate = |flag: &str| reject(&format!("duplicate {flag} option"));
-    let mut words = super::cli_args::ArgCursor::new(args);
+    let mut words = crate::util::args::ArgCursor::new(args);
     let mut options = InstallOptions::default();
     while let Some(word) = words.next() {
         let bare = !words.has_inline_value();
@@ -298,9 +298,7 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
-    fn words(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| (*s).to_owned()).collect()
-    }
+    use crate::util::args::words;
 
     #[test]
     fn install_reverifies_and_propagates_failure_with_explicit_sources() {

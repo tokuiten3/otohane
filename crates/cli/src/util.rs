@@ -1,3 +1,4 @@
+pub(crate) mod args;
 use otohane_io::filesystem::{publish_file, replace_file};
 use otohane_plan::snapshot::ContentHash;
 use serde::{de::DeserializeOwned, Serialize};

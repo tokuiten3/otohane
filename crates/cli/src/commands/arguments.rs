@@ -1,4 +1,4 @@
-use super::cli_args::{ArgCursor, FlagError};
+use crate::util::args::{ArgCursor, FlagError};
 fn flag_error(error: FlagError<'_>) -> io::Error {
     match error {
         FlagError::MissingValue(_) => invalid(HELP),
@@ -513,7 +513,6 @@ pub(super) fn frame_range(flag: &str, value: Option<&str>) -> io::Result<[i64; 2
 #[cfg(test)]
 mod tests {
     use super::Arguments;
-    use crate::commands::cli_args::parse_step_offsets;
 
     fn parse(words: &str) -> std::io::Result<Arguments> {
         Arguments::parse(
@@ -662,24 +661,6 @@ mod tests {
     }
 
     #[test]
-    fn step_offsets_accept_signed_finite_values_and_reject_invalid_lists() {
-        assert_eq!(
-            parse_step_offsets(Some("-6, -0, +6, 12.5")).unwrap(),
-            [-6.0, 0.0, 6.0, 12.5]
-        );
-        for invalid in [
-            None,
-            Some(""),
-            Some("0,"),
-            Some("NaN"),
-            Some("inf"),
-            Some("0,-0"),
-        ] {
-            assert!(parse_step_offsets(invalid).is_err(), "{invalid:?}");
-        }
-    }
-
-    #[test]
     fn final_asr_is_allowed_on_build_check_status_and_excerpt() {
         for cmd in [
             "build work --edit edit.json --map map.json --final-asr",
@@ -719,26 +700,5 @@ mod tests {
             .map(str::to_owned)
             .collect();
         assert!(super::MapArguments::parse(&empty_out).is_err());
-    }
-
-    #[test]
-    fn help_texts_stay_in_sync_with_v02_flags_and_decisions_layout() {
-        for needle in [
-            "config validate <WORK> --json [--expect-hash SHA256]",
-            "se resolve <WORK> [--out <FILE>] [--force] [--machine-home DIR] [--json]",
-            "[--drop-heard PATH] [--final-asr]",
-            "(--build-report FILE | --mix-report FILE)",
-            "[--post-mix-asr FILE]",
-            "otohane map <work> --track ID [--speaker ID] [--analysis DIR] [--out DIR]",
-            "otohane propose <work> --track ID [--analysis DIR]",
-        ] {
-            assert!(super::HELP.contains(needle), "HELP missing {needle}");
-        }
-        assert!(super::INPUT_HELP.contains("decisions/<track>.json"));
-        assert!(!super::INPUT_HELP.contains("per_placement"));
-        assert!(super::OUTPUT_HELP.contains("decisions/<track>.json"));
-        assert!(super::OUTPUT_HELP.contains("se_overrides"));
-        assert!(super::OUTPUT_HELP.contains("accepted_findings"));
-        assert!(super::OUTPUT_HELP.contains("heard_lines"));
     }
 }

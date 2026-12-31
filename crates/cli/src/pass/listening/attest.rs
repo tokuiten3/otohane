@@ -21,8 +21,8 @@ use super::{
     waveform::LOG_VERIFIED_NCC_MIN,
     Frames,
 };
-use crate::commands::cli_args::ArgCursor;
 use crate::pass::{destinations::resolve_path_lexically, read};
+use crate::util::args::ArgCursor;
 use crate::util::{invalid, sha256_hex};
 
 pub(crate) const MIX_ATTESTATION_SCHEMA: &str = "otohane.mix-attestation.v1";
@@ -901,9 +901,7 @@ mod tests {
         assert_eq!(error.to_string(), "mixed log formats");
     }
 
-    fn words(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| (*s).to_owned()).collect()
-    }
+    use crate::util::args::words;
 
     #[test]
     fn request_rejects_receipt_root_collisions_duplicate_switches_and_flag_value_stripping() {
