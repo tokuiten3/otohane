@@ -6,8 +6,8 @@ use otohane_plan::{
     decisions::{AnalysisSet, CandidateInput, EvidenceState, Id},
     edit_v3::DropReasonV3,
     gap_discovery::{
-        build, gap_candidate_id, GapCandidateFacts, GapDiscovery, GapOptions, GapReasonKind,
-        UnverifiedSpeechKind,
+        build, gap_candidate_id, AdditionalEvidenceKind, GapCandidateFacts, GapDiscovery,
+        GapOptions, GapReasonKind, IndependentGapEvidence, UnverifiedSpeechKind,
     },
     interval::{DisjointSpans, SourceRange},
     observation::{
@@ -18,6 +18,7 @@ use otohane_plan::{
     },
     snapshot::InputSnapshot,
     time::{Clock, SampleRate, Source},
+    Result,
 };
 use support::{edit, method};
 
@@ -54,15 +55,34 @@ impl Fixture {
         audible: &DisjointSpans<Source>,
         protected: &DisjointSpans<Source>,
     ) -> GapDiscovery {
-        build(
-            &self.snapshot,
-            asr,
-            envelope,
-            audible,
-            protected,
-            GapOptions::default(),
-        )
-        .unwrap()
+        self.discover_with(asr, envelope, audible, protected, GapOptions::default())
+            .unwrap()
+    }
+    fn discover_with(
+        &self,
+        asr: &Observation,
+        envelope: &Observation,
+        audible: &DisjointSpans<Source>,
+        protected: &DisjointSpans<Source>,
+        options: GapOptions<'_>,
+    ) -> Result<GapDiscovery> {
+        build(&self.snapshot, asr, envelope, audible, protected, options)
+    }
+    fn evidence(
+        &self,
+        id: &str,
+        kind: AdditionalEvidenceKind,
+        range: SourceRange,
+    ) -> IndependentGapEvidence {
+        IndependentGapEvidence {
+            snapshot_id: self.snapshot.identity(),
+            observation_id: Id::parse(id.into()).unwrap(),
+            range,
+            kind,
+            method: self.snapshot.profile().clone(),
+            origin: ObservationOrigin::Live,
+            reason: "synthetic independent observation".into(),
+        }
     }
     fn range(&self, start: i64, end: i64) -> SourceRange {
         SourceRange::from_values(self.clock, start, end).unwrap()
@@ -154,11 +174,15 @@ impl Fixture {
     }
 
     fn full_envelope(&self, audible: &DisjointSpans<Source>) -> Observation {
-        let intervals = (0..FRAMES)
-            .step_by(1_000)
-            .map(|start| (start, start + 1_000))
+        self.stepped_envelope(1_000, audible)
+    }
+
+    fn stepped_envelope(&self, step: i64, audible: &DisjointSpans<Source>) -> Observation {
+        let intervals = (0..self.snapshot.bundle().frames() / step)
+            .map(|index| (index * step, (index + 1) * step))
             .collect::<Vec<_>>();
-        self.envelope(&intervals, "1000", "1000", audible)
+        let step = step.to_string();
+        self.envelope(&intervals, &step, &step, audible)
     }
 
     fn observation(
@@ -395,24 +419,15 @@ fn a_candidate_uses_measured_boundaries_when_asr_edges_lack_protection() {
 
 #[test]
 fn short_sounding_gaps_require_independent_evidence_and_preserve_protection() {
-    use otohane_plan::gap_discovery::{AdditionalEvidenceKind::*, IndependentGapEvidence};
+    use AdditionalEvidenceKind::*;
     let f = Fixture::new();
     let asr = f.asr_with_gap(1_000, 4_000);
     let audible = f.spans(&[(0, 1_100), (2_000, 2_200), (2_650, 2_800), (3_900, FRAMES)]);
     let envelope = f.full_envelope(&audible);
     let protected = f.spans(&[(900, 1_100), (3_900, 4_100)]);
-    let evidence = |kind, range| IndependentGapEvidence {
-        snapshot_id: f.snapshot.identity(),
-        observation_id: otohane_plan::decisions::Id::parse("independent".into()).unwrap(),
-        range,
-        kind,
-        method: f.snapshot.profile().clone(),
-        origin: ObservationOrigin::Live,
-        reason: "synthetic independent observation".into(),
-    };
+    let evidence = |kind, range| f.evidence("independent", kind, range);
     let run = |items: &[IndependentGapEvidence]| {
-        build(
-            &f.snapshot,
+        f.discover_with(
             &asr,
             &envelope,
             &audible,
@@ -447,8 +462,11 @@ fn short_sounding_gaps_require_independent_evidence_and_preserve_protection() {
         audible_evidence.reasons[0].candidates[0].independent_observations[0].as_str(),
         "independent"
     );
-    let mut nearby = evidence(IndependentNonPerformance, f.range(2_650, 2_800));
-    nearby.observation_id = Id::parse("second-observation".into()).unwrap();
+    let nearby = f.evidence(
+        "second-observation",
+        IndependentNonPerformance,
+        f.range(2_650, 2_800),
+    );
     let joined = run(&[evidence(IndependentNonPerformance, short), nearby]);
     assert_eq!(
         candidates(&joined),
@@ -560,15 +578,16 @@ fn unmeasured_and_failed_envelope_are_not_silence() {
         output.envelope_coverage,
         ObservationState::Observed(f.spans(&[(0, 2_000), (10_000, 12_000)]))
     );
-    assert!(build(
-        &f.snapshot,
-        &asr,
-        &partial,
-        &f.spans(&[(3_000, 4_000)]),
-        &empty,
-        Default::default(),
-    )
-    .is_err());
+    let unmeasured_sound = f.spans(&[(3_000, 4_000)]);
+    assert!(f
+        .discover_with(
+            &asr,
+            &partial,
+            &unmeasured_sound,
+            &empty,
+            GapOptions::default()
+        )
+        .is_err());
 
     let without_windows = f.envelope(&[], "2000", "10000", &empty);
     let output = f.discover(&asr, &without_windows, &empty, &empty);
@@ -660,19 +679,19 @@ fn promoted_unverified_unbound_segment_emits_unbound_speech_in_short_gap() {
     let protected = f.spans(&[]);
     let bound = BTreeSet::from([0, 2, 4]);
     let unbound_unverified = BTreeSet::from([1]);
-    let output = build(
-        &f.snapshot,
-        &asr,
-        &f.full_envelope(&audible),
-        &audible,
-        &protected,
-        GapOptions {
-            script_segments: Some(&bound),
-            unbound_unverified: Some(&unbound_unverified),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let output = f
+        .discover_with(
+            &asr,
+            &f.full_envelope(&audible),
+            &audible,
+            &protected,
+            GapOptions {
+                script_segments: Some(&bound),
+                unbound_unverified: Some(&unbound_unverified),
+                ..Default::default()
+            },
+        )
+        .unwrap();
     assert_eq!(candidates(&output), [(1_500, 2_000, UnboundSpeech)]);
     assert_eq!(output.candidate_groups.len(), 1);
     assert_eq!(output.candidate_groups[0].id, "group-gap-1000-4000");
@@ -681,25 +700,18 @@ fn promoted_unverified_unbound_segment_emits_unbound_speech_in_short_gap() {
 proptest::proptest! {
 #[test]
 fn the_last_audible_candidate_absorbs_the_quiet_terminal_fraction(tail in 1_i64..1_000) {
-    use otohane_plan::gap_discovery::{AdditionalEvidenceKind::ConflictingAlignment, IndependentGapEvidence};
     use AsrPositionEvidence::ProviderVerified;
     use GapReasonKind::AudibleWithoutAsr;
     let f = Fixture::new();
     let asr = f.asr(&[(0, FRAMES)], &[(0, 9_000, ProviderVerified)], &[]);
     let audible = f.spans(&[(0, FRAMES - tail)]);
     let envelope = f.full_envelope(&audible);
-    let evidence = |range| IndependentGapEvidence {
-        snapshot_id: f.snapshot.identity(),
-        observation_id: Id::parse("tail-evidence".into()).unwrap(),
-        range,
-        kind: ConflictingAlignment,
-        method: f.snapshot.profile().clone(),
-        origin: ObservationOrigin::Live,
-        reason: "synthetic independent observation".into(),
-    };
-    let additional = [evidence(f.range(9_500, FRAMES - tail))];
-    let output = build(
-        &f.snapshot,
+    let additional = [f.evidence(
+        "tail-evidence",
+        AdditionalEvidenceKind::ConflictingAlignment,
+        f.range(9_500, FRAMES - tail),
+    )];
+    let output = f.discover_with(
         &asr,
         &envelope,
         &audible,
@@ -713,8 +725,7 @@ fn the_last_audible_candidate_absorbs_the_quiet_terminal_fraction(tail in 1_i64.
     proptest::prop_assert_eq!(retained, [f.range(0, 10_000)]);
 
     let protected = f.spans(&[(FRAMES - tail, FRAMES)]);
-    let output = build(
-        &f.snapshot,
+    let output = f.discover_with(
         &asr,
         &envelope,
         &audible,
@@ -732,23 +743,13 @@ fn a_long_unbound_read_splits_measured_quiet_from_the_remaining_sound() {
     use AsrPositionEvidence::ProviderVerified;
     use GapReasonKind::{LongWait, UnboundSpeech};
     let f = Fixture::with_frames(32_000);
-    let segment = |start: i64, end: i64| AsrSegment {
-        position: ProviderVerified,
-        range: f.range(start, end),
-        text: "声".into(),
-    };
-    let asr = f.observation(
-        "asr",
-        ObservationState::Observed(ObservationValue::Asr(AsrTranscript {
-            unplaced_ranges: None,
-            coverage: f.spans(&[(0, 32_000)]),
-            segments: vec![
-                segment(0, 1_000),
-                segment(1_000, 29_500),
-                segment(29_500, 32_000),
-            ],
-            unaligned: vec![],
-        })),
+    let asr = f.asr(
+        &[(0, 32_000)],
+        &[
+            (0, 1_000, ProviderVerified),
+            (1_000, 29_500, ProviderVerified),
+            (29_500, 32_000, ProviderVerified),
+        ],
         &[],
     );
     let audible = f.spans(&[
@@ -759,24 +760,20 @@ fn a_long_unbound_read_splits_measured_quiet_from_the_remaining_sound() {
         (16_800, 19_500),
         (29_500, 32_000),
     ]);
-    let intervals = (0..32_000)
-        .step_by(100)
-        .map(|start| (start, start + 100))
-        .collect::<Vec<_>>();
-    let envelope = f.envelope(&intervals, "100", "100", &audible);
+    let envelope = f.stepped_envelope(100, &audible);
     let bound = BTreeSet::from([0, 2]);
-    let output = build(
-        &f.snapshot,
-        &asr,
-        &envelope,
-        &audible,
-        &f.spans(&[]),
-        GapOptions {
-            script_segments: Some(&bound),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let output = f
+        .discover_with(
+            &asr,
+            &envelope,
+            &audible,
+            &f.spans(&[]),
+            GapOptions {
+                script_segments: Some(&bound),
+                ..Default::default()
+            },
+        )
+        .unwrap();
     assert_eq!(
         candidates(&output),
         [
@@ -848,4 +845,68 @@ fn a_candidate_id_yields_the_facts_it_was_issued_with() {
         );
     }
     assert_eq!(GapCandidateFacts::from_id("take-quiet-1"), None);
+}
+
+#[test]
+fn long_wait_threshold_selects_waits() {
+    let f = Fixture::with_frames(10_000);
+    let asr = f.asr(
+        &[(0, 10_000)],
+        &[
+            (0, 1_000, AsrPositionEvidence::ProviderVerified),
+            (5_000, 6_000, AsrPositionEvidence::ProviderVerified),
+        ],
+        &[],
+    );
+    let audible = f.spans(&[(0, 1_000), (5_000, 6_000)]);
+    let envelope = f.stepped_envelope(500, &audible);
+    let waits = [
+        (1_000, 5_000, GapReasonKind::LongWait),
+        (6_000, 10_000, GapReasonKind::LongWait),
+    ];
+    for (long_wait_s, expected) in [
+        (None, &[][..]),
+        (Some(5.0), &[][..]),
+        (Some(3.0), &waits[..]),
+    ] {
+        let options = GapOptions {
+            long_wait_s,
+            ..Default::default()
+        };
+        let output = f
+            .discover_with(&asr, &envelope, &audible, &f.spans(&[]), options)
+            .unwrap();
+        assert_eq!(candidates(&output), expected, "{long_wait_s:?}");
+    }
+}
+
+#[test]
+fn long_wait_threshold_has_a_half_second_minimum_and_exact_frame_rounding() {
+    let f = Fixture::with_frames(4_000);
+    let asr = f.asr_with_gap(1_000, 2_500);
+    let audible = f.spans(&[(0, 1_000), (2_500, 4_000)]);
+    let envelope = f.stepped_envelope(500, &audible);
+    let discover = |threshold| {
+        f.discover_with(
+            &asr,
+            &envelope,
+            &audible,
+            &f.spans(&[]),
+            GapOptions {
+                long_wait_s: Some(threshold),
+                ..Default::default()
+            },
+        )
+    };
+    for invalid in [0.49, 0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(discover(invalid).is_err(), "{invalid}");
+    }
+    let wait = [(1_000, 2_500, GapReasonKind::LongWait)];
+    for (threshold, expected) in [(0.5, &wait[..]), (1.499, &wait[..]), (1.5, &[][..])] {
+        assert_eq!(
+            candidates(&discover(threshold).unwrap()),
+            expected,
+            "{threshold}"
+        );
+    }
 }

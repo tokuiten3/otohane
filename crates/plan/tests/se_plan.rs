@@ -233,6 +233,36 @@ impl SpacingFixture {
         .unwrap()
     }
 
+    fn stream(
+        &self,
+        id: &str,
+        [start, stop]: [i64; 2],
+        post_roll: i64,
+        physical: &[(&str, &str)],
+    ) -> Cue {
+        let mut cue = renamed(&self.cue, id, id);
+        cue.spacing = None;
+        cue.anchor = Anchor::Point(self.source.at(start).unwrap());
+        cue.duration = Duration::Until {
+            stop: Anchor::End(self.source.at(stop).unwrap()),
+            post_roll,
+        };
+        cue.physical = physical
+            .iter()
+            .map(|&(key, value)| (key.into(), value.into()))
+            .collect();
+        cue
+    }
+
+    fn conflicts(&self, cues: [Cue; 2]) -> Vec<OverlapBasis> {
+        plan(&self.ir, &cues, GainDb::unity())
+            .unwrap()
+            .overlaps
+            .into_iter()
+            .map(|overlap| overlap.basis)
+            .collect()
+    }
+
     fn new() -> Self {
         Self::with_geometry(100, 100, 10, false)
     }
@@ -689,109 +719,92 @@ fn plan(ir: &TimelineIr, cues: &[Cue], common_gain: GainDb) -> Result<se_plan::S
     se_plan::plan(ir, cues, common_gain, &BTreeMap::new(), |_| Ok(true))
 }
 
+fn sharing(resource: &str) -> Vec<OverlapBasis> {
+    vec![OverlapBasis::StreamConflict {
+        resources: vec![resource.into()],
+    }]
+}
+
 #[test]
 fn stream_resources_end_at_the_switch_even_during_post_roll() {
     let f = SpacingFixture::new();
-    let stream = |id: &str, start, stop| {
-        let mut cue = f.cue.clone();
-        cue.id = id.into();
-        cue.layers[0].id = SePlacementId::new(id).unwrap();
-        cue.spacing = None;
-        cue.anchor = Anchor::Point(f.source.at(start).unwrap());
-        cue.duration = Duration::Until {
-            stop: Anchor::End(f.source.at(stop).unwrap()),
-            post_roll: 5,
-        };
-        cue.physical.insert("object".into(), "bell".into());
-        cue
-    };
-    for (start, conflict) in [(79, true), (80, false)] {
-        let result = plan(
-            &f.ir,
-            &[stream("first", 40, 80), stream("second", start, 120)],
-            GainDb::unity(),
-        )
-        .unwrap();
-        assert_eq!(result.overlaps.len(), usize::from(conflict));
-        if conflict {
-            assert_eq!(
-                result.overlaps[0].basis,
-                se_plan::OverlapBasis::StreamConflict {
-                    resources: vec!["object=bell".into()]
-                }
-            );
-        }
+    let bell = [("object", "bell")];
+    for (start, expected) in [(79, sharing("object=bell")), (80, vec![])] {
+        assert_eq!(
+            f.conflicts([
+                f.stream("first", [40, 80], 5, &bell),
+                f.stream("second", [start, 120], 5, &bell),
+            ]),
+            expected
+        );
     }
+}
+
+#[test]
+fn streams_conflict_through_post_roll_and_head_offset_but_not_explicit_switch_fades() {
+    let f = SpacingFixture::with_geometry(100, 100, 20, false);
+    let rain = [("object", "rain")];
+    assert_eq!(
+        f.conflicts([
+            f.stream("first", [20, 80], 25, &rain),
+            f.stream("second", [95, 160], 0, &rain),
+        ]),
+        sharing("object=rain")
+    );
+
+    let mut early_head = f.stream("second", [85, 160], 0, &rain);
+    early_head.layers[0].semantic_offset = 10;
+    assert_eq!(
+        f.conflicts([f.stream("first", [20, 80], 0, &rain), early_head]),
+        sharing("object=rain")
+    );
+
+    let mut outgoing = f.stream("out", [20, 80], 8, &rain);
+    let mut incoming = f.stream("in", [82, 160], 0, &rain);
+    assert_eq!(
+        f.conflicts([outgoing.clone(), incoming.clone()]),
+        sharing("object=rain")
+    );
+    outgoing.continuous_fades = [None, Some(6)];
+    incoming.continuous_fades = [Some(6), None];
+    assert!(f.conflicts([outgoing, incoming]).is_empty());
+}
+
+#[test]
+fn a_one_shot_over_a_stream_is_reported_unless_the_overlap_is_allowed() {
+    let f = SpacingFixture::new();
+    let stream = f.stream("stream", [20, 120], 0, &[]);
+    let mut once = f.stream("once", [50, 60], 0, &[]);
+    once.duration = Duration::Once;
+    let cues = [once, stream];
+    let reported = plan(&f.ir, &cues, GainDb::unity()).unwrap().overlaps;
+    assert_eq!(reported.len(), 1);
+    assert_eq!(reported[0].single_cue, "once");
+    assert_eq!(reported[0].continuous_cue, "stream");
+    let [mut once, stream] = cues;
+    once.allow_nonverbal_overlap = true;
+    assert!(f.conflicts([once, stream]).is_empty());
 }
 
 #[test]
 fn stream_conflicts_check_same_actor_site_and_target_rules() {
     let f = SpacingFixture::new();
-    let stream = |id: &str, physical: &[(&str, &str)]| {
-        let mut cue = f.cue.clone();
-        cue.id = id.into();
-        cue.layers[0].id = SePlacementId::new(id).unwrap();
-        cue.spacing = None;
-        cue.anchor = Anchor::Point(f.source.at(40).unwrap());
-        cue.duration = Duration::Until {
-            stop: Anchor::End(f.source.at(90).unwrap()),
-            post_roll: 0,
-        };
-        cue.physical = physical
-            .iter()
-            .map(|&(k, v)| ((*k).into(), (*v).into()))
-            .collect();
-        cue
+    let conflicts = |left: &[(&str, &str)], right: &[(&str, &str)]| {
+        f.conflicts([
+            f.stream("first", [40, 90], 0, left),
+            f.stream("second", [40, 90], 0, right),
+        ])
     };
-    let same_site = plan(
-        &f.ir,
-        &[
-            stream("first", &[("actor", "hero"), ("site", "left_ear")]),
-            stream("second", &[("actor", "hero"), ("site", "left_ear")]),
-        ],
-        GainDb::unity(),
-    )
-    .unwrap();
-    assert_eq!(
-        same_site.overlaps[0].basis,
-        se_plan::OverlapBasis::StreamConflict {
-            resources: vec!["site=left_ear".into()]
-        }
-    );
-    let diff_site = plan(
-        &f.ir,
-        &[
-            stream("first", &[("actor", "hero"), ("site", "left_ear")]),
-            stream("second", &[("actor", "hero"), ("site", "right_ear")]),
-        ],
-        GainDb::unity(),
-    )
-    .unwrap();
-    assert!(diff_site.overlaps.is_empty());
+    let left_ear = [("actor", "hero"), ("site", "left_ear")];
+    let right_ear = [("actor", "hero"), ("site", "right_ear")];
+    assert_eq!(conflicts(&left_ear, &left_ear), sharing("site=left_ear"));
+    assert!(conflicts(&left_ear, &right_ear).is_empty());
 
-    let same_target = plan(
-        &f.ir,
-        &[
-            stream("first", &[("target", "door")]),
-            stream("second", &[("target", "door"), ("site", "knob")]),
-        ],
-        GainDb::unity(),
-    )
-    .unwrap();
+    let knob = [("target", "door"), ("site", "knob")];
+    let hinge = [("target", "door"), ("site", "hinge")];
     assert_eq!(
-        same_target.overlaps[0].basis,
-        se_plan::OverlapBasis::StreamConflict {
-            resources: vec!["target=door".into()]
-        }
+        conflicts(&[("target", "door")], &knob),
+        sharing("target=door")
     );
-    let diff_target_sites = plan(
-        &f.ir,
-        &[
-            stream("first", &[("target", "door"), ("site", "knob")]),
-            stream("second", &[("target", "door"), ("site", "hinge")]),
-        ],
-        GainDb::unity(),
-    )
-    .unwrap();
-    assert!(diff_target_sites.overlaps.is_empty());
+    assert!(conflicts(&knob, &hinge).is_empty());
 }

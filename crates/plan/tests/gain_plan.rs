@@ -3,6 +3,7 @@
 use otohane_plan::*;
 mod support;
 use bundle::Channels;
+use edit::{GainReference, DEFAULT_PEAK_CEILING_DBFS};
 use gain_plan::*;
 use interval::{AssetRange, SourceRange};
 use measurement::*;
@@ -71,6 +72,30 @@ fn test_plan(tracks: &[TrackMeasurement<'_>]) -> Result<GainOutcome> {
         .collect();
     gain_plan::plan(&id("work"), &expected, tracks)
 }
+fn plan_against(reference: &GainReference, measured: &Measured) -> Result<GainOutcome> {
+    plan_with_reference(
+        &id("work"),
+        measured.0.source_binding().track_id(),
+        &TrackMeasurement {
+            snapshot: &measured.0,
+            measurement: &measured.1,
+            audible: true,
+        },
+        reference,
+    )
+}
+fn ready(outcome: Result<GainOutcome>) -> GainPlan {
+    match outcome.unwrap() {
+        GainOutcome::Ready(plan) => plan,
+        other => panic!("expected plan: {other:?}"),
+    }
+}
+fn issues(outcome: Result<GainOutcome>) -> Vec<GainInputIssue> {
+    match outcome.unwrap() {
+        GainOutcome::InvalidInputs { issues } => issues,
+        other => panic!("expected issues: {other:?}"),
+    }
+}
 
 #[test]
 fn producer_to_gain_consumers_and_unmeasured() {
@@ -78,9 +103,7 @@ fn producer_to_gain_consumers_and_unmeasured() {
         producer("A", Some(-20.0), -5.04),
         producer("B", Some(-18.0), -8.0),
     ];
-    let GainOutcome::Ready(plan) = test_plan(&request(&input)).unwrap() else {
-        panic!("expected plan")
-    };
+    let plan = ready(test_plan(&request(&input)));
     assert_eq!(plan.median_lufs, -19.0);
     assert_eq!(plan.common_gain.db(), 3.0);
     assert_eq!(
@@ -141,24 +164,18 @@ fn half_up_clamp_and_limits() {
             producer("A", Some(loudness), -5.0),
             producer("B", Some(-20.0), -5.0),
         ];
-        let GainOutcome::Ready(p) = test_plan(&request(&input)).unwrap() else {
-            panic!()
-        };
+        let p = ready(test_plan(&request(&input)));
         assert_eq!(p.tracks.as_slice()[0].offset_db, expected);
     }
     let input = [producer("A", Some(-20.0), -1.05)];
-    let GainOutcome::Ready(p) = test_plan(&request(&input)).unwrap() else {
-        panic!()
-    };
+    let p = ready(test_plan(&request(&input)));
     assert_eq!(p.common_gain.db(), 0.0);
     assert_eq!(
         se_mix_gain(p.common_gain.db(), -0.15, 0.0).unwrap().db(),
         -0.2
     );
     let input_tenth = [producer("A", Some(-20.0), -1.1)];
-    let GainOutcome::Ready(p_tenth) = test_plan(&request(&input_tenth)).unwrap() else {
-        panic!()
-    };
+    let p_tenth = ready(test_plan(&request(&input_tenth)));
     assert_eq!(p_tenth.common_gain.db(), 0.1);
     assert_eq!(
         se_mix_gain(p_tenth.common_gain.db(), -0.15, 0.0)
@@ -189,11 +206,7 @@ fn validation_collects_all_work_membership_measurement_and_mute_issues() {
     let mut tracks = request(&input);
     tracks[0].audible = false;
     let expected = [id("A"), id("B"), id("C"), id("C")];
-    let GainOutcome::InvalidInputs { issues } =
-        gain_plan::plan(&id("work"), &expected, &tracks).unwrap()
-    else {
-        panic!("expected issues")
-    };
+    let found = issues(gain_plan::plan(&id("work"), &expected, &tracks));
     for issue in [
         GainInputIssue::DuplicateExpectedTrack { track_id: id("C") },
         GainInputIssue::Inaudible { track_id: id("A") },
@@ -209,31 +222,19 @@ fn validation_collects_all_work_membership_measurement_and_mute_issues() {
         GainInputIssue::UnexpectedTrack { track_id: id("X") },
         GainInputIssue::MissingTrack { track_id: id("C") },
     ] {
-        assert!(issues.contains(&issue), "missing {issue:?}: {issues:?}");
+        assert!(found.contains(&issue), "missing {issue:?}: {found:?}");
     }
 
     let single = [producer("A", Some(-20.0), -4.0)];
     let mut tracks = request(&single);
     tracks[0].audible = false;
-    let GainOutcome::InvalidInputs { issues } = test_plan(&tracks).unwrap() else {
-        panic!()
-    };
-    assert_eq!(
-        issues,
-        vec![GainInputIssue::Inaudible { track_id: id("A") }]
-    );
-    let GainOutcome::InvalidInputs { issues } = gain_plan::plan(&id("work"), &[], &[]).unwrap()
-    else {
-        panic!()
-    };
-    assert_eq!(issues, vec![GainInputIssue::NoExpectedTracks]);
+    let found = issues(test_plan(&tracks));
+    assert_eq!(found, vec![GainInputIssue::Inaudible { track_id: id("A") }]);
+    let found = issues(gain_plan::plan(&id("work"), &[], &[]));
+    assert_eq!(found, vec![GainInputIssue::NoExpectedTracks]);
     let other = [producer_in_work("other", "A", Some(-20.0), -4.0)];
-    let GainOutcome::InvalidInputs { issues } =
-        gain_plan::plan(&id("work"), &[id("A")], &request(&other)).unwrap()
-    else {
-        panic!()
-    };
-    assert!(issues.contains(&GainInputIssue::MissingTrack { track_id: id("A") }));
+    let found = issues(gain_plan::plan(&id("work"), &[id("A")], &request(&other)));
+    assert!(found.contains(&GainInputIssue::MissingTrack { track_id: id("A") }));
 
     let input = [
         producer("A", Some(-20.0), -4.0),
@@ -304,9 +305,7 @@ fn validation_collects_all_work_membership_measurement_and_mute_issues() {
             audible: false,
         },
     ];
-    let GainOutcome::InvalidInputs { issues } = test_plan(&tracks).unwrap() else {
-        panic!()
-    };
+    let found = issues(test_plan(&tracks));
     for issue in [
         GainInputIssue::TargetMismatch { track_id: id("A") },
         GainInputIssue::StopFinding { track_id: id("B") },
@@ -316,7 +315,7 @@ fn validation_collects_all_work_membership_measurement_and_mute_issues() {
         },
         GainInputIssue::Inaudible { track_id: id("C") },
     ] {
-        assert!(issues.contains(&issue));
+        assert!(found.contains(&issue));
     }
 }
 
@@ -368,4 +367,102 @@ fn existing_net_gains_share_fader_without_requantizing_inputs() {
     let empty = split_net_gains(&[]).unwrap();
     assert_eq!(empty.fader, GainDb::unity());
     assert!(empty.placements.is_empty());
+}
+
+#[test]
+fn freezing_a_gain_reference_requires_a_reachable_output_under_the_ceiling() {
+    let ceiling = DEFAULT_PEAK_CEILING_DBFS;
+    let frozen = freeze_gain_reference(-25.0, -5.0, -23.0, ceiling).unwrap();
+    assert_eq!(frozen.voice_median_lufs, -25.0);
+    assert_eq!(frozen.output_lufs, -23.0);
+    assert_eq!(frozen.peak_ceiling_dbfs, -1.0);
+    let at_ceiling = freeze_gain_reference(-25.0, -3.0, -23.0, ceiling).unwrap();
+    assert_eq!(at_ceiling.output_lufs, -23.0);
+    assert_eq!(
+        freeze_gain_reference(-25.0, -2.5, -23.0, ceiling),
+        Err(Error::Invalid("gain_reference_unreachable"))
+    );
+    assert!(freeze_gain_reference(f64::NAN, -5.0, -23.0, -1.0).is_err());
+    assert!(freeze_gain_reference(-25.0, -5.0, -23.0, 0.5).is_err());
+}
+
+#[test]
+fn a_reference_keeps_the_common_gain_across_tracks_and_stops_above_its_ceiling() {
+    let reference = GainReference::new(-25.0, -23.0, DEFAULT_PEAK_CEILING_DBFS).unwrap();
+    for (track, loudness, peak, offset, voice_gain) in [
+        ("Tr1", -25.0, -5.0, 0.0, 2.0),
+        ("Tr2", -27.0, -6.0, 2.0, 4.0),
+    ] {
+        let plan = ready(plan_against(
+            &reference,
+            &producer(track, Some(loudness), peak),
+        ));
+        assert_eq!(plan.median_lufs, -25.0);
+        assert_eq!(plan.common_gain.db(), 2.0);
+        assert_eq!(plan.tracks[0].offset_db, offset);
+        assert_eq!(plan.tracks[0].voice_gain.db(), voice_gain);
+    }
+    let too_loud = producer("Tr3", Some(-27.0), -3.5);
+    assert_eq!(
+        plan_against(&reference, &too_loud),
+        Err(Error::Invalid("gain_reference_unreachable"))
+    );
+}
+
+#[test]
+fn a_reference_rejects_a_peak_that_only_quantization_lifts_over_the_ceiling() {
+    let reference = GainReference::new(-25.0, -23.04, DEFAULT_PEAK_CEILING_DBFS).unwrap();
+    assert_eq!(
+        plan_against(&reference, &producer("Tr1", Some(-25.06), -3.02)),
+        Err(Error::Invalid("gain_reference_unreachable"))
+    );
+}
+
+#[test]
+fn a_reference_plan_reports_invalid_inputs_and_an_out_of_range_common_gain() {
+    let reference = GainReference::new(-25.0, -23.0, DEFAULT_PEAK_CEILING_DBFS).unwrap();
+    let (snapshot, measurement) = producer_in_work("other", "Tr2", None, -5.0);
+    let found = issues(plan_with_reference(
+        &id("work"),
+        &id("Tr1"),
+        &TrackMeasurement {
+            snapshot: &snapshot,
+            measurement: &measurement,
+            audible: false,
+        },
+        &reference,
+    ));
+    for issue in [
+        GainInputIssue::MissingTrack {
+            track_id: id("Tr1"),
+        },
+        GainInputIssue::WrongWork {
+            track_id: id("Tr2"),
+            actual_work_id: id("other"),
+        },
+        GainInputIssue::Inaudible {
+            track_id: id("Tr2"),
+        },
+    ] {
+        assert!(found.contains(&issue), "missing {issue:?}: {found:?}");
+    }
+
+    let extreme = GainReference::new(-60.0, -20.0, -1.0).unwrap();
+    assert!(matches!(
+        plan_against(&extreme, &producer("Tr1", Some(-60.0), -50.0)).unwrap(),
+        GainOutcome::CommonOutOfRange {
+            requested_db: 40.0,
+            clamped_quantized_db: 30.0,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn ceiling_gain_floors_to_a_tenth_and_keeps_an_exact_tenth() {
+    for (peak, expected) in [(-3.06, 2.0), (-0.54, -0.5), (-2.3, 1.3)] {
+        let plan = ready(test_plan(&request(&[producer("Tr1", Some(-24.0), peak)])));
+        assert_eq!(plan.common_gain.db(), expected);
+        assert_eq!(plan.tracks[0].voice_gain.db(), expected);
+    }
 }
