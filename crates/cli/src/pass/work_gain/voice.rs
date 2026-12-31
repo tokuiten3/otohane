@@ -12,10 +12,26 @@ use otohane_plan::{
     edit_v3::{plan_voice_v3, ReadyEditLedgerV3, SegmentKindV3, VoicePlanInput},
     interval::DisjointSpans,
     pause_bounds::PausePlan,
+    se::GainDb,
     snapshot::{ContentHash, InputSnapshot},
+    time::{Clock, Program},
     timeline::{Cal10FadeConfig, TimelineIr},
 };
 use std::{collections::BTreeSet, io, path::Path};
+
+pub(in crate::pass) fn voice_input(
+    track: &PreparedTrack,
+    program_clock: Clock<Program>,
+    gain: GainDb,
+) -> VoicePlanInput {
+    VoicePlanInput {
+        program_clock,
+        clean: DisjointSpans::empty(track.snapshot.bundle().clock()),
+        split_points: vec![],
+        gain,
+        seam_requests: vec![],
+    }
+}
 
 fn fade_config(work: &Work) -> Cal10FadeConfig {
     let fade = work.resolved_settings.editing.fade;
@@ -49,11 +65,8 @@ fn make_voice_plan_with_fade(
     let Some(acoustics) = &archive.acoustics else {
         return plan(input);
     };
-    let automatic = input.seam_requests.is_empty();
-    if automatic {
-        input.clean = acoustics.confirmed_clean.clone();
-    }
-    let Some(evidence) = acoustics.clean_evidence.as_ref().filter(|_| automatic) else {
+    input.clean = acoustics.confirmed_clean.clone();
+    let Some(evidence) = &acoustics.clean_evidence else {
         return plan(input);
     };
     let base = plan(input.clone())?;
@@ -83,10 +96,11 @@ pub(crate) fn lane_plan(
     root: &Path,
     id: ContentHash,
     ready: &ReadyEditLedgerV3,
-    input: VoicePlanInput,
+    program_clock: Clock<Program>,
     cache: &PassCache,
 ) -> Result<LanePlan, crate::pass::VoicePassError> {
     let archive = load_analysis(root, &track.snapshot, id)?;
+    let input = voice_input(track, program_clock, GainDb::unity());
     let (plan, overlap) = plan_track(track, work, &archive, ready, input, cache, None)?;
     let mut quiet = Vec::new();
     if let Some(a) = &archive.acoustics {
@@ -112,7 +126,7 @@ pub(crate) fn lane_plan(
             .collect();
     }
     Ok((
-        apply_voice_fades(plan.ir, work, &archive, ready, true, &overlap)?,
+        apply_voice_fades(plan.ir, work, &archive, ready, &overlap)?,
         quiet,
         archive
             .acoustics
@@ -125,12 +139,11 @@ pub(super) fn apply_voice_fades(
     work: &Work,
     archive: &LoadedAnalysis,
     ready: &ReadyEditLedgerV3,
-    automatic: bool,
     overlap: &BTreeSet<String>,
 ) -> io::Result<TimelineIr> {
     let overrides = ready.ledger().crossfade_overrides();
     match &archive.acoustics {
-        Some(acoustics) if automatic => ir
+        Some(acoustics) => ir
             .with_cal10_script_joins_and_config(
                 &acoustics.measured,
                 &acoustics.quiet,
@@ -140,8 +153,7 @@ pub(super) fn apply_voice_fades(
                 &fade_config(work),
             )
             .map_err(invalid),
-        _ if !overrides.is_empty() => ir.with_seam_crossfades(overrides).map_err(invalid),
-        _ => Ok(ir),
+        None => ir.with_seam_crossfades(overrides).map_err(invalid),
     }
 }
 
@@ -274,11 +286,11 @@ pub(in crate::pass) fn validate_crossfade_geometry_cached(
     work: &Work,
     archive: &LoadedAnalysis,
     ready: &ReadyEditLedgerV3,
-    mut input: VoicePlanInput,
+    program_clock: Clock<Program>,
     cache: &PassCache,
     context: Option<&PreparationContext>,
 ) -> io::Result<()> {
-    let automatic = input.seam_requests.is_empty();
+    let mut input = voice_input(track, program_clock, GainDb::unity());
     let (base, overlap) = plan_track(track, work, archive, ready, input.clone(), cache, context)?;
     let base = base.ir;
     let ir = if add_program_splits(
@@ -297,6 +309,6 @@ pub(in crate::pass) fn validate_crossfade_geometry_cached(
         &archive.analysis.dialogue_positions,
         timing.evidence(archive),
     )?;
-    apply_voice_fades(program.ir, work, archive, ready, automatic, &overlap)?;
+    apply_voice_fades(program.ir, work, archive, ready, &overlap)?;
     Ok(())
 }

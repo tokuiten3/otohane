@@ -14,7 +14,7 @@ pub(crate) fn voice_pass_options<'a>(
         work_root,
         soundcraft_binary,
         output,
-        plan: voice_plan(clock),
+        program_clock: voice_plan(clock).program_clock,
         work_gain_tracks: &[],
         referrals: vec![],
         script_match: None,

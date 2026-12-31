@@ -149,7 +149,7 @@ impl Runner<'_> {
             .map(|reference| {
                 let track = self.companion_track(reference)?;
                 let prepared = self.prepared(track)?;
-                let plan = default_plan(&prepared)?;
+                let program_clock = program_clock(&prepared)?;
                 let id = ContentHash::parse_hex(&reference.id).or_invalid()?;
                 let edit = reference.edit.as_ref().ok_or_else(|| {
                     invalid("公開済み build のトラックに edit.v3 の参照がありません")
@@ -164,7 +164,7 @@ impl Runner<'_> {
                 Ok(Companion {
                     track: prepared,
                     id,
-                    plan,
+                    program_clock,
                     edit,
                 })
             })
@@ -251,7 +251,7 @@ impl Runner<'_> {
             work_root: self.work_root,
             soundcraft_binary: &self.settings.soundcraft,
             output: &self.work.output,
-            plan: default_plan(prepared)?,
+            program_clock: program_clock(prepared)?,
             work_gain_tracks,
             referrals: vec![],
             script_match: self.script_match(transcripts)?,
@@ -387,19 +387,9 @@ pub(super) fn gain_tracks<'a>(
                 .ready
                 .as_ref()
                 .expect("companion preflight passed"),
-            plan: track.plan.clone(),
+            program_clock: track.program_clock,
         })
         .collect()
-}
-
-pub(super) fn default_plan(track: &PreparedTrack) -> io::Result<VoicePlanInput> {
-    Ok(VoicePlanInput {
-        program_clock: program_clock(track)?,
-        clean: DisjointSpans::empty(track.snapshot.bundle().clock()),
-        split_points: vec![],
-        gain: GainDb::unity(),
-        seam_requests: vec![],
-    })
 }
 
 #[cfg(test)]

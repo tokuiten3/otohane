@@ -550,9 +550,9 @@ pub(in crate::pass) fn apply_se_splits(
     base: &TimelineIr,
     splits: &[SourceFrame],
 ) -> io::Result<bool> {
-    let mut added: Vec<(SourceFrame, i64)> = Vec::new();
+    let mut added = Vec::new();
     for point in splits {
-        if input.split_points.contains(point) || added.iter().any(|(p, _)| *p == *point) {
+        if input.split_points.contains(point) || added.contains(point) {
             continue;
         }
         let program = base
@@ -563,21 +563,12 @@ pub(in crate::pass) fn apply_se_splits(
         if base.items().iter().any(|item| {
             item.program().start().value() < value && value < item.program().end().value()
         }) {
-            added.push((*point, value));
+            added.push(*point);
         }
     }
     if added.is_empty() {
         return Ok(false);
     }
-    for request in &mut input.seam_requests {
-        let index = request.boundary_index();
-        let Some(item) = base.items().get(index) else {
-            return Err(invalid("SE split conflicts with a requested seam"));
-        };
-        let at = item.program().end().value();
-        let shift = added.iter().filter(|(_, p)| *p < at).count();
-        *request = request.with_index(index + shift);
-    }
-    input.split_points.extend(added.into_iter().map(|(p, _)| p));
+    input.split_points.extend(added);
     Ok(true)
 }

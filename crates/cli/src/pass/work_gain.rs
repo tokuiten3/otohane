@@ -27,11 +27,12 @@ pub(crate) use cache::PassCache;
 use otohane_io::work::{PreparationContext, PreparedTrack, Work};
 use otohane_plan::{
     edit::GainReference,
-    edit_v3::{ReadyEditLedgerV3, VoicePlanInput},
+    edit_v3::ReadyEditLedgerV3,
     gain_plan::{GainInputIssue, GainOutcome},
     measurement::MeasurementState,
     pause_bounds::{KeptPause, KeptPauseReason},
     snapshot::{ContentHash, InputSnapshot},
+    time::{Clock, Program},
     timeline::TimelineIr,
 };
 use otohane_render::{
@@ -48,8 +49,8 @@ use std::{collections::BTreeMap, io, path::Path, sync::Arc};
 pub(super) use timing::{prepare_track_timing, ObservedEditTiming};
 
 pub(crate) use voice::lane_plan;
-pub(super) use voice::validate_crossfade_geometry_cached;
 use voice::{add_program_splits, apply_voice_fades, make_voice_plan_with_work, plan_track};
+pub(super) use voice::{validate_crossfade_geometry_cached, voice_input};
 
 pub(super) const MAX_OFFSET_BOOST_DB: f64 = 6.0;
 
@@ -63,7 +64,7 @@ pub struct WorkGainTrack<'a> {
     pub analysis_root: &'a Path,
     pub analysis_id: ContentHash,
     pub edit: &'a ReadyEditLedgerV3,
-    pub plan: VoicePlanInput,
+    pub program_clock: Clock<Program>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,8 +137,16 @@ pub(super) fn resolve(
         stage: BuildStage::Gain,
         source,
     };
-    let selected = retained_plan(track, work, archived, ready, &options.plan, cache, context)
-        .map_err(not_run)?;
+    let selected = retained_plan(
+        track,
+        work,
+        archived,
+        ready,
+        options.program_clock,
+        cache,
+        context,
+    )
+    .map_err(not_run)?;
     let selected_decisions = otohane_io::work::load_track_decisions(
         options.work_root,
         snapshot.source_binding().track_id().as_str(),
@@ -168,7 +177,7 @@ pub(super) fn resolve(
                 work,
                 &archive,
                 extra.edit,
-                &extra.plan,
+                extra.program_clock,
                 cache,
                 context,
             )
@@ -350,10 +359,7 @@ pub(super) fn resolve(
     }
     let gain_db =
         applied.ok_or_else(|| stop(invalid("CAL-03 did not return selected track gain")))?;
-    let mut input = VoicePlanInput {
-        gain: gain_db,
-        ..options.plan.clone()
-    };
+    let mut input = voice_input(track, options.program_clock, gain_db);
     let (base, overlap) =
         plan_track(track, work, archived, ready, input.clone(), cache, context).map_err(stop)?;
     let base = base.ir;
@@ -377,21 +383,14 @@ pub(super) fn resolve(
         timing.evidence(archived),
     )
     .map_err(not_run)?;
-    program.ir = apply_voice_fades(
-        program.ir,
-        work,
-        archived,
-        ready,
-        options.plan.seam_requests.is_empty(),
-        &overlap,
-    )
-    .map_err(|error| {
-        if ready.ledger().seam_crossfades().is_empty() {
-            stop(error)
-        } else {
-            not_run(error)
-        }
-    })?;
+    program.ir =
+        apply_voice_fades(program.ir, work, archived, ready, &overlap).map_err(|error| {
+            if ready.ledger().seam_crossfades().is_empty() {
+                stop(error)
+            } else {
+                not_run(error)
+            }
+        })?;
     Ok((
         program,
         GainReceipt {

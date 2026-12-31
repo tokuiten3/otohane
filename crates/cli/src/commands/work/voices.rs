@@ -200,7 +200,7 @@ impl Runner<'_> {
                         &root,
                         id,
                         ready,
-                        default_plan(&prepared)?,
+                        program_clock(&prepared)?,
                         &self.pass_cache,
                     )
                 })

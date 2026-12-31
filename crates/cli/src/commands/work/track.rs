@@ -90,7 +90,7 @@ impl Runner<'_> {
                     &archive.root,
                     archive.id,
                     ready,
-                    default_plan(&prepared)?,
+                    program_clock(&prepared)?,
                     &self.preparation,
                     &self.pass_cache,
                 )?;

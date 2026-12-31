@@ -20,10 +20,12 @@ use otohane_plan::{
     decisions::{Id, ResolvedSpan, SpanAction},
     edit_v3::{
         non_lexical_drops, plan_voice_v3, DropProof, DropReasonV3, EditLedgerV3, NonLexicalDrop,
-        ReadyEditLedgerV3, ScriptLineCheck, SegmentKindV3, VoicePlanInput,
+        ReadyEditLedgerV3, ScriptLineCheck, SegmentKindV3,
     },
     interval::SourceRange,
+    se::GainDb,
     snapshot::{ContentHash, InputSnapshot},
+    time::{Clock, Program},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -414,7 +416,7 @@ pub(crate) fn validate_edit_plan_cached(
     root: &Path,
     id: ContentHash,
     edit: &ReadyEditLedgerV3,
-    mut plan: VoicePlanInput,
+    program_clock: Clock<Program>,
     context: &PreparationContext,
     cache: &PassCache,
 ) -> Result<(), VoicePassError> {
@@ -435,12 +437,13 @@ pub(crate) fn validate_edit_plan_cached(
             work,
             &archived,
             edit,
-            plan,
+            program_clock,
             cache,
             Some(context),
         )
         .map_err(VoicePassError::Io);
     }
+    let mut plan = work_gain::voice_input(track, program_clock, GainDb::unity());
     if let Some(acoustics) = &archived.acoustics {
         plan.clean = acoustics.confirmed_clean.clone();
     }

@@ -5,7 +5,10 @@ use std::{
 
 use crate::util::{invalid, sha256_hex};
 use otohane_io::{build_artifacts::BuildId, filesystem::open_source};
-use otohane_plan::{edit_v3::VoicePlanInput, snapshot::ContentHash};
+use otohane_plan::{
+    snapshot::ContentHash,
+    time::{Clock, Program},
+};
 use otohane_render::voice_build::{BuildStage, VoiceBuildError};
 
 use crate::workflow::{self, OutcomeReason, Referral, Status, WorkflowError};
@@ -79,7 +82,7 @@ pub struct VoicePassOptions<'a> {
     pub work_root: &'a Path,
     pub soundcraft_binary: &'a Path,
     pub output: &'a Path,
-    pub plan: VoicePlanInput,
+    pub program_clock: Clock<Program>,
     pub work_gain_tracks: &'a [WorkGainTrack<'a>],
     pub referrals: Vec<Referral>,
     pub script_match: Option<ScriptMatchSource<'a>>,

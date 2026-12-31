@@ -95,12 +95,10 @@ fn after_se_gap_requires_a_safe_boundary_and_renders_both_one_sided_fades() {
     let (analysis_id, ready) = analyze(&audible, &protected, &[]);
     let finish = |track: &PreparedTrack,
                   analysis_id,
-                  split_points,
                   output: &Path,
                   edit: &ReadyEditLedgerV3,
                   recorded: Option<&RecordedScriptMatch>| {
         let mut options = voice_pass_options(work, &binary, output, clock);
-        options.plan.split_points = split_points;
         options.script_match = recorded.map(ScriptMatchSource::Recorded);
         pass::finish_edit(track, &analysis_root, analysis_id, edit, options, vec![])
     };
@@ -134,7 +132,7 @@ fn after_se_gap_requires_a_safe_boundary_and_renders_both_one_sided_fades() {
     let first_line = "まえのせりふです";
     let second_line = "あとのせりふです";
     let complete = |track: &PreparedTrack, output: &Path, second_start_s: f64| {
-        let first = finish(track, analysis_id, vec![], output, &ready, None).unwrap();
+        let first = finish(track, analysis_id, output, &ready, None).unwrap();
         let first_path = first.artifact.unwrap();
         let first_report = read(&first_path, "build-report.json");
         let transcript = |start| two_readings(first_line, second_line, 0.42, start, 0.07);
@@ -146,7 +144,7 @@ fn after_se_gap_requires_a_safe_boundary_and_renders_both_one_sided_fades() {
             transcript(1.02),
             transcript(second_start_s),
         );
-        let built = finish(track, analysis_id, vec![], output, &ready, Some(&recorded)).unwrap();
+        let built = finish(track, analysis_id, output, &ready, Some(&recorded)).unwrap();
         assert_eq!(built.status, Status::Incomplete);
         assert_eq!(
             built.reasons,
@@ -196,7 +194,6 @@ fn after_se_gap_requires_a_safe_boundary_and_renders_both_one_sided_fades() {
     let rejected = finish(
         &opt_in,
         analysis_id,
-        vec![],
         &work.join("output-crossfade-spacing"),
         &declared,
         None,
@@ -303,35 +300,25 @@ fn after_se_gap_requires_a_safe_boundary_and_renders_both_one_sided_fades() {
     let audible = audible.union(&spans(&[(48_000, 50_880)])).unwrap();
     let protected = protected.union(&spans(&[(47_520, 48_480)])).unwrap();
     let (unsafe_id, unsafe_edit) = analyze(&audible, &protected, &[]);
-    for split in [false, true] {
-        let output = work.join(format!("output-protected-{split}"));
-        let built = finish(
-            &opt_in,
-            unsafe_id,
-            split
-                .then(|| clock.at(48_000).unwrap())
-                .into_iter()
-                .collect(),
-            &output,
-            &unsafe_edit,
-            None,
-        )
-        .unwrap();
-        assert_eq!(built.status, Status::Incomplete, "{:?}", built.reasons);
-        let path = built.artifact.unwrap();
-        assert!(timeline_items(&path, "silence").is_empty());
-        assert_eq!(
-            timeline_items(&path, "voice").len(),
-            if split { 2 } else { 1 }
-        );
-        assert_eq!(placement_program(&path), (48_000, 96_000));
-        let report = read(&path, "build-report.json");
-        let check = &report["checks"][format!("se.plan.spacing.{step_id}")];
-        assert!(
-            check.to_string().contains("reselect the SE placement"),
-            "{check}"
-        );
-    }
+    let built = finish(
+        &opt_in,
+        unsafe_id,
+        &work.join("output-protected"),
+        &unsafe_edit,
+        None,
+    )
+    .unwrap();
+    assert_eq!(built.status, Status::Incomplete, "{:?}", built.reasons);
+    let path = built.artifact.unwrap();
+    assert!(timeline_items(&path, "silence").is_empty());
+    assert_eq!(timeline_items(&path, "voice").len(), 1);
+    assert_eq!(placement_program(&path), (48_000, 96_000));
+    let report = read(&path, "build-report.json");
+    let check = &report["checks"][format!("se.plan.spacing.{step_id}")];
+    assert!(
+        check.to_string().contains("reselect the SE placement"),
+        "{check}"
+    );
 }
 
 #[test]

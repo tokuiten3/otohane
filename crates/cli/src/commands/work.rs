@@ -16,10 +16,9 @@ use otohane_io::{
     work::{expand_track_path, PreparationContext, PreparedTrack, Track, Work},
 };
 use otohane_plan::{
-    edit_v3::VoicePlanInput,
-    interval::DisjointSpans,
     se::GainDb,
     snapshot::{AudioRole, ContentHash},
+    time::{Clock, Program},
 };
 use otohane_render::cutcheck::script::RecordedScriptMatch;
 
@@ -42,8 +41,7 @@ mod voices;
 mod voices_gain;
 
 use inputs::{
-    build_input_failure, default_plan, gain_tracks, is_track_pattern, latest_analysis,
-    unresolved_companions,
+    build_input_failure, gain_tracks, is_track_pattern, latest_analysis, unresolved_companions,
 };
 use publication::{PendingBuild, PublicationStaging};
 
@@ -428,7 +426,7 @@ struct PreparedEntry {
 struct Companion {
     track: Arc<PreparedTrack>,
     id: ContentHash,
-    plan: VoicePlanInput,
+    program_clock: Clock<Program>,
     edit: Arc<edit::CheckedEdit>,
 }
 

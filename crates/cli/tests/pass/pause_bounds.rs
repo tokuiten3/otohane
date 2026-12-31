@@ -323,7 +323,7 @@ fn render_pauses(fixture: PauseFixture) -> RenderedPauses {
             work_root: root,
             soundcraft_binary: Path::new(&binary),
             output: &output,
-            plan: crate::pass::test_support::voice_plan(clock),
+            program_clock: crate::pass::test_support::voice_plan(clock).program_clock,
             work_gain_tracks: &[],
             referrals: vec![],
             script_match: None,

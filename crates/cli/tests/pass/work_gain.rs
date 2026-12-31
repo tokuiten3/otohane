@@ -57,7 +57,7 @@ fn selected_track_build_uses_all_tracks_and_binds_their_edits() {
         analysis_root: &fixture.analysis,
         analysis_id: analyzed,
         edit: &wait,
-        plan: fixture.options(&binary).plan,
+        program_clock: fixture.options(&binary).program_clock,
     }];
     let options = || VoicePassOptions {
         work_gain_tracks: &additional,
@@ -98,7 +98,7 @@ fn selected_track_build_uses_all_tracks_and_binds_their_edits() {
         analysis_root: &fixture.analysis,
         analysis_id: fixture.analysis_id,
         edit: &selected_edit,
-        plan: fixture.options(&binary).plan,
+        program_clock: fixture.options(&binary).program_clock,
     }];
     let both_tracks = pass::finish_edit(
         &companion,
@@ -217,7 +217,7 @@ fn selected_track_build_uses_all_tracks_and_binds_their_edits() {
     assert_eq!(
         current(&[WorkGainTrack {
             edit: &noise,
-            plan: additional[0].plan.clone(),
+            program_clock: additional[0].program_clock,
             ..additional[0]
         }])
         .unwrap()
@@ -227,7 +227,7 @@ fn selected_track_build_uses_all_tracks_and_binds_their_edits() {
     let keep = voice_edit(&archive, &[], &[]);
     let changed = [WorkGainTrack {
         edit: &keep,
-        plan: additional[0].plan.clone(),
+        program_clock: additional[0].program_clock,
         ..additional[0]
     }];
     assert_eq!(

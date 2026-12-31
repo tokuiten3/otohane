@@ -394,12 +394,6 @@ impl SeamRequest {
     pub fn boundary_index(&self) -> usize {
         self.boundary_index
     }
-    pub fn with_index(&self, index: usize) -> Self {
-        Self {
-            boundary_index: index,
-            ..*self
-        }
-    }
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct SilenceInsertion {

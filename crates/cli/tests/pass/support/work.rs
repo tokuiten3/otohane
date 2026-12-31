@@ -1,6 +1,6 @@
 use super::audio::{write_wav, FRAMES, RATE};
 use super::cli::voice_pass_options;
-use super::edit::{checked_edit, gap_drops, voice_edit};
+use super::edit::{checked_edit, gap_drops, voice_edit, voice_plan};
 use super::files::{file_sha, save_json};
 use super::observations::{analysis_at, read_archive, test_envelope, verified_speech};
 use super::recordings::{recorded_asr_frames, replay_recording};
@@ -358,8 +358,8 @@ impl Fixture {
             gain::{measure_work_gain_for_work_cached, RetainedTrack},
             voice_build::{render_with_work_and_qc_with_runtime, VoiceQcInputs},
         };
-        let mut plan = self.options(binary).plan;
         let snapshot = &self.track.snapshot;
+        let mut plan = voice_plan(snapshot.bundle().clock());
         let root = self.root.path();
         let retained = plan_voice_v3(snapshot, ready, plan.clone()).unwrap();
         let work = self.track.load_build_work(root).unwrap();

@@ -510,6 +510,14 @@ fn insertion_safety_keeps_legacy_quiet_and_adds_channel_activity() {
         .unwrap());
     assert!(!safe(5.62, Some(&fixture.spacing)));
     assert!(safe(3.64, Some(&fixture.spacing)));
+    let guarded = LoadedAcoustics {
+        measured: fixture.acoustics.measured.clone(),
+        quiet: fixture.acoustics.quiet.clone(),
+        protected: source_spans(fixture.clock, &[(at(3.64).value() - 1, at(3.64).value())]),
+        confirmed_clean: DisjointSpans::empty(fixture.clock),
+        clean_evidence: None,
+    };
+    assert!(!silence_insertion_is_safe(&fixture.ir, at(3.64), Some(&guarded), None).unwrap());
     let single_ear = source_spans(fixture.clock, &[(at(3.64).value(), at(3.7).value())]);
     assert!(!safe(3.64, Some(&single_ear)));
     let other = source_spans(Clock::new(2, fixture.clock.rate()).unwrap(), &[(0, 1)]);

@@ -99,9 +99,7 @@ fn digital_zeros_are_retained_and_build_completes() {
 
     let ready = voice_edit(&archive, &[], &[]);
     let root = fixture.root.path();
-    let clock = snapshot.bundle().clock();
-    let mut plan = fixture.options(&binary).plan;
-    plan.split_points = vec![clock.at(94_000).unwrap()];
+    let plan = voice_plan(snapshot.bundle().clock());
     let retained = plan_voice_v3(snapshot, &ready, plan.clone()).unwrap();
     let gain = measure_work_gain_for_work_cached(
         &fixture.track.load_build_work(root).unwrap(),
@@ -123,7 +121,7 @@ fn digital_zeros_are_retained_and_build_completes() {
         &ready,
         VoicePlanInput {
             gain: gain.tracks.as_slice()[0].voice_gain,
-            ..plan.clone()
+            ..plan
         },
     )
     .unwrap();
@@ -145,7 +143,6 @@ fn digital_zeros_are_retained_and_build_completes() {
         "つぎのことばです",
     );
     let mut options = fixture.options(&binary);
-    options.plan = plan;
     options.script_match = Some(ScriptMatchSource::Recorded(&recorded_match));
     let built = pass::finish_edit(
         &fixture.track,
@@ -165,10 +162,7 @@ fn digital_zeros_are_retained_and_build_completes() {
     );
     let artifact = built.artifact.unwrap();
     assert!(gap_checks(&artifact, "voice.gap.digital_zero_hole").is_empty());
-    assert_eq!(
-        voice_sources(&artifact),
-        vec![json!([0, 94_000]), json!([94_000, FRAMES])]
-    );
+    assert_eq!(voice_sources(&artifact), vec![json!([0, FRAMES])]);
     let mix = artifact.join("mix.wav");
     let mix_hash = otohane_io::snapshot::hash_path(&mix).unwrap();
     assert_eq!(
