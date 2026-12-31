@@ -189,10 +189,10 @@ pub fn require_safe_layout(home: &Path, temp_root: &Path) -> Result<(PathBuf, Pa
         ));
     }
     use otohane_foundation::tempspace::machine_temp;
-    use otohane_foundation::tempspace::machine_temp::Error as LayoutError;
     machine_temp::require_disjoint_machine_temp_roots(&home, &temp_root).map_err(|e| match e {
-        LayoutError::Layout(e) => Error::new(e.code, e.reason),
-        LayoutError::Io(e) => e.into(),
+        machine_temp::Error::SymlinkPrefix => Error::new("unsafe_root_alias", e.to_string()),
+        machine_temp::Error::Overlap => Error::new("unsafe_root_overlap", e.to_string()),
+        machine_temp::Error::Io(e) => e.into(),
     })
 }
 

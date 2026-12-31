@@ -6,39 +6,20 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MachineTempLayoutError {
-    pub code: String,
-    pub reason: String,
-}
-
-impl MachineTempLayoutError {
-    pub fn new(code: impl Into<String>, reason: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            reason: reason.into(),
-        }
-    }
-}
-
-impl fmt::Display for MachineTempLayoutError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.reason)
-    }
-}
-
-impl std::error::Error for MachineTempLayoutError {}
-
 #[derive(Debug)]
 pub enum Error {
-    Layout(MachineTempLayoutError),
+    SymlinkPrefix,
+    Overlap,
     Io(io::Error),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Layout(err) => err.fmt(f),
+            Self::SymlinkPrefix => f.write_str(
+                "OTOHANE_HOME and OTOHANE_TEMP_ROOT must not use an existing symlink prefix",
+            ),
+            Self::Overlap => f.write_str("OTOHANE_HOME and OTOHANE_TEMP_ROOT must be disjoint"),
             Self::Io(err) => err.fmt(f),
         }
     }
@@ -47,15 +28,9 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Layout(err) => Some(err),
+            Self::SymlinkPrefix | Self::Overlap => None,
             Self::Io(err) => Some(err),
         }
-    }
-}
-
-impl From<MachineTempLayoutError> for Error {
-    fn from(value: MachineTempLayoutError) -> Self {
-        Self::Layout(value)
     }
 }
 
@@ -134,11 +109,7 @@ pub fn require_disjoint_machine_temp_roots(
     let checked_root = |path: &Path| -> Result<PathBuf, Error> {
         match normalize_directory_path(&expand_current_user(path)?) {
             Ok(path) => Ok(path),
-            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => Err(MachineTempLayoutError::new(
-                "unsafe_root_alias",
-                "OTOHANE_HOME and OTOHANE_TEMP_ROOT must not use an existing symlink prefix",
-            )
-            .into()),
+            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => Err(Error::SymlinkPrefix),
             Err(e) => Err(e.into()),
         }
     };
@@ -157,11 +128,7 @@ pub fn require_disjoint_machine_temp_roots(
             || case_alias_overlap(left.directory, left.suffix, right.suffix)
     });
     if overlap {
-        return Err(MachineTempLayoutError::new(
-            "unsafe_root_overlap",
-            "OTOHANE_HOME and OTOHANE_TEMP_ROOT must be disjoint",
-        )
-        .into());
+        return Err(Error::Overlap);
     }
     Ok((home, temp))
 }
@@ -230,13 +197,15 @@ mod tests {
             require_disjoint_machine_temp_roots(canonical.join("not-yet/../machine"), &b).unwrap(),
             (a.clone(), b.clone())
         );
-        assert!(
-            matches!(require_disjoint_machine_temp_roots(&a, a.join("child")), Err(Error::Layout(e)) if e.code == "unsafe_root_overlap")
-        );
+        assert!(matches!(
+            require_disjoint_machine_temp_roots(&a, a.join("child")),
+            Err(Error::Overlap)
+        ));
         std::os::unix::fs::symlink("missing", &b).unwrap();
-        assert!(
-            matches!(require_disjoint_machine_temp_roots(&a, b.join("child")), Err(Error::Layout(e)) if e.code == "unsafe_root_alias")
-        );
+        assert!(matches!(
+            require_disjoint_machine_temp_roots(&a, b.join("child")),
+            Err(Error::SymlinkPrefix)
+        ));
     }
     #[cfg(windows)]
     #[test]
@@ -261,12 +230,12 @@ mod tests {
         if other_spelling.is_dir() {
             assert!(matches!(
                 require_disjoint_machine_temp_roots(&home, other_spelling.join("temp")),
-                Err(Error::Layout(e)) if e.code == "unsafe_root_overlap"
+                Err(Error::Overlap)
             ));
             std::fs::remove_dir(&home).unwrap();
             assert!(matches!(
                 require_disjoint_machine_temp_roots(&home, other_spelling.join("temp")),
-                Err(Error::Layout(e)) if e.code == "unsafe_root_overlap"
+                Err(Error::Overlap)
             ));
         }
     }
