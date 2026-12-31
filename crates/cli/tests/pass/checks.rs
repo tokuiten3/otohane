@@ -1,6 +1,6 @@
 use super::support::*;
 use otohane_cli::{
-    pass::{VoicePassError, VoicePassOptions},
+    pass::{ScriptMatchSource, VoicePassError, VoicePassOptions},
     workflow::{OutcomeReason, Status},
 };
 use serde_json::json;
@@ -303,7 +303,7 @@ fn cutcheck_m1_binds_recorded_transcripts_to_the_rendered_pcm() {
                 fixture.analysis_id,
                 &load_edit(&base.join("edit.json")),
                 VoicePassOptions {
-                    recorded_script_match: Some(recorded),
+                    script_match: Some(ScriptMatchSource::Recorded(recorded)),
                     ..fixture.options(&binary)
                 },
             )
@@ -336,7 +336,7 @@ fn cutcheck_m1_binds_recorded_transcripts_to_the_rendered_pcm() {
             fixture.analysis_id,
             checked_edit(path),
             VoicePassOptions {
-                recorded_script_match: Some(&recorded),
+                script_match: Some(ScriptMatchSource::Recorded(&recorded)),
                 ..fixture.options(&binary)
             },
             id,

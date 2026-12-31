@@ -26,7 +26,8 @@ use otohane_render::cutcheck::script::RecordedScriptMatch;
 use crate::util::{invalid, read_json, write_json, InvalidResultExt};
 use crate::{
     pass::{
-        self, edit, PassCache, VoicePassError, VoicePassOptions, VoicePassOutcome, WorkGainTrack,
+        self, edit, PassCache, ScriptMatchSource, VoicePassError, VoicePassOptions,
+        VoicePassOutcome, WorkGainTrack,
     },
     workflow::{OutcomeReason, Status},
 };

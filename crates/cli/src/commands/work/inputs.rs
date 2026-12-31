@@ -193,6 +193,25 @@ impl Runner<'_> {
             .transpose()
     }
 
+    pub(super) fn script_match<'a>(
+        &self,
+        transcripts: Option<&'a RecordedScriptMatch>,
+    ) -> io::Result<Option<ScriptMatchSource<'a>>> {
+        if let Some(recorded) = transcripts {
+            return Ok(Some(ScriptMatchSource::Recorded(recorded)));
+        }
+        self.live_script_match(self.args.final_asr)
+    }
+
+    pub(super) fn live_script_match(
+        &self,
+        enabled: bool,
+    ) -> io::Result<Option<ScriptMatchSource<'static>>> {
+        let prompt = self.work.resolved_settings.analysis.asr_prompt.as_deref();
+        let runtime = self.settings.final_asr(enabled, prompt)?;
+        Ok(runtime.map(ScriptMatchSource::Live))
+    }
+
     pub(super) fn fallback_inspection(
         &self,
         track: &Track,
@@ -225,7 +244,7 @@ impl Runner<'_> {
     pub(super) fn options<'a>(
         &'a self,
         prepared: &PreparedTrack,
-        recorded_script_match: Option<&'a RecordedScriptMatch>,
+        transcripts: Option<&'a RecordedScriptMatch>,
         work_gain_tracks: &'a [WorkGainTrack<'a>],
     ) -> io::Result<VoicePassOptions<'a>> {
         Ok(VoicePassOptions {
@@ -235,13 +254,7 @@ impl Runner<'_> {
             plan: default_plan(prepared)?,
             work_gain_tracks,
             referrals: vec![],
-            recorded_script_match,
-            live_script_match: if recorded_script_match.is_none() {
-                let prompt = self.work.resolved_settings.analysis.asr_prompt.as_deref();
-                self.settings.final_asr(self.args.final_asr, prompt)?
-            } else {
-                None
-            },
+            script_match: self.script_match(transcripts)?,
         })
     }
 }

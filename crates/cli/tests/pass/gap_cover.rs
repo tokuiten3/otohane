@@ -1,5 +1,5 @@
 use super::support::*;
-use otohane_cli::pass;
+use otohane_cli::pass::{self, ScriptMatchSource};
 use otohane_cli::workflow::Status;
 use otohane_plan::{
     interval::{DisjointSpans, SourceRange},
@@ -146,7 +146,7 @@ fn digital_zeros_are_retained_and_build_completes() {
     );
     let mut options = fixture.options(&binary);
     options.plan = plan;
-    options.recorded_script_match = Some(&recorded_match);
+    options.script_match = Some(ScriptMatchSource::Recorded(&recorded_match));
     let built = pass::finish_edit(
         &fixture.track,
         &analysis_root,

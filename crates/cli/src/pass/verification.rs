@@ -18,6 +18,7 @@ use otohane_plan::{
     timeline::TimelineIr,
 };
 use otohane_render::{
+    cutcheck::script::{ScriptMatchEvidence, ScriptMatchInputs},
     dialogue_qc::DialogueEvidence,
     program::check_archived_se_levels,
     voice_build::{measure_published, VoiceBuildError, VoiceQcInputs},
@@ -269,7 +270,7 @@ fn verify_publication(
                 &serde_json::to_vec(&(required_names(), provider, unmeasured)).or_invalid()?,
             )?
         } else {
-            script_match_contract(context.options, unmeasured)?
+            script_match_contract(context.options.script_match.as_ref(), unmeasured)?
         };
         let contract = drop_proof_contract(contract, ready.drop_proofs())?;
         let contract = super::build::qc_policy_contract(contract, context.work)?;
@@ -320,20 +321,18 @@ fn verify_publication(
         .get(SCRIPT_MATCH_CHECK)
         .filter(|check| check.state == "unmeasured")
         .and_then(|check| check.reason.as_deref());
-    let sealed_final_asr_provider = if requested_build.is_some()
-        && context.options.recorded_script_match.is_none()
-        && context.options.live_script_match.is_none()
-    {
-        report
-            .checks
-            .get(SCRIPT_MATCH_CHECK)
-            .filter(|check| {
-                check.conditions.get("contract").map(String::as_str) == Some("final-asr.v1")
-            })
-            .and_then(|check| check.conditions.get("provider").map(String::as_str))
-    } else {
-        None
-    };
+    let sealed_final_asr_provider =
+        if requested_build.is_some() && context.options.script_match.is_none() {
+            report
+                .checks
+                .get(SCRIPT_MATCH_CHECK)
+                .filter(|check| {
+                    check.conditions.get("contract").map(String::as_str) == Some("final-asr.v1")
+                })
+                .and_then(|check| check.conditions.get("provider").map(String::as_str))
+        } else {
+            None
+        };
     if build_id != expected_id_with_provider(unmeasured, sealed_final_asr_provider)?
         || report.build_id != build_id.to_hex()
         || report.build_settings_sha256.as_deref() != Some(settings.to_hex().as_str())
@@ -358,8 +357,7 @@ fn verify_publication(
     if !published_matches || !inspection_binding_matches(&report, snapshot, ir) {
         return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
     }
-    let enabled =
-        super::checks::script_match_enabled(context.options) || sealed_final_asr_provider.is_some();
+    let enabled = context.options.script_match.is_some() || sealed_final_asr_provider.is_some();
     if report.checks.get(SCRIPT_MATCH_CHECK).is_none_or(|check| {
         let capability = check.conditions.get("capability").map(String::as_str);
         let invalid_state = if enabled {
@@ -580,16 +578,19 @@ fn remeasured_checks_match(
         &takes,
         &context.archived.analysis,
     );
-    if let (Some(input), Some(runtime)) = (&mut script_match, &context.options.live_script_match) {
-        let Some(saved) = report.checks[SCRIPT_MATCH_CHECK]
+    if let Some(ScriptMatchInputs {
+        evidence: ScriptMatchEvidence::Cloud(_, saved),
+        ..
+    }) = &mut script_match
+    {
+        let Some(response) = report.checks[SCRIPT_MATCH_CHECK]
             .value
             .as_ref()
             .and_then(|value| value.get("cloud_response"))
         else {
             return Ok(false);
         };
-        input.evidence =
-            otohane_render::cutcheck::script::ScriptMatchEvidence::Cloud(runtime, Some(saved));
+        *saved = Some(response);
     }
     let mix = path.join(publication::wav_path("mix"));
     let voice = path.join(publication::wav_path("voice"));
@@ -736,8 +737,7 @@ mod tests {
             plan: voice_plan(clock),
             work_gain_tracks: &[],
             referrals: vec![],
-            recorded_script_match: None,
-            live_script_match: None,
+            script_match: None,
         };
         let cache = PassCache::default();
         let context = PreparationContext::new(None);
@@ -813,8 +813,7 @@ mod tests {
                 plan: voice_plan(clock),
                 work_gain_tracks: &[],
                 referrals: vec![],
-                recorded_script_match: None,
-                live_script_match: None,
+                script_match: None,
             },
             build_id,
             false,
@@ -837,8 +836,7 @@ mod tests {
                 plan: voice_plan(clock),
                 work_gain_tracks: &[],
                 referrals: vec![],
-                recorded_script_match: None,
-                live_script_match: None,
+                script_match: None,
             },
             build_id,
             false,

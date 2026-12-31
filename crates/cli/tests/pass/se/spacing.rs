@@ -5,7 +5,7 @@ use crate::support::{
     verified_pcm, verified_speech, voice_edit, voice_pass_options, write_json, write_wav,
     JsonFields, FRAMES,
 };
-use otohane_cli::pass;
+use otohane_cli::pass::{self, ScriptMatchSource};
 use otohane_io::work::PreparedTrack;
 use otohane_plan::edit_v3::{DropReasonV3, ReadyEditLedgerV3, SeAnchorRole, SeamCrossfadeV3};
 use otohane_plan::interval::{DisjointSpans, SourceRange};
@@ -101,7 +101,7 @@ fn after_se_gap_requires_a_safe_boundary_and_renders_both_one_sided_fades() {
                   recorded: Option<&RecordedScriptMatch>| {
         let mut options = voice_pass_options(work, &binary, output, clock);
         options.plan.split_points = split_points;
-        options.recorded_script_match = recorded;
+        options.script_match = recorded.map(ScriptMatchSource::Recorded);
         pass::finish_edit(track, &analysis_root, analysis_id, edit, options, vec![])
     };
     let read = |path: &Path, name: &str| read_json(path.join(name));

@@ -56,16 +56,12 @@ pub(super) fn required_names() -> [&'static str; 7] {
     ]
 }
 
-pub(super) fn script_match_enabled(options: &super::VoicePassOptions<'_>) -> bool {
-    options.recorded_script_match.is_some() || options.live_script_match.is_some()
-}
-
 pub(super) fn required_measurements(
     options: &super::VoicePassOptions<'_>,
 ) -> io::Result<BTreeMap<Id, Id>> {
     required_names()
         .into_iter()
-        .chain(script_match_enabled(options).then_some(SCRIPT_MATCH_CHECK))
+        .chain(options.script_match.is_some().then_some(SCRIPT_MATCH_CHECK))
         .map(|name| {
             let id = Id::parse(name.into()).map_err(|error| invalid(format!("{error:?}")))?;
             Ok((id.clone(), id))

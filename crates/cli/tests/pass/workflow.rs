@@ -7,7 +7,7 @@ use super::support::{
 use std::{fs, path::Path};
 
 use otohane_cli::{
-    pass::{VoicePassError, VoicePassOptions},
+    pass::{ScriptMatchSource, VoicePassError, VoicePassOptions},
     workflow::{OutcomeReason, Referral, ReferralCandidate, Status, WorkflowError},
 };
 use otohane_io::work::PreparedTrack;
@@ -353,7 +353,7 @@ fn synthetic_recorded_work_completes_one_workflow_pass() {
             .pass(&binary)
             .analysis(analysis_id)
             .options(VoicePassOptions {
-                recorded_script_match: Some(&recorded),
+                script_match: Some(ScriptMatchSource::Recorded(&recorded)),
                 ..fixture.options(&binary)
             })
     };

@@ -220,7 +220,7 @@ fn publish_voice_pass(
     )?;
     let decisions_hash = edit::identity(&active)?;
     let contract = script_match_contract(
-        options,
+        options.script_match.as_ref(),
         match evidence.qc.cutcheck_script.state() {
             MeasurementState::Unmeasured { reason } => Some(reason),
             _ => None,

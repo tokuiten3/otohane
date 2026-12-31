@@ -1,4 +1,6 @@
-use super::{checks, digest, edit, script_match, script_review, VoicePassOptions};
+use super::{
+    checks, digest, edit, script_match, script_review, ScriptMatchSource, VoicePassOptions,
+};
 use crate::util::invalid;
 use otohane_foundation::config::ProjectConfig;
 use otohane_io::{
@@ -498,10 +500,11 @@ pub(crate) fn measure(
             speaker: speaker.into(),
             map_sha256: evidence.map_hash.to_hex(),
             heard_sha256: evidence.heard_hash.clone(),
-            script_match_input_sha256: script_match::input_hash(
-                options.recorded_script_match,
-                options.live_script_match.as_ref(),
-            )?,
+            script_match_input_sha256: options
+                .script_match
+                .as_ref()
+                .map(ScriptMatchSource::input_sha256)
+                .transpose()?,
             utterances: by_utterance,
             script_short_duplicate: repeats,
             omitted_lines: evidence.ledger.ledger().omitted_lines().to_vec(),

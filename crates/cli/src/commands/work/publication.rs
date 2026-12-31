@@ -376,21 +376,14 @@ impl Runner<'_> {
                     .transpose()?
                     .map(ContentHash::to_hex);
                 let recorded = self.transcripts(&lane)?;
-                let live = if recorded.is_none() {
-                    let prompt = self.work.resolved_settings.analysis.asr_prompt.as_deref();
-                    self.settings.final_asr(self.args.final_asr, prompt)?
-                } else {
-                    None
-                };
-                let transcript = if recorded.is_none() && live.is_none() {
-                    match verified.sealed_final_asr_provider(speaker) {
+                let transcript = match self.script_match(recorded.as_ref())? {
+                    Some(source) => Some(source.input_sha256()?),
+                    None => match verified.sealed_final_asr_provider(speaker) {
                         Some(provider) => Some(
                             pass::digest(&serde_json::to_vec(&provider).or_invalid()?)?.to_hex(),
                         ),
                         None => None,
-                    }
-                } else {
-                    pass::script_match::input_hash(recorded.as_ref(), live.as_ref())?
+                    },
                 };
                 let inputs = &config["inputs"][speaker];
                 if inputs["map"] != hash_path(&map)?.to_hex()
@@ -535,9 +528,8 @@ impl Runner<'_> {
                     .join("build-report.json"),
             )
         {
-            let prompt = self.work.resolved_settings.analysis.asr_prompt.as_deref();
-            if let Ok(live) = self.settings.final_asr(true, prompt) {
-                options.live_script_match = live;
+            if let Ok(live) = self.live_script_match(true) {
+                options.script_match = live;
             }
         }
         let reference = published.edit.as_ref().expect("checked published edit");

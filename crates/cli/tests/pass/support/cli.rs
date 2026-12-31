@@ -17,8 +17,7 @@ pub(crate) fn voice_pass_options<'a>(
         plan: voice_plan(clock),
         work_gain_tracks: &[],
         referrals: vec![],
-        recorded_script_match: None,
-        live_script_match: None,
+        script_match: None,
     }
 }
 

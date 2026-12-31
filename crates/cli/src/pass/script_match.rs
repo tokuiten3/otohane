@@ -8,22 +8,28 @@ use otohane_io::{
 };
 use otohane_plan::{edit_v3::ReadyEditLedgerV3, interval::SourceRange};
 use otohane_render::{
-    cutcheck::script::{ScriptMatchEvidence, ScriptMatchInputs},
+    cutcheck::script::{
+        CloudScriptMatch, RecordedScriptMatch, ScriptMatchEvidence, ScriptMatchInputs,
+    },
     TakeBaseline,
 };
 
 use super::{edit::dialogue_lines, VoicePassOptions};
 use crate::commands::map::v3_dialogue_positions;
 
-pub(crate) fn input_hash(
-    recorded: Option<&otohane_render::cutcheck::script::RecordedScriptMatch>,
-    live: Option<&otohane_render::cutcheck::script::CloudScriptMatch>,
-) -> io::Result<Option<String>> {
-    if let Some(recorded) = recorded {
-        return Ok(Some(recorded.sha256().to_hex()));
+pub enum ScriptMatchSource<'a> {
+    Recorded(&'a RecordedScriptMatch),
+    Live(CloudScriptMatch),
+}
+
+impl ScriptMatchSource<'_> {
+    pub(crate) fn input_sha256(&self) -> io::Result<String> {
+        let hash = match self {
+            Self::Recorded(recorded) => recorded.sha256(),
+            Self::Live(runtime) => super::digest(&serde_json::to_vec(&runtime.provider)?)?,
+        };
+        Ok(hash.to_hex())
     }
-    live.map(|runtime| Ok(super::digest(&serde_json::to_vec(&runtime.provider)?)?.to_hex()))
-        .transpose()
 }
 
 pub(super) fn script_match_takes(
@@ -32,7 +38,7 @@ pub(super) fn script_match_takes(
     ready: &ReadyEditLedgerV3,
     analysis: &AnalysisArtifact,
 ) -> io::Result<BTreeMap<usize, TakeBaseline>> {
-    if options.recorded_script_match.is_none() && options.live_script_match.is_none() {
+    if options.script_match.is_none() {
         return Ok(BTreeMap::new());
     }
     let positions = v3_dialogue_positions(
@@ -52,10 +58,9 @@ pub(super) fn script_match_inputs<'a>(
     takes: &'a BTreeMap<usize, TakeBaseline>,
     analysis: &'a AnalysisArtifact,
 ) -> Option<ScriptMatchInputs<'a>> {
-    let evidence = if let Some(recorded) = options.recorded_script_match {
-        ScriptMatchEvidence::Recorded(recorded)
-    } else {
-        ScriptMatchEvidence::Cloud(options.live_script_match.as_ref()?, None)
+    let evidence = match options.script_match.as_ref()? {
+        ScriptMatchSource::Recorded(recorded) => ScriptMatchEvidence::Recorded(recorded),
+        ScriptMatchSource::Live(runtime) => ScriptMatchEvidence::Cloud(runtime, None),
     };
     Some(ScriptMatchInputs {
         script,

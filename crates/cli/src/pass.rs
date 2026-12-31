@@ -6,10 +6,7 @@ use std::{
 use crate::util::{invalid, sha256_hex};
 use otohane_io::{build_artifacts::BuildId, filesystem::open_source};
 use otohane_plan::{edit_v3::VoicePlanInput, snapshot::ContentHash};
-use otohane_render::{
-    cutcheck::script::{CloudScriptMatch, RecordedScriptMatch},
-    voice_build::{BuildStage, VoiceBuildError},
-};
+use otohane_render::voice_build::{BuildStage, VoiceBuildError};
 
 use crate::workflow::{self, OutcomeReason, Referral, Status, WorkflowError};
 
@@ -49,7 +46,8 @@ pub(crate) use line_coverage::{LineCoverageEvidence, FILE as LINE_COVERAGE_FILE}
 mod post_build;
 mod publication;
 pub(crate) use publication::replace_draft_mix;
-pub(crate) mod script_match;
+mod script_match;
+pub use script_match::ScriptMatchSource;
 mod script_review;
 mod se_boundaries;
 #[expect(
@@ -82,8 +80,7 @@ pub struct VoicePassOptions<'a> {
     pub plan: VoicePlanInput,
     pub work_gain_tracks: &'a [WorkGainTrack<'a>],
     pub referrals: Vec<Referral>,
-    pub recorded_script_match: Option<&'a RecordedScriptMatch>,
-    pub live_script_match: Option<CloudScriptMatch>,
+    pub script_match: Option<ScriptMatchSource<'a>>,
 }
 
 #[derive(Debug)]
