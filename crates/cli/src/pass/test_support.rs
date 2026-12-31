@@ -285,8 +285,9 @@ pub(super) fn edit_with_cues(
         .unwrap()
 }
 
-#[path = "../../../plan/tests/support/edit.rs"]
-mod edit_fixture;
+#[path = "../../../plan/tests/support/mod.rs"]
+pub(super) mod plan_fixture;
+use plan_fixture::edit as edit_fixture;
 
 pub(super) fn asr<'a>(
     snapshot: &InputSnapshot,
@@ -555,10 +556,9 @@ impl DialogueFixture {
         &self,
         refined: dialogue::RefinedDialogue,
     ) -> otohane_io::analysis::AnalysisArtifact {
-        use otohane_io::analysis::{from_observations, AnalysisRefinements, GapEvidence};
+        use otohane_io::analysis::{from_observations, AnalysisEvidence, AnalysisRefinements};
         let result = refined.result;
         let evidence = AnalysisRefinements {
-            gaps: refined.gaps,
             candidates: result.candidates,
             candidate_groups: result.candidate_groups,
             observations: std::iter::once(&self.local.emissions)
@@ -569,14 +569,17 @@ impl DialogueFixture {
         };
         from_observations(
             &self.track,
-            &self.asr,
-            &self.envelope,
-            &self.audible,
-            &result.protected,
-            self.marker.as_ref(),
-            Default::default(),
-            &self.coarse.lines(),
-            GapEvidence::Refined(Box::new(evidence)),
+            AnalysisEvidence {
+                asr: &self.asr,
+                envelope: &self.envelope,
+                audible: &self.audible,
+                protected: &result.protected,
+                marker: self.marker.as_ref(),
+                geometry: Default::default(),
+                lines: &self.coarse.lines(),
+                gaps: refined.gaps,
+                refinements: Some(evidence),
+            },
         )
         .unwrap()
     }

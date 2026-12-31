@@ -258,14 +258,28 @@ fn bound_gap_observations_write_and_read_the_analysis_file() {
     let generate = |recorded: &Observation| {
         analysis::from_observations(
             &track,
-            &asr,
-            recorded,
-            &audible,
-            &protected,
-            None,
-            Default::default(),
-            &BTreeMap::new(),
-            analysis::GapEvidence::Direct,
+            analysis::AnalysisEvidence {
+                asr: &asr,
+                envelope: recorded,
+                audible: &audible,
+                protected: &protected,
+                marker: None,
+                geometry: Default::default(),
+                lines: &BTreeMap::new(),
+                gaps: otohane_plan::gap_discovery::build(
+                    &track.snapshot,
+                    &asr,
+                    recorded,
+                    &audible,
+                    &protected,
+                    otohane_plan::gap_discovery::GapOptions {
+                        long_wait_s: Some(track.project.analysis.long_wait_s),
+                        ..Default::default()
+                    },
+                )
+                .unwrap(),
+                refinements: None,
+            },
         )
         .unwrap()
     };
@@ -370,4 +384,26 @@ fn recovered_dialogue_positions_bind_without_breaking_legacy_analysis() {
         "end": end,
     });
     assert!(analysis::decode(serde_json::to_vec(&document).unwrap(), &snap).is_err());
+}
+
+#[test]
+fn span_scope_binds_an_optional_take_but_not_null() {
+    use otohane_plan::discovery::DiscoveryGroupKindInput;
+    let snap = snapshot(repeated('1'));
+    let mut document: serde_json::Value = serde_json::from_slice(ANALYSIS).unwrap();
+    document["candidates"][2]["start"] = 54000.into();
+    document["candidates"][2]["end"] = 66000.into();
+    let decode =
+        |value: &serde_json::Value| analysis::decode(serde_json::to_vec(value).unwrap(), &snap);
+    for scope in [None, Some("take-first")] {
+        if let Some(id) = scope {
+            document["candidate_groups"][1]["take_candidate_id"] = id.into();
+        }
+        let bound = decode(&document).unwrap();
+        assert!(
+            matches!(&bound.input.candidate_groups[1].kind,DiscoveryGroupKindInput::Span{take_candidate_id,..} if take_candidate_id.as_deref()==scope)
+        );
+    }
+    document["candidate_groups"][1]["take_candidate_id"] = serde_json::Value::Null;
+    assert!(decode(&document).is_err());
 }

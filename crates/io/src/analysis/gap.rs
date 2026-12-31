@@ -5,7 +5,7 @@ use std::{
 
 use otohane_plan::{
     discovery::{CandidateInput, DiscoveryGroupInput, DiscoveryGroupKindInput},
-    gap_discovery::{self, GapDiscovery, GapReasonKind},
+    gap_discovery::{GapDiscovery, GapGroup, GapReasonKind},
     interval::{DisjointSpans, Interval},
     observation::{
         AsrPositionEvidence, MethodIdentity, Observation as MeasuredObservation,
@@ -25,7 +25,6 @@ use super::{
 };
 
 pub struct AnalysisRefinements<'a> {
-    pub gaps: GapDiscovery,
     pub candidates: Vec<CandidateInput>,
     pub candidate_groups: Vec<DiscoveryGroupInput>,
     pub observations: Vec<&'a MeasuredObservation>,
@@ -33,60 +32,32 @@ pub struct AnalysisRefinements<'a> {
     pub evidence_sha256: ContentHash,
 }
 
-pub enum GapEvidence<'a> {
-    Direct,
-    Refined(Box<AnalysisRefinements<'a>>),
+pub struct AnalysisEvidence<'a> {
+    pub asr: &'a MeasuredObservation,
+    pub envelope: &'a MeasuredObservation,
+    pub audible: &'a DisjointSpans<Source>,
+    pub protected: &'a DisjointSpans<Source>,
+    pub marker: Option<&'a MeasuredObservation>,
+    pub geometry: CandidateGeometry,
+    pub lines: &'a BTreeMap<usize, String>,
+    pub gaps: GapDiscovery,
+    pub refinements: Option<AnalysisRefinements<'a>>,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The artifact joins separate measured observations, spans and script geometry"
-)]
-pub fn from_observations(
-    track: &PreparedTrack,
-    asr: &MeasuredObservation,
-    envelope: &MeasuredObservation,
-    audible: &DisjointSpans<Source>,
-    protected: &DisjointSpans<Source>,
-    marker_observation: Option<&MeasuredObservation>,
-    candidate_geometry: CandidateGeometry,
-    lines: &BTreeMap<usize, String>,
-    evidence: GapEvidence<'_>,
-) -> io::Result<AnalysisArtifact> {
-    let (output, refinements, recovered_dialogue_positions) = match evidence {
-        GapEvidence::Direct => (
-            gap_discovery::build(
-                &track.snapshot,
-                asr,
-                envelope,
-                audible,
-                protected,
-                gap_discovery::GapOptions {
-                    long_wait_s: Some(track.project.analysis.long_wait_s),
-                    ..Default::default()
-                },
-            )
-            .map_err(invalid)?,
-            None,
-            Vec::new(),
-        ),
-        GapEvidence::Refined(refined) => (
-            refined.gaps,
-            Some((
-                refined.candidates,
-                refined.candidate_groups,
-                refined.observations,
-                refined.evidence_sha256,
-            )),
-            refined.recovered_dialogue_positions,
-        ),
-    };
-    let snapshot = &track.snapshot;
-    let binding = snapshot.source_binding();
-    if track.script.sha256 != snapshot.script().to_hex() {
-        return Err(invalid("analysis script differs from the snapshot"));
+struct MeasuredInputs<'a> {
+    asr: &'a MeasuredObservation,
+    envelope: &'a MeasuredObservation,
+    audible: &'a DisjointSpans<Source>,
+    protected: &'a DisjointSpans<Source>,
+}
+fn wire_origin(origin: ObservationOrigin) -> (Origin, Option<String>) {
+    match origin {
+        ObservationOrigin::Live => (Origin::Live, None),
+        ObservationOrigin::Replay { cache_key } => (Origin::Replay, Some(cache_key.to_hex())),
     }
-    let independent_gap_evidence = output
+}
+fn independent_evidence(output: &GapDiscovery) -> Vec<IndependentEvidence> {
+    output
         .groups
         .iter()
         .flat_map(|group| {
@@ -104,16 +75,11 @@ pub fn from_observations(
                 if candidate_ids.is_empty() {
                     return None;
                 }
-                let (origin, cache_key) = match item.origin {
-                    ObservationOrigin::Live => (Origin::Live, None),
-                    ObservationOrigin::Replay { cache_key } => {
-                        (Origin::Replay, Some(cache_key.to_hex()))
-                    }
-                };
+                let (origin, cache_key) = wire_origin(item.origin);
                 Some(IndependentEvidence {
                     observation_id: item.observation_id.as_str().into(),
                     range: interval(item.range),
-                    kind: "conflicting_alignment".into(),
+                    kind: super::IndependentEvidenceKind::ConflictingAlignment,
                     reason: item.reason.clone(),
                     candidate_ids,
                     method: item.method.clone(),
@@ -122,28 +88,10 @@ pub fn from_observations(
                 })
             })
         })
-        .collect::<Vec<_>>();
-    let dialogue: Vec<_> = track
-        .script
-        .dialogue()
-        .map(|(line, text)| Dialogue {
-            dialogue_id: line.id.clone(),
-            text: text.to_owned(),
-        })
-        .collect();
-    let marker = snapshot.audio(AudioRole::Marker).map(|audio| MarkerFile {
-        media_id: audio.media().id().as_str().into(),
-        sha256: audio.sha256().to_hex(),
-        sample_rate: audio.media().rate().hz(),
-        frame_count: audio.media().frames(),
-    });
-    let mut candidates: Vec<Candidate> = output
-        .candidates
-        .into_iter()
-        .map(Candidate::Range)
-        .collect();
-    let mut candidate_groups = output
-        .groups
+        .collect()
+}
+fn gap_groups(groups: Vec<GapGroup>) -> io::Result<Vec<DiscoveryGroup>> {
+    groups
         .into_iter()
         .map(|group| {
             let mut seen = BTreeSet::new();
@@ -174,9 +122,98 @@ pub fn from_observations(
                 },
             })
         })
-        .collect::<io::Result<Vec<_>>>()?;
-    let mut asr_summary = observation_summary(asr);
-    for (index, line) in lines {
+        .collect()
+}
+fn refined_groups(extra_groups: Vec<DiscoveryGroupInput>) -> io::Result<Vec<DiscoveryGroup>> {
+    let mut candidate_groups = Vec::with_capacity(extra_groups.len());
+    for group in extra_groups {
+        let reason = match &group.kind {
+            DiscoveryGroupKindInput::Take { .. } => "複数の完走テイク".into(),
+            DiscoveryGroupKindInput::Span { candidate_id, .. } => span_reason(candidate_id),
+            DiscoveryGroupKindInput::MoveBefore { .. } => {
+                "巻末の別録りと本編の対応するテイク".into()
+            }
+            _ => {
+                return Err(invalid(
+                    "dialogue refinement needs take, span, or move_before groups",
+                ))
+            }
+        };
+        candidate_groups.push(DiscoveryGroup {
+            group_id: group.id,
+            reason,
+            kind: group
+                .kind
+                .try_map_evidence(|_| Err(invalid("unexpected span group")))?,
+        });
+    }
+
+    Ok(candidate_groups)
+}
+
+fn observation_revision(
+    recovered_dialogue_positions: &[RecoveredDialoguePosition],
+    evidence_sha256: Option<ContentHash>,
+    observations: &[Observation],
+    inputs: MeasuredInputs<'_>,
+) -> io::Result<String> {
+    let mut observation_revision = Sha256::new();
+    if !recovered_dialogue_positions.is_empty() {
+        observation_revision.update(b"otohane.recovered-dialogue-positions.v1\0");
+        observation_revision
+            .update(serde_json::to_vec(&recovered_dialogue_positions).map_err(invalid)?);
+    }
+    if let Some(evidence_sha256) = evidence_sha256 {
+        observation_revision.update(evidence_sha256.as_bytes());
+    }
+    let semantic_observations: Vec<_> = observations.iter().map(ObservationIdentity).collect();
+    observation_revision.update(b"otohane.gap-observations.v3\0");
+    observation_revision.update(serde_json::to_vec(&semantic_observations).map_err(invalid)?);
+    observation_revision.update(observation_payload_hash(inputs.asr, inputs.envelope));
+    for ranges in [inputs.audible, inputs.protected] {
+        observation_revision.update((ranges.spans().len() as u64).to_le_bytes());
+        for range in ranges.spans() {
+            observation_revision.update(range.start().value().to_le_bytes());
+            observation_revision.update(range.end().value().to_le_bytes());
+        }
+    }
+
+    Ok(format!("{:x}", observation_revision.finalize()))
+}
+
+pub fn from_observations(
+    track: &PreparedTrack,
+    inputs: AnalysisEvidence<'_>,
+) -> io::Result<AnalysisArtifact> {
+    let snapshot = &track.snapshot;
+    let binding = snapshot.source_binding();
+    if track.script.sha256 != snapshot.script().to_hex() {
+        return Err(invalid("analysis script differs from the snapshot"));
+    }
+
+    let independent_gap_evidence = independent_evidence(&inputs.gaps);
+    let GapDiscovery {
+        candidates: raw,
+        groups,
+    } = inputs.gaps;
+    let mut candidates: Vec<_> = raw.into_iter().map(Candidate::Range).collect();
+    let mut candidate_groups = gap_groups(groups)?;
+    let dialogue: Vec<_> = track
+        .script
+        .dialogue()
+        .map(|(line, text)| Dialogue {
+            dialogue_id: line.id.clone(),
+            text: text.to_owned(),
+        })
+        .collect();
+    let marker = snapshot.audio(AudioRole::Marker).map(|audio| MarkerFile {
+        media_id: audio.media().id().as_str().into(),
+        sha256: audio.sha256().to_hex(),
+        sample_rate: audio.media().rate().hz(),
+        frame_count: audio.media().frames(),
+    });
+    let mut asr_summary = observation_summary(inputs.asr);
+    for (index, line) in inputs.lines {
         let segment = asr_summary
             .segments
             .as_mut()
@@ -184,8 +221,8 @@ pub fn from_observations(
             .ok_or_else(|| invalid("dialogue alignment returned an unknown ASR segment"))?;
         segment.dialogue_id = Some(line.clone());
     }
-    let mut observations = vec![asr_summary, observation_summary(envelope)];
-    if let Some(observation) = marker_observation {
+    let mut observations = vec![asr_summary, observation_summary(inputs.envelope)];
+    if let Some(observation) = inputs.marker {
         if observation.snapshot_id() != snapshot.identity()
             || observation.kind() != ObservationKind::Marker
             || observation.subject().role != AudioRole::Marker
@@ -194,37 +231,12 @@ pub fn from_observations(
         }
         observations.push(observation_summary(observation));
     }
-    let mut observation_revision = Sha256::new();
-    if !recovered_dialogue_positions.is_empty() {
-        observation_revision.update(b"otohane.recovered-dialogue-positions.v1\0");
-        observation_revision
-            .update(serde_json::to_vec(&recovered_dialogue_positions).map_err(invalid)?);
-    }
-    if let Some((extra_candidates, extra_groups, extra_observations, evidence_sha256)) = refinements
+
+    let (recovered_dialogue_positions, evidence_sha256) = if let Some(refined) = inputs.refinements
     {
-        candidates.extend(extra_candidates.into_iter().map(Candidate::Range));
-        for group in extra_groups {
-            let reason = match &group.kind {
-                DiscoveryGroupKindInput::Take { .. } => "複数の完走テイク".into(),
-                DiscoveryGroupKindInput::Span { candidate_id, .. } => span_reason(candidate_id),
-                DiscoveryGroupKindInput::MoveBefore { .. } => {
-                    "巻末の別録りと本編の対応するテイク".into()
-                }
-                _ => {
-                    return Err(invalid(
-                        "dialogue refinement needs take, span, or move_before groups",
-                    ))
-                }
-            };
-            candidate_groups.push(DiscoveryGroup {
-                group_id: group.id,
-                reason,
-                kind: group
-                    .kind
-                    .try_map_evidence(|_| Err(invalid("unexpected span group")))?,
-            });
-        }
-        for observation in extra_observations {
+        candidates.extend(refined.candidates.into_iter().map(Candidate::Range));
+        candidate_groups.extend(refined_groups(refined.candidate_groups)?);
+        for observation in refined.observations {
             if observation.snapshot_id() != snapshot.identity()
                 || !matches!(
                     observation.kind(),
@@ -237,19 +249,25 @@ pub fn from_observations(
             }
             observations.push(observation_summary(observation));
         }
-        observation_revision.update(evidence_sha256.as_bytes());
-    }
-    let semantic_observations: Vec<_> = observations.iter().map(ObservationIdentity).collect();
-    observation_revision.update(b"otohane.gap-observations.v3\0");
-    observation_revision.update(serde_json::to_vec(&semantic_observations).map_err(invalid)?);
-    observation_revision.update(observation_payload_hash(asr, envelope));
-    for ranges in [audible, protected] {
-        observation_revision.update((ranges.spans().len() as u64).to_le_bytes());
-        for range in ranges.spans() {
-            observation_revision.update(range.start().value().to_le_bytes());
-            observation_revision.update(range.end().value().to_le_bytes());
-        }
-    }
+
+        (
+            refined.recovered_dialogue_positions,
+            Some(refined.evidence_sha256),
+        )
+    } else {
+        (Vec::new(), None)
+    };
+    let observation_revision = observation_revision(
+        &recovered_dialogue_positions,
+        evidence_sha256,
+        &observations,
+        MeasuredInputs {
+            asr: inputs.asr,
+            envelope: inputs.envelope,
+            audible: inputs.audible,
+            protected: inputs.protected,
+        },
+    )?;
     let document = Document {
         schema: SCHEMA.into(),
         work_id: binding.work_id().as_str().into(),
@@ -263,7 +281,7 @@ pub fn from_observations(
         marker,
         provenance: Revisions {
             script_revision: snapshot.script().to_hex(),
-            observation_revision: format!("{:x}", observation_revision.finalize()),
+            observation_revision,
             rule_revision: "otohane.gap-discovery.v1".into(),
             profile_revision: snapshot.profile().hash().to_hex(),
         },
@@ -272,8 +290,8 @@ pub fn from_observations(
         candidates,
         candidate_groups,
         independent_gap_evidence,
-        candidate_edges: candidate_geometry.edges,
-        candidate_ranges: candidate_geometry.ranges,
+        candidate_edges: inputs.geometry.edges,
+        candidate_ranges: inputs.geometry.ranges,
         recovered_dialogue_positions,
     };
     let mut bytes = serde_json::to_vec_pretty(&document).map_err(invalid)?;
@@ -360,13 +378,10 @@ fn interval<C: Coordinate>(range: Interval<C>) -> Frames {
 
 fn observation_summary(observation: &MeasuredObservation) -> Observation {
     let range = observation.subject().range;
-    let (origin, cache_key) = match observation.origin() {
-        Some(ObservationOrigin::Live) => (Some(Origin::Live), None),
-        Some(ObservationOrigin::Replay { cache_key }) => {
-            (Some(Origin::Replay), Some(cache_key.to_hex()))
-        }
-        None => (None, None),
-    };
+    let (origin, cache_key) = observation
+        .origin()
+        .map(wire_origin)
+        .map_or((None, None), |(origin, key)| (Some(origin), key));
     let mut output = Observation {
         observation_id: observation.id().as_str().into(),
         kind: observation.kind(),
@@ -484,198 +499,4 @@ fn observation_payload_hash(
         }
     }
     hash.finalize()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::script::{Line, LineKind, Script};
-    use otohane_foundation::config::ProjectConfig;
-    use otohane_plan::{
-        bundle::{ChannelBundle, Channels, MediaAsset, MediaId},
-        decisions::{BindingInput, SourceBinding},
-        interval::SourceRange,
-        observation::{
-            AcousticEnvelope, AsrSegment, AsrTranscript, ChannelEnvelope, EnvelopeWindow,
-            MethodIdentityInput, ObservationInput, ObservationSubject,
-        },
-        snapshot::{AudioIdentity, InputSnapshot, InputSnapshotInput, VersionedContent},
-        time::{Clock, SampleRate},
-    };
-    use std::sync::Arc;
-
-    #[test]
-    fn independent_gap_evidence_respects_project_long_wait_s() {
-        let rate = SampleRate::new(48_000).expect("rate");
-        let clock = Clock::new(7, rate).expect("clock");
-        let total_frames = 480_000;
-        let hash = |c: char| ContentHash::parse_hex(&c.to_string().repeat(64)).expect("hash");
-        let binding = SourceBinding::parse(BindingInput {
-            work_id: "SYNTHETIC".into(),
-            track_id: "Tr1".into(),
-            source_id: "raw-Tr1".into(),
-            sha256: hash('a').to_hex(),
-            clock,
-            frame_count: total_frames,
-        })
-        .expect("binding");
-        let media = MediaAsset::new(
-            MediaId::new("raw-Tr1").expect("media id"),
-            rate,
-            total_frames,
-            Channels::Mono,
-        )
-        .expect("media");
-        let edit = AudioIdentity::new(AudioRole::Edit, media.clone(), hash('a'), clock)
-            .expect("audio identity");
-        let bundle = ChannelBundle::new(clock, media, None, None).expect("bundle");
-        let snapshot = InputSnapshot::new(InputSnapshotInput {
-            identity: hash('1'),
-            config: hash('b'),
-            script: hash('c'),
-            profile: VersionedContent::new("profile".into(), "1".into(), hash('d'))
-                .expect("profile"),
-            source: binding,
-            bundle,
-            audio: vec![edit],
-            se_labels: None,
-            se_catalog: None,
-        })
-        .expect("snapshot");
-
-        let extent = snapshot.bundle().extent();
-        let range = |start, end| SourceRange::from_values(clock, start, end).expect("range");
-        let spans = |items: &[(i64, i64)]| {
-            DisjointSpans::new(clock, items.iter().map(|&(a, b)| range(a, b)).collect())
-                .expect("spans")
-        };
-
-        let asr_value = ObservationValue::Asr(AsrTranscript {
-            unplaced_ranges: None,
-            coverage: spans(&[(0, total_frames)]),
-            segments: vec![
-                AsrSegment {
-                    text: "a".into(),
-                    range: range(0, 48_000),
-                    position: AsrPositionEvidence::ProviderVerified,
-                },
-                AsrSegment {
-                    text: "b".into(),
-                    range: range(216_000, 264_000),
-                    position: AsrPositionEvidence::ProviderVerified,
-                },
-            ],
-            unaligned: vec![],
-        });
-        let audible = spans(&[(0, 48_000), (216_000, 264_000)]);
-        let protected = spans(&[]);
-        let env_value = ObservationValue::Envelope(AcousticEnvelope {
-            windows: (0..total_frames)
-                .step_by(480)
-                .map(|start| {
-                    let r = range(start, start + 480);
-                    let rms = if audible.intersects(r).expect("intersects") {
-                        0.1
-                    } else {
-                        0.0
-                    };
-                    EnvelopeWindow {
-                        range: r,
-                        channels: vec![ChannelEnvelope { rms, peak: rms }],
-                    }
-                })
-                .collect(),
-        });
-        let make_obs = |id: &str, value: ObservationValue, params: BTreeMap<String, String>| {
-            let method = MethodIdentity::new(MethodIdentityInput {
-                implementation: VersionedContent::contract(id, "1").expect("impl"),
-                runtime: VersionedContent::contract("test", "1").expect("runtime"),
-                parameters: params,
-                parameters_hash: hash('e'),
-                models: BTreeMap::new(),
-                provider: "test".into(),
-            })
-            .expect("method");
-            MeasuredObservation::new(
-                ObservationInput {
-                    id: id.into(),
-                    snapshot_id: snapshot.identity(),
-                    subject: ObservationSubject {
-                        role: AudioRole::Edit,
-                        media_id: Some(MediaId::new("raw-Tr1").expect("id")),
-                        range: extent,
-                    },
-                    method: Some(method),
-                    origin: Some(ObservationOrigin::Live),
-                    state: ObservationState::Observed(value),
-                    provenance: None,
-                },
-                &snapshot,
-            )
-            .expect("observation")
-        };
-        let asr = make_obs("asr", asr_value, BTreeMap::new());
-        let envelope = make_obs(
-            "env",
-            env_value,
-            BTreeMap::from([
-                ("window_samples".into(), "480".into()),
-                ("hop_samples".into(), "480".into()),
-            ]),
-        );
-
-        let build_with_wait = |long_wait_s: f64| {
-            let mut project = ProjectConfig::default();
-            project.analysis.long_wait_s = long_wait_s;
-            let track = PreparedTrack {
-                project: Arc::new(project),
-                edit_audio: Default::default(),
-                snapshot: snapshot.clone(),
-                script: Script {
-                    compiled: None,
-                    readings: Default::default(),
-                    events: Default::default(),
-                    sha256: snapshot.script().to_hex(),
-                    lines: vec![Line {
-                        id: "line-1".into(),
-                        line_number: 1,
-                        kind: LineKind::Dialogue("声".into()),
-                    }],
-                },
-                processed_sync: None,
-                labels: None,
-                continuous_se_onset: Default::default(),
-                se_gain_adjustments: Default::default(),
-                se_label_gain_adjustments: Default::default(),
-                se_pan_adjustments: Default::default(),
-                build_settings_sha256: hash('9'),
-                config_file_sha256: hash('0'),
-            };
-            let artifact = from_observations(
-                &track,
-                &asr,
-                &envelope,
-                &audible,
-                &protected,
-                None,
-                CandidateGeometry::default(),
-                &BTreeMap::new(),
-                GapEvidence::Direct,
-            )
-            .expect("from_observations");
-            crate::analysis::decode(artifact.bytes, &track.snapshot).expect("decode analysis")
-        };
-
-        let default_wait = build_with_wait(5.0);
-        assert!(
-            default_wait.input.candidates.is_empty(),
-            "3.5 s gap must not be flagged when long_wait_s = 5.0"
-        );
-
-        let short_wait = build_with_wait(3.0);
-        assert!(
-            !short_wait.input.candidates.is_empty(),
-            "3.5 s gap must be flagged when long_wait_s = 3.0"
-        );
-    }
 }

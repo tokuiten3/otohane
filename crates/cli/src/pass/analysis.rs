@@ -228,7 +228,7 @@ pub fn analyze_loaded_pcm(
     let mut reads = Vec::new();
     let alignments;
     let refined_protection;
-    let (protected, evidence) = if let Some((local, refined)) = local.zip(refinement) {
+    let (protected, gaps, refinements) = if let Some((local, refined)) = local.zip(refinement) {
         let hash = ContentHash::of(&refined.file);
         dialogue_extra = Some(refined.file);
         let result = refined.result;
@@ -236,7 +236,6 @@ pub fn analyze_loaded_pcm(
         alignments = result.alignments;
         refined_protection = result.protected;
         let evidence = analysis::AnalysisRefinements {
-            gaps: refined.gaps,
             candidates: result.candidates,
             candidate_groups: result.candidate_groups,
             observations: std::iter::once(&local.emissions)
@@ -245,23 +244,27 @@ pub fn analyze_loaded_pcm(
             recovered_dialogue_positions: recovered_positions(&reads),
             evidence_sha256: hash,
         };
-        (
-            &refined_protection,
-            analysis::GapEvidence::Refined(Box::new(evidence)),
-        )
+        (&refined_protection, refined.gaps, Some(evidence))
     } else {
-        (protected, analysis::GapEvidence::Direct)
+        (
+            protected,
+            direct_gaps(track, asr, envelope, audible, protected)?,
+            None,
+        )
     };
     let document = analysis::from_observations(
         track,
-        asr,
-        envelope,
-        audible,
-        protected,
-        marker,
-        candidate_geometry,
-        &coarse.lines(),
-        evidence,
+        analysis::AnalysisEvidence {
+            asr,
+            envelope,
+            audible,
+            protected,
+            marker,
+            geometry: candidate_geometry,
+            lines: &coarse.lines(),
+            gaps,
+            refinements,
+        },
     )?;
     let extra = confirmed_clean
         .map(|clean| {
@@ -604,4 +607,186 @@ pub(super) fn load_analysis(
         dialogue_gaps,
         coverage,
     })
+}
+
+fn direct_gaps(
+    track: &PreparedTrack,
+    asr: &Observation,
+    envelope: &Observation,
+    audible: &DisjointSpans<Source>,
+    protected: &DisjointSpans<Source>,
+) -> io::Result<otohane_plan::gap_discovery::GapDiscovery> {
+    use otohane_plan::gap_discovery::{build, GapOptions};
+    build(
+        &track.snapshot,
+        asr,
+        envelope,
+        audible,
+        protected,
+        GapOptions {
+            long_wait_s: Some(track.project.analysis.long_wait_s),
+            ..Default::default()
+        },
+    )
+    .map_err(invalid)
+}
+#[cfg(test)]
+mod direct_gap_tests {
+    use super::super::test_support::plan_fixture;
+    use super::*;
+    use otohane_foundation::config::ProjectConfig;
+    use otohane_io::script::{Line, LineKind, Script};
+    use otohane_plan::{
+        bundle::{Channels, MediaId},
+        interval::SourceRange,
+        observation::{
+            AcousticEnvelope, AsrPositionEvidence, AsrSegment, AsrTranscript, ChannelEnvelope,
+            EnvelopeWindow, MethodIdentity, MethodIdentityInput, ObservationInput,
+            ObservationOrigin, ObservationState, ObservationSubject, ObservationValue,
+        },
+        snapshot::{InputSnapshot, InputSnapshotInput, VersionedContent},
+        time::{Clock, SampleRate},
+    };
+    use std::sync::Arc;
+
+    #[test]
+    fn independent_gap_evidence_respects_project_long_wait_s() {
+        let rate = SampleRate::new(48_000).expect("rate");
+        let clock = Clock::new(7, rate).expect("clock");
+        let total_frames = 480_000;
+        let hash = |c: char| ContentHash::parse_hex(&c.to_string().repeat(64)).expect("hash");
+        let binding = plan_fixture::binding(
+            "SYNTHETIC",
+            "Tr1",
+            "raw-Tr1",
+            hash('a'),
+            clock,
+            total_frames,
+        );
+        let snapshot = InputSnapshot::new(InputSnapshotInput {
+            identity: hash('1'),
+            config: hash('b'),
+            script: hash('c'),
+            profile: VersionedContent::new("profile".into(), "1".into(), hash('d')).unwrap(),
+            ..plan_fixture::bound_input(binding, Channels::Mono, None)
+        })
+        .unwrap();
+        let extent = snapshot.bundle().extent();
+        let range = |a, b| SourceRange::from_values(clock, a, b).unwrap();
+        let spans = |items: &[(i64, i64)]| plan_fixture::spans(clock, items);
+        let asr_value = ObservationValue::Asr(AsrTranscript {
+            unplaced_ranges: None,
+            coverage: spans(&[(0, total_frames)]),
+            segments: vec![
+                AsrSegment {
+                    text: "a".into(),
+                    range: range(0, 48_000),
+                    position: AsrPositionEvidence::ProviderVerified,
+                },
+                AsrSegment {
+                    text: "b".into(),
+                    range: range(216_000, 264_000),
+                    position: AsrPositionEvidence::ProviderVerified,
+                },
+            ],
+            unaligned: vec![],
+        });
+        let audible = spans(&[(0, 48_000), (216_000, 264_000)]);
+        let protected = spans(&[]);
+        let env_value = ObservationValue::Envelope(AcousticEnvelope {
+            windows: (0..total_frames)
+                .step_by(480)
+                .map(|start| {
+                    let r = range(start, start + 480);
+                    let rms = if audible.intersects(r).expect("intersects") {
+                        0.1
+                    } else {
+                        0.0
+                    };
+                    EnvelopeWindow {
+                        range: r,
+                        channels: vec![ChannelEnvelope { rms, peak: rms }],
+                    }
+                })
+                .collect(),
+        });
+        let make_obs = |id: &str, value: ObservationValue, params: BTreeMap<String, String>| {
+            let method = MethodIdentity::new(MethodIdentityInput {
+                implementation: VersionedContent::contract(id, "1").expect("impl"),
+                runtime: VersionedContent::contract("test", "1").expect("runtime"),
+                parameters: params,
+                parameters_hash: hash('e'),
+                models: BTreeMap::new(),
+                provider: "test".into(),
+            })
+            .expect("method");
+            Observation::new(
+                ObservationInput {
+                    id: id.into(),
+                    snapshot_id: snapshot.identity(),
+                    subject: ObservationSubject {
+                        role: AudioRole::Edit,
+                        media_id: Some(MediaId::new("raw-Tr1").expect("id")),
+                        range: extent,
+                    },
+                    method: Some(method),
+                    origin: Some(ObservationOrigin::Live),
+                    state: ObservationState::Observed(value),
+                    provenance: None,
+                },
+                &snapshot,
+            )
+            .expect("observation")
+        };
+        let asr = make_obs("asr", asr_value, BTreeMap::new());
+        let envelope = make_obs(
+            "env",
+            env_value,
+            BTreeMap::from([
+                ("window_samples".into(), "480".into()),
+                ("hop_samples".into(), "480".into()),
+            ]),
+        );
+
+        let build_with_wait = |long_wait_s: f64| {
+            let mut project = ProjectConfig::default();
+            project.analysis.long_wait_s = long_wait_s;
+            let track = PreparedTrack {
+                project: Arc::new(project),
+                edit_audio: Default::default(),
+                snapshot: snapshot.clone(),
+                script: Script {
+                    compiled: None,
+                    readings: Default::default(),
+                    events: Default::default(),
+                    sha256: snapshot.script().to_hex(),
+                    lines: vec![Line {
+                        id: "line-1".into(),
+                        line_number: 1,
+                        kind: LineKind::Dialogue("声".into()),
+                    }],
+                },
+                processed_sync: None,
+                labels: None,
+                continuous_se_onset: Default::default(),
+                se_gain_adjustments: Default::default(),
+                se_label_gain_adjustments: Default::default(),
+                se_pan_adjustments: Default::default(),
+                build_settings_sha256: hash('9'),
+                config_file_sha256: hash('0'),
+            };
+            direct_gaps(&track, &asr, &envelope, &audible, &protected).unwrap()
+        };
+        let default_wait = build_with_wait(5.0);
+        assert!(
+            default_wait.candidates.is_empty(),
+            "3.5 s gap must not be flagged when long_wait_s = 5.0"
+        );
+
+        let short_wait = build_with_wait(3.0);
+        assert!(
+            !short_wait.candidates.is_empty(),
+            "3.5 s gap must be flagged when long_wait_s = 3.0"
+        );
+    }
 }

@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 mod gap;
-pub use gap::{from_observations, AnalysisRefinements, GapEvidence};
+pub use gap::{from_observations, AnalysisEvidence, AnalysisRefinements};
 pub const FILE: &str = "analysis.json";
 
 #[derive(Default)]
@@ -208,7 +208,7 @@ pub struct RecoveredDialoguePosition {
 struct IndependentEvidence {
     observation_id: String,
     range: Frames,
-    kind: String,
+    kind: IndependentEvidenceKind,
     reason: String,
     candidate_ids: Vec<String>,
     method: VersionedContent,
@@ -284,6 +284,14 @@ enum State {
     Failed,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum IndependentEvidenceKind {
+    NonPerformance,
+    ConflictingAlignment,
+    #[serde(other)]
+    Unknown,
+}
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Origin {
@@ -425,6 +433,182 @@ pub struct SourceAsrSegment {
 
 type DialoguePositions = BTreeMap<String, Vec<SourceRange>>;
 
+struct Bindings<'a> {
+    extent: SourceRange,
+    dialogue: BTreeSet<&'a str>,
+    observations: BTreeMap<&'a str, &'a Observation>,
+    asr_segments: Vec<&'a Segment>,
+}
+struct SourceAsr<'a> {
+    positions: DialoguePositions,
+    segments: Option<Vec<SourceAsrSegment>>,
+    raw: Vec<&'a Segment>,
+}
+fn source_asr(observations: &[Observation], clock: Clock<Source>) -> io::Result<SourceAsr<'_>> {
+    let mut dialogue_positions: DialoguePositions = BTreeMap::new();
+    let mut source_asr = None;
+    let mut raw_asr_segments = Vec::new();
+    for observation in observations {
+        let Some(segments) = &observation.segments else {
+            continue;
+        };
+        let source = source_asr.get_or_insert_with(Vec::new);
+        let offset = raw_asr_segments.len();
+        raw_asr_segments.extend(segments);
+        for (index, segment) in segments.iter().enumerate() {
+            let dialogue_id = segment
+                .dialogue_id
+                .as_ref()
+                .filter(|_| segment.position_verified);
+            let range = match SourceRange::from_values(clock, segment.start, segment.end) {
+                Ok(range) => range,
+                Err(error) if dialogue_id.is_some() => return Err(invalid(error)),
+                Err(_) => continue,
+            };
+            if let Some(id) = dialogue_id {
+                dialogue_positions
+                    .entry(id.clone())
+                    .or_default()
+                    .push(range);
+            }
+            source.push(SourceAsrSegment {
+                asr_index: offset + index,
+                id: segment.observation_id.clone(),
+                range,
+                text: segment.text.clone(),
+                dialogue_id: dialogue_id.cloned(),
+                raw_dialogue_id: segment.dialogue_id.clone(),
+                position_verified: segment.position_verified,
+            });
+        }
+    }
+
+    Ok(SourceAsr {
+        positions: dialogue_positions,
+        segments: source_asr,
+        raw: raw_asr_segments,
+    })
+}
+impl RecoveredDialoguePosition {
+    fn bind(&self, known: &Bindings<'_>) -> io::Result<SourceRange> {
+        let clock = known.extent.clock();
+        parse_id(&self.dialogue_id)?;
+        if !known.dialogue.contains(self.dialogue_id.as_str())
+            || self.mean_probability_x10000 > 10_000
+            || self.supported_tokens > self.total_tokens
+            || self.total_tokens == 0
+        {
+            return Err(invalid("invalid recovered dialogue position"));
+        }
+        let frames =
+            |[start, end]: [i64; 2]| SourceRange::from_values(clock, start, end).map_err(invalid);
+        let (lexical, retained, missing) = (
+            frames(self.lexical)?,
+            frames(self.retained)?,
+            frames(self.missing)?,
+        );
+        let prefix = self.kind == MarkerRecoveryKind::Prefix;
+        if !known.extent.contains(retained).map_err(invalid)?
+            || !retained.contains(lexical).map_err(invalid)?
+            || !lexical.contains(missing).map_err(invalid)?
+            || prefix != self.original_coarse.is_some()
+            || prefix == self.original_asr_indices.is_empty()
+            || !self
+                .original_asr_indices
+                .windows(2)
+                .all(|indices| indices[0] < indices[1])
+        {
+            return Err(invalid("recovered dialogue range is outside the source"));
+        }
+        if let Some(coarse) = self.original_coarse {
+            let coarse = frames(coarse)?;
+            if !known.extent.contains(coarse).map_err(invalid)?
+                || !lexical.intersects(coarse).map_err(invalid)?
+                || lexical.start().value() >= coarse.start().value()
+                || missing.end().value() > coarse.end().value()
+            {
+                return Err(invalid(
+                    "recovered dialogue does not continue its ASR reading",
+                ));
+            }
+            for index in &self.original_asr_indices {
+                let segment = known
+                    .asr_segments
+                    .get(*index)
+                    .ok_or_else(|| invalid("recovered dialogue ASR reference does not exist"))?;
+                let range = frames([segment.start, segment.end])?;
+                if !range.intersects(coarse).map_err(invalid)?
+                    || segment
+                        .dialogue_id
+                        .as_deref()
+                        .is_some_and(|id| id != self.dialogue_id)
+                {
+                    return Err(invalid(
+                        "recovered dialogue ASR reference differs from the original reading",
+                    ));
+                }
+            }
+        }
+        let emission = observed(
+            &known.observations,
+            &self.emission_id,
+            ObservationKind::CtcEmissions,
+        )?;
+        let alignment = observed(
+            &known.observations,
+            &self.alignment_id,
+            ObservationKind::CtcAlignment,
+        )?;
+        let emission_range = frames([emission.start, emission.end])?;
+        let alignment_range = frames([alignment.start, alignment.end])?;
+        if !emission_range.contains(alignment_range).map_err(invalid)?
+            || !alignment_range.contains(lexical).map_err(invalid)?
+        {
+            return Err(invalid(
+                "recovered dialogue is outside its CTC observations",
+            ));
+        }
+
+        Ok(lexical)
+    }
+}
+fn validate_independent(
+    evidence: &[IndependentEvidence],
+    known: &Bindings<'_>,
+    candidates: &[Candidate],
+) -> io::Result<()> {
+    let mut evidence_ids = BTreeSet::new();
+    for item in evidence {
+        parse_id(&item.observation_id)?;
+        check_text(&item.reason, "independent gap reason")?;
+        validate_origin(
+            Some(item.origin),
+            item.cache_key.as_deref(),
+            "invalid independent gap origin",
+        )?;
+        let range = item.range.bind(known.extent.clock())?;
+        if !known.extent.contains(range).map_err(invalid)?
+            || matches!(item.kind, IndependentEvidenceKind::Unknown)
+            || item.candidate_ids.is_empty()
+            || known
+                .observations
+                .contains_key(item.observation_id.as_str())
+            || !evidence_ids.insert(&item.observation_id)
+        {
+            return Err(invalid("invalid independent gap evidence"));
+        }
+        for id in &item.candidate_ids {
+            if !candidates.iter().any(|candidate| matches!(candidate,
+                    Candidate::Range(CandidateInput { id: candidate_id, start, end })
+                        if candidate_id == id && *start < range.end().value() && range.start().value() < *end
+                )) {
+                    return Err(invalid("independent gap evidence names an unrelated candidate"));
+                }
+        }
+    }
+
+    Ok(())
+}
 impl Document {
     fn marker_channels(
         &self,
@@ -496,159 +680,31 @@ impl Document {
                 return Err(invalid("duplicate observation id"));
             }
         }
-        let mut dialogue_positions: DialoguePositions = BTreeMap::new();
-        let mut source_asr = None;
-        let mut raw_asr_segments = Vec::new();
-        for observation in &self.observations {
-            let Some(segments) = &observation.segments else {
-                continue;
-            };
-            let source = source_asr.get_or_insert_with(Vec::new);
-            let offset = raw_asr_segments.len();
-            raw_asr_segments.extend(segments);
-            for (index, segment) in segments.iter().enumerate() {
-                let dialogue_id = segment
-                    .dialogue_id
-                    .as_ref()
-                    .filter(|_| segment.position_verified);
-                let range = match SourceRange::from_values(clock, segment.start, segment.end) {
-                    Ok(range) => range,
-                    Err(error) if dialogue_id.is_some() => return Err(invalid(error)),
-                    Err(_) => continue,
-                };
-                if let Some(id) = dialogue_id {
-                    dialogue_positions
-                        .entry(id.clone())
-                        .or_default()
-                        .push(range);
-                }
-                source.push(SourceAsrSegment {
-                    asr_index: offset + index,
-                    id: segment.observation_id.clone(),
-                    range,
-                    text: segment.text.clone(),
-                    dialogue_id: dialogue_id.cloned(),
-                    raw_dialogue_id: segment.dialogue_id.clone(),
-                    position_verified: segment.position_verified,
-                });
-            }
-        }
+
+        let SourceAsr {
+            positions: mut dialogue_positions,
+            segments: source_asr,
+            raw: asr_segments,
+        } = source_asr(&self.observations, clock)?;
+        let known = Bindings {
+            extent,
+            dialogue,
+            observations,
+            asr_segments,
+        };
         for recovered in &self.recovered_dialogue_positions {
-            parse_id(&recovered.dialogue_id)?;
-            if !dialogue.contains(recovered.dialogue_id.as_str())
-                || recovered.mean_probability_x10000 > 10_000
-                || recovered.supported_tokens > recovered.total_tokens
-                || recovered.total_tokens == 0
-            {
-                return Err(invalid("invalid recovered dialogue position"));
-            }
-            let frames = |[start, end]: [i64; 2]| {
-                SourceRange::from_values(clock, start, end).map_err(invalid)
-            };
-            let (lexical, retained, missing) = (
-                frames(recovered.lexical)?,
-                frames(recovered.retained)?,
-                frames(recovered.missing)?,
-            );
-            let prefix = recovered.kind == MarkerRecoveryKind::Prefix;
-            if !extent.contains(retained).map_err(invalid)?
-                || !retained.contains(lexical).map_err(invalid)?
-                || !lexical.contains(missing).map_err(invalid)?
-                || prefix != recovered.original_coarse.is_some()
-                || prefix == recovered.original_asr_indices.is_empty()
-                || !recovered
-                    .original_asr_indices
-                    .windows(2)
-                    .all(|indices| indices[0] < indices[1])
-            {
-                return Err(invalid("recovered dialogue range is outside the source"));
-            }
-            if let Some(coarse) = recovered.original_coarse {
-                let coarse = frames(coarse)?;
-                if !extent.contains(coarse).map_err(invalid)?
-                    || !lexical.intersects(coarse).map_err(invalid)?
-                    || lexical.start().value() >= coarse.start().value()
-                    || missing.end().value() > coarse.end().value()
-                {
-                    return Err(invalid(
-                        "recovered dialogue does not continue its ASR reading",
-                    ));
-                }
-                for index in &recovered.original_asr_indices {
-                    let segment = raw_asr_segments.get(*index).ok_or_else(|| {
-                        invalid("recovered dialogue ASR reference does not exist")
-                    })?;
-                    let range = frames([segment.start, segment.end])?;
-                    if !range.intersects(coarse).map_err(invalid)?
-                        || segment
-                            .dialogue_id
-                            .as_deref()
-                            .is_some_and(|id| id != recovered.dialogue_id)
-                    {
-                        return Err(invalid(
-                            "recovered dialogue ASR reference differs from the original reading",
-                        ));
-                    }
-                }
-            }
-            let emission = observed(
-                &observations,
-                &recovered.emission_id,
-                ObservationKind::CtcEmissions,
-            )?;
-            let alignment = observed(
-                &observations,
-                &recovered.alignment_id,
-                ObservationKind::CtcAlignment,
-            )?;
-            let emission_range = frames([emission.start, emission.end])?;
-            let alignment_range = frames([alignment.start, alignment.end])?;
-            if !emission_range.contains(alignment_range).map_err(invalid)?
-                || !alignment_range.contains(lexical).map_err(invalid)?
-            {
-                return Err(invalid(
-                    "recovered dialogue is outside its CTC observations",
-                ));
-            }
+            let lexical = recovered.bind(&known)?;
             dialogue_positions
                 .entry(recovered.dialogue_id.clone())
                 .or_default()
                 .push(lexical);
         }
-        let mut evidence_ids = BTreeSet::new();
-        for item in self.independent_gap_evidence {
-            parse_id(&item.observation_id)?;
-            check_text(&item.reason, "independent gap reason")?;
-            validate_origin(
-                Some(item.origin),
-                item.cache_key.as_deref(),
-                "invalid independent gap origin",
-            )?;
-            let range = item.range.bind(clock)?;
-            if !extent.contains(range).map_err(invalid)?
-                || !matches!(
-                    item.kind.as_str(),
-                    "non_performance" | "conflicting_alignment"
-                )
-                || item.candidate_ids.is_empty()
-                || observations.contains_key(item.observation_id.as_str())
-                || !evidence_ids.insert(item.observation_id)
-            {
-                return Err(invalid("invalid independent gap evidence"));
-            }
-            for id in item.candidate_ids {
-                if !self.candidates.iter().any(|candidate| matches!(candidate,
-                    Candidate::Range(CandidateInput { id: candidate_id, start, end })
-                        if candidate_id == &id && *start < range.end().value() && range.start().value() < *end
-                )) {
-                    return Err(invalid("independent gap evidence names an unrelated candidate"));
-                }
-            }
-        }
+
+        validate_independent(&self.independent_gap_evidence, &known, &self.candidates)?;
         let candidate_groups = self
             .candidate_groups
             .into_iter()
-            .map(|group| group.bind(clock, &dialogue, &observations))
+            .map(|group| group.bind(&known))
             .collect::<io::Result<_>>()?;
         let input = AnalysisSet {
             binding: expected.clone(),
@@ -808,21 +864,16 @@ fn validate_method(checked: &MethodIdentity, kind: ObservationKind) -> io::Resul
 }
 
 impl DiscoveryGroup {
-    fn bind(
-        self,
-        clock: Clock<Source>,
-        dialogue: &BTreeSet<&str>,
-        observations: &BTreeMap<&str, &Observation>,
-    ) -> io::Result<DiscoveryGroupInput> {
+    fn bind(self, known: &Bindings<'_>) -> io::Result<DiscoveryGroupInput> {
         check_text(&self.reason, "discovery group reason")?;
         if let DiscoveryGroupKind::Take { dialogue_id, .. }
         | DiscoveryGroupKind::DialogueKeep { dialogue_id, .. } = &self.kind
         {
-            require_dialogue(dialogue_id, dialogue)?;
+            require_dialogue(dialogue_id, &known.dialogue)?;
         }
-        let kind = self
-            .kind
-            .try_map_evidence(|evidence| bind_evidence(evidence, clock, observations))?;
+        let kind = self.kind.try_map_evidence(|evidence| {
+            bind_evidence(evidence, known.extent.clock(), &known.observations)
+        })?;
         Ok(DiscoveryGroupInput {
             id: self.group_id,
             kind,
@@ -859,7 +910,7 @@ fn bind_evidence(
 }
 
 impl Frames {
-    fn bind(self, clock: Clock<Source>) -> io::Result<SourceRange> {
+    fn bind(&self, clock: Clock<Source>) -> io::Result<SourceRange> {
         SourceRange::from_values(clock, self.start, self.end).map_err(invalid)
     }
 }
@@ -888,50 +939,4 @@ fn check_text(text: &str, description: &str) -> io::Result<()> {
         return Err(invalid(format!("missing {description}")));
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn span_group_roundtrips_optional_take_candidate() {
-        let scoped = DiscoveryGroupKind::Span {
-            candidate_id: "inside-cue-L1-1-2".into(),
-            take_candidate_id: Some("take-L1-0-9".into()),
-        };
-        let json = serde_json::to_value(&scoped).unwrap();
-        assert_eq!(json["take_candidate_id"], "take-L1-0-9");
-        let back: DiscoveryGroupKind = serde_json::from_value(json).unwrap();
-        assert!(matches!(
-            back,
-            DiscoveryGroupKind::Span {
-                take_candidate_id: Some(ref id),
-                ..
-            } if id == "take-L1-0-9"
-        ));
-
-        let plain = DiscoveryGroupKind::Span {
-            candidate_id: "outside-L1-1-2".into(),
-            take_candidate_id: None,
-        };
-        let json = serde_json::to_value(&plain).unwrap();
-        assert!(json.get("take_candidate_id").is_none());
-        let back: DiscoveryGroupKind = serde_json::from_value(json).unwrap();
-        assert!(matches!(
-            back,
-            DiscoveryGroupKind::Span {
-                take_candidate_id: None,
-                ..
-            }
-        ));
-        assert!(
-            serde_json::from_value::<DiscoveryGroupKind>(serde_json::json!({
-                "kind": "span",
-                "candidate_ids": ["c"],
-                "take_candidate_id": null,
-            }))
-            .is_err()
-        );
-    }
 }
