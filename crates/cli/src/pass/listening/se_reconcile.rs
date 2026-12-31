@@ -5,12 +5,16 @@ use otohane_render::program::LoudnessRatio;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::super::{build_report, checks::CheckReceipt, digest, read};
+use super::super::{
+    build_report,
+    checks::CheckReceipt,
+    digest,
+    publication::{SE_PLACEMENTS_FILE, SE_PLACEMENTS_SCHEMA},
+    read,
+};
 use super::normalized_hash;
 use crate::util::invalid;
 
-pub(super) const PLACEMENTS_FILE: &str = "se-placements.json";
-pub(super) const PLACEMENTS_SCHEMA: &str = "otohane.se-placements.v2";
 pub(super) const SE_RECONCILE_RADIUS_MS: u64 = 2_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -139,15 +143,15 @@ pub(super) fn load_placements(
         ));
     }
     let timeline: TimelineSe = serde_json::from_slice(&timeline_bytes).map_err(invalid)?;
-    let placements = match fs::symlink_metadata(build_dir.join(PLACEMENTS_FILE)) {
+    let placements = match fs::symlink_metadata(build_dir.join(SE_PLACEMENTS_FILE)) {
         Ok(meta) if otohane_foundation::platform::link(&meta) || !meta.is_file() => {
             return Err(invalid("SE placements must be a regular file"))
         }
         Ok(_) => {
             let published: PlacementsFile =
-                serde_json::from_slice(&read(&build_dir.join(PLACEMENTS_FILE))?)
+                serde_json::from_slice(&read(&build_dir.join(SE_PLACEMENTS_FILE))?)
                     .map_err(invalid)?;
-            if published.schema != PLACEMENTS_SCHEMA {
+            if published.schema != SE_PLACEMENTS_SCHEMA {
                 return Err(invalid("SE placements have an unknown schema"));
             }
             if normalized_hash(&published.timeline_sha256)? != timeline_sha {
@@ -635,10 +639,10 @@ mod tests {
         );
 
         let publish = |placements: Value| {
-            let published = json!({"schema": PLACEMENTS_SCHEMA, "timeline_sha256": timeline_sha,
+            let published = json!({"schema": SE_PLACEMENTS_SCHEMA, "timeline_sha256": timeline_sha,
                 "placements": placements, "stops":[]});
             fs::write(
-                build.join(PLACEMENTS_FILE),
+                build.join(SE_PLACEMENTS_FILE),
                 serde_json::to_vec(&published).unwrap(),
             )
             .unwrap();

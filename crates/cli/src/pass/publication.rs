@@ -20,6 +20,9 @@ use serde_json::{json, Value};
 use super::{build_report::BuildReceipt, digest, read};
 use crate::workflow::Status;
 
+pub(super) const SE_PLACEMENTS_FILE: &str = "se-placements.json";
+pub(super) const SE_PLACEMENTS_SCHEMA: &str = "otohane.se-placements.v2";
+
 pub(super) fn track_in_work<'a>(work: &'a Work, snapshot: &InputSnapshot) -> io::Result<&'a Track> {
     let binding = snapshot.source_binding();
     if work.work_id != binding.work_id().as_str()
@@ -182,9 +185,9 @@ pub(super) fn write_public_views(
         }),
     )?;
     write_json(
-        &stage.join("se-placements.json"),
+        &stage.join(SE_PLACEMENTS_FILE),
         &json!({
-            "schema": "otohane.se-placements.v2",
+            "schema": SE_PLACEMENTS_SCHEMA,
             "timeline_sha256": receipt.timeline_sha256,
             "placements": timeline["se"],
             "stops": se_stops,
