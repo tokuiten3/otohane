@@ -5,9 +5,7 @@ use otohane_plan::snapshot::ContentHash;
 
 use crate::util::invalid;
 
-const SF_FORMAT_SUBMASK: i32 = 0xffff;
-const SF_FORMAT_PCM_16: i32 = 0x0002;
-const SF_FORMAT_PCM_24: i32 = 0x0003;
+use otohane_audio::media::wave::SampleFormat;
 
 pub(crate) fn with_pcm_wav<T>(
     audio: &Path,
@@ -16,8 +14,8 @@ pub(crate) fn with_pcm_wav<T>(
 ) -> io::Result<T> {
     with_verified_audio(audio, sha, |reader| {
         if !matches!(
-            reader.info().format & SF_FORMAT_SUBMASK,
-            SF_FORMAT_PCM_16 | SF_FORMAT_PCM_24
+            reader.info().sample_format,
+            SampleFormat::Pcm16 | SampleFormat::Pcm24
         ) {
             return Err(invalid("切る音は PCM 16 bit か 24 bit の WAV であること"));
         }

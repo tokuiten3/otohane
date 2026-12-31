@@ -46,13 +46,7 @@ pub(super) fn scan_soundcraft_wav(
         return Err("WAV PCM data length mismatch".into());
     }
     let info = otohane_audio::media::audio_io::sound_info(path).map_err(|e| e.detail)?;
-    if (
-        info.samplerate,
-        info.channels,
-        info.frames,
-        info.subtype.as_str(),
-    ) != (48000, 2, frame_count, "PCM_24")
-    {
+    if (info.samplerate, info.channels, info.frames, info.pcm24) != (48000, 2, frame_count, true) {
         return Err(format!(
             "SoundCraft WAV geometry/format mismatch: {}",
             path.file_name().unwrap_or_default().to_string_lossy()

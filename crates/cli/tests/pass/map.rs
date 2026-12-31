@@ -230,7 +230,7 @@ fn map_connects_archived_observations_to_listening_wavs_and_a_full_draft() {
             (info.sample_rate, info.channels, info.frames),
             (RATE, 2, length as u64)
         );
-        assert_eq!(info.format & 0xffff, 3);
+        assert!(info.is_pcm24());
         reader
     };
     let assert_gain = |reader: &mut AudioReader, at: i64, right: i16, gain_db: f64| {

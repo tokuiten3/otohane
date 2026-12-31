@@ -251,7 +251,7 @@ mod tests {
             frames: 96_000,
             sample_rate: 48_000,
             channels: 2,
-            format: 3,
+            sample_format: otohane_audio::media::wave::SampleFormat::Pcm24,
         };
         let pack_sha = "dd".repeat(32);
         let pcm_sha = "ee".repeat(32);

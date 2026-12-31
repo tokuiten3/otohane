@@ -1,5 +1,5 @@
 use crate::{
-    audio::{read_all_frames, with_verified_audio, AudioInfo},
+    audio::{read_all_frames, with_verified_audio},
     invalid,
     snapshot::hash_path,
 };
@@ -122,39 +122,18 @@ impl RateKey {
 
 #[test]
 fn reported_sample_names_are_stable() {
+    use otohane_audio::media::wave::SampleFormat::*;
     for (format, name) in [
-        (5, "PCM_U8"),
-        (2, "PCM_16"),
-        (3, "PCM_24"),
-        (4, "PCM_32"),
-        (6, "FLOAT"),
-        (7, "DOUBLE"),
+        (PcmU8, "PCM_U8"),
+        (Pcm16, "PCM_16"),
+        (Pcm24, "PCM_24"),
+        (Pcm32, "PCM_32"),
+        (Float32, "FLOAT"),
+        (Float64, "DOUBLE"),
     ] {
-        assert_eq!(
-            source_subtype(AudioInfo {
-                frames: 1,
-                channels: 1,
-                sample_rate: 48000,
-                format
-            }),
-            name
-        );
+        assert_eq!(format.name(), name);
     }
 }
-
-fn source_subtype(info: AudioInfo) -> &'static str {
-    match info.format & 0xffff {
-        1 => "PCM_S8",
-        2 => "PCM_16",
-        3 => "PCM_24",
-        4 => "PCM_32",
-        5 => "PCM_U8",
-        6 => "FLOAT",
-        7 => "DOUBLE",
-        _ => "n/a",
-    }
-}
-
 fn pcm24(sample: f64) -> (i32, bool) {
     let scaled = (sample * 8_388_608.0).round_ties_even();
     let clamped = scaled.clamp(-8_388_608.0, 8_388_607.0);
@@ -232,7 +211,7 @@ pub fn timeline_rate_media(
                 sample_rate: info.sample_rate,
                 frame_count: info.frames,
                 channels: info.channels,
-                subtype: source_subtype(info).into(),
+                subtype: info.sample_format.name().into(),
             },
             output: Output {
                 name,

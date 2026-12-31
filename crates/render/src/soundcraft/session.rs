@@ -185,7 +185,7 @@ pub(super) fn absolute(path: &Path) -> Result<PathBuf, SoundcraftError> {
 }
 fn file_format(path: &Path) -> Result<&'static str, String> {
     let info = otohane_audio::media::audio_io::sound_info(path).map_err(|e| e.to_string())?;
-    match info.format_major().unwrap_or("n/a") {
+    match info.container.name() {
         "WAV" | "WAVEX" => Ok("Wav"),
         "AIFF" => Ok("Aiff"),
         "FLAC" => Ok("Flac"),

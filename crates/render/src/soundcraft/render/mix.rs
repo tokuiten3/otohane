@@ -549,12 +549,7 @@ pub fn render(
     let paths = [stems.join("voice.wav"), stems.join("se.wav")];
     for (path, expected) in paths.iter().zip(hashes) {
         let info = sound_info(path).map_err(|e| e.detail)?;
-        if (
-            info.samplerate,
-            info.channels,
-            info.frames,
-            info.subtype.as_str(),
-        ) != (48000, 2, frames, "PCM_24")
+        if (info.samplerate, info.channels, info.frames, info.pcm24) != (48000, 2, frames, true)
             || &session::file_sha256(path)? != expected
         {
             return Err(format!("stem differs from build: {}", path.display()).into());

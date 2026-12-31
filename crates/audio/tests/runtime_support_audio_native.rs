@@ -23,7 +23,7 @@ fn float32_native_read() {
     );
     std::fs::write(&path, bytes).unwrap();
     let info = sound_info(&path).unwrap();
-    assert_eq!(info.format_major(), Some("WAV"));
+    assert_eq!(info.container.name(), "WAV");
     assert_eq!((info.samplerate, info.channels, info.frames), (48000, 2, 2));
 }
 
@@ -58,7 +58,7 @@ fn pcm24_stream_keeps_high_bytes_interleaving_and_frame_offsets() {
     let bytes = std::fs::read(&path).unwrap();
     assert_eq!(&bytes[44..50], &[0, 0, 128, 255, 255, 127]);
     let mut reader = AudioReader::open(std::fs::File::open(&path).unwrap()).unwrap();
-    assert_eq!(reader.info().format, 0x010003);
+    assert!(reader.info().is_pcm24());
     assert!(reader.read_frames(&mut [0.]).is_err());
     assert!(reader.seek_frame(4).is_err());
     let mut frame = [0.; 2];
@@ -91,7 +91,7 @@ fn flac_stream_info_gives_stereo_geometry() {
     ]);
     std::fs::write(&path, stream).unwrap();
     let info = sound_info(&path).unwrap();
-    assert_eq!(info.format_major(), Some("FLAC"));
+    assert_eq!(info.container.name(), "FLAC");
     assert_eq!((info.channels, info.frames), (2, 3));
 }
 
@@ -100,11 +100,11 @@ fn flac_stream_info_gives_stereo_geometry() {
 fn foreign_containers_keep_their_exact_length() {
     let dir = tempfile::tempdir().unwrap();
     for (name, codec, major) in [
-        ("a.mp3", "libmp3lame", Some("MP3")),
-        ("a.w64", "pcm_s16le", Some("W64")),
-        ("ulaw.wav", "pcm_mulaw", Some("WAV")),
-        ("a.aiff", "pcm_s16be", Some("AIFF")),
-        ("a.m4a", "alac", None),
+        ("a.mp3", "libmp3lame", "MP3"),
+        ("a.w64", "pcm_s16le", "W64"),
+        ("ulaw.wav", "pcm_mulaw", "WAV"),
+        ("a.aiff", "pcm_s16be", "AIFF"),
+        ("a.m4a", "alac", "n/a"),
     ] {
         let path = dir.path().join(name);
         let status = std::process::Command::new("ffmpeg")
@@ -116,7 +116,7 @@ fn foreign_containers_keep_their_exact_length() {
             .unwrap();
         assert!(status.success(), "{name}");
         let info = sound_info(&path).unwrap();
-        assert_eq!(info.format_major(), major, "{name}");
+        assert_eq!(info.container.name(), major, "{name}");
         assert_eq!(info.frames, 62_400, "{name}");
     }
 }

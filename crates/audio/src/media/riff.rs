@@ -31,7 +31,6 @@ fn seek_forward(file: &mut File, n: u64) -> io::Result<()> {
 pub struct WaveLayout {
     pub info: super::wave::AudioInfo,
     pub extensible: bool,
-    pub(super) width: usize,
     pub data_offset: u64,
     pub data_bytes: u64,
 }
@@ -196,31 +195,24 @@ pub(super) fn probe_layout(file: &mut File) -> io::Result<WaveLayout> {
         return Err(bad("RF64 sample count disagrees with data"));
     }
     file.seek(SeekFrom::Start(0))?;
-    let subtype = match (tag, bits) {
-        (1, 8) => 5,
-        (1, 16) => 2,
-        (1, 24) => 3,
-        (1, 32) => 4,
-        (3, 32) => 6,
-        (3, 64) => 7,
+    use super::wave::SampleFormat;
+    let sample_format = match (tag, bits) {
+        (1, 8) => SampleFormat::PcmU8,
+        (1, 16) => SampleFormat::Pcm16,
+        (1, 24) => SampleFormat::Pcm24,
+        (1, 32) => SampleFormat::Pcm32,
+        (3, 32) => SampleFormat::Float32,
+        (3, 64) => SampleFormat::Float64,
         _ => return Err(bad("unsupported WAV encoding")),
-    };
-    let major = if rf64 {
-        0x220000
-    } else if extensible {
-        0x130000
-    } else {
-        0x010000
     };
     Ok(WaveLayout {
         info: super::wave::AudioInfo {
-            format: major | subtype,
+            sample_format,
             sample_rate: rate as u32,
             channels: channels as u32,
             frames,
         },
         extensible,
-        width: width as usize,
         data_offset: data_offset.ok_or_else(|| bad("missing data offset"))?,
         data_bytes: data,
     })
