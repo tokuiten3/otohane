@@ -610,31 +610,22 @@ mod tests {
     }
 
     fn splice_envelope(
+        window: i64,
         levels: Vec<f32>,
         floor: f32,
         quiet_below: f32,
         mint_below: f32,
     ) -> Envelope {
-        let frames = levels.len() as i64 * 100;
+        let frames = levels.len() as i64 * window;
         Envelope {
             frames,
-            window: 100,
+            window,
             levels,
             floor,
             quiet_below,
             mint_quiet_below: mint_below,
             audible: vec![],
         }
-    }
-
-    #[test]
-    fn valley_method_accepts_local_v2_only() {
-        assert!(matches!(
-            serde_json::from_str::<ValleyMethod>("\"local_v2\"").unwrap(),
-            ValleyMethod::LocalV2
-        ));
-        assert!(serde_json::from_str::<ValleyMethod>("\"legacy\"").is_err());
-        assert!(serde_json::from_str::<ValleyMethod>("\"unknown\"").is_err());
     }
 
     #[test]
@@ -786,33 +777,33 @@ mod tests {
 
     #[test]
     fn loud_splice_requires_both_complete_sides_and_any_crossing_window() {
-        let loud = splice_envelope(vec![-30.0; 6], -78.0, -62.0, -60.0);
+        let loud = splice_envelope(100, vec![-30.0; 6], -78.0, -62.0, -60.0);
         assert!(loud.loud_splice_at(300, [0, 600]).is_some());
         for (before, after) in [(-70.0, -30.0), (-30.0, -70.0), (-200.0, -200.0)] {
             let mut levels = vec![-30.0; 6];
             levels[2] = before;
             levels[3] = after;
-            assert!(splice_envelope(levels, -78.0, -62.0, -60.0)
+            assert!(splice_envelope(100, levels, -78.0, -62.0, -60.0)
                 .loud_splice_at(300, [0, 600])
                 .is_none());
         }
         let mut crossing = vec![-30.0; 6];
         crossing[3] = -70.0;
-        assert!(splice_envelope(crossing, -78.0, -62.0, -60.0)
+        assert!(splice_envelope(100, crossing, -78.0, -62.0, -60.0)
             .loud_splice_at(350, [0, 600])
             .is_none());
 
         let mut levels = vec![-30.0; 6];
         levels[2] = -44.2;
         levels[3] = -44.2;
-        assert!(splice_envelope(levels, -77.61, -62.0, -60.0)
+        assert!(splice_envelope(100, levels, -77.61, -62.0, -60.0)
             .loud_splice_at(300, [0, 600])
             .is_some());
         for level in [-57.0, -48.01, -200.0] {
-            let levels = splice_envelope(vec![level; 6], -78.0, -62.0, -60.0);
+            let levels = splice_envelope(100, vec![level; 6], -78.0, -62.0, -60.0);
             assert!(levels.loud_splice_at(300, [0, 600]).is_none());
         }
-        let exact = splice_envelope(vec![-48.0; 6], -78.0, -62.0, -60.0)
+        let exact = splice_envelope(100, vec![-48.0; 6], -78.0, -62.0, -60.0)
             .loud_splice_at(300, [0, 600])
             .unwrap();
         assert_eq!(exact.threshold_dbfs_centi, -4_800);
@@ -821,13 +812,13 @@ mod tests {
 
     #[test]
     fn loud_splice_threshold_never_falls_below_quiet_or_noise_floor_margin() {
-        let high_floor = splice_envelope(vec![-45.0; 6], -55.0, -40.0, -35.0);
+        let high_floor = splice_envelope(100, vec![-45.0; 6], -55.0, -40.0, -35.0);
         assert!(high_floor.loud_splice_at(300, [0, 600]).is_none());
-        let high_floor_loud = splice_envelope(vec![-30.0; 6], -55.0, -40.0, -35.0)
+        let high_floor_loud = splice_envelope(100, vec![-30.0; 6], -55.0, -40.0, -35.0)
             .loud_splice_at(300, [0, 600])
             .unwrap();
         assert_eq!(high_floor_loud.threshold_dbfs_centi, -3_500);
-        let high_quiet = splice_envelope(vec![-29.0; 6], -78.0, -30.0, -60.0)
+        let high_quiet = splice_envelope(100, vec![-29.0; 6], -78.0, -30.0, -60.0)
             .loud_splice_at(300, [0, 600])
             .unwrap();
         assert_eq!(high_quiet.threshold_dbfs_centi, -3_000);
@@ -837,12 +828,7 @@ mod tests {
     fn loud_splice_rejects_unmeasurable_edges_without_panicking() {
         let levels = Envelope {
             frames: 750,
-            window: 100,
-            levels: vec![-30.0; 8],
-            floor: -78.0,
-            quiet_below: -62.0,
-            mint_quiet_below: -60.0,
-            audible: vec![],
+            ..splice_envelope(100, vec![-30.; 8], -78., -62., -60.)
         };
         for (frame, bounds) in [
             (0, [0, 750]),
@@ -859,15 +845,7 @@ mod tests {
     fn loud_splice_window_grid_is_time_based() {
         for rate in [44_100, 48_000, 96_000] {
             let window = window_frames(rate) as i64;
-            let levels = Envelope {
-                frames: window * 8,
-                window,
-                levels: vec![-30.0; 8],
-                floor: -78.0,
-                quiet_below: -62.0,
-                mint_quiet_below: -60.0,
-                audible: vec![],
-            };
+            let levels = splice_envelope(window, vec![-30.; 8], -78., -62., -60.);
             assert!(levels.loud_splice_at(window * 4, [0, window * 8]).is_some());
         }
     }
@@ -879,7 +857,7 @@ mod tests {
             if let Some((index, level)) = edit {
                 levels[index] = level;
             }
-            splice_envelope(levels, -78.0, -62.0, -60.0)
+            splice_envelope(100, levels, -78.0, -62.0, -60.0)
         };
         let bounds = [0, 600];
         let quiet = sample(-30.0, Some((3, -65.0)));
@@ -916,15 +894,7 @@ mod tests {
         let window = 960;
         let mut levels = vec![-30.0; 30];
         levels[25] = -70.0;
-        let quiet = Envelope {
-            frames: window * 30,
-            window,
-            levels,
-            floor: -78.0,
-            quiet_below: -62.0,
-            mint_quiet_below: -60.0,
-            audible: vec![],
-        };
+        let quiet = splice_envelope(window, levels, -78., -62., -60.);
         let frame = window * 5 + window / 2;
         let candidate = quiet
             .nearest_mintable_quiet_valley(frame, [0, quiet.frames], 48_000, -4_800)

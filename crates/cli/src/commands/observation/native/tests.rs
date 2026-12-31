@@ -92,13 +92,15 @@ fn write_machine_config(
     second_url: &str,
     when_unavailable: Option<&str>,
 ) {
-    let policy = when_unavailable.unwrap_or("fail");
+    let policy = when_unavailable
+        .map(|v| format!(r#"when_unavailable = "{v}""#))
+        .unwrap_or_default();
     let config = format!(
         r#"schema = "otohane.machine.v1"
 
 [asr]
 order = ["first", "second"]
-when_unavailable = "{policy}"
+{policy}
 
 [asr.providers.first]
 provider = "openai-compatible"

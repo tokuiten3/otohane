@@ -786,26 +786,15 @@ mod tests {
     use super::*;
     use otohane_foundation::config::STATE_DIR;
 
-    #[test]
-    fn explicit_mix_reference_uses_frozen_gain_reference_without_mtime() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let output = dir.path().join("build");
-        let state_dir = output.join(STATE_DIR);
-        fs::create_dir_all(&state_dir).expect("mkdir state");
-        fs::write(
-            state_dir.join("gain-reference.json"),
-            r#"{"schema":"otohane.gain-reference.v1","voice_median_lufs":-30.0,"output_lufs":-23.0,"peak_ceiling_dbfs":-1.0}"#,
-        )
-        .expect("write gain-reference");
-
-        let reference = MixReference::load_explicit(&output, &["demo_Tr1".to_owned()], None)
-            .expect("load explicit reference");
-        assert!((reference.voice_median_lufs - (-30.0)).abs() < 1e-12);
-        assert!((reference.common_gain_db - 7.0).abs() < 1e-12);
-        assert!(matches!(
-            reference.origin,
-            MixOrigin::FrozenGainReference { .. }
-        ));
+    use crate::commands::se::fixture::{tone, write_work};
+    fn request(work: &Path, out: PathBuf) -> AuditionRequest {
+        AuditionRequest {
+            work: work.to_owned(),
+            out,
+            build_report: None,
+            steps: vec![0.],
+            cache: None,
+        }
     }
 
     #[test]
@@ -822,6 +811,11 @@ mod tests {
         .expect("write quantizable ref");
         let reference = MixReference::load_explicit(&output, &[], None).expect("load quantized");
         assert_eq!(reference.common_gain_db, 2.0);
+        assert_eq!(reference.voice_median_lufs, -25.);
+        assert!(matches!(
+            reference.origin,
+            MixOrigin::FrozenGainReference { .. }
+        ));
 
         fs::write(
             state_dir.join("gain-reference.json"),
@@ -990,14 +984,7 @@ mod tests {
         let lib_dir = root.join("se_lib");
         fs::create_dir_all(&lib_dir).expect("mkdir lib");
         let wav_path = lib_dir.join("click.wav");
-        let samples: Vec<i32> = (0..4_800)
-            .map(|i| {
-                ((2.0 * std::f64::consts::PI * 440.0 * i as f64 / 48_000.0).sin()
-                    * 0.1
-                    * f64::from(i32::MAX)) as i32
-            })
-            .collect();
-        otohane_audio::media::wave::write_pcm24(&wav_path, &samples, 48_000, 1).expect("write wav");
+        tone(&wav_path, 4800, 1);
         let sha = otohane_io::snapshot::hash_path(&wav_path)
             .expect("hash wav")
             .to_hex();
@@ -1019,8 +1006,11 @@ mod tests {
         .expect("write lib");
 
         let work = root.join("work");
-        fs::create_dir_all(work.join("script")).expect("mkdir script");
-        fs::write(work.join("script/Tr1.txt"), "[SE: クリック]\n").expect("write script");
+        write_work(
+            &work,
+            "[SE: クリック]\n",
+            "  libraries: [../se_lib/library.yaml]\n  labels: se_labels.yaml",
+        );
         fs::write(
             work.join("se_labels.yaml"),
             concat!(
@@ -1035,32 +1025,9 @@ mod tests {
             ),
         )
         .expect("write labels");
-        fs::write(
-            work.join("otohane.yaml"),
-            concat!(
-                "schema: otohane.work.v1\n",
-                "work_id: demo\n",
-                "script: script/{track}.txt\n",
-                "se:\n",
-                "  libraries: [../se_lib/library.yaml]\n",
-                "  labels: se_labels.yaml\n",
-                "tracks:\n",
-                "  - id: Tr1\n",
-                "    audio:\n",
-                "      edit: recording/Tr1.wav\n",
-            ),
-        )
-        .expect("write work");
 
         let out = root.join("audition_out");
-        let manifest = run_explicit(AuditionRequest {
-            work,
-            out,
-            build_report: None,
-            steps: vec![0.0],
-            cache: None,
-        })
-        .expect("run audition");
+        let manifest = run_explicit(request(&work, out)).expect("run audition");
         let entries = manifest["entries"].as_array().expect("entries");
         let click = entries
             .iter()
@@ -1086,20 +1053,11 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path().canonicalize().expect("canonicalize");
         let work = root.join("work");
-        fs::create_dir_all(work.join("script")).expect("mkdir script");
-        fs::create_dir_all(work.join("se")).expect("mkdir se");
         fs::create_dir_all(work.join("build").join(STATE_DIR)).expect("mkdir state");
 
         let wav_path = work.join("se/tap.wav");
-        let samples: Vec<i32> = (0..4_800)
-            .map(|i| {
-                ((2.0 * std::f64::consts::PI * 440.0 * i as f64 / 48_000.0).sin()
-                    * 0.1
-                    * f64::from(i32::MAX)) as i32
-            })
-            .collect();
-        otohane_audio::media::wave::write_pcm24(&wav_path, &samples, 48_000, 1).expect("write wav");
-        fs::write(work.join("script/Tr1.txt"), "[SE: タップ]\n").expect("write script");
+        tone(&wav_path, 4800, 1);
+        write_work(&work, "[SE: タップ]\n", "  labels: se_labels.yaml");
         fs::write(
             work.join("se_labels.yaml"),
             concat!(
@@ -1111,22 +1069,7 @@ mod tests {
             ),
         )
         .expect("write labels");
-        fs::write(
-            work.join("otohane.yaml"),
-            concat!(
-                "schema: otohane.work.v1\n",
-                "work_id: demo\n",
-                "output: build\n",
-                "script: script/{track}.txt\n",
-                "se:\n",
-                "  labels: se_labels.yaml\n",
-                "tracks:\n",
-                "  - id: Tr1\n",
-                "    audio:\n",
-                "      edit: recording/Tr1.wav\n",
-            ),
-        )
-        .expect("write work");
+
         fs::write(
             work.join("build").join(STATE_DIR).join("gain-reference.json"),
             r#"{"schema":"otohane.gain-reference.v1","voice_median_lufs":-24.0,"output_lufs":-23.0,"peak_ceiling_dbfs":-1.0}"#,
@@ -1134,17 +1077,8 @@ mod tests {
         .expect("write gain-reference");
 
         let out = root.join("audition_out");
-        let manifest = run_explicit_with_machine_home(
-            AuditionRequest {
-                work,
-                out,
-                build_report: None,
-                steps: vec![0.0],
-                cache: None,
-            },
-            None,
-        )
-        .expect("run audition");
+        let manifest =
+            run_explicit_with_machine_home(request(&work, out), None).expect("run audition");
         let entries = manifest["entries"].as_array().expect("entries");
         let tap = entries
             .iter()
@@ -1175,18 +1109,9 @@ mod tests {
         .expect("write machine config");
 
         let work = root.join("work");
-        fs::create_dir_all(work.join("script")).expect("mkdir script");
-        fs::create_dir_all(work.join("se")).expect("mkdir se");
         let wav_path = work.join("se/direct.wav");
-        let samples: Vec<i32> = (0..4_800)
-            .map(|i| {
-                ((2.0 * std::f64::consts::PI * 440.0 * i as f64 / 48_000.0).sin()
-                    * 0.1
-                    * f64::from(i32::MAX)) as i32
-            })
-            .collect();
-        otohane_audio::media::wave::write_pcm24(&wav_path, &samples, 48_000, 1).expect("write wav");
-        fs::write(work.join("script/Tr1.txt"), "[SE: 直接]\n").expect("write script");
+        tone(&wav_path, 4800, 1);
+        write_work(&work, "[SE: 直接]\n", "  labels: se_labels.yaml");
         fs::write(
             work.join("se_labels.yaml"),
             concat!(
@@ -1198,34 +1123,10 @@ mod tests {
             ),
         )
         .expect("write labels");
-        fs::write(
-            work.join("otohane.yaml"),
-            concat!(
-                "schema: otohane.work.v1\n",
-                "work_id: demo\n",
-                "script: script/{track}.txt\n",
-                "se:\n",
-                "  labels: se_labels.yaml\n",
-                "tracks:\n",
-                "  - id: Tr1\n",
-                "    audio:\n",
-                "      edit: recording/Tr1.wav\n",
-            ),
-        )
-        .expect("write work");
 
         let out = root.join("audition_out");
-        let manifest = run_explicit_with_machine_home(
-            AuditionRequest {
-                work: work.clone(),
-                out,
-                build_report: None,
-                steps: vec![0.0],
-                cache: None,
-            },
-            Some(&machine_home),
-        )
-        .expect("direct-path-only work must ignore broken machine default library");
+        let manifest = run_explicit_with_machine_home(request(&work, out), Some(&machine_home))
+            .expect("direct-path-only work must ignore broken machine default library");
         assert_eq!(manifest["entries"].as_array().expect("entries").len(), 1);
 
         fs::write(
@@ -1240,13 +1141,7 @@ mod tests {
         )
         .expect("write asset labels");
         let err = run_explicit_with_machine_home(
-            AuditionRequest {
-                work,
-                out: root.join("audition_out_err"),
-                build_report: None,
-                steps: vec![0.0],
-                cache: None,
-            },
+            request(&work, root.join("audition_out_err")),
             Some(&machine_home),
         )
         .expect_err("library-referencing work must consult machine default library");

@@ -545,8 +545,9 @@ mod tests {
 
     #[test]
     fn load_drop_ledger_supports_multi_speaker_u2m_txt_script() {
-        let (root, _) =
-            crate::commands::map::regression_tests::u2m_multi_speaker_fixture().expect("u2m");
+        let root = crate::commands::map::tests::u2m_multi_speaker_fixture()
+            .expect("u2m")
+            .root;
         let dir = root.path();
         let edit_path = dir.join("edit.v4.json");
         crate::commands::propose::run(&[

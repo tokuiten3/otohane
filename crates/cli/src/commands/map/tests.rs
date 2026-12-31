@@ -166,7 +166,7 @@ fn a_clean_take_two_uses_recovered_ranges_without_a_dialogue_outside_finding() {
 }
 
 #[test]
-fn map_valley_method_defaults_old_catalogs_to_legacy() {
+fn old_catalogs_default_to_local_v2_and_other_methods_are_rejected() {
     let map = Map {
         schema: SCHEMA.into(),
         work_id: "synthetic".into(),
@@ -266,7 +266,7 @@ fn mid_line_retake_gap_bridges_only_without_intervening_lines() {
     );
 }
 
-pub(in crate::commands) struct MultiSpeakerFixture {
+pub(crate) struct MultiSpeakerFixture {
     pub root: tempfile::TempDir,
     pub analysis_dir: PathBuf,
 }
@@ -361,10 +361,6 @@ pub(in crate::commands) fn multi_speaker_fixture(
 ) -> io::Result<MultiSpeakerFixture> {
     let root = tempfile::tempdir()?;
     let dir = root.path();
-    let rate = 48_000u32;
-    let frames = 4 * i64::from(rate);
-    write_pcm24_tone_wav(&dir.join("a.wav"), rate, frames, [48_000, 96_000])?;
-    write_pcm24_tone_wav(&dir.join("b.wav"), rate, frames, [48_000, 96_000])?;
     fs::write(
         dir.join("script.yaml"),
         "schema: otohane.script.v1\nvariant: recording\ncast: {a: {}, b: {}}\ntimeline:\n  - id: b0001\n    kind: utterance\n    speaker: a\n    text: はじめのことばです\n  - id: b0002\n    kind: utterance\n    speaker: b\n    text: つぎのことばです\n",
@@ -373,6 +369,17 @@ pub(in crate::commands) fn multi_speaker_fixture(
         dir.join("otohane.yaml"),
         "schema: otohane.work.v1\nwork_id: synthetic\noutput: build\ncast:\n  a: {name: A}\n  b: {name: B}\nscript: script.yaml\ntracks:\n  - id: Tr1\n    voices:\n      a: {edit: a.wav, reference_lufs: -24}\n      b: {edit: b.wav, reference_lufs: -24}\n",
     )?;
+    analyze_lanes(root, [asr_a, asr_b])
+}
+fn analyze_lanes(
+    root: tempfile::TempDir,
+    rows: [&[([i64; 2], &str)]; 2],
+) -> io::Result<MultiSpeakerFixture> {
+    let dir = root.path();
+    let rate = 48_000u32;
+    let frames = 4 * i64::from(rate);
+    write_pcm24_tone_wav(&dir.join("a.wav"), rate, frames, [48_000, 96_000])?;
+    write_pcm24_tone_wav(&dir.join("b.wav"), rate, frames, [48_000, 96_000])?;
     let work = Work::load(dir)?;
     let paths = crate::pass::destinations::WorkPaths::from_work(&work);
     let analysis_dir = paths.analysis_dir("Tr1", None);
@@ -382,7 +389,7 @@ pub(in crate::commands) fn multi_speaker_fixture(
         .find(|t| t.name == "Tr1")
         .ok_or_else(|| invalid("missing Tr1"))?;
     let ctx = otohane_io::work::PreparationContext::discover();
-    for (lane, asr_rows) in track.lanes().into_iter().zip([asr_a, asr_b]) {
+    for (lane, asr_rows) in track.lanes().into_iter().zip(rows) {
         let prepared = work.prepare_lane(
             &lane,
             otohane_io::work::PrepareOptions {
@@ -456,4 +463,93 @@ fn multi_speaker_map_without_speaker_writes_all_lanes_without_escaping() {
     .expect("single map");
     assert_eq!(single["schema"], serde_json::json!(SCHEMA));
     assert!(single_out.join(MANIFEST).is_file());
+}
+
+pub(crate) fn u2m_multi_speaker_fixture() -> io::Result<MultiSpeakerFixture> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path();
+    fs::write(
+        dir.join("script.txt"),
+        "トラック1：挨拶\n葵：はじめのことばです\n凛：つぎのことばです\n",
+    )?;
+    fs::write(
+            dir.join("otohane.yaml"),
+            "schema: otohane.work.v1\nwork_id: synthetic\noutput: build\ncast:\n  a: {name: 葵}\n  b: {name: 凛}\nscript: script.txt\ntracks:\n  - id: Tr1\n    voices:\n      a: {edit: a.wav, reference_lufs: -24}\n      b: {edit: b.wav, reference_lufs: -24}\n",
+        )?;
+    analyze_lanes(
+        root,
+        [
+            &[([48000, 96000], "はじめのことばです")],
+            &[([48000, 96000], "つぎのことばです")],
+        ],
+    )
+}
+
+#[test]
+fn map_uses_work_paths_defaults_when_analysis_and_out_omitted() {
+    let fixture = multi_speaker_fixture(
+        &[([48_000, 96_000], "はじめのことばです")],
+        &[([48_000, 96_000], "つぎのことばです")],
+    )
+    .expect("multi_speaker_fixture");
+    let report = run(MapArguments {
+        speaker: None,
+        work: fixture.root.path().to_path_buf(),
+        track: "Tr1".into(),
+        analysis: None,
+        out: None,
+    })
+    .expect("map with WorkPaths defaults");
+    assert_eq!(report["schema"], serde_json::json!("otohane.map.batch.v1"));
+    let default_map = fixture
+        .root
+        .path()
+        .join("build")
+        .join("tracks")
+        .join("Tr1")
+        .join("map");
+    assert!(default_map.join("a").join(MANIFEST).is_file());
+    assert!(default_map.join("b").join(MANIFEST).is_file());
+}
+
+#[test]
+fn map_and_propose_lane_support_multi_speaker_u2m_txt_scripts() {
+    let MultiSpeakerFixture { root, analysis_dir } =
+        u2m_multi_speaker_fixture().expect("u2m fixture");
+    let dir = root.path();
+    let work = Work::load(dir).expect("load u2m work");
+    let track = work.tracks.iter().find(|t| t.name == "Tr1").expect("Tr1");
+
+    let batch_out = dir.join("u2m-maps");
+    let report = run(MapArguments {
+        speaker: None,
+        work: dir.to_path_buf(),
+        track: "Tr1".into(),
+        analysis: None,
+        out: Some(batch_out.clone()),
+    })
+    .expect("batch map u2m txt");
+    assert_eq!(report["speakers"], serde_json::json!(["a", "b"]));
+
+    let single_out = dir.join("u2m-map-a");
+    let single = run(MapArguments {
+        speaker: Some("a".into()),
+        work: dir.to_path_buf(),
+        track: "Tr1".into(),
+        analysis: None,
+        out: Some(single_out.clone()),
+    })
+    .expect("single map u2m txt");
+    assert_eq!(single["schema"], serde_json::json!(SCHEMA));
+
+    let lane_a = track.lanes().into_iter().next().expect("lane a");
+    let proposal = propose_lane(
+        &work,
+        &lane_a,
+        &analysis_dir,
+        Some(&single_out.join(MANIFEST)),
+        None,
+    )
+    .expect("propose_lane u2m txt");
+    assert_eq!(proposal.unadopted, 0);
 }

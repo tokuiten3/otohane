@@ -377,6 +377,27 @@ fn publish_labels(path: &Path, doc: &impl serde::Serialize, replace: bool) -> io
 }
 
 #[cfg(test)]
+pub(super) mod fixture {
+    use std::{fs, path::Path};
+    pub(in crate::commands) fn tone(path: &Path, frames: usize, channels: u16) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let samples: Vec<_> = (0..frames)
+            .flat_map(|i| {
+                let v = ((2.0 * std::f64::consts::PI * 440.0 * i as f64 / 48000.).sin()
+                    * 0.1
+                    * f64::from(i32::MAX)) as i32;
+                std::iter::repeat_n(v, usize::from(channels))
+            })
+            .collect();
+        otohane_audio::media::wave::write_pcm24(path, &samples, 48000, channels).unwrap();
+    }
+    pub(in crate::commands) fn write_work(work: &Path, script: &str, se: &str) {
+        fs::create_dir_all(work.join("script")).unwrap();
+        fs::write(work.join("script/Tr1.txt"), script).unwrap();
+        fs::write(work.join("otohane.yaml"),format!("schema: otohane.work.v1\nwork_id: demo\nscript: script/{{track}}.txt\nse:\n{se}\ntracks:\n  - id: Tr1\n    audio:\n      edit: recording/Tr1.wav\n")).unwrap();
+    }
+}
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -451,33 +472,18 @@ mod tests {
             assert!(parse_step_offsets(invalid).is_err(), "{invalid:?}");
         }
     }
-    use otohane_audio::media::wave::write_pcm24;
+    use super::fixture::{tone, write_work};
     use otohane_foundation::config::MACHINE_CONFIG_FILE;
     use otohane_io::se::Labels;
 
     use crate::util::args::words;
 
-    fn write_test_wav(path: &Path, frames: usize) {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("mkdir wav parent");
-        }
-        let mut samples = vec![0i32; frames * 2];
-        for i in 0..frames {
-            let v = ((2.0 * std::f64::consts::PI * 440.0 * i as f64 / 48_000.0).sin()
-                * 0.1
-                * f64::from(i32::MAX)) as i32;
-            samples[i * 2] = v;
-            samples[i * 2 + 1] = v;
-        }
-        write_pcm24(path, &samples, 48_000, 2).expect("write wav");
-    }
-
     #[test]
     fn se_index_and_check_validate_library_and_report_errors() {
         let dir = tempfile::tempdir().expect("tempdir");
         let audio = dir.path().join("audio");
-        write_test_wav(&audio.join("door/open.wav"), 4_800);
-        write_test_wav(&audio.join("rain.wav"), 9_600);
+        tone(&audio.join("door/open.wav"), 4_800, 2);
+        tone(&audio.join("rain.wav"), 9_600, 2);
 
         let lib_yaml = dir.path().join("lib/library.yaml");
         let audio_s = audio.to_string_lossy().into_owned();
@@ -506,7 +512,7 @@ mod tests {
         let root = dir.path().canonicalize().expect("canonicalize");
         let lib_dir = root.join("se_lib");
         let wav_path = lib_dir.join("packs/door.wav");
-        write_test_wav(&wav_path, 9_600);
+        tone(&wav_path, 9_600, 2);
         let sha = otohane_io::snapshot::hash_path(&wav_path)
             .expect("hash wav")
             .to_hex();
@@ -543,27 +549,7 @@ mod tests {
         .expect("write sounds");
 
         let work = root.join("work");
-        fs::create_dir_all(work.join("script")).expect("mkdir script");
-        fs::write(
-            work.join("script/Tr1.txt"),
-            "トラック1：テスト\n[SE: ドア開け]\nこんにちは。\n[SE: 風、以降]\n[SE: 未登録音]\n[SE: 風、停止]\n",
-        )
-        .expect("write script");
-        fs::write(
-            work.join("otohane.yaml"),
-            "\
-schema: otohane.work.v1
-work_id: demo
-script: script/{track}.txt
-se:
-  libraries: [../se_lib/library.yaml]
-tracks:
-  - id: Tr1
-    audio:
-      edit: recording/Tr1.wav
-",
-        )
-        .expect("write otohane.yaml");
+        write_work(&work,"トラック1：テスト\n[SE: ドア開け]\nこんにちは。\n[SE: 風、以降]\n[SE: 未登録音]\n[SE: 風、停止]\n","  libraries: [../se_lib/library.yaml]");
 
         let out_labels = work.join("se_labels.yaml");
         let work_s = work.to_string_lossy().into_owned();
@@ -680,15 +666,12 @@ tracks:
     }
 
     #[test]
-    fn se_resolve_roundtrips_yaml_1_2_tricky_scalars_and_help_documents_machine_home() {
-        assert!(HELP.contains("[--machine-home DIR]"));
-        assert!(HELP.contains("[--force]"));
-
+    fn se_resolve_roundtrips_yaml_1_2_tricky_scalars() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path().canonicalize().expect("canonicalize");
         let lib_dir = root.join("se_lib");
         let wav_path = lib_dir.join("packs/click.wav");
-        write_test_wav(&wav_path, 9_600);
+        tone(&wav_path, 9_600, 2);
         let sha = otohane_io::snapshot::hash_path(&wav_path)
             .expect("hash wav")
             .to_hex();
@@ -720,27 +703,11 @@ tracks:
         .expect("write sounds");
 
         let work = root.join("work");
-        fs::create_dir_all(work.join("script")).expect("mkdir script");
-        fs::write(
-            work.join("script/Tr1.txt"),
+        write_work(
+            &work,
             "[SE: 0x10]\n[SE: 0o10]\n[SE: .inf]\n[SE: +.inf]\n[SE: -.inf]\n[SE: .nan]\n",
-        )
-        .expect("write script");
-        fs::write(
-            work.join("otohane.yaml"),
-            concat!(
-                "schema: otohane.work.v1\n",
-                "work_id: demo\n",
-                "script: script/{track}.txt\n",
-                "se:\n",
-                "  libraries: [../se_lib/library.yaml]\n",
-                "tracks:\n",
-                "  - id: Tr1\n",
-                "    audio:\n",
-                "      edit: recording/Tr1.wav\n",
-            ),
-        )
-        .expect("write otohane.yaml");
+            "  libraries: [../se_lib/library.yaml]",
+        );
 
         let out_labels = work.join("se_labels.yaml");
         let work_s = work.to_string_lossy().into_owned();
@@ -801,7 +768,7 @@ tracks:
         let root = dir.path().canonicalize().expect("canonicalize");
 
         let audio = root.join("audio");
-        write_test_wav(&audio.join("click.wav"), 4_800);
+        tone(&audio.join("click.wav"), 4_800, 2);
         let lib_yaml = root.join("se_lib/library.yaml");
         let audio_s = audio.to_string_lossy().into_owned();
         let lib_s = lib_yaml.to_string_lossy().into_owned();

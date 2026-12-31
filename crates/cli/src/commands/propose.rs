@@ -398,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_allows_dotted_speaker_ids_in_map_and_json_anywhere() {
+    fn parse_allows_dotted_speaker_ids_but_rejects_empty_map_paths() {
         let words: Vec<String> = [
             "--track",
             "Tr1",
@@ -427,7 +427,9 @@ mod tests {
             .collect();
         let mut cursor = ArgCursor::new(&empty_path);
         assert!(parse(&mut cursor).is_err());
-
+    }
+    #[test]
+    fn propose_writes_v4_for_complete_speaker_inputs() {
         let fixture = multi_speaker_fixture(
             &[([48_000, 96_000], "はじめのことばです")],
             &[([48_000, 96_000], "つぎのことばです")],
@@ -444,7 +446,9 @@ mod tests {
 
     #[test]
     fn propose_supports_multi_speaker_u2m_txt_script_end_to_end() {
-        let (root, _) = map::regression_tests::u2m_multi_speaker_fixture().expect("u2m fixture");
+        let root = crate::commands::map::tests::u2m_multi_speaker_fixture()
+            .expect("u2m fixture")
+            .root;
         let report = run(&[
             root.path().display().to_string(),
             "--track".into(),
