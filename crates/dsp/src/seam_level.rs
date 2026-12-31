@@ -1,4 +1,5 @@
 use crate::stats::quantile;
+use serde::{Deserialize, Serialize};
 
 pub const SEAM_LEVEL_SECONDS: f64 = 0.02;
 pub const SEAM_FLOOR_SECONDS: f64 = 5.0;
@@ -12,7 +13,8 @@ pub const JOIN_CENTER_WINDOW_SECONDS: f64 = 0.01;
 pub const JOIN_SIDE_WINDOW_SECONDS: f64 = 0.03;
 pub const JOIN_SOUNDING_MARGIN_DB: f64 = 10.0;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SeamLevels {
     pub level_before_db: Option<f64>,
     pub level_after_db: Option<f64>,

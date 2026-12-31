@@ -19,21 +19,11 @@ use crate::physical_qc::{
 };
 use crate::types::RenderMeasurement;
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(remote = "SeamLevels", deny_unknown_fields)]
-struct CachedSeamLevels {
-    level_before_db: Option<f64>,
-    level_after_db: Option<f64>,
-    floor_before_db: Option<f64>,
-    floor_after_db: Option<f64>,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CachedSeamMeasurement {
     seam: usize,
     program_frame: i64,
-    #[serde(with = "CachedSeamLevels")]
     levels: SeamLevels,
 }
 
@@ -239,5 +229,32 @@ impl StepKind {
                 levels.floor_step_db(),
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_measurements_keep_their_json_shape() {
+        let json = r#"{"seam":3,"program_frame":4800,"levels":{"level_before_db":-20.5,"level_after_db":null,"floor_before_db":-60.0,"floor_after_db":null}}"#;
+        let cached = CachedSeamMeasurement {
+            seam: 3,
+            program_frame: 4800,
+            levels: SeamLevels {
+                level_before_db: Some(-20.5),
+                level_after_db: None,
+                floor_before_db: Some(-60.0),
+                floor_after_db: None,
+            },
+        };
+        assert_eq!(serde_json::to_string(&cached).unwrap(), json);
+        assert_eq!(
+            serde_json::from_str::<CachedSeamMeasurement>(json).unwrap(),
+            cached
+        );
+        let unknown = json.replace("floor_after_db", "floor_db");
+        assert!(serde_json::from_str::<CachedSeamMeasurement>(&unknown).is_err());
     }
 }
