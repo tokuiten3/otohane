@@ -111,6 +111,18 @@ impl ScriptInspectDocument {
     pub fn to_json(&self) -> io::Result<Value> {
         serde_json::to_value(self).map_err(invalid)
     }
+
+    pub(crate) fn into_compiled(self) -> Value {
+        let mut compiled = json!({
+            "schema": SCRIPT_SCHEMA_VERSION,
+            "variant": "recording",
+            "track": self.track,
+            "title": self.title,
+            "cast": self.cast,
+        });
+        compiled["timeline"] = Value::Array(self.timeline);
+        compiled
+    }
 }
 
 pub fn parse_japanese_binaural_prefix(input: &str) -> Option<(InspectBinaural, &str)> {
@@ -1997,75 +2009,6 @@ pub fn parse_script_txt(
     })
 }
 
-fn collect_max_ids(node: &Value, max_block: &mut u64, max_se: &mut u64) {
-    match node {
-        Value::Object(map) => {
-            if let Some(id) = map.get("id").and_then(Value::as_str) {
-                if let Some(num) = id.strip_prefix("se").and_then(|s| s.parse::<u64>().ok()) {
-                    if num > *max_se {
-                        *max_se = num;
-                    }
-                } else if let Some(num) = id.strip_prefix('b').and_then(|s| s.parse::<u64>().ok()) {
-                    if num > *max_block {
-                        *max_block = num;
-                    }
-                }
-            }
-            for child in map.values() {
-                collect_max_ids(child, max_block, max_se);
-            }
-        }
-        Value::Array(list) => {
-            for child in list {
-                collect_max_ids(child, max_block, max_se);
-            }
-        }
-        _ => {}
-    }
-}
-
-pub fn compile_txt_to_script_value(doc: &ScriptInspectDocument) -> io::Result<Value> {
-    if doc.schema != SCRIPT_INSPECT_SCHEMA_VERSION {
-        return Err(invalid(format!(
-            "unsupported inspect schema: {}",
-            doc.schema
-        )));
-    }
-    let mut max_block = 0u64;
-    let mut max_se = 0u64;
-    for block in &doc.timeline {
-        collect_max_ids(block, &mut max_block, &mut max_se);
-    }
-    let mut root = Map::new();
-    root.insert("schema".to_owned(), json!(SCRIPT_SCHEMA_VERSION));
-    root.insert("variant".to_owned(), json!("recording"));
-    if let Some(track) = &doc.track {
-        root.insert("track".to_owned(), json!(track));
-    }
-    if let Some(title) = &doc.title {
-        root.insert("title".to_owned(), json!(title));
-    }
-    let next_block = max_block
-        .checked_add(1)
-        .ok_or_else(|| invalid("block ID counter exhausted"))?;
-    let next_se = max_se
-        .checked_add(1)
-        .ok_or_else(|| invalid("SE ID counter exhausted"))?;
-    root.insert(
-        "next_ids".to_owned(),
-        json!({
-            "block": next_block,
-            "se": next_se,
-        }),
-    );
-    root.insert(
-        "cast".to_owned(),
-        serde_json::to_value(&doc.cast).map_err(invalid)?,
-    );
-    root.insert("timeline".to_owned(), Value::Array(doc.timeline.clone()));
-    Ok(Value::Object(root))
-}
-
 fn canonical_dialogue_utterance(node: &Value, referenced_cues: Option<&BTreeSet<&str>>) -> Value {
     let mut recording_cues = Map::new();
     if let Some(cues) = node["cues"].as_object() {
@@ -2452,10 +2395,6 @@ mod tests {
         assert_eq!(doc.timeline[13]["se"]["stream"], "rain");
         assert_eq!(doc.timeline[13]["se"]["anchor_id"], "rain-stop");
         assert_eq!(doc.timeline[13]["se"]["action"], "stream_stop");
-
-        let compiled_value = compile_txt_to_script_value(&doc).expect("compile to script value");
-        assert_eq!(compiled_value["schema"], SCRIPT_SCHEMA_VERSION);
-        assert_eq!(compiled_value["variant"], "recording");
     }
 
     #[test]
@@ -2652,8 +2591,7 @@ mod tests {
 ";
         let doc = parse_script_txt(zipped_valid, Some(&cast))
             .expect("zipped order starts on row 0 (b) and stops on row 1 (a)");
-        let compiled_val = compile_txt_to_script_value(&doc).expect("compile");
-        crate::script::compiled::load_value(compiled_val, "00".to_owned(), true)
+        crate::script::compiled::load_value(doc.into_compiled(), "00".to_owned(), true)
             .expect("compiled loader agrees with zipped stream order");
     }
 

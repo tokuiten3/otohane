@@ -94,10 +94,26 @@ impl CompiledScript {
     }
 
     pub(crate) fn voices(&self) -> impl Iterator<Item = (&Value, usize)> {
-        self.blocks.iter().filter_map(|block| match block {
+        self.voices_from(0)
+    }
+
+    fn voices_from(&self, start: usize) -> impl Iterator<Item = (&Value, usize)> {
+        self.blocks[start..].iter().filter_map(|block| match block {
             TimelineBlock::Utterance { slot, .. } => Some((self.node(block), *slot)),
             TimelineBlock::SeEvent { .. } => None,
         })
+    }
+
+    fn angles_in_next_slot(&self, start: usize) -> BTreeMap<&str, f64> {
+        let mut voices = self.voices_from(start).peekable();
+        let next_slot = voices.peek().map(|(_, slot)| *slot);
+        voices
+            .take_while(|(_, slot)| Some(*slot) == next_slot)
+            .filter_map(|(node, _)| {
+                let angle = node["binaural"]["angle"].as_f64();
+                Some((node["speaker"].as_str()?, angle.filter(|n| n.is_finite())?))
+            })
+            .collect()
     }
 
     pub(super) fn select_voice(&mut self, speaker: &str) {
@@ -645,8 +661,43 @@ fn id(
     Ok(value.into())
 }
 
+fn ruby_spans(spans: &Value, text: &str) -> io::Result<Vec<txt::InspectRubySpan>> {
+    let length = text.chars().count();
+    let position = |span: &Value, key: &str, error: &'static str| {
+        span[key]
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .ok_or_else(|| invalid(error))
+    };
+    let mut cursor = 0;
+    spans
+        .as_array()
+        .ok_or_else(|| invalid("invalid ruby_spans"))?
+        .iter()
+        .map(|span| {
+            check_allowed_keys(span, RUBY_SPAN_KEYS, "ruby_span")?;
+            let base_start = position(span, "base_start", "invalid ruby start")?;
+            let base_end = position(span, "base_end", "invalid ruby end")?;
+            let reading = field(span, "reading")?;
+            if base_start < cursor
+                || base_end <= base_start
+                || base_end > length
+                || reading.is_empty()
+            {
+                return Err(invalid("invalid ruby span"));
+            }
+            cursor = base_end;
+            Ok(txt::InspectRubySpan {
+                base_start,
+                base_end,
+                reading: reading.to_owned(),
+            })
+        })
+        .collect()
+}
+
 pub(super) fn load(text: &str, sha256: String, interpret: bool) -> io::Result<Script> {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let text = crate::yaml::strip_bom(text);
     let raw: Value = serde_yaml::from_str(text).map_err(invalid)?;
     load_value(raw, sha256, interpret)
 }
@@ -733,46 +784,8 @@ pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Res
                     return Err(invalid("invalid gap_override_s"));
                 }
                 if let Some(spans) = block.get("ruby_spans") {
-                    let chars: Vec<_> = text.chars().collect();
-                    let mut mapped = String::new();
-                    let mut coordinates = Vec::new();
-                    let mut cursor = 0;
-                    for span in spans
-                        .as_array()
-                        .ok_or_else(|| invalid("invalid ruby_spans"))?
-                    {
-                        check_allowed_keys(span, RUBY_SPAN_KEYS, "ruby_span")?;
-                        let start = span["base_start"]
-                            .as_u64()
-                            .and_then(|value| usize::try_from(value).ok())
-                            .ok_or_else(|| invalid("invalid ruby start"))?;
-                        let end = span["base_end"]
-                            .as_u64()
-                            .and_then(|value| usize::try_from(value).ok())
-                            .ok_or_else(|| invalid("invalid ruby end"))?;
-                        let reading = field(span, "reading")?;
-                        if start < cursor || end <= start || end > chars.len() || reading.is_empty()
-                        {
-                            return Err(invalid("invalid ruby span"));
-                        }
-                        for (i, &c) in chars.iter().enumerate().take(start).skip(cursor) {
-                            mapped.push(c);
-                            coordinates.push((i, i + 1));
-                        }
-                        for c in reading.chars() {
-                            mapped.push(c);
-                            coordinates.push((start, end));
-                        }
-                        cursor = end;
-                    }
-                    if cursor > 0 {
-                        for (i, &c) in chars.iter().enumerate().skip(cursor) {
-                            mapped.push(c);
-                            coordinates.push((i, i + 1));
-                        }
-                        script
-                            .readings
-                            .insert(block_id.clone(), (mapped, coordinates));
+                    if let Some(reading) = txt::build_reading_map(text, &ruby_spans(spans, text)?) {
+                        script.readings.insert(block_id.clone(), reading);
                     }
                 }
                 if let Some(cues) = block.get("cues") {
@@ -854,38 +867,10 @@ pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Res
                 if gap_override_s.is_some() && !standalone {
                     return Err(invalid("gap_override_s requires standalone_gap mode"));
                 }
-                let next_entry = compiled.blocks[index + 1..]
-                    .iter()
-                    .find(|b| matches!(b, TimelineBlock::Utterance { .. }));
-                let next_block = next_entry.map(|b| compiled.node(b));
-                let mut lookahead = BTreeMap::new();
-                if !standalone {
-                    if let Some(TimelineBlock::Utterance {
-                        slot: next_slot, ..
-                    }) = next_entry
-                    {
-                        let next_slot = *next_slot;
-                        for b in &compiled.blocks[index + 1..] {
-                            match b {
-                                TimelineBlock::Utterance { slot, .. } if *slot == next_slot => {
-                                    let node = compiled.node(b);
-                                    if let (Some(s), Some(a)) = (
-                                        node["speaker"].as_str(),
-                                        node["binaural"]["angle"]
-                                            .as_f64()
-                                            .filter(|n| n.is_finite()),
-                                    ) {
-                                        lookahead.insert(s, a);
-                                    }
-                                }
-                                TimelineBlock::Utterance { .. } => break,
-                                TimelineBlock::SeEvent { .. } => {}
-                            }
-                        }
-                    }
-                }
-                let next = next_block
-                    .map(|b| field(b, "id"))
+                let next = compiled
+                    .voices_from(index + 1)
+                    .next()
+                    .map(|(node, _)| field(node, "id"))
                     .transpose()?
                     .map(str::to_owned);
                 if !standalone && next.is_none() {
@@ -896,7 +881,11 @@ pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Res
                     next.filter(|_| !standalone),
                     standalone,
                     gap_override_s,
-                    lookahead,
+                    if standalone {
+                        BTreeMap::new()
+                    } else {
+                        compiled.angles_in_next_slot(index + 1)
+                    },
                 )
             }
         };

@@ -229,9 +229,8 @@ impl Script {
             let mut text = String::new();
             open_source(path)?.read_to_string(&mut text)?;
             let sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
-            let inspect = txt::parse_script_txt(&text, cast)?;
-            let value = txt::compile_txt_to_script_value(&inspect)?;
-            return compiled::load_value(value, sha256, true);
+            let compiled = txt::parse_script_txt(&text, cast)?.into_compiled();
+            return compiled::load_value(compiled, sha256, true);
         }
         Self::read_with_cast(path, cast, true)
     }
