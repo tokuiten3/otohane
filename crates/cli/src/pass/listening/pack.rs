@@ -31,7 +31,7 @@ use super::{
 use crate::commands::cli_args::ArgCursor;
 use crate::pass::{
     build_report,
-    destinations::{pack_destination_outside, WorkPaths},
+    destinations::{pack_destination, WorkPaths},
     read,
 };
 use crate::util::{invalid, overlaps, sha256_hex, write_json};
@@ -616,7 +616,7 @@ fn run_drop(args: &[String]) -> io::Result<Value> {
         .find(|t| t.name == track_name)
         .ok_or_else(|| invalid(format!("unknown track {track_name}")))?;
     let (ledger, lane) = load_drop_ledger(&work, track, speaker.as_deref(), &edit_path)?;
-    let out_dir = WorkPaths::from_work(&work)?.resolve_drop_pack_dir(
+    let out_dir = WorkPaths::from_work(&work).drop_pack_dir(
         &track.name,
         lane.speaker.as_deref(),
         out_dir.as_deref(),
@@ -638,7 +638,7 @@ fn run_drop(args: &[String]) -> io::Result<Value> {
         _ => BTreeMap::new(),
     };
 
-    let out = pack_destination_outside(&out_dir, &[])?;
+    let out = pack_destination(&out_dir, &[])?;
     if out.try_exists()? {
         return Err(invalid("pack output directory must be new"));
     }
@@ -1265,7 +1265,7 @@ fn run_mix(args: &[String]) -> io::Result<Value> {
             protected_roots.push(report_dir);
         }
     }
-    let out = pack_destination_outside(&out_dir, &protected_roots)?;
+    let out = pack_destination(&out_dir, &protected_roots)?;
     if out.try_exists()? {
         return Err(invalid("pack output directory must be new"));
     }

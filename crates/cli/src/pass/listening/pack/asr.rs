@@ -170,7 +170,7 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
                     Some(s) => l.speaker.as_deref() == Some(s),
                 })
                 .ok_or_else(|| invalid("missing or unknown --speaker"))?;
-            let out_dir = WorkPaths::from_work(&work)?.resolve_asr_pack_dir(
+            let out_dir = WorkPaths::from_work(&work).asr_pack_dir(
                 &track.name,
                 lane.speaker.as_deref(),
                 out.map(Path::new),
@@ -192,7 +192,7 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
     )
     .map_err(invalid)?;
     let (mut pack, template) = lane.documents(&prepared.input)?;
-    let out = pack_destination_outside(&out_path, &[])?;
+    let out = pack_destination(&out_path, &[])?;
     let template = serde_json::to_vec_pretty(&template)?;
     let movie = "audio_16k.mp4";
     let delivery = |pack: &mut Value, path: &Path, seconds: f64| -> io::Result<()> {

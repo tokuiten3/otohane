@@ -343,14 +343,13 @@ fn render_lane_into(
 
 pub(super) fn run(args: MapArguments) -> io::Result<Value> {
     let work = Work::load(&args.work)?;
-    let paths = WorkPaths::from_work(&work)?;
+    let paths = WorkPaths::from_work(&work);
     let track = work
         .tracks
         .iter()
         .find(|track| track.name == args.track)
         .ok_or_else(|| invalid("指定したトラックが作品にありません"))?;
-    let analysis =
-        fs::canonicalize(paths.resolve_analysis_dir(&track.name, args.analysis.as_deref()))?;
+    let analysis = fs::canonicalize(paths.analysis_dir(&track.name, args.analysis.as_deref()))?;
     let cache = ObservationCache::discover();
     let load = |lane| PreparedLane::load(&work, &analysis, lane);
     let reserve = |lanes: &[PreparedLane]| {
@@ -358,7 +357,7 @@ pub(super) fn run(args: MapArguments) -> io::Result<Value> {
         for lane in lanes {
             inputs.push(fs::canonicalize(&lane.archive.revision)?);
         }
-        let out = paths.resolve_map_dir(&track.name, args.speaker.as_deref(), args.out.as_deref());
+        let out = paths.map_dir(&track.name, args.speaker.as_deref(), args.out.as_deref());
         output_path(&out, &inputs)
     };
 
@@ -554,8 +553,8 @@ pub(crate) mod regression_tests {
             "schema: otohane.work.v1\nwork_id: synthetic\noutput: build\ncast:\n  a: {name: 葵}\n  b: {name: 凛}\nscript: script.txt\ntracks:\n  - id: Tr1\n    voices:\n      a: {edit: a.wav, reference_lufs: -24}\n      b: {edit: b.wav, reference_lufs: -24}\n",
         )?;
         let work = Work::load(dir)?;
-        let paths = crate::pass::destinations::WorkPaths::from_work(&work)?;
-        let analysis_dir = paths.analysis_dir("Tr1");
+        let paths = crate::pass::destinations::WorkPaths::from_work(&work);
+        let analysis_dir = paths.analysis_dir("Tr1", None);
         let track = work
             .tracks
             .iter()

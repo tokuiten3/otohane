@@ -186,14 +186,14 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
     let args = parse(&mut cursor)?;
     let track_name = args.track.ok_or_else(|| invalid(HELP))?;
     let work = Work::load(Path::new(work_dir))?;
-    let paths = WorkPaths::from_work(&work)?;
+    let paths = WorkPaths::from_work(&work);
     let track = work
         .tracks
         .iter()
         .find(|t| t.name == track_name)
         .ok_or_else(|| invalid(format!("unknown track {track_name}")))?;
-    let analysis = paths.resolve_analysis_dir(&track.name, args.analysis.as_deref());
-    let out = paths.resolve_proposed_edit(&track.name, args.out.as_deref());
+    let analysis = paths.analysis_dir(&track.name, args.analysis.as_deref());
+    let out = paths.proposed_edit(&track.name, args.out.as_deref());
     let has_voices = !track.voices.is_empty();
     let lanes = track.lanes();
     let lane_maps = resolve_lane_maps(track, &args.maps)?;

@@ -5,112 +5,63 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WorkPaths {
-    pub work_root: PathBuf,
-    pub output_root: PathBuf,
+pub struct WorkPaths<'a> {
+    output_root: &'a Path,
 }
 
-impl WorkPaths {
-    pub fn new(work_root: impl Into<PathBuf>, output_root: impl Into<PathBuf>) -> Self {
+impl<'a> WorkPaths<'a> {
+    pub fn from_work(work: &'a Work) -> Self {
         Self {
-            work_root: work_root.into(),
-            output_root: output_root.into(),
+            output_root: &work.output,
         }
     }
 
-    pub fn from_work(work: &Work) -> io::Result<Self> {
-        let work_root = work
-            .config
-            .parent()
-            .ok_or_else(|| invalid("work config has no parent directory"))?;
-        Ok(Self::new(work_root, &work.output))
+    pub fn analysis_dir(&self, track: &str, explicit: Option<&Path>) -> PathBuf {
+        self.track_path(track, "analysis", None, explicit)
     }
 
-    pub fn track_root(&self, track: &str) -> PathBuf {
-        self.output_root.join("tracks").join(track)
+    pub fn map_dir(&self, track: &str, speaker: Option<&str>, explicit: Option<&Path>) -> PathBuf {
+        self.track_path(track, "map", speaker, explicit)
     }
 
-    pub fn analysis_dir(&self, track: &str) -> PathBuf {
-        self.track_root(track).join("analysis")
+    pub fn proposed_edit(&self, track: &str, explicit: Option<&Path>) -> PathBuf {
+        self.track_path(track, "edit.proposed.json", None, explicit)
     }
 
-    pub fn map_root(&self, track: &str) -> PathBuf {
-        self.track_root(track).join("map")
+    pub fn asr_pack_dir(
+        &self,
+        track: &str,
+        speaker: Option<&str>,
+        explicit: Option<&Path>,
+    ) -> PathBuf {
+        self.track_path(track, "asr-pack", speaker, explicit)
     }
 
-    pub fn map_dir(&self, track: &str, speaker: &str) -> PathBuf {
-        self.map_root(track).join(speaker)
+    pub fn drop_pack_dir(
+        &self,
+        track: &str,
+        speaker: Option<&str>,
+        explicit: Option<&Path>,
+    ) -> PathBuf {
+        self.track_path(track, "drops", speaker, explicit)
     }
 
-    pub fn proposed_edit(&self, track: &str) -> PathBuf {
-        self.track_root(track).join("edit.proposed.json")
-    }
-
-    pub fn asr_pack_dir(&self, track: &str, speaker: Option<&str>) -> PathBuf {
-        let root = self.track_root(track).join("asr-pack");
+    fn track_path(
+        &self,
+        track: &str,
+        name: &str,
+        speaker: Option<&str>,
+        explicit: Option<&Path>,
+    ) -> PathBuf {
+        if let Some(path) = explicit {
+            return path.to_path_buf();
+        }
+        let shared = self.output_root.join("tracks").join(track).join(name);
         match speaker {
-            Some(speaker) => root.join(speaker),
-            None => root,
+            Some(speaker) => shared.join(speaker),
+            None => shared,
         }
     }
-
-    pub fn drops_dir(&self, track: &str) -> PathBuf {
-        self.track_root(track).join("drops")
-    }
-
-    pub fn drop_pack_dir(&self, track: &str, speaker: Option<&str>) -> PathBuf {
-        let root = self.drops_dir(track);
-        match speaker {
-            Some(speaker) => root.join(speaker),
-            None => root,
-        }
-    }
-
-    pub fn resolve_analysis_dir(&self, track: &str, explicit: Option<&Path>) -> PathBuf {
-        resolve_or_default(explicit, self.analysis_dir(track))
-    }
-
-    pub fn resolve_map_dir(
-        &self,
-        track: &str,
-        speaker: Option<&str>,
-        explicit: Option<&Path>,
-    ) -> PathBuf {
-        resolve_or_default(
-            explicit,
-            match speaker {
-                Some(speaker) => self.map_dir(track, speaker),
-                None => self.map_root(track),
-            },
-        )
-    }
-
-    pub fn resolve_proposed_edit(&self, track: &str, explicit: Option<&Path>) -> PathBuf {
-        resolve_or_default(explicit, self.proposed_edit(track))
-    }
-
-    pub fn resolve_asr_pack_dir(
-        &self,
-        track: &str,
-        speaker: Option<&str>,
-        explicit: Option<&Path>,
-    ) -> PathBuf {
-        resolve_or_default(explicit, self.asr_pack_dir(track, speaker))
-    }
-
-    pub fn resolve_drop_pack_dir(
-        &self,
-        track: &str,
-        speaker: Option<&str>,
-        explicit: Option<&Path>,
-    ) -> PathBuf {
-        resolve_or_default(explicit, self.drop_pack_dir(track, speaker))
-    }
-}
-
-pub fn resolve_or_default(explicit: Option<&Path>, fallback: PathBuf) -> PathBuf {
-    explicit.map_or(fallback, Path::to_path_buf)
 }
 
 pub fn speaker_subdir(base: &Path, speaker: &str) -> io::Result<PathBuf> {
@@ -166,7 +117,7 @@ pub(crate) fn resolve_path_lexically(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
-pub fn pack_destination_outside(out: &Path, protected_roots: &[&Path]) -> io::Result<PathBuf> {
+pub fn pack_destination(out: &Path, protected_roots: &[&Path]) -> io::Result<PathBuf> {
     let resolved = resolve_path_lexically(out)?;
     let name = resolved
         .file_name()
@@ -199,61 +150,37 @@ mod tests {
 
     #[test]
     fn work_paths_resolve_standard_track_layout_and_explicit_overrides() {
-        let paths = WorkPaths::new("/work", "/work/build");
-        assert_eq!(
-            paths.analysis_dir("Tr1"),
-            PathBuf::from("/work/build/tracks/Tr1/analysis")
-        );
-        assert_eq!(
-            paths.map_root("Tr1"),
-            PathBuf::from("/work/build/tracks/Tr1/map")
-        );
-        assert_eq!(
-            paths.map_dir("Tr1", "a"),
-            PathBuf::from("/work/build/tracks/Tr1/map/a")
-        );
-        assert_eq!(
-            paths.proposed_edit("Tr1"),
-            PathBuf::from("/work/build/tracks/Tr1/edit.proposed.json")
-        );
-        assert_eq!(
-            paths.drop_pack_dir("Tr1", Some("b")),
-            PathBuf::from("/work/build/tracks/Tr1/drops/b")
-        );
-        assert_eq!(
-            paths.asr_pack_dir("Tr1", Some("a")),
-            PathBuf::from("/work/build/tracks/Tr1/asr-pack/a")
-        );
-
+        let paths = WorkPaths {
+            output_root: Path::new("/work/build"),
+        };
         let custom = Path::new("/custom/path");
+        let destinations = |explicit| {
+            [
+                paths.analysis_dir("Tr1", explicit),
+                paths.map_dir("Tr1", None, explicit),
+                paths.map_dir("Tr1", Some("a"), explicit),
+                paths.proposed_edit("Tr1", explicit),
+                paths.asr_pack_dir("Tr1", None, explicit),
+                paths.asr_pack_dir("Tr1", Some("a"), explicit),
+                paths.drop_pack_dir("Tr1", None, explicit),
+                paths.drop_pack_dir("Tr1", Some("b"), explicit),
+            ]
+        };
         assert_eq!(
-            paths.resolve_analysis_dir("Tr1", Some(custom)),
-            PathBuf::from("/custom/path")
+            destinations(None),
+            [
+                "analysis",
+                "map",
+                "map/a",
+                "edit.proposed.json",
+                "asr-pack",
+                "asr-pack/a",
+                "drops",
+                "drops/b",
+            ]
+            .map(|path| Path::new("/work/build/tracks/Tr1").join(path))
         );
-        assert_eq!(
-            paths.resolve_analysis_dir("Tr1", None),
-            PathBuf::from("/work/build/tracks/Tr1/analysis")
-        );
-        assert_eq!(
-            paths.resolve_map_dir("Tr1", None, None),
-            PathBuf::from("/work/build/tracks/Tr1/map")
-        );
-        assert_eq!(
-            paths.resolve_map_dir("Tr1", Some("a"), None),
-            PathBuf::from("/work/build/tracks/Tr1/map/a")
-        );
-        assert_eq!(
-            paths.resolve_proposed_edit("Tr1", None),
-            PathBuf::from("/work/build/tracks/Tr1/edit.proposed.json")
-        );
-        assert_eq!(
-            paths.resolve_drop_pack_dir("Tr1", None, None),
-            PathBuf::from("/work/build/tracks/Tr1/drops")
-        );
-        assert_eq!(
-            paths.resolve_asr_pack_dir("Tr1", None, None),
-            PathBuf::from("/work/build/tracks/Tr1/asr-pack")
-        );
+        assert!(destinations(Some(custom)).iter().all(|path| path == custom));
 
         assert_eq!(
             speaker_map_manifest(Path::new("/maps"), "a").expect("speaker map manifest"),
@@ -273,8 +200,7 @@ mod tests {
         fs::create_dir(&prev_root).expect("create prev_root");
 
         let outside = root.path().join("nested").join("pack-out");
-        let resolved =
-            pack_destination_outside(&outside, &[&build_root]).expect("pack_destination");
+        let resolved = pack_destination(&outside, &[&build_root]).expect("pack_destination");
         assert_eq!(
             resolved,
             fs::canonicalize(root.path())
@@ -285,7 +211,7 @@ mod tests {
         assert!(root.path().join("nested").is_dir());
 
         let inside = build_root.join("sub").join("pack");
-        assert!(pack_destination_outside(&inside, &[&build_root]).is_err());
+        assert!(pack_destination(&inside, &[&build_root]).is_err());
         assert!(!build_root.join("sub").exists());
 
         let traversal = root
@@ -295,16 +221,14 @@ mod tests {
             .join("published-build")
             .join("sub")
             .join("pack");
-        assert!(pack_destination_outside(&traversal, &[&build_root]).is_err());
+        assert!(pack_destination(&traversal, &[&build_root]).is_err());
         assert!(!root.path().join("ghost").exists());
         assert!(!build_root.join("sub").exists());
 
         let inside_prev = prev_root.join("sub").join("pack");
-        assert!(pack_destination_outside(
-            &inside_prev,
-            &[build_root.as_path(), prev_root.as_path()]
-        )
-        .is_err());
+        assert!(
+            pack_destination(&inside_prev, &[build_root.as_path(), prev_root.as_path()]).is_err()
+        );
         assert!(!prev_root.join("sub").exists());
     }
 }

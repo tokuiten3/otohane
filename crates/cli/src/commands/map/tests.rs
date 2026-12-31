@@ -372,8 +372,8 @@ pub(in crate::commands) fn multi_speaker_fixture(
         "schema: otohane.work.v1\nwork_id: synthetic\noutput: build\ncast:\n  a: {name: A}\n  b: {name: B}\nscript: script.yaml\ntracks:\n  - id: Tr1\n    voices:\n      a: {edit: a.wav, reference_lufs: -24}\n      b: {edit: b.wav, reference_lufs: -24}\n",
     )?;
     let work = Work::load(dir)?;
-    let paths = crate::pass::destinations::WorkPaths::from_work(&work)?;
-    let analysis_dir = paths.analysis_dir("Tr1");
+    let paths = crate::pass::destinations::WorkPaths::from_work(&work);
+    let analysis_dir = paths.analysis_dir("Tr1", None);
     let track = work
         .tracks
         .iter()
