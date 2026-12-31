@@ -1,5 +1,5 @@
 use super::support::*;
-use std::{ffi::OsStr, fs, path::Path, process::Command};
+use std::{ffi::OsStr, fs, path::Path};
 
 use otohane_io::{
     audio::{read_verified_pcm24, VerifiedPcm24},
@@ -75,29 +75,6 @@ fn configure_audition(root: &Path, labels: &str, assets: &[&str]) {
         json!({"schema": "otohane.se-library.v1", "id": "fixture", "assets": entries}).to_string(),
     )
     .unwrap();
-}
-
-fn audition_command() -> Command {
-    let mut command = cli_command();
-    command
-        .env_remove("OTOHANE_RECORDING")
-        .env_remove("OTOHANE_MACHINE");
-    command
-}
-
-fn se_audition_report(root: &Path, work: &Path, args: &[&OsStr], expected: i32) -> Value {
-    let mut command = audition_command();
-    let output = command
-        .args(["se", "audition"])
-        .arg(work)
-        .args(args)
-        .arg("--json")
-        .env("HOME", root)
-        .env("TMPDIR", std::env::temp_dir())
-        .env("OTOHANE_HOME", root.join(".otohane"))
-        .output()
-        .unwrap();
-    public_report(output, "se audition", expected)
 }
 
 fn cached_audition(root: &Path, out: &Path, cache: &Path, record: bool, expected: i32) -> Value {
@@ -361,7 +338,7 @@ pattern:
     write_stereo_frames(&work.join("voice.wav"), 4_800, |_| 0);
     fs::write(work.join("script.txt"), "はじめのことばです\n").unwrap();
     let check = |args: &[&OsStr], exit| {
-        cli_report(audition_command(), root, &work, "check", args, exit)["reasons"].clone()
+        cli_report(unrecorded_command(), root, &work, "check", args, exit)["reasons"].clone()
     };
     let pending = |labels: &[&str], blocking| {
         json!([{
@@ -666,7 +643,7 @@ fn generated_take_stays_separate_until_adoption_and_requires_fresh_audition() {
     let source = root.join("raw.wav");
     write_stereo_frames(&source, 24000, |i| if i % 96 < 48 { 1000 } else { -1000 });
     let call = |args: &[&OsStr], code| {
-        let result = audition_command()
+        let result = unrecorded_command()
             .current_dir(root)
             .env("OTOHANE_HOME", root.join(".otohane"))
             .args(args)
@@ -709,7 +686,7 @@ fn generated_take_stays_separate_until_adoption_and_requires_fresh_audition() {
     let cache = root.join("cache.json");
     let check = |exit| {
         cli_report(
-            audition_command(),
+            unrecorded_command(),
             root,
             &work,
             "check",

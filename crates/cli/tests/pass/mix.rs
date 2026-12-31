@@ -1,6 +1,6 @@
 use super::support::{
-    binary, cli_command, file_sha, public_report, read_json, save_pretty_json, verified_pcm,
-    write_json, RATE,
+    binary, cli_command, file_sha, public_report, read_json, save_pretty_json, unrecorded_command,
+    verified_pcm, write_json, RATE,
 };
 use otohane_audio::output::wav::{append_pcm24, pcm24_wave_header};
 use serde_json::json;
@@ -17,6 +17,14 @@ fn write_bus(path: &Path, pulse: [f64; 2]) -> String {
     append_pcm24(&samples, &mut wav);
     fs::write(path, wav).unwrap();
     file_sha(path)
+}
+
+fn mix_command() -> std::process::Command {
+    let mut command = unrecorded_command();
+    command
+        .env("OTOHANE_SOUNDCRAFT_BINARY", binary())
+        .arg("mix");
+    command
 }
 
 #[test]
@@ -55,11 +63,8 @@ fn mixes_se_and_voice_through_separate_inserts_and_a_shared_master() {
         }),
     );
     let run = |out: &Path, args: &[&str]| {
-        cli_command()
-            .env_remove("OTOHANE_MACHINE")
-            .env_remove("OTOHANE_RECORDING")
-            .env("OTOHANE_SOUNDCRAFT_BINARY", binary())
-            .args(["mix", "--build-report"])
+        mix_command()
+            .arg("--build-report")
             .arg(&report)
             .arg("--config")
             .arg(&config)
@@ -239,11 +244,8 @@ fn mixes_se_and_voice_through_separate_inserts_and_a_shared_master() {
 fn exposes_plugin_ids_and_default_controls() {
     let query = |flag: &str, value: &str| {
         public_report(
-            cli_command()
-                .env_remove("OTOHANE_MACHINE")
-                .env_remove("OTOHANE_RECORDING")
-                .env("OTOHANE_SOUNDCRAFT_BINARY", binary())
-                .args(["mix", flag, value, "--json"])
+            mix_command()
+                .args([flag, value, "--json"])
                 .output()
                 .unwrap(),
             "mix",
@@ -270,11 +272,8 @@ fn finishes_a_published_edit_without_inheriting_approval_or_replacing_the_mix() 
     let before = file_sha(&dry);
     let temp = tempfile::tempdir().unwrap();
     let out = temp.path().join("finish");
-    let result = cli_command()
-        .env_remove("OTOHANE_MACHINE")
-        .env_remove("OTOHANE_RECORDING")
-        .env("OTOHANE_SOUNDCRAFT_BINARY", binary())
-        .args(["mix", "--build-report"])
+    let result = mix_command()
+        .arg("--build-report")
         .arg(build.join("build-report.json"))
         .arg("--config")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/mix.example.json"))

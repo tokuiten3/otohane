@@ -3,14 +3,14 @@ use super::fixtures::{
     selected_edit, set_placement_gain, write_track_se_overrides, SeSpec, SE_ANCHORS,
 };
 use crate::support::{
-    binary, load_edit, public_report, read_json, verified_pcm, write_wav, Fixture, JsonFields,
+    binary, load_edit, os_args, read_json, se_audition_report, verified_pcm, write_wav, Fixture,
+    JsonFields,
 };
 use otohane_io::work::PreparedTrack;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 #[test]
 #[ignore = "requires the real SoundCraft CLI"]
@@ -251,21 +251,9 @@ accent:
     let preview = tempfile::tempdir().unwrap();
     let audition = || {
         fs::write(&yaml_path, &with_library_yaml).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_otohane"))
-            .env_remove("OTOHANE_RECORDING")
-            .env_remove("OTOHANE_MACHINE")
-            .env("HOME", work)
-            .env("TMPDIR", std::env::temp_dir())
-            .env("OTOHANE_HOME", work.join(".otohane"))
-            .args(["se", "audition"])
-            .arg(work)
-            .arg("--out")
-            .arg(preview.path())
-            .arg("--json")
-            .output()
-            .unwrap();
+        let report = se_audition_report(work, work, &os_args!["--out", preview.path()], 0);
         fs::write(&yaml_path, &original_yaml).unwrap();
-        public_report(output, "se audition", 0)
+        report
     };
     let entry =
         |manifest: &Value, label: &str| manifest["entries"].row("label", &json!(label)).clone();

@@ -1,9 +1,8 @@
 use crate::support::{
-    asset, binary, build_report, covering_clip, mutate_json, owner_confirm_drops, prepare_catalog,
-    public_cli, public_report, read_json as read, record_source_ctc, recorded_segments,
-    recorded_tracks, recording_command, replace_text, script_match_evidence, source_edge,
-    two_readings, write_frames, write_json as write, write_stereo_frames, JsonFields,
-    LedgerMutator, RATE,
+    asset, binary, build_report, cli_report, covering_clip, mutate_json, owner_confirm_drops,
+    prepare_catalog, read_json as read, record_source_ctc, recorded_segments, recorded_tracks,
+    recording_command, replace_text, script_match_evidence, source_edge, two_readings,
+    write_frames, write_json as write, write_stereo_frames, JsonFields, LedgerMutator, RATE,
 };
 use otohane_io::script::Script;
 use otohane_io::se::CatalogEntry;
@@ -243,7 +242,7 @@ impl Case {
         let mut cmd = recording_command(executable, path);
         cmd.current_dir(path);
         let args = args.iter().map(OsStr::new).collect::<Vec<_>>();
-        public_report(public_cli(cmd, path, path, verb, &args), verb, code)
+        cli_report(cmd, path, path, verb, &args, code)
     }
 
     pub(super) fn build_track(&self, code: i32) -> Value {

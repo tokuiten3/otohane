@@ -3,8 +3,7 @@ use super::fixtures::{
     TRACK_MAP, UNRELATED,
 };
 use crate::support::{
-    public_cli, public_report, read_json as read, write_frames, write_json as write, JsonFields,
-    LedgerMutator,
+    cli_report, read_json as read, write_frames, write_json as write, JsonFields, LedgerMutator,
 };
 use serde_json::{json, Value};
 use std::ffi::OsStr;
@@ -14,11 +13,10 @@ use std::process::Command;
 #[test]
 fn rendered_asr_opt_in_without_an_installed_server_stops_the_build() {
     let case = Case::fixture(Scenario::Clean, true);
-    let command = case.command();
     let mut args = BUILD_EDIT_ARGS.iter().map(OsStr::new).collect::<Vec<_>>();
     args.push(OsStr::new("--final-asr"));
     let root = case.root.path();
-    let report = public_report(public_cli(command, root, root, "build", &args), "build", 4);
+    let report = cli_report(case.command(), root, root, "build", &args, 4);
     assert!(report.to_string().contains("--final-asr"), "{report}");
     assert!(!root.join("output/synthetic_Tr1").exists());
 }

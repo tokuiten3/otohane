@@ -580,11 +580,7 @@ fn speaker_workflow(soundcraft: Option<std::path::PathBuf>) {
         }
         fs::write(&config, settings.to_string()).unwrap();
     }
-    let call = |verb: &str, args: &[&OsStr], code| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_otohane"));
-        command.env("OTOHANE_RECORDING", &config);
-        public_report(public_cli(command, root, root, verb, args), verb, code)
-    };
+    let call = |verb: &str, args: &[&OsStr], code| recording_report(root, root, verb, args, code);
     call("check", &[], 0);
     let out = root.join("analysis");
     call("analyze", &["--out".as_ref(), out.as_os_str()], 0);
@@ -593,8 +589,6 @@ fn speaker_workflow(soundcraft: Option<std::path::PathBuf>) {
         vec!["--speaker", "a"],
         vec!["--speaker", "a", "--boundary-edge", "side"],
     ] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_otohane"));
-        command.env("OTOHANE_RECORDING", &config);
         let mut args: Vec<&OsStr> = vec![
             "--track".as_ref(),
             "Tr1".as_ref(),
@@ -606,7 +600,7 @@ fn speaker_workflow(soundcraft: Option<std::path::PathBuf>) {
             "0:96".as_ref(),
         ];
         args.extend(extra.into_iter().map(OsStr::new));
-        let rejected = public_cli(command, root, root, "probe", &args);
+        let rejected = public_cli(recording_env_command(&config), root, root, "probe", &args);
         assert!(!rejected.status.success());
     }
     let mut voices = serde_json::Map::new();

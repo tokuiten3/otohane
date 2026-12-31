@@ -108,6 +108,33 @@ pub(crate) fn cli_command() -> std::process::Command {
     std::process::Command::new(env!("CARGO_BIN_EXE_otohane"))
 }
 
+pub(crate) fn unrecorded_command() -> std::process::Command {
+    let mut command = cli_command();
+    command
+        .env_remove("OTOHANE_RECORDING")
+        .env_remove("OTOHANE_MACHINE");
+    command
+}
+
+pub(crate) fn se_audition_report(
+    home: &Path,
+    work: &Path,
+    args: &[&std::ffi::OsStr],
+    expected: i32,
+) -> Value {
+    let output = unrecorded_command()
+        .args(["se", "audition"])
+        .arg(work)
+        .args(args)
+        .arg("--json")
+        .env("HOME", home)
+        .env("TMPDIR", std::env::temp_dir())
+        .env("OTOHANE_HOME", home.join(".otohane"))
+        .output()
+        .unwrap();
+    public_report(output, "se audition", expected)
+}
+
 pub(crate) fn recording_env_command(
     recording: impl AsRef<std::ffi::OsStr>,
 ) -> std::process::Command {

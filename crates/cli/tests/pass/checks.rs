@@ -20,11 +20,7 @@ fn installed_check_reports_measured_processed_pair() {
             ((state >> 16) as i16) / divisor
         });
     }
-    let mut command = cli_command();
-    command
-        .env_remove("OTOHANE_RECORDING")
-        .env_remove("OTOHANE_MACHINE");
-    let checked = cli_report(command, work, work, "check", &[], 0);
+    let checked = cli_report(unrecorded_command(), work, work, "check", &[], 0);
     let sync = &checked["tracks"][0]["processed_sync"];
     assert_eq!(sync["edit_sha256"], hash("original.wav"));
     assert_eq!(sync["processed_sha256"], hash("denoised.wav"));
@@ -65,20 +61,13 @@ fn check_separates_edited_tracks_from_reference_audio_with_durations() {
             (frame % 64) as i16
         });
     }
-    let command = || {
-        let mut command = cli_command();
-        command
-            .env_remove("OTOHANE_RECORDING")
-            .env_remove("OTOHANE_MACHINE");
-        command
-    };
     let typed = r"[
   {id: other-scene, audio: scene.wav, note: 別シーン, kind: other_scene},
   {id: old-take, audio: take.wav, kind: alternate_take, track: Tr2},
   {id: legacy-ref, audio: legacy.wav}
 ]";
     config(typed);
-    let checked = cli_report(command(), work, work, "check", &[], 0);
+    let checked = cli_report(unrecorded_command(), work, work, "check", &[], 0);
     assert_eq!(array(&checked["tracks"]).len(), 2);
     let inputs = &checked["inputs"];
     assert_eq!(array(&inputs["edit"]).len(), 2);
@@ -109,7 +98,7 @@ fn check_separates_edited_tracks_from_reference_audio_with_durations() {
     assert!(inputs["references"][2].get("track").is_none());
 
     let selected = cli_report(
-        command(),
+        unrecorded_command(),
         work,
         work,
         "check",
@@ -134,7 +123,7 @@ fn check_separates_edited_tracks_from_reference_audio_with_durations() {
         "[{id: untyped-target, audio: take.wav, track: Tr1}]",
     ] {
         config(invalid);
-        let rejected = cli_report(command(), work, work, "check", &[], 4);
+        let rejected = cli_report(unrecorded_command(), work, work, "check", &[], 4);
         assert!(rejected.get("inputs").is_none(), "{invalid}: {rejected}");
     }
 }

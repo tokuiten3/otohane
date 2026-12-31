@@ -1,7 +1,5 @@
 use super::fixtures::{accept_se_reviews_at, Case, FIRST, SECOND};
-use crate::support::{
-    build_report, mutate_json, public_cli, public_report, read_json as read, JsonFields,
-};
+use crate::support::{build_report, cli_report, mutate_json, read_json as read, JsonFields};
 use otohane_io::snapshot::hash_path;
 use serde_json::{json, Value};
 use std::ffi::OsStr;
@@ -26,9 +24,12 @@ fn multi_track_runner_reuses_checks_and_updates_all_approvals_atomically() {
     let mut command = case.command();
     command.env("OTOHANE_TEST_CACHE_METRICS", &metrics_path);
     let args = build_args.iter().map(OsStr::new).collect::<Vec<_>>();
-    let built = public_report(
-        public_cli(command, case.root.path(), case.root.path(), "build", &args),
+    let built = cli_report(
+        command,
+        case.root.path(),
+        case.root.path(),
         "build",
+        &args,
         2,
     );
     assert_eq!(built["tracks"].rows().len(), 2);
@@ -113,11 +114,7 @@ fn multi_track_runner_reuses_checks_and_updates_all_approvals_atomically() {
     let mut cold = case.command();
     cold.env("OTOHANE_TEMP_ROOT", &cold_root);
     let args = report_args.iter().map(OsStr::new).collect::<Vec<_>>();
-    let cold = public_report(
-        public_cli(cold, case.root.path(), case.root.path(), "check", &args),
-        "check with a cold observation cache",
-        0,
-    );
+    let cold = cli_report(cold, case.root.path(), case.root.path(), "check", &args, 0);
     assert_eq!(cold, warm);
 
     let hashes =
