@@ -13,11 +13,8 @@ use otohane_perception::{
 };
 use otohane_render::cutcheck::script::CloudScriptMatch;
 use std::{io::Seek, time::Instant};
-struct Route {
-    client: Client,
-}
 struct Routes {
-    entries: Vec<Route>,
+    entries: Vec<Client>,
     ffmpeg: Option<PathBuf>,
     cache: PathBuf,
 }
@@ -69,25 +66,8 @@ fn routes_from(
             .providers
             .get(&name)
             .ok_or_else(|| invalid(format!("unknown ASR provider {name:?}")))?;
-        let mut launch = serde_json::Map::from_iter([
-            ("kind".into(), json!("cloud-asr")),
-            ("asr_provider".into(), json!(entry.provider.as_str())),
-            ("asr_model".into(), json!(entry.model)),
-        ]);
-        if let Some(key_path) = entry.api_key_file_path(home).or_invalid()? {
-            launch.insert(
-                "api_key_file".into(),
-                json!(key_path.to_string_lossy().into_owned()),
-            );
-        }
-        if let Some(base_url) = &entry.base_url {
-            launch.insert("base_url".into(), json!(base_url));
-        }
-        if let Some(thinking_level) = &entry.thinking_level {
-            launch.insert("thinking_level".into(), json!(thinking_level));
-        }
-        let client = Client::new(&Value::Object(launch), prompt).or_invalid()?;
-        entries.push(Route { client });
+        let key = entry.api_key_file_path(home).or_invalid()?;
+        entries.push(Client::new(entry, key, prompt).or_invalid()?);
         if !fallback {
             break;
         }
@@ -151,10 +131,10 @@ impl Routes {
         ReplayStore::new(self.cache.join("derived").join(product_code::current()))
     }
 
-    fn attempt<T>(&self, mut run: impl FnMut(&Route) -> io::Result<T>) -> io::Result<T> {
+    fn attempt<T>(&self, mut run: impl FnMut(&Client) -> io::Result<T>) -> io::Result<T> {
         let mut last = invalid("no ASR route");
-        for route in &self.entries {
-            match run(route) {
+        for client in &self.entries {
+            match run(client) {
                 Err(e)
                     if crate::workflow::observation_unavailable_reason(&e).as_deref()
                         == Some(cloud_asr::UNAVAILABLE) =>
@@ -176,7 +156,7 @@ fn final_runtime(routes: Routes) -> CloudScriptMatch {
     let providers: Vec<_> = routes
         .entries
         .iter()
-        .map(|route| route.client.descriptor().clone())
+        .map(|client| client.descriptor().clone())
         .collect();
     let provider = if providers.len() == 1 {
         providers[0].clone()
@@ -192,7 +172,7 @@ fn final_runtime(routes: Routes) -> CloudScriptMatch {
             let source = isolate_source(dir.path(), path, hash)?;
             let responses = routes.responses();
             let _permit = otohane_foundation::execution::cloud_inference_permit();
-            routes.attempt(|route| {
+            routes.attempt(|client| {
                 let ffmpeg = resolve_route_ffmpeg(routes.ffmpeg.as_deref())?;
                 let prepared = prepare_observation_input(
                     &source,
@@ -204,7 +184,7 @@ fn final_runtime(routes: Routes) -> CloudScriptMatch {
                 )
                 .map_err(|e| preparation_failed(&ffmpeg, e))?;
                 let envelope = match saved {
-                    Some(value) if value["document"]["cloud_asr"] != *route.client.descriptor() => {
+                    Some(value) if value["document"]["cloud_asr"] != *client.descriptor() => {
                         return Err(observation_unavailable(
                             cloud_asr::UNAVAILABLE,
                             "different saved provider",
@@ -212,7 +192,7 @@ fn final_runtime(routes: Routes) -> CloudScriptMatch {
                     }
                     Some(value) => value.clone(),
                     None => send(
-                        &route.client,
+                        client,
                         &responses,
                         &prepared,
                         Instant::now() + Duration::from_secs(900),
@@ -225,7 +205,7 @@ fn final_runtime(routes: Routes) -> CloudScriptMatch {
                     || envelope["prepared_blob_sha256"] != prepared.input.prepared_blob_sha256
                     || envelope["prepared_pcm_sha256"]
                         != prepared.input.preparation.prepared_pcm_sha256
-                    || document["cloud_asr"] != *route.client.descriptor()
+                    || document["cloud_asr"] != *client.descriptor()
                 {
                     return Err(invalid("final ASR identity mismatch"));
                 }
@@ -239,7 +219,7 @@ fn final_runtime(routes: Routes) -> CloudScriptMatch {
 mod tests;
 
 enum Backend<'a> {
-    Cloud(&'a Route),
+    Cloud(&'a Client),
     External(&'a crate::pass::pack::asr::Response),
 }
 
@@ -276,14 +256,14 @@ pub(in crate::commands::observation) fn acquire(
         );
     }
     let routes = routes(track.project.settings.asr_prompt.as_deref())?;
-    routes.attempt(|route| {
+    routes.attempt(|client| {
         acquire_route(
             track,
             source,
             &isolated,
             path,
             &routes,
-            Backend::Cloud(route),
+            Backend::Cloud(client),
         )
     })
 }
@@ -313,7 +293,7 @@ fn acquire_route(
     .map_err(|e| preparation_failed(&ffmpeg, e))?;
     let prep = &prepared.input.preparation;
     let (asr_backend, raw) = match backend {
-        Backend::Cloud(route) => (route.client.descriptor().clone(), None),
+        Backend::Cloud(client) => (client.descriptor().clone(), None),
         Backend::External(response) => {
             let (descriptor, raw) = response.load(&prepared.input)?;
             (descriptor, Some(raw))
@@ -368,13 +348,8 @@ fn acquire_route(
     };
     let raw = match backend {
         Backend::External(_) => raw.expect("validated transcript"),
-        Backend::Cloud(route) => {
-            let envelope = send(
-                &route.client,
-                &routes.responses(),
-                &prepared,
-                window.deadline,
-            )?;
+        Backend::Cloud(client) => {
+            let envelope = send(client, &routes.responses(), &prepared, window.deadline)?;
             RawTranscript::from_document(envelope["document"].clone()).or_invalid()?
         }
     };
@@ -416,9 +391,9 @@ model = "toml-primary"
 base_url = "http://127.0.0.1:9002/v1"
 
 [asr.providers.backup]
-provider = "openai-compatible"
+provider = "gemini"
 model = "toml-backup"
-base_url = "http://127.0.0.1:9003/v1"
+api_key_file = "secrets/gemini.key"
 "#,
             ffmpeg.display()
         );
@@ -432,17 +407,11 @@ base_url = "http://127.0.0.1:9003/v1"
         )
         .expect("config.toml routes");
         assert_eq!(routes.entries.len(), 2);
+        assert_eq!(routes.entries[0].descriptor()["model"], "toml-primary");
+        assert_eq!(routes.entries[1].descriptor()["model"], "toml-backup");
         assert_eq!(
-            routes.entries[0].client.descriptor()["model"],
-            "toml-primary"
-        );
-        assert_eq!(
-            routes.entries[1].client.descriptor()["model"],
-            "toml-backup"
-        );
-        assert_eq!(
-            routes.entries[0].client.prompt(),
-            Some("作品固有プロンプト")
+            routes.entries[1].descriptor()["prompt_sha256"],
+            digest("作品固有プロンプト".as_bytes()).unwrap().to_hex()
         );
         assert_eq!(routes.ffmpeg, Some(ffmpeg));
     }

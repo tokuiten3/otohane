@@ -1,4 +1,6 @@
-use otohane_foundation::config::{PROFILE_SCHEMA_VERSION, WORK_SCHEMA_VERSION};
+use otohane_foundation::config::{
+    AsrProviderEntry, AsrProviderKind, PROFILE_SCHEMA_VERSION, WORK_SCHEMA_VERSION,
+};
 use std::{fs, process::Command};
 
 #[test]
@@ -69,14 +71,15 @@ fn agent_configuration_round_trip() {
     );
 
     let profile = otohane_io::work::profile::load_project(dir.path()).unwrap();
-    let key_path = dir.path().join("key.txt");
-    fs::write(&key_path, "placeholder").unwrap();
     let client = otohane_perception::cloud_asr::Client::new(
-        &serde_json::json!({
-            "asr_provider": "gemini",
-            "asr_model": "gemini-4-carbon",
-            "api_key_file": key_path,
-        }),
+        &AsrProviderEntry {
+            provider: AsrProviderKind::Gemini,
+            model: "gemini-4-carbon".into(),
+            api_key_file: None,
+            base_url: None,
+            thinking_level: None,
+        },
+        Some(dir.path().join("key.txt")),
         profile.settings.asr_prompt.as_deref(),
     )
     .unwrap();

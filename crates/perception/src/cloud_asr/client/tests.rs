@@ -2,7 +2,6 @@ use super::*;
 use crate::observation_windows::{
     ObservationPreparation, FILTER_MONO, PREPARATION_SCHEMA, WINDOW_POLICY,
 };
-use otohane_foundation::config::{AsrProviderEntry, AsrProviderKind};
 use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,
@@ -61,24 +60,6 @@ fn entry(provider: AsrProviderKind, model: &str) -> AsrProviderEntry {
     }
 }
 
-fn new_client(
-    entry: &AsrProviderEntry,
-    key: Option<&Path>,
-    prompt: Option<&str>,
-) -> Result<Client> {
-    let mut launch = json!({"asr_provider":entry.provider,"asr_model":entry.model});
-    if let Some(key) = key {
-        launch["api_key_file"] = json!(key);
-    }
-    if let Some(base_url) = &entry.base_url {
-        launch["base_url"] = json!(base_url);
-    }
-    if let Some(level) = &entry.thinking_level {
-        launch["thinking_level"] = json!(level);
-    }
-    Client::new(&launch, prompt)
-}
-
 fn compatible_entry(base: &str) -> AsrProviderEntry {
     AsrProviderEntry {
         base_url: Some(base.into()),
@@ -87,7 +68,7 @@ fn compatible_entry(base: &str) -> AsrProviderEntry {
 }
 
 fn compatible(base: &str) -> Result<Client> {
-    new_client(&compatible_entry(base), None, None)
+    Client::new(&compatible_entry(base), None, None)
 }
 
 fn redirect(client: &mut Client, origin: &str) {
@@ -201,7 +182,7 @@ fn descriptors_and_paid_response_keys_are_stable() {
             "1bf9961e5210e626bdbfca56772839bd78df57355c504b1bae27b10a578acbfb",
         ),
     ] {
-        let client = new_client(&entry, Some(key.path()), prompt).unwrap();
+        let client = Client::new(&entry, Some(key.path().into()), prompt).unwrap();
         assert_eq!(client.descriptor().to_string(), descriptor);
         assert_eq!(client.response_key(&input('c')).unwrap(), response_key);
     }
@@ -215,13 +196,11 @@ fn blank_prompts_are_rejected_and_trailing_newlines_are_dropped() {
         compatible_entry("https://example.org/v1"),
         entry(AsrProviderKind::Gemini, "gemini-4-carbon"),
     ] {
-        let client = |prompt| new_client(&entry, Some(key.path()), prompt);
+        let client = |prompt| Client::new(&entry, Some(key.path().into()), prompt);
+        let response_key = |prompt| client(prompt).unwrap().response_key(&input('c')).unwrap();
         assert!(client(Some("   \r\n")).is_err());
-        assert_eq!(client(Some(" 語彙\r\n")).unwrap().prompt(), Some(" 語彙"));
-        assert_eq!(
-            client(None).unwrap().prompt(),
-            (entry.provider == AsrProviderKind::Gemini).then_some(PROMPT)
-        );
+        assert_eq!(response_key(Some(" 語彙\r\n")), response_key(Some(" 語彙")));
+        assert_ne!(response_key(Some(" 語彙")), response_key(Some("語彙")));
     }
 }
 
@@ -257,7 +236,7 @@ fn openai_and_compatible_send_the_same_multipart_form() {
             base_url: (!official).then(|| format!("{origin}/v1")),
             ..entry(provider, model)
         };
-        let mut client = new_client(&entry, official.then_some(key.path()), prompt).unwrap();
+        let mut client = Client::new(&entry, official.then(|| key.path().into()), prompt).unwrap();
         assert_eq!(client.concurrency, concurrency);
         redirect(&mut client, &origin);
         let envelope = transcribe(&client, BUDGET).unwrap();
@@ -304,7 +283,7 @@ fn paid_responses_are_sent_once_for_the_same_audio_and_request() {
         model: "other".into(),
         ..compatible_entry(&base)
     };
-    let other_model = new_client(&other_model, None, None).unwrap();
+    let other_model = Client::new(&other_model, None, None).unwrap();
     for (client, pcm) in [(compatible(&base).unwrap(), 'e'), (other_model, 'c')] {
         let error = transcribe_with(&client, &responses, pcm, BUDGET).unwrap_err();
         assert_eq!(
@@ -348,7 +327,7 @@ fn gemini_sends_the_prompt_and_only_a_supported_thinking_level() {
         ("gemini-2.5-pro", ""),
     ] {
         let entry = entry(AsrProviderKind::Gemini, model);
-        let mut client = new_client(&entry, Some(key.path()), Some("テスト")).unwrap();
+        let mut client = Client::new(&entry, Some(key.path().into()), Some("テスト")).unwrap();
         assert_eq!(client.concurrency, 4);
         let (origin, handle) = mock(
             200,
@@ -376,7 +355,7 @@ fn gemini_replies_are_classified() {
     let key = key();
     let entry = entry(AsrProviderKind::Gemini, "gemini-4-carbon");
     let reply = |status, body| {
-        let mut client = new_client(&entry, Some(key.path()), None).unwrap();
+        let mut client = Client::new(&entry, Some(key.path().into()), None).unwrap();
         let (origin, handle) = mock(status, body, Duration::ZERO);
         redirect(&mut client, &origin);
         let reply = transcribe(&client, BUDGET);
@@ -443,7 +422,7 @@ fn gemini_replies_are_classified() {
 fn unusable_key_files_are_configuration_errors() {
     let entry = entry(AsrProviderKind::Openai, "gpt-transcribe");
     let missing = tempfile::tempdir().unwrap().path().join("missing.key");
-    let client = new_client(&entry, Some(&missing), None).unwrap();
+    let client = Client::new(&entry, Some(missing), None).unwrap();
     let error = transcribe(&client, BUDGET).unwrap_err();
     assert_eq!(error.kind, CONFIG_ERROR);
     assert_eq!(
@@ -598,30 +577,19 @@ fn entries_the_provider_cannot_serve_are_rejected() {
     };
     for (entry, key) in [
         (openai, None),
-        (entry(AsrProviderKind::Openai, "-invalid"), Some(key.path())),
+        (
+            entry(AsrProviderKind::Openai, "-invalid"),
+            Some(key.path().into()),
+        ),
         (entry(AsrProviderKind::OpenaiCompatible, "whisper"), None),
         (gemini, None),
-        (thinking, Some(key.path())),
+        (thinking, Some(key.path().into())),
         (
             entry(AsrProviderKind::Gemini, "gemini?bad"),
-            Some(key.path()),
+            Some(key.path().into()),
         ),
     ] {
-        assert!(new_client(&entry, key, None).is_err(), "{entry:?}");
-    }
-}
-
-#[test]
-fn launch_rejects_options_the_provider_does_not_use() {
-    let key = key();
-    for launch in [
-        json!({"asr_provider":"openai","asr_model":"gpt-transcribe","api_key_file":key.path(),"base_url":"https://example.org"}),
-        json!({"asr_provider":"openai","asr_model":"gpt-transcribe","api_key_file":"openai.key"}),
-        json!({"asr_provider":"openai-compatible","asr_model":"whisper","base_url":"https://example.org","api_key":"x"}),
-        json!({"asr_provider":"gemini","asr_model":"gemini-2.5-pro","api_key_file":key.path(),"thinking_levle":"high"}),
-        json!({"asr_provider":"gemini","asr_model":"gemini-2.5-pro","api_key_file":key.path(),"gemini_cli":"/usr/bin/true"}),
-    ] {
-        assert!(Client::new(&launch, None).is_err(), "{launch}");
+        assert!(Client::new(&entry, key, None).is_err(), "{entry:?}");
     }
 }
 

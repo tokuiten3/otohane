@@ -1,7 +1,9 @@
 use super::read_key;
 use crate::{observation_windows::ObservationInput, replay::ReplayStore, Error, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use otohane_foundation::config::machine::gemini_accepts_thinking_level;
+use otohane_foundation::config::{
+    machine::gemini_accepts_thinking_level, AsrProviderEntry, AsrProviderKind,
+};
 use reqwest::{
     header::HeaderValue,
     multipart::{Form, Part},
@@ -12,7 +14,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     io::{self, Read},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, LazyLock, Mutex},
     time::{Duration, SystemTime},
 };
@@ -51,10 +53,22 @@ fn invalid() -> Error {
 }
 
 #[derive(Clone)]
+enum Api {
+    Gemini {
+        prompt: String,
+        thinking_level: Option<String>,
+    },
+    Transcriptions {
+        model: String,
+        prompt: Option<String>,
+    },
+}
+
+#[derive(Clone)]
 pub struct Client {
     descriptor: Value,
     endpoint: String,
-    prompt: Option<String>,
+    api: Api,
     key: Option<PathBuf>,
     concurrency: usize,
     requests: Arc<Semaphore>,
@@ -86,101 +100,63 @@ fn is_tls_failure(error: &reqwest::Error) -> bool {
     false
 }
 
+fn text_sha256(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text))
+}
+
 impl Client {
-    pub fn new(launch: &Value, prompt: Option<&str>) -> Result<Self> {
-        let provider = launch["asr_provider"].as_str().ok_or_else(invalid)?;
-        let model = launch["asr_model"].as_str().ok_or_else(invalid)?;
-        let gemini = provider == "gemini";
-        let compatible = provider == "openai-compatible";
-        let options: &[&str] = match provider {
-            "openai" => &["api_key_file"],
-            "openai-compatible" => &["base_url", "api_key_file"],
-            "gemini" => &["api_key_file", "thinking_level"],
-            _ => return Err(invalid()),
-        };
-        let known = |key: &str| {
-            matches!(
-                key,
-                "kind"
-                    | "asr_provider"
-                    | "asr_model"
-                    | "align_device"
-                    | "runtime"
-                    | "max_concurrency"
-            ) || options.contains(&key)
-        };
-        if !launch
-            .as_object()
-            .is_some_and(|launch| launch.keys().all(|key| known(key)))
-        {
+    pub fn new(
+        entry: &AsrProviderEntry,
+        key: Option<PathBuf>,
+        prompt: Option<&str>,
+    ) -> Result<Self> {
+        if key.is_none() && entry.provider != AsrProviderKind::OpenaiCompatible {
             return Err(invalid());
         }
-        let mut descriptor = json!({"provider":provider,"model":model,"base_url":null,"language":"ja","prompt_sha256":null,"thinking_level":null});
-        let client_prompt = if gemini {
-            let trimmed = prompt
-                .unwrap_or(PROMPT)
-                .trim_end_matches(['\r', '\n'])
-                .to_owned();
-            if trimmed.trim().is_empty() {
-                return Err(invalid());
+        let prompt = prompt.map(|raw| raw.trim_end_matches(['\r', '\n']).to_owned());
+        if prompt.as_ref().is_some_and(|text| text.trim().is_empty()) {
+            return Err(invalid());
+        }
+        let model = entry.model.clone();
+        let mut descriptor = json!({"provider":entry.provider.as_str(),"model":model,"base_url":null,"language":"ja","prompt_sha256":null,"thinking_level":null});
+        let (endpoint, concurrency, api) = match entry.provider {
+            AsrProviderKind::Openai => (
+                "https://api.openai.com/v1/audio/transcriptions".into(),
+                6,
+                Api::Transcriptions { model, prompt },
+            ),
+            AsrProviderKind::OpenaiCompatible => {
+                let base = entry.base_url.as_deref().ok_or_else(invalid)?;
+                let url = reqwest::Url::parse(base).map_err(|_| invalid())?;
+                let base = url.as_str().trim_end_matches('/');
+                descriptor["base_url"] = json!(base);
+                (
+                    format!("{base}/audio/transcriptions"),
+                    1,
+                    Api::Transcriptions { model, prompt },
+                )
             }
-            Some(trimmed)
-        } else {
-            match prompt {
-                Some(raw) => {
-                    let trimmed = raw.trim_end_matches(['\r', '\n']).to_owned();
-                    if trimmed.trim().is_empty() {
-                        return Err(invalid());
-                    }
-                    Some(trimmed)
-                }
-                None => None,
+            AsrProviderKind::Gemini => {
+                let prompt = prompt.unwrap_or_else(|| PROMPT.into());
+                let thinking_level = entry
+                    .thinking_level
+                    .clone()
+                    .or_else(|| gemini_accepts_thinking_level(&model).then(|| "low".into()));
+                descriptor["prompt_sha256"] = json!(text_sha256(&prompt));
+                descriptor["thinking_level"] = json!(thinking_level);
+                (
+                    format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"),
+                    4,
+                    Api::Gemini { prompt, thinking_level },
+                )
             }
-        };
-        let (endpoint, default) = if gemini {
-            let text = client_prompt.as_deref().ok_or_else(invalid)?;
-            descriptor["prompt_sha256"] = json!(format!("{:x}", Sha256::digest(text.as_bytes())));
-            let default = gemini_accepts_thinking_level(model).then_some("low");
-            descriptor["thinking_level"] = launch
-                .get("thinking_level")
-                .cloned()
-                .unwrap_or(json!(default));
-            (format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"),4)
-        } else if compatible {
-            let base = launch["base_url"].as_str().ok_or_else(invalid)?;
-            if !base.bytes().all(|b| b.is_ascii_graphic())
-                || base.contains(['@', '\\', '?', '#', '%'])
-            {
-                return Err(invalid());
-            }
-            let url = reqwest::Url::parse(base).map_err(|_| invalid())?;
-            let base = url.as_str().trim_end_matches('/');
-            descriptor["base_url"] = json!(base);
-            (format!("{base}/audio/transcriptions"), 1)
-        } else {
-            ("https://api.openai.com/v1/audio/transcriptions".into(), 6)
         };
         super::validate_descriptor(&descriptor)?;
-        let path = |v: &Value| -> Result<PathBuf> {
-            let raw = v.as_str().filter(|s| !s.is_empty()).ok_or_else(invalid)?;
-            let path = otohane_foundation::tempspace::expand_current_user(Path::new(raw))
-                .map_err(|_| invalid())?;
-            path.is_absolute().then_some(path).ok_or_else(invalid)
-        };
-        let key = launch.get("api_key_file").map(path).transpose()?;
-        if matches!(provider, "openai" | "gemini") && key.is_none() {
-            return Err(invalid());
-        }
-        let concurrency = launch
-            .get("max_concurrency")
-            .map_or(Some(default), Value::as_u64)
-            .filter(|n| (1..=12).contains(n))
-            .ok_or_else(invalid)? as usize;
         Ok(Self {
-            requests: request_limit(&endpoint, model, concurrency),
+            requests: request_limit(&endpoint, &entry.model, concurrency),
             descriptor,
             endpoint,
-            prompt: client_prompt,
+            api,
             key,
             concurrency,
         })
@@ -190,19 +166,16 @@ impl Client {
         &self.descriptor
     }
 
-    pub fn prompt(&self) -> Option<&str> {
-        self.prompt.as_deref()
-    }
-
     fn response_key(&self, input: &ObservationInput) -> Result<String> {
         let prep = &input.preparation;
         let mut request = json!({"schema":RESPONSE_SCHEMA,"cloud_asr":self.descriptor,
             "prepared_pcm_sha256":prep.prepared_pcm_sha256,"windows_16k":prep.windows_16k});
-        if self.descriptor["provider"] != "gemini" {
-            if let Some(prompt) = &self.prompt {
-                request["prompt_sha256"] =
-                    json!(format!("{:x}", Sha256::digest(prompt.as_bytes())));
-            }
+        if let Api::Transcriptions {
+            prompt: Some(prompt),
+            ..
+        } = &self.api
+        {
+            request["prompt_sha256"] = json!(text_sha256(prompt));
         }
         Ok(format!(
             "{:x}",
@@ -348,46 +321,45 @@ impl Client {
         key: Option<&str>,
         wav: &[u8],
     ) -> Result<Reply> {
-        let gemini = self.descriptor["provider"] == "gemini";
         let mut req = http.post(&self.endpoint);
-        if gemini {
-            let mut key = HeaderValue::from_str(key.ok_or_else(invalid)?).map_err(|_| invalid())?;
-            key.set_sensitive(true);
-            let prompt = self.prompt.as_deref().ok_or_else(invalid)?;
-            let mut body = json!({
-                "contents":[{"parts":[{"text":prompt},{"inlineData":{"mimeType":"audio/wav","data":STANDARD.encode(wav)}}]}]
-            });
-            let level = &self.descriptor["thinking_level"];
-            if !level.is_null() {
-                body["generationConfig"] = json!({"thinkingConfig":{"thinkingLevel":level}});
+        match &self.api {
+            Api::Gemini {
+                prompt,
+                thinking_level,
+            } => {
+                let mut key =
+                    HeaderValue::from_str(key.ok_or_else(invalid)?).map_err(|_| invalid())?;
+                key.set_sensitive(true);
+                let mut body = json!({
+                    "contents":[{"parts":[{"text":prompt},{"inlineData":{"mimeType":"audio/wav","data":STANDARD.encode(wav)}}]}]
+                });
+                if let Some(level) = thinking_level {
+                    body["generationConfig"] = json!({"thinkingConfig":{"thinkingLevel":level}});
+                }
+                req = req.header("x-goog-api-key", key).json(&body);
             }
-            req = req.header("x-goog-api-key", key).json(&body);
-        } else {
-            let model = self.descriptor["model"].as_str().ok_or_else(invalid)?;
-            let language = if model == "gpt-transcribe" {
-                "languages[]"
-            } else {
-                "language"
-            };
-            if let Some(key) = key {
-                req = req.bearer_auth(key)
+            Api::Transcriptions { model, prompt } => {
+                if let Some(key) = key {
+                    req = req.bearer_auth(key)
+                }
+                let language = if model == "gpt-transcribe" {
+                    "languages[]"
+                } else {
+                    "language"
+                };
+                let mut form = Form::new()
+                    .text("model", model.clone())
+                    .text(language, "ja")
+                    .text("response_format", "json");
+                if let Some(prompt) = prompt {
+                    form = form.text("prompt", prompt.clone());
+                }
+                let file = Part::bytes(wav.to_owned())
+                    .file_name("window.wav")
+                    .mime_str("audio/wav")
+                    .map_err(|_| invalid())?;
+                req = req.multipart(form.part("file", file));
             }
-            let mut form = Form::new()
-                .text("model", model.to_owned())
-                .text(language, "ja")
-                .text("response_format", "json");
-            if let Some(prompt) = &self.prompt {
-                form = form.text("prompt", prompt.clone());
-            }
-            req = req.multipart(
-                form.part(
-                    "file",
-                    Part::bytes(wav.to_owned())
-                        .file_name("window.wav")
-                        .mime_str("audio/wav")
-                        .map_err(|_| invalid())?,
-                ),
-            );
         }
         let mut response = req.send().await.map_err(|e| {
             if is_tls_failure(&e) {
@@ -457,7 +429,7 @@ impl Client {
         if !body["refusal"].is_null() {
             return Err(rejected("cloud ASR refused the request"));
         }
-        let text = if gemini {
+        let text = if matches!(self.api, Api::Gemini { .. }) {
             if !body["promptFeedback"]["blockReason"].is_null() {
                 return Err(rejected("cloud ASR blocked prompt due to safety policy"));
             }

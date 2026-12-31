@@ -2,6 +2,7 @@ use super::{
     super::support::*,
     fixtures::{ObservationScenario, ReplayCase, ReplayFixture},
 };
+use otohane_foundation::config::{AsrProviderEntry, AsrProviderKind};
 use otohane_perception::{cloud_asr, observation_windows::*, replay::ReplayStore};
 use serde_json::{json, Value};
 use std::{
@@ -48,7 +49,14 @@ fn installed_cloud_asr_replays_and_switches_only_on_terminal_provider_failure() 
     let text = transcript(&case.data.asr);
     let (base, requests) = compatible_asr_endpoint(text.clone());
     let client = cloud_asr::Client::new(
-        &json!({"asr_provider":"openai-compatible","asr_model":"whisper","base_url":base}),
+        &AsrProviderEntry {
+            provider: AsrProviderKind::OpenaiCompatible,
+            model: "whisper".into(),
+            api_key_file: None,
+            base_url: Some(base),
+            thinking_level: None,
+        },
+        None,
         None,
     )
     .unwrap();

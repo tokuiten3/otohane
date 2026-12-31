@@ -2,8 +2,7 @@ pub use crate::setup::RuntimeSourceOverrides;
 use crate::Error;
 use crate::Result;
 use otohane_foundation::config::{
-    AsrProviderEntry, AsrProviderKind, FallbackPolicy, MachineConfig as MachineTomlConfig,
-    MACHINE_CONFIG_FILE,
+    AsrProviderEntry, FallbackPolicy, MachineConfig as MachineTomlConfig, MACHINE_CONFIG_FILE,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -669,89 +668,37 @@ fn check_asr_provider(
     entry: &AsrProviderEntry,
     home: &Path,
 ) -> (DiagnosticCheck, bool) {
-    let resolved_key = match entry.api_key_file_path(home) {
+    let failed = |message: String, path: Option<PathBuf>, hint: String| DiagnosticCheck {
+        name: format!("asr.{name}"),
+        status: CheckStatus::Error,
+        message,
+        path,
+        hint: Some(hint),
+    };
+    let config_hint = || format!("check [asr.providers.{name}] in config.toml");
+    let key = match entry.api_key_file_path(home) {
         Ok(key) => key,
         Err(error) => {
-            return (
-                DiagnosticCheck {
-                    name: format!("asr.{name}"),
-                    status: CheckStatus::Error,
-                    message: format!("invalid API key path: {}", error.message),
-                    path: None,
-                    hint: Some(format!("check [asr.providers.{name}] in config.toml")),
-                },
-                false,
-            );
+            let message = format!("invalid API key path: {}", error.message);
+            return (failed(message, None, config_hint()), false);
         }
     };
-    let mut launch = serde_json::Map::from_iter([
-        ("kind".into(), json!("cloud-asr")),
-        ("asr_provider".into(), json!(entry.provider.as_str())),
-        ("asr_model".into(), json!(entry.model)),
-    ]);
-    if let Some(key_path) = &resolved_key {
-        launch.insert(
-            "api_key_file".into(),
-            json!(key_path.to_string_lossy().into_owned()),
-        );
+    if let Err(error) = crate::cloud_asr::Client::new(entry, key.clone(), None) {
+        let message = format!("invalid ASR provider configuration: {}", error.message);
+        return (failed(message, key, config_hint()), false);
     }
-    if let Some(base_url) = &entry.base_url {
-        launch.insert("base_url".into(), json!(base_url));
-    }
-    if let Some(thinking_level) = &entry.thinking_level {
-        launch.insert("thinking_level".into(), json!(thinking_level));
-    }
-    if let Err(error) = crate::cloud_asr::Client::new(&Value::Object(launch), None) {
-        return (
-            DiagnosticCheck {
-                name: format!("asr.{name}"),
-                status: CheckStatus::Error,
-                message: format!("invalid ASR provider configuration: {}", error.message),
-                path: resolved_key,
-                hint: Some(format!("check [asr.providers.{name}] in config.toml")),
-            },
-            false,
-        );
-    }
-    if let Some(key_path) = &resolved_key {
-        if let Err(reason) = crate::cloud_asr::read_key(key_path) {
-            return (
-                DiagnosticCheck {
-                    name: format!("asr.{name}"),
-                    status: CheckStatus::Error,
-                    message: reason.into(),
-                    path: Some(key_path.clone()),
-                    hint: Some(format!(
-                        "ensure '{}' exists with mode 0600 or 0400",
-                        key_path.display()
-                    )),
-                },
-                true,
-            );
+    if let Some(path) = &key {
+        if let Err(reason) = crate::cloud_asr::read_key(path) {
+            let hint = format!("ensure '{}' exists with mode 0600 or 0400", path.display());
+            return (failed(reason.into(), key, hint), true);
         }
-    } else if matches!(
-        entry.provider,
-        AsrProviderKind::Openai | AsrProviderKind::Gemini
-    ) {
-        return (
-            DiagnosticCheck {
-                name: format!("asr.{name}"),
-                status: CheckStatus::Error,
-                message: format!("api_key_file is required for {}", entry.provider.as_str()),
-                path: None,
-                hint: Some(format!(
-                    "set api_key_file under [asr.providers.{name}] in config.toml"
-                )),
-            },
-            false,
-        );
     }
     (
         DiagnosticCheck {
             name: format!("asr.{name}"),
             status: CheckStatus::Ok,
             message: format!("{} ({}) ready", entry.provider.as_str(), entry.model),
-            path: resolved_key,
+            path: key,
             hint: None,
         },
         true,
@@ -800,27 +747,13 @@ fn check_asr_routing(
             Vec::new(),
         );
     }
-    let mut provider_checks = Vec::with_capacity(config.asr.order.len());
-    let mut any_client_error = false;
-    for name in &config.asr.order {
-        let (check, client_ok) = match config.asr.providers.get(name) {
-            Some(entry) => check_asr_provider(name, entry, home),
-            None => (
-                DiagnosticCheck {
-                    name: format!("asr.{name}"),
-                    status: CheckStatus::Error,
-                    message: format!("asr.order references unknown provider {name:?}"),
-                    path: Some(home.join(MACHINE_CONFIG_FILE)),
-                    hint: Some(format!("define [asr.providers.{name}] in config.toml")),
-                },
-                false,
-            ),
-        };
-        if !client_ok {
-            any_client_error = true;
-        }
-        provider_checks.push(check);
-    }
+    let (provider_checks, clients_ok): (Vec<_>, Vec<_>) = config
+        .asr
+        .order
+        .iter()
+        .filter_map(|name| config.asr.providers.get_key_value(name))
+        .map(|(name, entry)| check_asr_provider(name, entry, home))
+        .unzip();
     let ok_count = provider_checks
         .iter()
         .filter(|check| check.status == CheckStatus::Ok)
@@ -837,7 +770,7 @@ fn check_asr_routing(
             path: Some(home.join(MACHINE_CONFIG_FILE)),
             hint: Some("check ASR provider configuration and API key permissions".into()),
         }
-    } else if any_client_error {
+    } else if clients_ok.contains(&false) {
         DiagnosticCheck {
             name: "asr".into(),
             status: CheckStatus::Error,
