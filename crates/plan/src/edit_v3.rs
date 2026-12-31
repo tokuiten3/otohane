@@ -372,39 +372,6 @@ pub struct EditLedgerV3 {
 
 impl Eq for EditLedgerV3 {}
 
-fn clip_covers(clips: &BTreeMap<String, Vec<SourceRange>>, id: &str, range: SourceRange) -> bool {
-    clips.get(id).is_some_and(|spans| covers(spans, range))
-}
-
-fn clip_intersects(
-    clips: &BTreeMap<String, Vec<SourceRange>>,
-    id: &str,
-    range: SourceRange,
-) -> bool {
-    clips
-        .get(id)
-        .is_some_and(|spans| spans.iter().any(|span| span.intersects(range) == Ok(true)))
-}
-
-fn covers(ranges: &[SourceRange], segment: SourceRange) -> bool {
-    let mut ranges: Vec<_> = ranges
-        .iter()
-        .filter(|span| span.clock() == segment.clock())
-        .collect();
-    ranges.sort_by_key(|span| span.start().value());
-    let mut covered = segment.start().value();
-    for span in ranges {
-        if span.start().value() > covered {
-            break;
-        }
-        covered = covered.max(span.end().value());
-        if covered >= segment.end().value() {
-            return true;
-        }
-    }
-    false
-}
-
 fn segment_at(ledger: &EditLedgerV3, frame: i64) -> usize {
     ledger
         .ranges

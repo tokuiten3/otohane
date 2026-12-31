@@ -1,11 +1,11 @@
 use super::{
-    clip_covers, clip_intersects, covers, non_lexical_drops, segment_at, DropContent, DropReasonV3,
-    EditLedgerV3, LoudSpliceEvidence, SeAnchorV3, SegmentKindV3, SpliceEdge,
+    non_lexical_drops, segment_at, DropContent, DropReasonV3, EditLedgerV3, LoudSpliceEvidence,
+    SeAnchorV3, SegmentKindV3, SpliceEdge,
 };
 use crate::{
     decisions::Id,
     interval::{DisjointSpans, SourceRange},
-    time::{Source, SourceFrame},
+    time::{Clock, Source, SourceFrame},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -200,6 +200,24 @@ impl CheckReport {
     }
 }
 
+fn clip_coverage(
+    clips: &BTreeMap<String, Vec<SourceRange>>,
+    clock: Clock<Source>,
+) -> BTreeMap<&str, DisjointSpans<Source>> {
+    clips
+        .iter()
+        .map(|(id, ranges)| {
+            let ranges = ranges
+                .iter()
+                .copied()
+                .filter(|range| range.clock() == clock)
+                .collect();
+            let spans = DisjointSpans::covering(clock, ranges).expect("matching source clocks");
+            (id.as_str(), spans)
+        })
+        .collect()
+}
+
 pub fn check_ledger(ledger: &EditLedgerV3, evidence: &CheckEvidence) -> CheckReport {
     use CheckFinding::*;
     let clock = ledger.binding.clock();
@@ -236,31 +254,39 @@ pub fn check_ledger(ledger: &EditLedgerV3, evidence: &CheckEvidence) -> CheckRep
         .collect();
     let segments = ledger.segments();
     let short_use_limit = (i64::from(clock.rate().hz()) * 3 + 1) / 2;
-    let clips = evidence.known_clips.as_ref();
+    let clips = evidence
+        .known_clips
+        .as_ref()
+        .map(|clips| clip_coverage(clips, clock));
+    let clip_reaches = |heard: &Id, range| {
+        clips.as_ref().is_none_or(|clips| {
+            clips
+                .get(heard.as_str())
+                .is_some_and(|spans| spans.intersects(range) == Ok(true))
+        })
+    };
     let heard_lines: BTreeMap<(&Id, &Id), &Id> = ledger
         .heard_lines()
         .iter()
         .map(|entry| ((&entry.line_id, &entry.segment_id), &entry.heard))
         .collect();
-    if let Some(clips) = clips {
-        let use_ranges: BTreeMap<&Id, SourceRange> = ledger
-            .resolved_segments()
-            .filter(|(segment, _)| matches!(segment.kind, SegmentKindV3::Use { .. }))
-            .map(|(segment, range)| (&segment.id, range))
-            .collect();
-        for entry in ledger.heard_lines() {
-            if let Some(&range) = use_ranges.get(&entry.segment_id) {
-                if !clip_intersects(clips, entry.heard.as_str(), range) {
-                    report.findings.push(InvalidHeardReference {
-                        segment_id: entry.segment_id.clone(),
-                        heard: entry.heard.as_str().into(),
-                    });
-                }
+    let use_ranges: BTreeMap<&Id, SourceRange> = ledger
+        .resolved_segments()
+        .filter(|(segment, _)| matches!(segment.kind, SegmentKindV3::Use { .. }))
+        .map(|(segment, range)| (&segment.id, range))
+        .collect();
+    for entry in ledger.heard_lines() {
+        if let Some(&range) = use_ranges.get(&entry.segment_id) {
+            if !clip_reaches(&entry.heard, range) {
+                report.findings.push(InvalidHeardReference {
+                    segment_id: entry.segment_id.clone(),
+                    heard: entry.heard.as_str().into(),
+                });
             }
         }
     }
     let short_clips: Vec<_> = clips
-        .into_iter()
+        .iter()
         .flatten()
         .filter(|(id, _)| id.starts_with("short-"))
         .collect();
@@ -335,9 +361,9 @@ pub fn check_ledger(ledger: &EditLedgerV3, evidence: &CheckEvidence) -> CheckRep
                         .expect("matching source clocks");
                 let needs_heard = audible
                     || !performance_lines.is_empty()
-                    || short_clips.iter().any(|(_, spans)| {
-                        spans.iter().any(|span| span.intersects(range) == Ok(true))
-                    });
+                    || short_clips
+                        .iter()
+                        .any(|(_, spans)| spans.intersects(range) == Ok(true));
                 let proof = evidence.drop_proofs.get(&segment.id).copied();
                 let confirmed = proof.is_some_and(DropProof::is_confirmed);
                 let drop_clip = heard
@@ -357,9 +383,12 @@ pub fn check_ledger(ledger: &EditLedgerV3, evidence: &CheckEvidence) -> CheckRep
                         },
                     });
                 }
-                if let (Some(clips), Some(heard)) = (clips, heard) {
+                if let (Some(clips), Some(heard)) = (&clips, heard) {
                     let heard = heard.as_str();
-                    let covers_drop = drop_clip.is_some() || clip_covers(clips, heard, range);
+                    let covers_drop = drop_clip.is_some()
+                        || clips
+                            .get(heard)
+                            .is_some_and(|spans| spans.contains(range) == Ok(true));
                     if !covers_drop {
                         report.findings.push(InvalidHeardReference {
                             segment_id: segment_id(),
@@ -373,8 +402,8 @@ pub fn check_ledger(ledger: &EditLedgerV3, evidence: &CheckEvidence) -> CheckRep
                             heard: heard.into(),
                             expected_short_clips: short_clips
                                 .iter()
-                                .filter(|(_, spans)| covers(spans, range))
-                                .map(|(id, _)| (*id).clone())
+                                .filter(|(_, spans)| spans.contains(range) == Ok(true))
+                                .map(|(id, _)| id.to_string())
                                 .collect(),
                         });
                     }
@@ -464,12 +493,9 @@ pub fn check_ledger(ledger: &EditLedgerV3, evidence: &CheckEvidence) -> CheckRep
                         same_clock.peek().is_some()
                             && !same_clock.any(|reading| reading.intersects(range) == Ok(true))
                     }) {
-                        let heard_verified =
-                            heard_lines.get(&(line, &segment.id)).is_some_and(|heard| {
-                                clips.is_none_or(|clips| {
-                                    clip_intersects(clips, heard.as_str(), range)
-                                })
-                            });
+                        let heard_verified = heard_lines
+                            .get(&(line, &segment.id))
+                            .is_some_and(|heard| clip_reaches(heard, range));
                         if !heard_verified {
                             report.findings.push(DialogueLineOutsideUse {
                                 line_id: line.clone(),
