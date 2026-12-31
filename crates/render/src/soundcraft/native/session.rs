@@ -102,7 +102,7 @@ pub struct MediaRecord {
     pub source_id: String,
     pub id: i64,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Segment {
     pub clip_id: i64,
     pub start: i64,
@@ -112,7 +112,7 @@ pub struct Segment {
     pub fade_out: i64,
     pub parent_region_id: String,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Placement {
     pub component: String,
     pub region_id: String,

@@ -671,8 +671,9 @@ fn isolate(
                 .parent()
                 .ok_or_else(|| invalid("missing SoundCraft parent"))?,
         )?;
-    let isolated = renderer
-        .render(&regions, origin, stop, &scratch.path().join("se.wav"))
+    let output = scratch.path().join("se.wav");
+    let stem = renderer
+        .render(&regions, origin..stop, &output)
         .map_err(invalid)?;
 
     let dest = stem_base(soundcraft, placement);
@@ -680,21 +681,15 @@ fn isolate(
     let receipt = IsolatedReceipt {
         placement_id: placement.id().as_str().to_owned(),
         program_session_sha256: inputs.session_sha256.clone(),
-        origin_frame: isolated.origin_frame,
+        origin_frame: origin,
         end_frame: stop,
-        region_ids: isolated.region_ids,
-        renderer_binary_sha256: isolated.renderer_binary_sha256,
-        isolated_session_sha256: ContentHash::parse_hex(&isolated.isolated_session_sha256)
-            .map_err(invalid)?,
-        wav: isolated.wav,
+        region_ids: regions,
+        renderer_binary_sha256: inputs.renderer_sha256.clone(),
+        isolated_session_sha256: ContentHash::parse_hex(&stem.session_sha256).map_err(invalid)?,
+        wav: stem.wav,
     };
-    if !receipt.matches(placement, inputs, origin, stop, &regions) {
-        return Err(invalid(
-            "SE renderer returned a different placement or session",
-        ));
-    }
     let bytes = serde_json::to_vec_pretty(&receipt).map_err(invalid)?;
-    fs::rename(&isolated.path, dest.with_extension("wav"))?;
+    fs::rename(&output, dest.with_extension("wav"))?;
     let bus = build_timing::measure(TimingStage::IsolatedSeLoudness, || {
         Bus::read(
             &dest.with_extension("wav"),

@@ -220,11 +220,9 @@ fn soundcraft_producer_isolates_loop_regions_and_all_fade_segments() {
     let unused_path = rendered.join("session").join(&packaged.path);
     let unused_source_bytes = std::fs::read(&unused_path).unwrap();
     std::fs::remove_file(&unused_path).unwrap();
-    let isolated = renderer.render(&regions, 4800, 91200, &output).unwrap();
+    let isolated = renderer.render(&regions, 4800..91200, &output).unwrap();
     std::fs::write(&unused_path, unused_source_bytes).unwrap();
-    assert_eq!(isolated.origin_frame, 4800);
     assert_eq!(isolated.wav.frame_count, 86400);
-    assert_eq!(isolated.region_ids, regions);
     let mut reference = projection.clone();
     reference.se_regions.retain(|r| r.placement_id == "target");
     reference.se_media.retain(|m| m.placement_id == "target");
@@ -272,23 +270,22 @@ fn soundcraft_producer_isolates_loop_regions_and_all_fade_segments() {
     assert!(renderer
         .render(
             &["missing".into()],
-            0,
-            4800,
+            0..4800,
             &dir.path().join("missing.wav")
         )
         .is_err());
     assert!(renderer
-        .render(&regions, 0, 96001, &dir.path().join("outside.wav"))
+        .render(&regions, 0..96001, &dir.path().join("outside.wav"))
         .is_err());
     assert!(
-        renderer.render(&regions, 0, 96000, &output).is_err(),
+        renderer.render(&regions, 0..96000, &output).is_err(),
         "既存出力を上書きしない"
     );
     let changed_binary = dir.path().join("changed-binary");
     std::fs::write(&changed_binary, b"different renderer").unwrap();
     renderer.binary = changed_binary;
     assert!(renderer
-        .render(&regions, 0, 96000, &dir.path().join("wrong-renderer.wav"))
+        .render(&regions, 0..96000, &dir.path().join("wrong-renderer.wav"))
         .unwrap_err()
         .to_string()
         .contains("renderer changed"));

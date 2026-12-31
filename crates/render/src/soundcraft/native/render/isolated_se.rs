@@ -6,11 +6,11 @@ use super::{
 };
 use crate::build_cache::{sha256_json, BuildCache, CacheKind};
 use crate::build_timing::{self, TimingStage};
-use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
+    ops::Range,
     path::{Path, PathBuf},
 };
 
@@ -23,14 +23,10 @@ pub struct IsolatedSeRenderer {
     bound_media: std::collections::BTreeMap<i64, (PathBuf, String)>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct IsolatedSeRender {
-    pub path: PathBuf,
-    pub origin_frame: i64,
-    pub region_ids: Vec<String>,
+#[derive(Debug)]
+pub struct IsolatedStem {
     pub wav: WavReadback,
-    pub renderer_binary_sha256: String,
-    pub isolated_session_sha256: String,
+    pub session_sha256: String,
 }
 
 struct IsolatedSession<'a> {
@@ -92,7 +88,6 @@ impl IsolatedSeRenderer {
             .as_i64()
             .filter(|v| *v > 0)
             .ok_or("program manifest has no frame count")?;
-        let placements = serde_json::from_value(manifest["placements"].clone())?;
         let bound_media = projection
             .media
             .iter()
@@ -106,7 +101,7 @@ impl IsolatedSeRenderer {
         Ok(Self {
             binary,
             document,
-            placements,
+            placements: projection.placements.clone(),
             frame_count,
             renderer_binary_sha256,
             bound_media,
@@ -123,10 +118,10 @@ impl IsolatedSeRenderer {
     pub fn render(
         &self,
         region_ids: &[String],
-        start: i64,
-        end: i64,
+        frames: Range<i64>,
         output: &Path,
-    ) -> Result<IsolatedSeRender, SoundcraftError> {
+    ) -> Result<IsolatedStem, SoundcraftError> {
+        let Range { start, end } = frames;
         if start < 0 || end <= start || end > self.frame_count {
             return Err("isolated SE range is outside the program".into());
         }
@@ -150,7 +145,7 @@ impl IsolatedSeRenderer {
             .tempdir_in(parent)?;
         let path = scratch.path().join("isolated.scraft");
         std::fs::write(&path, session::json_bytes(&document)?)?;
-        let isolated_session_sha256 = file_sha256(&path)?;
+        let session_sha256 = file_sha256(&path)?;
         let media_identity: Vec<_> = media.iter().map(|(_, sha)| json!({"sha256":sha})).collect();
         let mut key_document = document.clone();
         if let Some(tracks) = key_document["tracks"].as_array_mut() {
@@ -215,13 +210,9 @@ impl IsolatedSeRenderer {
                 }
                 wav
             };
-            Ok(IsolatedSeRender {
-                path: output.clone(),
-                origin_frame: start,
-                region_ids: region_ids.to_vec(),
+            Ok(IsolatedStem {
                 wav,
-                renderer_binary_sha256: self.renderer_binary_sha256.clone(),
-                isolated_session_sha256,
+                session_sha256,
             })
         })();
         if result.is_err() {
