@@ -100,19 +100,10 @@ impl Candidate {
     }
 }
 
-fn next_down(value: f64) -> f64 {
-    if value.is_nan() || value == f64::NEG_INFINITY {
-        value
-    } else if value == 0.0 {
-        f64::from_bits(0x8000_0000_0000_0001)
-    } else if value > 0.0 {
-        f64::from_bits(value.to_bits() - 1)
-    } else {
-        f64::from_bits(value.to_bits() + 1)
+pub fn window_chain(ordered: &[Candidate]) -> Vec<usize> {
+    if ordered.is_empty() {
+        return Vec::new();
     }
-}
-
-fn chain_indexes(ordered: &[Candidate]) -> Vec<usize> {
     let count = ordered.len();
     let mut unique: Vec<_> = ordered.iter().map(Candidate::geometry).collect();
     unique.sort_unstable();
@@ -163,7 +154,7 @@ fn chain_indexes(ordered: &[Candidate]) -> Vec<usize> {
             if best != usize::MAX {
                 let total = totals[best] + score;
                 if total >= score {
-                    if next_down(totals[best]) + score == total {
+                    if totals[best].next_down() + score == total {
                         let mut tied: Vec<usize> = Vec::new();
                         let mut value = totals[best];
                         let mut steps = 0;
@@ -173,7 +164,7 @@ fn chain_indexes(ordered: &[Candidate]) -> Vec<usize> {
                                     rows.iter().copied().filter(|&o| ordered[o].end <= start),
                                 );
                             }
-                            value = next_down(value);
+                            value = value.next_down();
                             steps += 1;
                         }
                         if value + score == total {
@@ -228,13 +219,6 @@ fn chain_indexes(ordered: &[Candidate]) -> Vec<usize> {
     }
     selected.reverse();
     selected
-}
-
-pub fn window_chain(ordered: &[Candidate]) -> Vec<usize> {
-    if ordered.is_empty() {
-        return Vec::new();
-    }
-    chain_indexes(ordered)
 }
 
 pub fn sequence_ratio(left: &str, right: &str) -> f64 {

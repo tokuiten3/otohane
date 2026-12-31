@@ -1,5 +1,4 @@
 use otohane_foundation::config::ProjectConfig;
-use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 use super::kana::kana_axes;
@@ -9,15 +8,6 @@ use super::text_alignment::Utterance;
 pub use super::kana::fold_text;
 
 const UNBOUND_MIN_KANA: usize = 8;
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RetakePair {
-    pub previous_observation_id: String,
-    pub marker_observation_id: String,
-    pub replacement_observation_id: String,
-    pub similarity: f64,
-}
 
 pub struct ProtectedScriptTexts(HashSet<String>);
 
@@ -69,13 +59,13 @@ pub fn is_strong_retake_declaration(
             .any(|(_, marker)| marker == &folded)
 }
 
-pub fn dialogue_retake_pairs(
+pub(super) fn retake_exclusions(
     transcript: &[Utterance<'_>],
     protected: &ProtectedScriptTexts,
     project_config: &ProjectConfig,
-) -> Vec<RetakePair> {
+) -> HashSet<usize> {
     let mut ordered = transcript.to_vec();
-    ordered.sort_by_key(|item| (item.start_frame, item.end_frame, item.observation_id));
+    ordered.sort_by_cached_key(Utterance::order);
     ordered
         .array_windows()
         .filter_map(|[previous, marker, replacement]| {
@@ -89,13 +79,9 @@ pub fn dialogue_retake_pairs(
                 return None;
             }
             let similarity = super::text_dp::sequence_ratio(&left, &right);
-            (similarity >= 0.9).then(|| RetakePair {
-                previous_observation_id: previous.observation_id.into(),
-                marker_observation_id: marker.observation_id.into(),
-                replacement_observation_id: replacement.observation_id.into(),
-                similarity,
-            })
+            (similarity >= 0.9).then_some([previous.index, marker.index])
         })
+        .flatten()
         .collect()
 }
 

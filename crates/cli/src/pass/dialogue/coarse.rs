@@ -1,4 +1,4 @@
-use crate::util::{invalid, InvalidResultExt};
+use crate::util::invalid;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -37,15 +37,12 @@ pub(in crate::pass) fn aligned_positions(
             text,
         })
         .collect();
-    let ids: Vec<_> = (0..transcript.segments.len())
-        .map(|index| index.to_string())
-        .collect();
     let utterances: Vec<_> = transcript
         .segments
         .iter()
-        .zip(&ids)
-        .map(|(segment, id)| Utterance {
-            observation_id: id,
+        .enumerate()
+        .map(|(index, segment)| Utterance {
+            index,
             start_frame: segment.range.start().value(),
             end_frame: segment.range.end().value(),
             text: &segment.text,
@@ -58,12 +55,7 @@ pub(in crate::pass) fn aligned_positions(
         .map(|item| item.script_node_id.as_str())
         .collect();
     let mut lines = BTreeMap::new();
-    for (observation_id, script_node_id) in aligned.bindings {
-        let index: usize = observation_id.parse().or_invalid()?;
-        transcript
-            .segments
-            .get(index)
-            .ok_or_else(|| invalid("dialogue alignment returned an unknown ASR segment"))?;
+    for (index, script_node_id) in aligned.bindings {
         if !repeats.contains(script_node_id.as_str()) {
             lines.insert(index, script_node_id);
         }
@@ -80,28 +72,12 @@ pub(in crate::pass) fn aligned_positions(
     let repeated: BTreeSet<usize> = aligned
         .repeated_matches
         .iter()
-        .flat_map(|item| item.occurrence_observation_ids.iter().flatten())
-        .filter_map(|id| id.parse().ok())
+        .flat_map(|item| item.occurrences.iter().flatten())
+        .copied()
         .collect();
     for item in aligned.repeated_matches {
-        let parsed = item
-            .occurrence_observation_ids
-            .into_iter()
-            .map(|group| {
-                group
-                    .into_iter()
-                    .map(|id| {
-                        let index = id.parse::<usize>().or_invalid()?;
-                        utterances.get(index).ok_or_else(|| {
-                            invalid("take alignment returned an unknown ASR segment")
-                        })?;
-                        Ok(index)
-                    })
-                    .collect::<io::Result<Vec<_>>>()
-            })
-            .collect::<io::Result<Vec<_>>>()?;
-        if parsed.len() >= 2 {
-            occurrences.insert(item.script_node_id, parsed);
+        if item.occurrences.len() >= 2 {
+            occurrences.insert(item.script_node_id, item.occurrences);
         }
     }
     let texts: BTreeMap<_, _> = script

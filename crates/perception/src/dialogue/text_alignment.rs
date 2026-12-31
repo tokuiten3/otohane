@@ -15,21 +15,27 @@ pub struct ScriptLine<'a> {
 
 #[derive(Clone, Copy)]
 pub struct Utterance<'a> {
-    pub observation_id: &'a str,
+    pub index: usize,
     pub start_frame: i64,
     pub end_frame: i64,
     pub text: &'a str,
 }
 
+impl Utterance<'_> {
+    pub(super) fn order(&self) -> (i64, i64, String) {
+        (self.start_frame, self.end_frame, self.index.to_string())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct RepeatedScriptMatch {
     pub script_node_id: String,
-    pub occurrence_observation_ids: Vec<Vec<String>>,
+    pub occurrences: Vec<Vec<usize>>,
 }
 
 #[derive(Clone, Debug)]
 pub struct AlignmentResult {
-    pub bindings: Vec<(String, String)>,
+    pub bindings: Vec<(usize, String)>,
     pub repeated_matches: Vec<RepeatedScriptMatch>,
 }
 
@@ -154,13 +160,23 @@ pub fn observed_text_distance(left: &str, right: &str) -> f64 {
     surface.max(pronunciation)
 }
 
+struct Match {
+    start: usize,
+    end: usize,
+    surface: f64,
+    pronunciation: f64,
+}
+struct RepeatSpan {
+    start: usize,
+    end: usize,
+    distance: f64,
+}
+
 fn candidate_windows(
-    line: usize,
     view: &KanaAxes,
     kana: &mut WindowKana<'_, '_>,
     collapsed: bool,
-    mut repeats: Option<&mut Vec<Window>>,
-) -> Vec<Window> {
+) -> Vec<Match> {
     let mut windows = Vec::new();
     let view_surface = length(&view.surface);
     let view_pronunciation = length(&view.pronunciation);
@@ -176,24 +192,12 @@ fn candidate_windows(
                 let (surface, pronunciation) = axis_distances(view, axes);
                 let distance = (surface + pronunciation) / 2.0;
                 if distance <= MAX_DISTANCE {
-                    let window = Window {
-                        line,
+                    windows.push(Match {
                         start,
                         end,
-                        distance,
-                        evidence: 0.0,
-                        collapsed,
-                    };
-                    let worst = surface.max(pronunciation);
-                    if worst <= REPEAT_MAX_DISTANCE {
-                        if let Some(repeats) = &mut repeats {
-                            repeats.push(Window {
-                                distance: worst,
-                                ..window.clone()
-                            });
-                        }
-                    }
-                    windows.push(window);
+                        surface,
+                        pronunciation,
+                    });
                 }
             }
             if *surface_length as f64 > view_surface as f64 / (1.0 - MAX_DISTANCE)
@@ -298,8 +302,11 @@ fn absorb_adjacent_fragments(
     selected
 }
 
-fn select_repeat_windows(candidates: Vec<Window>, transcript: &[Utterance<'_>]) -> Vec<Window> {
-    let mut best: BTreeMap<usize, Window> = BTreeMap::new();
+fn select_repeat_windows(
+    candidates: Vec<RepeatSpan>,
+    transcript: &[Utterance<'_>],
+) -> Vec<RepeatSpan> {
+    let mut best: BTreeMap<usize, RepeatSpan> = BTreeMap::new();
     for w in candidates {
         let replace = best.get(&w.start).is_none_or(|old| {
             w.distance < old.distance || (w.distance == old.distance && w.end > old.end)
@@ -342,7 +349,7 @@ pub(super) fn align(
     project_config: &ProjectConfig,
 ) -> AlignmentResult {
     let mut transcript = transcript.to_vec();
-    transcript.sort_by_key(|item| (item.start_frame, item.end_frame, item.observation_id));
+    transcript.sort_by_cached_key(Utterance::order);
     let mut observed = vec![0usize];
     let mut total = 0;
     for item in &transcript {
@@ -369,34 +376,56 @@ pub(super) fn align(
             .map(|v| (v, false))
             .chain(shortened.iter().map(|v| (v, true)))
         {
-            let repeats = (!collapsed && view == &whole[0]).then_some(&mut repeat_candidates);
+            let include_repeats = !collapsed && view == &whole[0];
             let view_length = length(&view.pronunciation);
-            for mut w in candidate_windows(line, view, &mut kana, collapsed, repeats) {
+            for Match {
+                start,
+                end,
+                surface,
+                pronunciation,
+            } in candidate_windows(view, &mut kana, collapsed)
+            {
+                let worst = surface.max(pronunciation);
+                if include_repeats && worst <= REPEAT_MAX_DISTANCE {
+                    repeat_candidates.push(RepeatSpan {
+                        start,
+                        end,
+                        distance: worst,
+                    });
+                }
                 let window_length = if collapsed {
-                    kana.get(w.start, w.end, true).2
+                    kana.get(start, end, true).2
                 } else {
-                    observed[w.end] - observed[w.start]
+                    observed[end] - observed[start]
                 };
                 let comparable = view_length.max(window_length);
                 if comparable == 0 {
                     continue;
                 }
-                let edits = w.distance * comparable as f64;
+                let distance = (surface + pronunciation) / 2.0;
+                let edits = distance * comparable as f64;
                 let surplus = view_length.saturating_sub(window_length) as f64;
-                w.evidence = MAX_DISTANCE * window_length as f64 - (edits - surplus) + 1e-6;
-                candidates.push(w);
+                let evidence = MAX_DISTANCE * window_length as f64 - (edits - surplus) + 1e-6;
+                candidates.push(Window {
+                    line,
+                    start,
+                    end,
+                    distance,
+                    evidence,
+                    collapsed,
+                });
             }
         }
         let repeats = select_repeat_windows(repeat_candidates, &transcript);
         if repeats.len() >= 2 {
             repeated_matches.push(RepeatedScriptMatch {
                 script_node_id: item.node_id.clone(),
-                occurrence_observation_ids: repeats
+                occurrences: repeats
                     .iter()
                     .map(|w| {
                         transcript[w.start..w.end]
                             .iter()
-                            .map(|utterance| utterance.observation_id.to_owned())
+                            .map(|utterance| utterance.index)
                             .collect()
                     })
                     .collect(),
@@ -414,12 +443,9 @@ pub(super) fn align(
     let bindings = selected
         .iter()
         .flat_map(|w| {
-            transcript[w.start..w.end].iter().map(|utterance| {
-                (
-                    utterance.observation_id.to_owned(),
-                    script[w.line].node_id.clone(),
-                )
-            })
+            transcript[w.start..w.end]
+                .iter()
+                .map(|utterance| (utterance.index, script[w.line].node_id.clone()))
         })
         .collect();
     AlignmentResult {
