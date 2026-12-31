@@ -60,6 +60,24 @@ class ScanTests(RepoTestCase):
         self.assertIn("日本.pem: forbidden file", output)
         self.assertIn("日本.gz: credential", output)
 
+    def test_history_expands_archives_introduced_only_in_a_merge(self) -> None:
+        self.repo.write("retired.gz", gzip.compress(b"clean"))
+        self.repo.commit()
+        self.repo.git("checkout", "-qb", "side")
+        self.repo.write("side.txt", "side")
+        self.repo.commit()
+        self.repo.git("checkout", "-q", "main")
+        self.commit_notes("main")
+        self.repo.git("merge", "--no-ff", "--no-commit", "side")
+        self.repo.git("rm", "retired.gz")
+        self.repo.write("merged.gz", gzip.compress(b"ghp_" + b"a" * 36))
+        self.repo.commit()
+        self.repo.git("rm", "merged.gz")
+        self.repo.commit()
+        output = self.scan("--git-history", expected=1)
+        self.assertIn("merged.gz: credential", output)
+        self.assertIn("1 findings", output)
+
     def test_untracked_content_is_checked_without_echoing_tokens(self) -> None:
         self.repo.commit()
         token = "ghp_" + "a" * 36

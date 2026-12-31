@@ -179,7 +179,7 @@ def scan_git_history(rules):
             print(f"git:{rev[:12]}:meta: {label}")
             failures += 1
         entries = subprocess.check_output(
-            ["git", "diff-tree", "--no-commit-id", "--name-status", "-z", "--no-renames", "-r", "--root", rev],
+            ["git", "diff-tree", "-c", "--no-commit-id", "--name-status", "-z", "--no-renames", "-r", "--root", rev],
             cwd=ROOT,
         ).decode("utf-8", "surrogateescape").split("\0")
         changed_paths = list(zip(entries[:-1:2], entries[1::2], strict=True))
@@ -206,7 +206,7 @@ def scan_git_history(rules):
                 print(f"git:{rev[:12]}:diff: {label}")
                 failures += 1
         for status, rel in changed_paths:
-            if status == "D":
+            if status.startswith("D"):
                 continue
             if Path(rel).suffix in {".flac", ".ctc", ".npz", ".gz"}:
                 blob = subprocess.check_output(["git", "show", f"{rev}:{rel}"], cwd=ROOT)
