@@ -1,13 +1,11 @@
 use super::support::{
-    binary, covering_clip, keep_edit, os_args, owner_confirm_drops, public_cli, public_report,
-    write_frames,
+    binary, covering_clip, keep_edit, os_args, owner_confirm_drops, recorded_cli, write_frames,
 };
 use serde_json::{json, Value};
 use std::{
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 mod synthetic;
 
@@ -20,25 +18,26 @@ struct Scene {
     maps: PathBuf,
     analysis: PathBuf,
 }
+
+#[derive(Default)]
+struct SceneOptions<'a> {
+    mute: bool,
+    unverified: &'a [&'a str],
+    renderer: Option<&'a Path>,
+}
+
 impl Scene {
-    fn new(blocks: Value, turns: [Vec<Turn>; 2], mute: bool) -> Self {
-        Self::with_unverified(blocks, turns, mute, &[])
+    fn new(blocks: Value, turns: [Vec<Turn>; 2]) -> Self {
+        Self::with(blocks, turns, SceneOptions::default())
     }
-    fn with_unverified(
-        blocks: Value,
-        turns: [Vec<Turn>; 2],
-        mute: bool,
-        unverified: &[&str],
-    ) -> Self {
-        Self::with_renderer(blocks, turns, mute, unverified, &binary())
-    }
-    fn with_renderer(
-        blocks: Value,
-        turns: [Vec<Turn>; 2],
-        mute: bool,
-        unverified: &[&str],
-        renderer: &Path,
-    ) -> Self {
+
+    fn with(blocks: Value, turns: [Vec<Turn>; 2], options: SceneOptions<'_>) -> Self {
+        let SceneOptions {
+            mute,
+            unverified,
+            renderer,
+        } = options;
+        let renderer = renderer.map_or_else(binary, Path::to_path_buf);
         let root = tempfile::tempdir().unwrap();
         let path = root.path();
         let role = if mute {
@@ -169,9 +168,7 @@ impl Scene {
     }
     fn call(&self, verb: &str, args: &[&OsStr], expected: i32) -> Value {
         let path = self.root.path();
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_otohane"));
-        cmd.env("OTOHANE_RECORDING", path.join("recording.json"));
-        public_report(public_cli(cmd, path, path, verb, args), verb, expected)
+        recorded_cli(path, path, verb, args, expected)
     }
     fn run(&self, verb: &str, expected: i32) -> Value {
         let edit = self.root.path().join("edit.json");
@@ -233,7 +230,6 @@ fn interleaving_requires_an_edit_and_unison_moves_past_the_previous_clips() {
             ],
             vec![B],
         ],
-        false,
     );
     assert!(scene
         .run("check", 4)
@@ -252,7 +248,6 @@ fn interleaving_requires_an_edit_and_unison_moves_past_the_previous_clips() {
                 ("b0004", "またね", [84000, END], END),
             ],
         ],
-        false,
     );
     scene.run("check", 0);
 }
@@ -264,11 +259,13 @@ fn unverified_unison_is_audible_and_reports_its_measured_sync_point() {
     let lines = json!([{"kind":"unison","id":"b0003","sync":"per_line_speech_onset",
         "lines":[{"id":"b0004","voices":{"a":{"id":A.0,"text":A.1,"binaural":whisper},
         "b":{"id":B.0,"text":"はぁ","binaural":whisper}}}]}]);
-    let scene = Scene::with_unverified(
+    let scene = Scene::with(
         lines,
         [vec![A], vec![(B.0, "はぁ", B.2, END)]],
-        false,
-        &[B.0],
+        SceneOptions {
+            unverified: &[B.0],
+            ..Default::default()
+        },
     );
     let check = scene.run("check", 0);
     let detail = check["tracks"][0]["reasons"]
@@ -299,7 +296,7 @@ fn unverified_unison_is_audible_and_reports_its_measured_sync_point() {
 #[ignore = "requires the real headless SoundCraft CLI"]
 fn independent_recordings_overlap_only_inside_the_placed_clips() {
     let blocks = json!([turn(A.0, "a", A.1), turn(B.0, "b", B.1)]);
-    let scene = Scene::new(blocks.clone(), [vec![A], vec![B]], false);
+    let scene = Scene::new(blocks.clone(), [vec![A], vec![B]]);
     let (dir, report) = scene.published();
     let timeline =
         otohane_io::timeline_v3::Timeline::decode(&fs::read(dir.join("timeline.json")).unwrap())
@@ -324,7 +321,14 @@ fn independent_recordings_overlap_only_inside_the_placed_clips() {
         assert!((b[0]..a[1]).any(|f| at(f) != [0., 0.]));
     }
     assert!(!report.to_string().contains("digital_zero_hole"));
-    let muted = Scene::new(blocks, [vec![A], vec![B]], true);
+    let muted = Scene::with(
+        blocks,
+        [vec![A], vec![B]],
+        SceneOptions {
+            mute: true,
+            ..Default::default()
+        },
+    );
     assert!(muted
         .run("build", 4)
         .to_string()
@@ -338,7 +342,7 @@ fn sustained_overlay_is_trimmed_faded_and_measured_across_blocks() {
     bed["kind"] = json!("bed_start");
     bed["duration_hint_sec"] = json!(20);
     let blocks = json!([bed,{"kind":"se_event","id":"b0004","mode":"concurrent_next","se":{"id":"se0001","label":"pulse","owner":"a"}},turn(A.0,"a",A.1),{"kind":"bed_stop","speaker":"b","id":"b0003"}]);
-    let scene = Scene::new(blocks, [vec![A], vec![B]], false);
+    let scene = Scene::new(blocks, [vec![A], vec![B]]);
     let (dir, report) = scene.published();
     let timeline =
         otohane_io::timeline_v3::Timeline::decode(&fs::read(dir.join("timeline.json")).unwrap())
@@ -369,7 +373,7 @@ fn overlay_receipts_require_the_same_speaker_range_and_mix() {
         overlay["role"] = json!(role);
         json!([{"kind":"parallel_group","id":"b0003","lead":turn(A.0,"a",A.1),"concurrent":[overlay]}])
     };
-    let mut overlay = Scene::new(group("overlay"), [vec![A], vec![B]], false);
+    let mut overlay = Scene::new(group("overlay"), [vec![A], vec![B]]);
     let (_, report) = overlay.published();
     let finding = report["speakers"]["ears"]
         .as_array()
@@ -414,7 +418,7 @@ fn overlay_receipts_require_the_same_speaker_range_and_mix() {
         changed["output_wav_sha256"]["mix"]
     );
     assert!(!matched(&changed));
-    let peer = Scene::new(group("peer"), [vec![A], vec![B]], false);
+    let peer = Scene::new(group("peer"), [vec![A], vec![B]]);
     assert!(!peer.published().1["speakers"]["ears"]
         .to_string()
         .contains("voice_masks_voice"));
@@ -427,7 +431,6 @@ fn standalone_spacing_preserves_stems_and_refuses_an_active_anchor() {
     let scene = Scene::new(
         json!([turn(A.0, "a", A.1), gap, turn(B.0, "b", B.1)]),
         [vec![A], vec![B]],
-        false,
     );
     let (dir, report) = scene.published_with(0);
     assert!(report["speakers"]["measurements"]["a"]["reviews"]
@@ -461,7 +464,6 @@ fn standalone_spacing_preserves_stems_and_refuses_an_active_anchor() {
             ],
             vec![B],
         ],
-        false,
     );
     let sha_a = split_pause.edit["voices"]["a"]["edit"]["source"]["sha256"]
         .as_str()
@@ -531,7 +533,6 @@ fn standalone_spacing_preserves_stems_and_refuses_an_active_anchor() {
     let mut blocked = Scene::new(
         json!([turn(A.0, "a", A.1), turn(B.0, "b", B.1), gap]),
         [vec![A], vec![B]],
-        false,
     );
     blocked.edit["voices"]["a"]["se_anchors"] =
         json!({"se0001":{"kind":"program","block_id":A.0,"edge":"end"}});
@@ -547,7 +548,6 @@ fn publication_checks_gain_inputs_from_other_tracks_and_explicit_analysis() {
     let scene = Scene::new(
         json!([turn(A.0, "a", A.1), turn(B.0, "b", B.1)]),
         [vec![A], vec![B]],
-        false,
     );
     let root = scene.root.path();
     let work = root.join("otohane.yaml");

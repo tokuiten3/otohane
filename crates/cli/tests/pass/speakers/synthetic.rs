@@ -1,4 +1,4 @@
-use super::{turn, Scene, END};
+use super::{turn, Scene, SceneOptions, END};
 use crate::support::{
     analyze_and_map, binary, keep_edit, os_args, public_cli, public_report, recorded_cli,
     recorded_segments, recorded_tracks, recording_command, write_frames, write_json, LedgerMutator,
@@ -113,7 +113,7 @@ fn synthetic_single_speaker_stage_timing() {
 
 fn alternating_then_unison(renderer: &Path) -> Scene {
     let split = 72001;
-    let mut scene = Scene::with_renderer(
+    let mut scene = Scene::with(
         json!([
             turn("b0001","a","あおです"), turn("b0002","b","しろです"),
             {"kind":"unison","id":"b0003","sync":"per_line_speech_onset",
@@ -130,9 +130,10 @@ fn alternating_then_unison(renderer: &Path) -> Scene {
                 ("b0006", "そらです", [96000, 132000], END),
             ],
         ],
-        false,
-        &[],
-        renderer,
+        SceneOptions {
+            renderer: Some(renderer),
+            ..Default::default()
+        },
     );
     scene.edit["voices"]["a"]["edit"].mint(split);
     scene
@@ -140,7 +141,7 @@ fn alternating_then_unison(renderer: &Path) -> Scene {
 
 #[test]
 fn synthetic_single_voice_edit_v4() {
-    let mut scene = Scene::with_renderer(
+    let mut scene = Scene::with(
         json!([
             turn("b0001", "a", "あおです"),
             turn("b0002", "a", "しろです")
@@ -152,9 +153,10 @@ fn synthetic_single_voice_edit_v4() {
             ],
             vec![],
         ],
-        false,
-        &[],
-        Path::new("unused"),
+        SceneOptions {
+            renderer: Some(Path::new("unused")),
+            ..Default::default()
+        },
     );
     scene.run("check", 0);
     let allocations = &mut scene.edit["voices"]["a"]["allocations"];
@@ -165,7 +167,7 @@ fn synthetic_single_voice_edit_v4() {
 
 #[test]
 fn synthetic_pickup_take_follows_its_declared_playback_order() {
-    let mut scene = Scene::with_renderer(
+    let mut scene = Scene::with(
         json!([
             turn("b0001", "a", "あおです"),
             turn("b0002", "a", "しろです")
@@ -177,9 +179,10 @@ fn synthetic_pickup_take_follows_its_declared_playback_order() {
             ],
             vec![],
         ],
-        false,
-        &[],
-        Path::new("unused"),
+        SceneOptions {
+            renderer: Some(Path::new("unused")),
+            ..Default::default()
+        },
     );
     let lane = &mut scene.edit["voices"]["a"];
     let cut = lane["edit"].mint(72000);
@@ -200,12 +203,13 @@ fn synthetic_pickup_take_follows_its_declared_playback_order() {
 
 #[test]
 fn single_voice_drop_facts_are_verified_for_edit_v4() {
-    let mut scene = Scene::with_renderer(
+    let mut scene = Scene::with(
         json!([turn("b0001", "a", "あおです")]),
         [vec![("b0001", "あおです", [12000, 48000], 72000)], vec![]],
-        false,
-        &[],
-        Path::new("unused"),
+        SceneOptions {
+            renderer: Some(Path::new("unused")),
+            ..Default::default()
+        },
     );
     let lane = &mut scene.edit["voices"]["a"];
     let cut = lane["edit"].mint(72000);
