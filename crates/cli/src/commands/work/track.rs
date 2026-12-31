@@ -42,7 +42,7 @@ impl Runner<'_> {
                     });
                 }
                 ComputedTrack {
-                    result: TrackResult::new(track, Status::Complete, vec![], artifacts, None),
+                    result: TrackResult::new(track, Status::Complete, vec![], artifacts),
                     pending_analysis,
                     pending_build: None,
                 }
@@ -54,7 +54,6 @@ impl Runner<'_> {
                     outcome.status,
                     outcome.reasons,
                     outcome.artifacts,
-                    None,
                 ))
             }
             TrackCommand::Transcript => ComputedTrack::from_result(self.transcript(track)?),
@@ -100,12 +99,12 @@ impl Runner<'_> {
             } else {
                 Status::Incomplete
             };
-            let mut report = TrackResult::new(track, status, checked.reasons.clone(), vec![], None);
+            let mut report = TrackResult::new(track, status, checked.reasons.clone(), vec![]);
             report.questions = checked.questions.clone();
             report.performance_attributions = Some(checked.performance_attributions.clone());
             report
         } else {
-            let mut report = TrackResult::new(track, Status::Complete, vec![], vec![], None);
+            let mut report = TrackResult::new(track, Status::Complete, vec![], vec![]);
             report.processed_sync = prepared.processed_sync.clone();
             report
         };
@@ -138,13 +137,8 @@ impl Runner<'_> {
         let paths = reference.paths(&ledger);
         let (state::Archive { root, id }, checked) = self.requested_edit(prepared, track, paths)?;
         let Some(ready) = &checked.ready else {
-            let mut report = TrackResult::new(
-                track,
-                Status::Incomplete,
-                checked.reasons.clone(),
-                vec![],
-                None,
-            );
+            let mut report =
+                TrackResult::new(track, Status::Incomplete, checked.reasons.clone(), vec![]);
             report.questions = checked.questions.clone();
             return Ok(ComputedTrack::from_result(report));
         };
@@ -152,7 +146,7 @@ impl Runner<'_> {
         let companions = self.prepare_companions(&references)?;
         if let Some(outcome) = unresolved_companions(&companions) {
             return Ok(ComputedTrack::from_result(TrackResult::from_voice(
-                track, outcome, None,
+                track, outcome,
             )));
         }
         let transcripts = self.transcripts(track)?;
@@ -212,16 +206,8 @@ impl Runner<'_> {
             } else {
                 None
             };
-        let mut result = TrackResult::new(
-            track,
-            outcome.status,
-            outcome.reasons,
-            outcome.artifact.into_iter().collect(),
-            None,
-        );
-        result.draft_mix_sha256 = outcome.draft_mix_sha256;
         Ok(ComputedTrack {
-            result,
+            result: TrackResult::from_voice(track, outcome),
             pending_analysis: vec![],
             pending_build,
         })

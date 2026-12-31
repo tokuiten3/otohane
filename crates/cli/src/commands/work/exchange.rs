@@ -74,7 +74,7 @@ impl Runner<'_> {
             .into_iter()
             .map(|reason| OutcomeReason::RequiredUnmeasured(reason.into()))
             .collect();
-        Ok(TrackResult::new(track, status, reasons, vec![path], None))
+        Ok(TrackResult::new(track, status, reasons, vec![path]))
     }
 
     pub(super) fn excerpt(

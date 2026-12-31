@@ -29,7 +29,7 @@ pub(super) struct TrackResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) processed_sync: Option<ProcessedSyncEvidence>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    last_attempt: Option<Attempt>,
+    pub(super) last_attempt: Option<Attempt>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) acceptance_inspection: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -245,18 +245,15 @@ impl Report {
 }
 
 impl TrackResult {
-    pub(super) fn from_voice(
-        track: &Track,
-        outcome: pass::VoicePassOutcome,
-        attempt: Option<Attempt>,
-    ) -> Self {
-        Self::new(
+    pub(super) fn from_voice(track: &Track, outcome: pass::VoicePassOutcome) -> Self {
+        let mut report = Self::new(
             track,
             outcome.status,
             outcome.reasons,
             outcome.artifact.into_iter().collect(),
-            attempt,
-        )
+        );
+        report.draft_mix_sha256 = outcome.draft_mix_sha256;
+        report
     }
 
     pub(super) fn new(
@@ -264,7 +261,6 @@ impl TrackResult {
         status: Status,
         reasons: Vec<OutcomeReason>,
         artifacts: Vec<PathBuf>,
-        last_attempt: Option<Attempt>,
     ) -> Self {
         Self {
             track: track.name.clone(),
@@ -275,28 +271,16 @@ impl TrackResult {
             draft_mix_sha256: None,
             draft: None,
             processed_sync: None,
-            last_attempt,
+            last_attempt: None,
             acceptance_inspection: None,
             performance_attributions: None,
             questions: vec![],
         }
     }
 
-    pub(super) fn failed(
-        track: &Track,
-        command: Command,
-        error: &VoicePassError,
-        diagnostic: String,
-        last_attempt: Option<Attempt>,
-    ) -> Self {
-        let mut report = Self::new(
-            track,
-            error.status(),
-            vec![error.outcome_reason()],
-            vec![],
-            last_attempt,
-        );
-        report.error = Some(diagnostic);
+    pub(super) fn failed(track: &Track, command: Command, error: &VoicePassError) -> Self {
+        let mut report = Self::new(track, error.status(), vec![error.outcome_reason()], vec![]);
+        report.error = Some(error.to_string());
         report.processed_sync = match error {
             VoicePassError::Io(err) if command == Command::Check => err
                 .get_ref()

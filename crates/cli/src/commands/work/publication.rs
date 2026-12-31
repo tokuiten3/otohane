@@ -206,7 +206,8 @@ impl Runner<'_> {
         let ambiguous = outcome
             .reasons
             .contains(&OutcomeReason::AmbiguousPublishedBuild);
-        let mut report = TrackResult::from_voice(track, outcome, attempt.cloned());
+        let mut report = TrackResult::from_voice(track, outcome);
+        report.last_attempt = attempt.cloned();
         if ambiguous {
             report.error = Some(
                 "公開済み build が複数あります。対象を check --build-report で指定するか、build を再実行してください。"

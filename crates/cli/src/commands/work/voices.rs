@@ -79,7 +79,7 @@ impl Runner<'_> {
     }
 
     fn check_voice_track(&self, track: &Track) -> Result<CheckedVoiceTrack, VoicePassError> {
-        let mut report = TrackResult::new(track, Status::Complete, vec![], vec![], None);
+        let mut report = TrackResult::new(track, Status::Complete, vec![], vec![]);
         let ledger = self.edit_path(track, true, &self.args.edit, "edit.json")?;
         let cast = self.work.cast();
         let ledgers = ledger
@@ -451,9 +451,9 @@ impl Runner<'_> {
         for (def, mut timeline) in tracks {
             let dir = staging.path().join(&def.project_id);
             fs::create_dir(&dir)?;
-            let mut diagnostics = TrackResult::new(def, Status::Complete, vec![], vec![], None);
+            let mut reasons = Vec::new();
             let (mut project, speakers, snapshot, hash, se_raw_gains) =
-                self.speaker_projection(def, &mut timeline, &levels, &dir, &mut diagnostics)?;
+                self.speaker_projection(def, &mut timeline, &levels, &dir, &mut reasons)?;
             project.global_output_gain_db = -24.;
             peak = peak.max(premix_peak(
                 &project,
@@ -473,7 +473,7 @@ impl Runner<'_> {
                     speakers,
                     snapshot,
                     hash,
-                    reasons: diagnostics.reasons,
+                    reasons,
                     se_raw_gains,
                 },
             );
@@ -822,7 +822,7 @@ impl Runner<'_> {
         timeline: &mut Timeline,
         levels: &voices_gain::SessionLevels,
         temp: &Path,
-        report: &mut TrackResult,
+        reasons: &mut Vec<OutcomeReason>,
     ) -> Result<
         (
             SessionProjection,
@@ -894,7 +894,7 @@ impl Runner<'_> {
                 serde_json::to_vec_pretty(&media).map_err(invalid)?,
             )?;
             for finding in findings {
-                report.reasons.push(OutcomeReason::EditFinding {
+                reasons.push(OutcomeReason::EditFinding {
                     track: track.name.clone(),
                     blocking: false,
                     finding,

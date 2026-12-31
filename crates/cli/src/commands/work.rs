@@ -321,19 +321,11 @@ pub(super) fn run(
             let _observation =
                 otohane_foundation::execution::track_observation_guard(&observation_order, index);
             let attempt = attempts[index].as_ref();
-            let mut computed = runner
-                .track(track, attempt)
-                .unwrap_or_else(|error| ComputedTrack {
-                    result: TrackResult::failed(
-                        track,
-                        args.command,
-                        &error,
-                        error.to_string(),
-                        attempt.cloned(),
-                    ),
-                    pending_analysis: vec![],
-                    pending_build: None,
-                });
+            let mut computed = runner.track(track, attempt).unwrap_or_else(|error| {
+                let mut result = TrackResult::failed(track, args.command, &error);
+                result.last_attempt = attempt.cloned();
+                ComputedTrack::from_result(result)
+            });
             if args.command == Command::Check {
                 computed.result.reasons.extend(
                     work.unused_marker_tracks(&work_root, track)
