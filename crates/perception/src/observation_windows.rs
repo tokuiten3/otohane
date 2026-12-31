@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(any(unix, windows))]
 use {
     otohane_audio::media::audio_io::sound_info,
-    otohane_dsp::numeric::sum32,
+    otohane_dsp::numeric::pairwise_sum,
     serde_json::Value,
     sha2::{Digest, Sha256},
     std::fs::File,
@@ -352,7 +352,7 @@ fn prepare_with_timeout(
 #[cfg(any(unix, windows))]
 fn frame_level(samples: &[f32; WIN]) -> f64 {
     let squared = samples.map(|sample| sample * sample);
-    let rms = (sum32(&squared) / WIN as f32).sqrt().max(1e-10f32);
+    let rms = (pairwise_sum(&squared) / WIN as f32).sqrt().max(1e-10f32);
     f64::from(20.0f32 * rms.log10())
 }
 

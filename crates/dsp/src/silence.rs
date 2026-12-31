@@ -1,4 +1,4 @@
-use crate::numeric::sum32;
+use crate::numeric::pairwise_sum;
 
 pub const WINDOW_SECONDS: f64 = 0.02;
 pub const FLOOR_QUANTILE: f64 = 0.10;
@@ -130,7 +130,7 @@ pub(crate) fn window_rms(samples: &[f32], channels: usize, window: usize) -> Vec
         .map(|samples| {
             squares.clear();
             squares.extend(samples.iter().map(|sample| sample * sample));
-            (sum32(&squares) / samples.len() as f32).sqrt()
+            (pairwise_sum(&squares) / samples.len() as f32).sqrt()
         })
         .collect()
 }
@@ -141,7 +141,7 @@ pub fn window_downmix_rms(samples: &[f32], channels: usize, window: usize) -> Ve
     }
     let mono: Vec<f32> = samples
         .chunks_exact(channels)
-        .map(|frame| sum32(frame) / channels as f32)
+        .map(|frame| pairwise_sum(frame) / channels as f32)
         .collect();
     window_rms(&mono, 1, window)
 }

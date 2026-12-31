@@ -1,4 +1,4 @@
-use crate::numeric::sum64;
+use crate::numeric::pairwise_sum;
 
 pub const SE_STOPBAND_DB: f64 = 100.0;
 
@@ -103,7 +103,7 @@ impl FilterDesign {
             let win = bessel_i0(beta * (1.0 - (m / alpha).powi(2)).sqrt()) / denom;
             taps.push((cutoff * sinc) * win);
         }
-        let sum = sum64(&taps);
+        let sum = pairwise_sum(&taps);
         if !sum.is_finite() || sum == 0.0 {
             return Err("invalid polyphase filter normalization".into());
         }

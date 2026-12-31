@@ -1,5 +1,3 @@
-pub(crate) use otohane_dsp::numeric::sum64;
-
 pub(crate) fn python_float_sum(values: impl IntoIterator<Item = f64>) -> f64 {
     let mut sum = 0.0_f64;
     let mut compensation = 0.0_f64;

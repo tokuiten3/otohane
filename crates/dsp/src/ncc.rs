@@ -2,7 +2,7 @@ use std::{ops::Range, sync::Arc};
 
 use rustfft::{num_complex::Complex, Fft, FftPlanner};
 
-use crate::numeric::sum64;
+use crate::numeric::pairwise_sum;
 
 const PEAK_RELATIVE_TOLERANCE: f64 = 1e-12;
 
@@ -125,12 +125,12 @@ struct Query {
 impl Query {
     fn new(window: &[f64]) -> Self {
         let width = window.len() as f64;
-        let mean = sum64(window) / width;
+        let mean = pairwise_sum(window) / width;
         let centered: Vec<_> = window.iter().map(|x| x - mean).collect();
         let products: Vec<_> = centered.iter().map(|x| x * x).collect();
-        let norm = sum64(&products).sqrt();
+        let norm = pairwise_sum(&products).sqrt();
         Self {
-            residual: sum64(&centered).abs() / norm,
+            residual: pairwise_sum(&centered).abs() / norm,
             threshold: width * 1e-10,
             centered,
             products,
@@ -145,7 +145,7 @@ impl Query {
         for ((v, a), b) in self.products.iter_mut().zip(samples).zip(&self.centered) {
             *v = a * b;
         }
-        sum64(&self.products)
+        pairwise_sum(&self.products)
     }
 }
 

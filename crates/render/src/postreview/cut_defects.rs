@@ -38,7 +38,7 @@ fn rms_db<T>(frame: &[T], sample: impl Fn(&T) -> f64) -> f64 {
         .map(sample)
         .map(|value| value * value)
         .collect();
-    10.0 * (crate::numeric::sum64(&squares) / frame.len() as f64 + 1e-20).log10()
+    10.0 * (otohane_dsp::numeric::pairwise_sum(&squares) / frame.len() as f64 + 1e-20).log10()
 }
 pub(crate) fn blocks(a: &[char], b: &[char]) -> Vec<(usize, usize, usize)> {
     let mut index: HashMap<char, Vec<usize>> = HashMap::new();
