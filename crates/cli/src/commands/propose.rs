@@ -250,8 +250,7 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
     } else if has_unadopted {
         encode_partial_v4(&work.work_id, &track.name, &lanes, &proposals)?
     } else {
-        let cast = (!work.cast.is_empty()).then_some(&work.cast);
-        let slots = Script::load_with_cast(&track.script, cast)?.voice_slots()?;
+        let slots = Script::load_with_cast(&track.script, work.cast())?.voice_slots()?;
         let mut voices = BTreeMap::new();
         for (lane, proposal) in lanes.iter().zip(proposals) {
             let speaker = lane

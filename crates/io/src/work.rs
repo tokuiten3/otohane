@@ -153,6 +153,10 @@ impl Work {
         &self.work_root
     }
 
+    pub fn cast(&self) -> Option<&BTreeMap<String, CastMember>> {
+        (!self.cast.is_empty()).then_some(&self.cast)
+    }
+
     pub fn state_dir_name(&self) -> &'static str {
         STATE_DIR
     }

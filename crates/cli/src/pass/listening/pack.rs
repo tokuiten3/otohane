@@ -483,8 +483,7 @@ fn load_drop_ledger(
         let ledger = decode_edit_v3(std::str::from_utf8(&bytes).map_err(invalid)?)?;
         return Ok((ledger, track.clone()));
     }
-    let cast = (!work.cast.is_empty()).then_some(&work.cast);
-    let slots = Script::load_with_cast(&track.script, cast)?.voice_slots()?;
+    let slots = Script::load_with_cast(&track.script, work.cast())?.voice_slots()?;
     otohane_persistence::strict_json_loads(&bytes)?;
     let ledgers = otohane_io::edit_v4::decode(&bytes, &slots)?;
     let chosen = match (speaker, track.voices.len()) {

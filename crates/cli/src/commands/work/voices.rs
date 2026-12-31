@@ -90,7 +90,7 @@ impl Runner<'_> {
     fn check_voice_track(&self, track: &Track) -> Result<CheckedVoiceTrack, VoicePassError> {
         let mut report = TrackResult::new(track, Status::Complete, vec![], vec![], None);
         let ledger = self.edit_path(track, true, &self.args.edit, "edit.json")?;
-        let cast = (!self.work.cast.is_empty()).then_some(&self.work.cast);
+        let cast = self.work.cast();
         let ledgers = ledger
             .as_ref()
             .map(|path| {
@@ -437,8 +437,7 @@ impl Runner<'_> {
             );
             tracks.push((track, timeline.clone()));
         }
-        let cast = (!self.work.cast.is_empty()).then_some(&self.work.cast);
-        let measured_levels = voices_gain::session_levels(&tracks, cast)?;
+        let measured_levels = voices_gain::session_levels(&tracks, self.work.cast())?;
         let target_lufs = self.work.resolved_settings.editing.voice.target_lufs;
         let existing_reference = self.work.load_gain_reference()?;
         if target_lufs.is_none() && existing_reference.is_some() {
@@ -623,7 +622,7 @@ impl Runner<'_> {
         let edit = self
             .edit_path(track, true, &self.args.edit, "edit.json")?
             .ok_or_else(|| invalid("missing voice edit"))?;
-        let cast = (!self.work.cast.is_empty()).then_some(&self.work.cast);
+        let cast = self.work.cast();
         if !self.args.draft {
             let script = Script::load_with_cast(&track.script, cast)?;
             let (projection, projection_sha256) = pass::speaker_qa::projection(&script, timeline)?;
@@ -852,8 +851,7 @@ impl Runner<'_> {
         ),
         VoicePassError,
     > {
-        let cast = (!self.work.cast.is_empty()).then_some(&self.work.cast);
-        let script = Script::load_with_cast(&track.script, cast)?;
+        let script = Script::load_with_cast(&track.script, self.work.cast())?;
         let mut project = self.voice_projection(track, timeline)?;
         apply_session_levels(&mut project, &track.voices, levels)?;
         let speakers = timeline

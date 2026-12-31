@@ -664,7 +664,7 @@ impl Work {
             }
             (None, None) => None,
         };
-        let cast = (!self.cast.is_empty()).then_some(&self.cast);
+        let cast = self.cast();
         let mut script = if !matches!(self.mode, super::WorkMode::Edit(_)) {
             Script::load_without_se(&track.script)?
         } else {
@@ -924,7 +924,7 @@ impl Work {
         if !matches!(self.mode, super::WorkMode::Edit(_)) {
             return Ok(BTreeMap::new());
         }
-        let cast = (!self.cast.is_empty()).then_some(&self.cast);
+        let cast = self.cast();
         let track_decisions = super::load_track_decisions(&self.work_root, &track.name)?;
         let mut gains = BTreeMap::new();
         let mut label_gains = BTreeMap::new();

@@ -153,8 +153,7 @@ pub(crate) fn propose_lane(
     map_path: Option<&Path>,
     cache_path: Option<&Path>,
 ) -> io::Result<LaneProposal> {
-    let cast = (!work.cast.is_empty()).then_some(&work.cast);
-    let mut script = Script::load_with_cast(&lane.script, cast)?;
+    let mut script = Script::load_with_cast(&lane.script, work.cast())?;
     let slots = match &lane.speaker {
         Some(speaker) => {
             let slots = script.voice_slots()?.remove(speaker);
@@ -337,7 +336,7 @@ pub(super) fn run(args: MapArguments) -> io::Result<Value> {
     let out_arg = (!args.out.as_os_str().is_empty()).then_some(args.out.as_path());
     let analysis = fs::canonicalize(paths.resolve_analysis_dir(&track.name, analysis_arg))?;
     let cache = ObservationCache::discover();
-    let cast = (!work.cast.is_empty()).then_some(&work.cast);
+    let cast = work.cast();
 
     if args.speaker.is_none() && !track.voices.is_empty() {
         let lanes = track.lanes();
