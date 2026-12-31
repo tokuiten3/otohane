@@ -1,11 +1,11 @@
 use super::source_frames as frames;
 use crate::util::{invalid, InvalidResultExt};
-use otohane_foundation::config::ProjectConfig;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
 };
 
+use otohane_io::work::PreparedTrack;
 use otohane_perception::observation::dialogue::DialogueRead;
 use otohane_plan::{
     decisions::Id,
@@ -105,12 +105,12 @@ pub(super) struct Checked {
 
 impl Receipt {
     pub(super) fn from_asr(
-        snapshot: &InputSnapshot,
+        track: &PreparedTrack,
         asr: &AsrTranscript,
         positions: &BTreeMap<usize, String>,
         refined: &[DialogueRead],
-        project_config: &ProjectConfig,
     ) -> io::Result<Self> {
+        let snapshot = &track.snapshot;
         let clock = snapshot.source_binding().clock();
         let rate = i64::from(clock.rate().hz());
         let reading_evidence = collect_readings(asr, positions, refined);
@@ -124,20 +124,12 @@ impl Receipt {
         let mut vocal = Vec::new();
         let mut nonlexical = Vec::new();
         for (index, segment) in asr.segments.iter().enumerate() {
-            match positions.get(&index) {
-                Some(_) => {
-                    vocal.push(segment.range);
-                }
-                None if looks_nonverbal(
-                    &segment.text,
-                    segment.range.len(),
-                    rate,
-                    project_config,
-                ) =>
-                {
-                    nonlexical.push(segment.range);
-                }
-                None => vocal.push(segment.range),
+            let unbound = !positions.contains_key(&index);
+            if unbound && looks_nonverbal(&segment.text, segment.range.len(), rate, &track.project)
+            {
+                nonlexical.push(segment.range);
+            } else {
+                vocal.push(segment.range);
             }
         }
         for read in refined {

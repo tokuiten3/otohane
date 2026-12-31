@@ -1,5 +1,4 @@
 use crate::util::{invalid, InvalidResultExt};
-use otohane_foundation::config::ProjectConfig;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -90,7 +89,6 @@ pub(super) struct ObservationInputs<'a> {
 fn with_local_input<T>(
     inputs: &ObservationInputs<'_>,
     analyze: impl FnOnce(DialogueInput<'_>) -> io::Result<T>,
-    project_config: &ProjectConfig,
 ) -> io::Result<T> {
     let ObservationInputs {
         track,
@@ -144,7 +142,7 @@ fn with_local_input<T>(
             super::line_coverage::ctc_reading_kana_count(
                 text,
                 recorded.line_words.get(id).map(Vec::as_slice),
-                project_config,
+                &track.project,
             )
         })
         .collect();
@@ -167,11 +165,13 @@ fn with_local_input<T>(
 
 fn analyze_edits(
     input: DialogueInput<'_>,
-    recorded: &RecordedDialogue,
-    coarse: &CoarseAlignment,
+    inputs: &ObservationInputs<'_>,
     additional: &[IndependentGapEvidence],
-    project_config: &ProjectConfig,
 ) -> io::Result<(DialogueAnalysis, GapDiscovery)> {
+    let ObservationInputs {
+        coarse, recorded, ..
+    } = *inputs;
+    let project = &inputs.track.project;
     let Some(transcript) = input.asr.asr() else {
         return Err(invalid("局所整列には記録済み ASR が必要です"));
     };
@@ -237,7 +237,7 @@ fn analyze_edits(
         input.script_readings,
         input.script,
     );
-    let long_wait_s = project_config.settings.long_wait_s;
+    let long_wait_s = project.settings.long_wait_s;
     analyze_with_gaps(
         DialogueInput {
             restart_targets: &restart_targets,
@@ -245,7 +245,7 @@ fn analyze_edits(
         },
         additional,
         &scripted,
-        project_config,
+        project,
         long_wait_s,
     )
     .or_invalid()
@@ -344,31 +344,24 @@ pub(super) fn excerpt_reads(
         coarse,
         recorded: local,
     };
-    with_local_input(
-        &inputs,
-        |input| Ok(analyze_dialogue(input, &track.project).or_invalid()?.reads),
-        &track.project,
-    )
+    with_local_input(&inputs, |input| {
+        Ok(analyze_dialogue(input, &track.project).or_invalid()?.reads)
+    })
 }
 
 pub(super) fn refine(
     inputs: ObservationInputs<'_>,
     additional: &[IndependentGapEvidence],
     pickups: Option<&TailPickupDiscovery<'_>>,
-    project_config: &ProjectConfig,
 ) -> io::Result<RefinedDialogue> {
     let ObservationInputs {
         track,
         asr,
-        coarse,
         recorded,
         ..
     } = inputs;
-    let (mut result, gaps) = with_local_input(
-        &inputs,
-        |input| analyze_edits(input, recorded, coarse, additional, project_config),
-        project_config,
-    )?;
+    let (mut result, gaps) =
+        with_local_input(&inputs, |input| analyze_edits(input, &inputs, additional))?;
     if let Some(pickups) = pickups {
         result.source_ranges.extend(pickups.source_ranges(asr)?);
         result
@@ -614,7 +607,6 @@ mod recovery_tests {
                     recorded: &fixture.local,
                 },
                 |input| Ok(input.script_kana_counts.to_vec()),
-                &Default::default(),
             )
             .unwrap()
         };

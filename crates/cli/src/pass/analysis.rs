@@ -67,13 +67,7 @@ pub(super) fn finished_dialogue_evidence(
         .map(|local| dialogue::excerpt_reads(track, asr, edit, &coarse, local))
         .transpose()?
         .unwrap_or_default();
-    let gaps = GapInputs::from_asr(
-        &track.snapshot,
-        transcript,
-        &coarse.positions,
-        &refined,
-        &track.project,
-    )?;
+    let gaps = GapInputs::from_asr(track, transcript, &coarse.positions, &refined)?;
     Ok(FinishedDialogueEvidence {
         coarse,
         refined,
@@ -296,18 +290,16 @@ fn publish_analysis(
                 },
                 additional,
                 tail_pickups.as_ref(),
-                &track.project,
             )
         })
         .transpose()?;
     let gap_inputs = dialogue_gaps::Receipt::from_asr(
-        &track.snapshot,
+        track,
         transcript,
         &coarse.positions,
         refinement
             .as_ref()
             .map_or(&[], |value| value.result.reads.as_slice()),
-        &track.project,
     )?;
     let candidate_geometry = se_boundaries::measure(
         track,

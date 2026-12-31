@@ -1,11 +1,11 @@
 use otohane_foundation::config::ProjectConfig;
 use std::io;
 
+use otohane_io::work::PreparedTrack;
 use otohane_perception::dialogue::performed_sound::{classify_sound, SoundKind};
 use otohane_perception::observation::check_line_reading;
 use otohane_plan::interval::SourceRange;
 use otohane_plan::observation::{AsrTranscript, CtcEmissions, Observation};
-use otohane_plan::snapshot::InputSnapshot;
 
 use super::reading::{clause_spans, clause_text, ctc_reading_kana_count};
 use super::{CtcEvidence, Row, Status};
@@ -34,11 +34,10 @@ fn ctc_reading_rejection(
 }
 
 pub(super) fn check_unbound_readings(
-    snapshot: &InputSnapshot,
+    track: &PreparedTrack,
     transcript: &AsrTranscript,
     local: &RecordedDialogue,
     rows: &mut [Row],
-    project_config: &ProjectConfig,
 ) -> io::Result<()> {
     let anchors: Vec<Vec<_>> = rows
         .iter()
@@ -100,7 +99,7 @@ pub(super) fn check_unbound_readings(
         let kana_count = ctc_reading_kana_count(
             &row.line.expected_text,
             local.line_words.get(&row.line.line_id).map(Vec::as_slice),
-            project_config,
+            &track.project,
         );
         let mut first_no_match = None;
         let mut rejected = None;
@@ -123,7 +122,7 @@ pub(super) fn check_unbound_readings(
                 continue;
             }
             let checked = check_line_reading(
-                snapshot,
+                &track.snapshot,
                 &local.emissions,
                 format!("line-coverage-{}", row.line.line_id),
                 window,
@@ -160,10 +159,10 @@ pub(super) fn check_unbound_readings(
                         break;
                     }
                 }
-            } else if !is_asr_reading(&row.line.expected_text, project_config)
+            } else if !is_asr_reading(&row.line.expected_text, &track.project)
                 || !left_covered
                 || !right_covered
-                || asr_window_inconclusive(transcript, window, project_config)
+                || asr_window_inconclusive(transcript, window, &track.project)
             {
                 inconclusive.get_or_insert(evidence);
             } else {

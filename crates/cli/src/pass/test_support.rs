@@ -514,7 +514,6 @@ impl DialogueFixture {
             },
             &[],
             None,
-            &Default::default(),
         )
         .unwrap()
     }

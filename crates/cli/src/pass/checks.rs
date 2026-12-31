@@ -129,12 +129,11 @@ pub(super) fn review_edit(
         .or_invalid()?,
     );
     let reviews = super::script_review::measure(
-        &track.script,
+        track,
         &archived.analysis,
         &program.ir,
         qc.cutcheck.context().target(),
         resolved,
-        &track.project,
     )?;
     Ok((reviews, notes))
 }

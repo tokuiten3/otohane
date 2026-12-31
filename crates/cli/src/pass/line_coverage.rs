@@ -319,7 +319,6 @@ pub(super) fn measure(
     refined: &[DialogueRead],
 ) -> io::Result<Document> {
     let mut document = Document::empty(track)?;
-    let snapshot = &track.snapshot;
     let transcript = asr.asr();
     let segments: &[AsrSegment] = transcript.map(|t| t.segments.as_slice()).unwrap_or(&[]);
     let mut claims: BTreeMap<usize, BTreeSet<&str>> = BTreeMap::new();
@@ -439,7 +438,7 @@ pub(super) fn measure(
     }
     apply_marker_recoveries(&mut rows, refined, &expected_by_line);
     if let (Some(transcript), Some(local)) = (transcript, local) {
-        check_unbound_readings(snapshot, transcript, local, &mut rows, &track.project)?;
+        check_unbound_readings(track, transcript, local, &mut rows)?;
     }
     document.cue_candidates = cue_candidates(track, &rows, local)?;
     document.g2p_dictionary_sha256 = local.map(|local| local.g2p_dictionary_sha256.to_hex());

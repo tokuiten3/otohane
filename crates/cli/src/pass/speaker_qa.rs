@@ -2,7 +2,6 @@ use super::{
     checks, digest, edit, script_match, script_review, ScriptMatchSource, VoicePassOptions,
 };
 use crate::util::invalid;
-use otohane_foundation::config::ProjectConfig;
 use otohane_io::{
     timeline_v3::{Lane, Timeline},
     work::{PreparedTrack, Work},
@@ -202,10 +201,7 @@ pub(crate) struct LaneMeasurement {
     pub(super) checks: BTreeMap<String, checks::CheckReceipt>,
 }
 
-pub(crate) fn measure(
-    input: LaneQa<'_>,
-    project_config: &ProjectConfig,
-) -> io::Result<(LaneMeasurement, Vec<OutcomeReason>)> {
+pub(crate) fn measure(input: LaneQa<'_>) -> io::Result<(LaneMeasurement, Vec<OutcomeReason>)> {
     let LaneQa {
         track,
         work,
@@ -256,12 +252,11 @@ pub(crate) fn measure(
     let spans = edit::ledger_spans(evidence.ledger.ledger())
         .ok_or_else(|| invalid("unresolved speaker ledger"))?;
     let reviews = script_review::measure(
-        &track.script,
+        track,
         &archive.analysis,
         &ir,
         qc.cutcheck.context().target(),
         &spans,
-        project_config,
     )?;
     let boundary = otohane_render::cutcheck::ctc_boundary::measure(
         qc.cutcheck.context().target(),

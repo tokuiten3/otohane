@@ -1,8 +1,7 @@
 use crate::util::InvalidResultExt;
-use otohane_foundation::config::ProjectConfig;
 use std::{collections::BTreeMap, io};
 
-use otohane_io::{analysis::AnalysisArtifact, script::Script};
+use otohane_io::{analysis::AnalysisArtifact, work::PreparedTrack};
 use otohane_perception::dialogue::{
     kana::kana_axes,
     retake::{
@@ -19,14 +18,13 @@ use otohane_render::cutcheck::script_review::{self, Input, Line, ScriptReview, U
 use super::digest;
 
 pub(super) fn measure(
-    script: &Script,
+    track: &PreparedTrack,
     analysis: &AnalysisArtifact,
     ir: &TimelineIr,
     target: &MeasurementTarget,
     resolved: &[ResolvedSpan],
-    project_config: &ProjectConfig,
 ) -> io::Result<MeasurementResult<Vec<ScriptReview>>> {
-    let markers = retake_markers(project_config);
+    let markers = retake_markers(&track.project);
     let mut conditions = BTreeMap::from([
         (
             "source_analysis_sha256".into(),
@@ -44,7 +42,7 @@ pub(super) fn measure(
         .into_iter()
         .map(|(_, text)| text.chars().collect())
         .collect::<Vec<_>>();
-    let dialogue: Vec<_> = script.dialogue().collect();
+    let dialogue: Vec<_> = track.script.dialogue().collect();
     let texts = dialogue
         .iter()
         .map(|(_, text)| *text)
@@ -92,8 +90,8 @@ pub(super) fn measure(
                     .as_deref()
                     .and_then(|id| ids.get(id).copied()),
                 kana: reading(lines.len() + index),
-                lexical: is_lexical(&stripped, project_config),
-                speechlike: is_speechlike(&stripped, project_config),
+                lexical: is_lexical(&stripped, &track.project),
+                speechlike: is_speechlike(&stripped, &track.project),
                 folded_cue: fold_text(&segment.text.replace(['っ', 'ッ'], ""))
                     .chars()
                     .collect(),
@@ -198,12 +196,11 @@ mod tests {
             let target =
                 MeasurementTarget::rendered(snapshot, &ir, hash, hash, RenderScope::Voice).unwrap();
             measure(
-                &track.script,
+                track,
                 &artifact,
                 &ir,
                 &target,
                 &crate::pass::edit::ledger_spans(ready.ledger()).unwrap(),
-                &Default::default(),
             )
             .unwrap()
         };

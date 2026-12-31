@@ -658,20 +658,17 @@ impl Runner<'_> {
                     .map(|(speaker, prepared, options, gain)| {
                         let (bounce, rendered, evidence) = (&bounce, &rendered, &evidence);
                         scope.spawn(move || {
-                            pass::speaker_qa::measure(
-                                pass::speaker_qa::LaneQa {
-                                    track: prepared,
-                                    work: self.work,
-                                    speaker,
-                                    timeline,
-                                    evidence: &evidence[speaker],
-                                    gain,
-                                    render: bounce,
-                                    root: rendered,
-                                    options: &options,
-                                },
-                                &self.work.project,
-                            )
+                            pass::speaker_qa::measure(pass::speaker_qa::LaneQa {
+                                track: prepared,
+                                work: self.work,
+                                speaker,
+                                timeline,
+                                evidence: &evidence[speaker],
+                                gain,
+                                render: bounce,
+                                root: rendered,
+                                options: &options,
+                            })
                         })
                     })
                     .collect();
