@@ -65,7 +65,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt && rustup default 1.100.1
+      - run: rustup toolchain install
       - if: runner.os == 'macOS'
         run: brew install ffmpeg
       - if: runner.os == 'Linux'
@@ -82,8 +82,8 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: rustup toolchain install
       - run: choco install ffmpeg -y --no-progress
-      - run: cargo +1.100.1 check --workspace --locked
-      - run: cargo +1.100.1 test --locked --no-fail-fast -p otohane-foundation -p otohane-dsp -p otohane-plan -p otohane-audio -p otohane-io -p otohane-perception -p otohane-provenance -p otohane-render -p otohane-cli
-      - run: cargo +1.100.1 test --locked -p otohane-persistence --lib --test windows
+      - run: cargo check --workspace --locked
+      - run: cargo test --locked --no-fail-fast --workspace --exclude otohane-persistence
+      - run: cargo test --locked -p otohane-persistence --lib --test windows

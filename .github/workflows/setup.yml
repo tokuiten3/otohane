@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - run: rustup toolchain install
       - if: runner.os == 'macOS'
         run: brew install ffmpeg
       - if: runner.os == 'Linux'
@@ -43,6 +43,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.100.1 --profile minimal
-      - run: cargo +1.100.1 build --release --bin otohane --locked
+      - run: rustup toolchain install
+      - run: cargo build --release --bin otohane --locked
       - run: target/release/otohane.exe config schema --json

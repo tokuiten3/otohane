@@ -50,11 +50,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust toolchain
-        shell: bash
-        run: |
-          set -euo pipefail
-          rustup toolchain install 1.100.1 --profile minimal
-          rustup default 1.100.1
+        run: rustup toolchain install
 
       - name: Build release binary
         shell: bash
@@ -63,7 +59,7 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: |
           set -euo pipefail
-          cargo +1.100.1 build --release --bin otohane --locked
+          cargo build --release --bin otohane --locked
           "target/release/${{ matrix.bin }}" config schema --json > /dev/null
 
       - name: Package release archive (Unix)
