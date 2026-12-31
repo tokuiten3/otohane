@@ -112,7 +112,7 @@ pub(super) struct InspectionRow {
     #[serde(flatten)]
     pub line: line_coverage::LineIdentity,
     pub status: CoverageStatus,
-    pub reason: String,
+    pub reason: line_coverage::Reason,
     pub takes: Vec<TakeProjection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adopted_source_frames: Option<[i64; 2]>,

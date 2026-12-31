@@ -9,18 +9,14 @@ use otohane_perception::observation::dialogue::DialogueRead;
 use otohane_plan::interval::SourceRange;
 
 use super::ctc::ctc_reading_usable;
-use super::reading::{clause_spans, spoken_clause};
-use super::{MarkerRecoveryCoverage, Row, Status, Take};
+use super::reading::{clause_spans, clause_text, spoken_clause};
+use super::{MarkerRecoveryCoverage, Reason, Row, Status, Take};
 use crate::pass::dialogue::{RecordedDialogue, RecordedWord};
 use crate::pass::source_frames;
 use crate::util::invalid;
 
 fn kana_token_boundary(text: &str, word: &RecordedWord, offset: usize) -> Option<usize> {
-    let surface: String = text
-        .chars()
-        .skip(word.start)
-        .take(word.end - word.start)
-        .collect();
+    let surface = clause_text(text, (word.start, word.end));
     let kana = reading_kana(&surface)?;
     if kana != reading_kana(&word.pronunciation)? || surface.chars().count() != kana.chars().count()
     {
@@ -98,16 +94,13 @@ pub(super) fn cue_candidates(
             index
         };
         let token_index = words[..index].iter().map(|w| w.phones.len()).sum::<usize>() + within;
-        let Some(emissions) = local.emissions.ctc_emissions() else {
-            continue;
-        };
         for take in row.takes.iter().filter(|t| t.status == Status::Covered) {
             let Some([a, b]) = take.source_frames else {
                 continue;
             };
             let window =
                 SourceRange::from_values(track.snapshot.bundle().clock(), a, b).map_err(invalid)?;
-            if !ctc_reading_usable(&local.emissions, emissions, window, &labels) {
+            if !ctc_reading_usable(&local.emissions, window, &labels)? {
                 continue;
             }
             let aligned = check_line_reading(
@@ -203,7 +196,7 @@ pub(super) fn apply_marker_recoveries(
             Status::Uncertain
         };
         if row.status == Status::Uncertain {
-            row.reason = "marker_ctc_recovered".into();
+            row.reason = Reason::MarkerCtcRecovered;
         }
     }
 }
@@ -211,7 +204,7 @@ pub(super) fn apply_marker_recoveries(
 #[cfg(test)]
 mod recovery_tests {
     use super::*;
-    use crate::pass::line_coverage::Document;
+    use crate::pass::line_coverage::{Document, SpokenKind};
     use otohane_io::analysis::MarkerRecoveryKind;
     use otohane_perception::observation::dialogue::{DialogueRead, MarkerRecoveryEvidence};
     use otohane_plan::time::{Clock, SampleRate, Source};
@@ -261,9 +254,9 @@ mod recovery_tests {
     }
 
     fn row(status: Status, segments: Vec<usize>) -> Row {
-        let mut row = Row::new(2, "L2", "dialogue", "押しても無駄です", 1);
+        let mut row = Row::new(2, "L2", SpokenKind::Dialogue, "押しても無駄です", 1);
         row.status = status;
-        row.reason = "partial_take".into();
+        row.reason = Reason::PartialTake;
         row.takes.push(Take {
             asr_indices: segments,
             source_frames: Some([408_000, 504_000]),
@@ -299,7 +292,7 @@ mod recovery_tests {
                 proof.alignment_id
             );
             if after == Status::Uncertain {
-                assert_eq!(rows[0].reason, "marker_ctc_recovered");
+                assert_eq!(rows[0].reason, Reason::MarkerCtcRecovered);
             }
         }
     }
@@ -322,7 +315,7 @@ mod recovery_tests {
         let (read, _) = evidence(MarkerRecoveryKind::EntireReading, Vec::new());
         let mut empty = row(Status::Uncertain, Vec::new());
         empty.takes.clear();
-        empty.reason = "no_unique_asr_binding".into();
+        empty.reason = Reason::NoUniqueAsrBinding;
         let mut rows = [empty];
         let expected = BTreeMap::from([("L2", Some("おしてもむだです".to_owned()))]);
         apply_marker_recoveries(&mut rows, &[read], &expected);
@@ -331,7 +324,7 @@ mod recovery_tests {
         assert_eq!(take.expected_kana.as_deref(), Some("おしてもむだです"));
         assert!(take.observed_kana.is_none() && take.observed_text.is_empty());
         assert_eq!(take.status, Status::Uncertain);
-        assert_eq!(rows[0].reason, "marker_ctc_recovered");
+        assert_eq!(rows[0].reason, Reason::MarkerCtcRecovered);
     }
 
     #[test]

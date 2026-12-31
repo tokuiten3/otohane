@@ -38,7 +38,7 @@ pub(super) fn local_alignment(
     Ok((Some(index), lexical))
 }
 
-pub(in crate::observation) fn ctc_labels_supported(
+pub fn ctc_labels_supported(
     emission: &Observation,
     range: SourceRange,
     labels: &[&str],

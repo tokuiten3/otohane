@@ -3,12 +3,12 @@ use std::io;
 
 use otohane_io::work::PreparedTrack;
 use otohane_perception::dialogue::performed_sound::{classify_sound, SoundKind};
-use otohane_perception::observation::check_line_reading;
+use otohane_perception::observation::{check_line_reading, dialogue::ctc_labels_supported};
 use otohane_plan::interval::SourceRange;
-use otohane_plan::observation::{AsrTranscript, CtcEmissions, Observation};
+use otohane_plan::observation::{AsrTranscript, Observation};
 
 use super::reading::{clause_spans, clause_text, ctc_reading_kana_count};
-use super::{CtcEvidence, Row, Status};
+use super::{CtcEvidence, LineIdentity, Reason, Row, Status};
 use crate::pass::dialogue::RecordedDialogue;
 use crate::pass::source_frames;
 use crate::util::InvalidResultExt;
@@ -21,16 +21,42 @@ fn ctc_reading_rejection(
     labels: usize,
     matched_seconds: f64,
     kana_count: Option<usize>,
-) -> Option<&'static str> {
+) -> Option<Reason> {
     let Some(count) = kana_count else {
-        return Some("ctc_reading_length_unavailable");
+        return Some(Reason::CtcReadingLengthUnavailable);
     };
     if matched_seconds
         > CTC_READING_PAUSE_ALLOWANCE_SECONDS + count as f64 / CTC_MIN_KANA_PER_SECOND
     {
-        return Some("ctc_reading_too_long");
+        return Some(Reason::CtcReadingTooLong);
     }
-    (labels < CTC_MIN_READING_LABELS).then_some("ctc_reading_too_short")
+    (labels < CTC_MIN_READING_LABELS).then_some(Reason::CtcReadingTooShort)
+}
+
+#[derive(Clone, Copy)]
+struct Anchor {
+    frames: [i64; 2],
+    covered: bool,
+}
+
+enum WindowReading {
+    Found(CtcEvidence),
+    Rejected(Reason, CtcEvidence),
+    Inconclusive(CtcEvidence),
+    Unmeasured,
+    NoMatch(CtcEvidence),
+}
+
+impl WindowReading {
+    fn precedence(&self) -> u8 {
+        match self {
+            Self::Found(_) => 0,
+            Self::Rejected(..) => 1,
+            Self::Inconclusive(_) => 2,
+            Self::Unmeasured => 3,
+            Self::NoMatch(_) => 4,
+        }
+    }
 }
 
 pub(super) fn check_unbound_readings(
@@ -39,50 +65,31 @@ pub(super) fn check_unbound_readings(
     local: &RecordedDialogue,
     rows: &mut [Row],
 ) -> io::Result<()> {
-    let anchors: Vec<Vec<_>> = rows
+    if local.emissions.ctc_emissions().is_none() {
+        return Ok(());
+    }
+    let anchors: Vec<Vec<Anchor>> = rows
         .iter()
         .map(|row| {
             row.takes
                 .iter()
-                .filter_map(|take| Some((take.source_frames?, take.status == Status::Covered)))
+                .filter_map(|take| {
+                    Some(Anchor {
+                        frames: take.source_frames?,
+                        covered: take.status == Status::Covered,
+                    })
+                })
                 .collect()
         })
         .collect();
-    let mut following = vec![None; rows.len()];
-    let mut next = None;
-    for (index, anchor) in anchors.iter().enumerate().rev() {
-        following[index] = next;
-        if !anchor.is_empty() {
-            next = Some(index);
-        }
-    }
-    let mut previous = None;
     for (index, row) in rows.iter_mut().enumerate() {
-        let prior = previous;
-        if !anchors[index].is_empty() {
-            previous = Some(index);
-        }
-        if row.reason != "no_unique_asr_binding" {
+        if row.reason != Reason::NoUniqueAsrBinding {
             continue;
         }
-        let (Some(prior), Some(next)) = (prior, following[index]) else {
+        let Some(takes) = surrounding_anchors(&anchors, index) else {
             continue;
         };
-        let left = &anchors[prior];
-        let right = &anchors[next];
-        if left.iter().map(|(span, _)| span[1]).min() > right.iter().map(|(span, _)| span[0]).max()
-        {
-            continue;
-        }
-        let mut takes: Vec<_> = left.iter().chain(right).copied().collect();
-        takes.sort_unstable_by_key(|&(span, _)| span);
-        if takes.windows(2).any(|pair| pair[0].0[1] > pair[1].0[0]) {
-            continue;
-        }
         let Some(labels) = local.line_labels(&row.line.line_id) else {
-            continue;
-        };
-        let Some(emissions) = local.emissions.ctc_emissions() else {
             continue;
         };
         let kana_count = ctc_reading_kana_count(
@@ -90,114 +97,143 @@ pub(super) fn check_unbound_readings(
             local.line_words.get(&row.line.line_id).map(Vec::as_slice),
             &track.project,
         );
-        let mut first_no_match = None;
-        let mut rejected = None;
-        let mut incomplete = false;
-        let mut inconclusive = None;
-        for [(left, left_covered), (right, right_covered)] in takes.array_windows() {
-            if left[1] == right[0] {
+        let mut selected: Option<WindowReading> = None;
+        for &between in takes.array_windows() {
+            let [left, right] = between;
+            if left.frames[1] == right.frames[0] {
                 continue;
             }
-            let Ok(window) =
-                SourceRange::from_values(transcript.coverage.clock(), left[1], right[0])
-            else {
-                incomplete = true;
-                continue;
-            };
-            if !transcript.coverage.contains(window).or_invalid()?
-                || !ctc_reading_usable(&local.emissions, emissions, window, &labels)
+            let reading = read_window(
+                track, transcript, local, &row.line, &labels, kana_count, between,
+            )?;
+            if selected
+                .as_ref()
+                .is_none_or(|selected| reading.precedence() < selected.precedence())
             {
-                incomplete = true;
-                continue;
+                selected = Some(reading);
             }
-            let checked = check_line_reading(
-                &track.snapshot,
-                &local.emissions,
-                format!("line-coverage-{}", row.line.line_id),
-                window,
-                &labels,
-            )
-            .or_invalid()?;
-            if checked.alignment.ctc_alignment().is_none() {
-                incomplete = true;
-                continue;
-            }
-            let mut evidence = CtcEvidence {
-                emission_id: local.emissions.id().as_str().to_owned(),
-                window_source_frames: source_frames(window),
-                matched_source_frames: None,
-                rejected_source_frames: None,
-                mean_probability: checked.matched.map(|matched| matched.mean_probability),
-                supported_tokens: checked.matched.map(|matched| matched.supported_tokens),
-                total_tokens: checked.matched.map(|matched| matched.total_tokens),
-            };
-            if let Some(matched) = checked.matched {
-                let matched_seconds = (matched.range.end().value() - matched.range.start().value())
-                    as f64
-                    / f64::from(window.clock().rate().hz());
-                match ctc_reading_rejection(labels.len(), matched_seconds, kana_count) {
-                    Some(reason) => {
-                        evidence.rejected_source_frames = Some(source_frames(matched.range));
-                        rejected.get_or_insert((reason, evidence));
-                    }
-                    None => {
-                        evidence.matched_source_frames = Some(source_frames(matched.range));
-                        row.status = Status::Uncertain;
-                        row.reason = "ctc_reading_found".into();
-                        row.ctc = Some(evidence);
-                        break;
-                    }
-                }
-            } else if !is_asr_reading(&row.line.expected_text, &track.project)
-                || !left_covered
-                || !right_covered
-                || asr_window_inconclusive(transcript, window, &track.project)
-            {
-                inconclusive.get_or_insert(evidence);
-            } else {
-                first_no_match.get_or_insert(evidence);
+            if matches!(selected, Some(WindowReading::Found(_))) {
+                break;
             }
         }
-        if row.ctc.is_none() {
-            let fallback = rejected
-                .map(|(reason, evidence)| (row.status, reason, evidence))
-                .or_else(|| {
-                    inconclusive.map(|evidence| (row.status, "asr_window_inconclusive", evidence))
-                })
-                .or_else(|| {
-                    first_no_match
-                        .filter(|_| !incomplete)
-                        .map(|evidence| (Status::Missing, "asr_unbound_ctc_no_match", evidence))
-                });
-            if let Some((status, reason, evidence)) = fallback {
-                row.status = status;
-                row.reason = reason.into();
-                row.ctc = Some(evidence);
+        let (status, reason, evidence) = match selected {
+            None | Some(WindowReading::Unmeasured) => continue,
+            Some(WindowReading::Found(evidence)) => {
+                (Status::Uncertain, Reason::CtcReadingFound, evidence)
             }
-        }
+            Some(WindowReading::Rejected(reason, evidence)) => {
+                (Status::Uncertain, reason, evidence)
+            }
+            Some(WindowReading::Inconclusive(evidence)) => {
+                (Status::Uncertain, Reason::AsrWindowInconclusive, evidence)
+            }
+            Some(WindowReading::NoMatch(evidence)) => {
+                (Status::Missing, Reason::AsrUnboundCtcNoMatch, evidence)
+            }
+        };
+        row.status = status;
+        row.reason = reason;
+        row.ctc = Some(evidence);
     }
     Ok(())
 }
 
+fn surrounding_anchors(anchors: &[Vec<Anchor>], index: usize) -> Option<Vec<Anchor>> {
+    let (before, after) = anchors.split_at_checked(index)?;
+    let left = before.iter().rfind(|takes| !takes.is_empty())?;
+    let right = after.iter().skip(1).find(|takes| !takes.is_empty())?;
+    if left.iter().map(|take| take.frames[1]).min() > right.iter().map(|take| take.frames[0]).max()
+    {
+        return None;
+    }
+    let mut takes: Vec<_> = left.iter().chain(right).copied().collect();
+    takes.sort_unstable_by_key(|take| take.frames);
+    takes
+        .array_windows()
+        .all(|[left, right]| left.frames[1] <= right.frames[0])
+        .then_some(takes)
+}
+
+fn read_window(
+    track: &PreparedTrack,
+    transcript: &AsrTranscript,
+    local: &RecordedDialogue,
+    line: &LineIdentity,
+    labels: &[&str],
+    kana_count: Option<usize>,
+    [left, right]: [Anchor; 2],
+) -> io::Result<WindowReading> {
+    let Ok(window) =
+        SourceRange::from_values(transcript.coverage.clock(), left.frames[1], right.frames[0])
+    else {
+        return Ok(WindowReading::Unmeasured);
+    };
+    if !transcript.coverage.contains(window).or_invalid()?
+        || !ctc_reading_usable(&local.emissions, window, labels)?
+    {
+        return Ok(WindowReading::Unmeasured);
+    }
+    let checked = check_line_reading(
+        &track.snapshot,
+        &local.emissions,
+        format!("line-coverage-{}", line.line_id),
+        window,
+        labels,
+    )
+    .or_invalid()?;
+    if checked.alignment.ctc_alignment().is_none() {
+        return Ok(WindowReading::Unmeasured);
+    }
+    let evidence = CtcEvidence {
+        emission_id: local.emissions.id().as_str().to_owned(),
+        window_source_frames: source_frames(window),
+        matched_source_frames: None,
+        rejected_source_frames: None,
+        mean_probability: checked.matched.map(|matched| matched.mean_probability),
+        supported_tokens: checked.matched.map(|matched| matched.supported_tokens),
+        total_tokens: checked.matched.map(|matched| matched.total_tokens),
+    };
+    let Some(matched) = checked.matched else {
+        let conclusive = is_asr_reading(&line.expected_text, &track.project)
+            && left.covered
+            && right.covered
+            && !asr_window_inconclusive(transcript, window, &track.project);
+        return Ok(if conclusive {
+            WindowReading::NoMatch(evidence)
+        } else {
+            WindowReading::Inconclusive(evidence)
+        });
+    };
+    let matched_seconds = (matched.range.end().value() - matched.range.start().value()) as f64
+        / f64::from(window.clock().rate().hz());
+    let frames = Some(source_frames(matched.range));
+    Ok(
+        match ctc_reading_rejection(labels.len(), matched_seconds, kana_count) {
+            Some(reason) => WindowReading::Rejected(
+                reason,
+                CtcEvidence {
+                    rejected_source_frames: frames,
+                    ..evidence
+                },
+            ),
+            None => WindowReading::Found(CtcEvidence {
+                matched_source_frames: frames,
+                ..evidence
+            }),
+        },
+    )
+}
+
 pub(super) fn ctc_reading_usable(
     emission: &Observation,
-    emissions: &CtcEmissions,
     window: SourceRange,
     labels: &[&str],
-) -> bool {
-    let supported = |label: &str| {
-        emissions
-            .labels
-            .iter()
-            .enumerate()
-            .any(|(index, candidate)| index != emissions.blank_index && candidate == label)
+) -> io::Result<bool> {
+    let Some(emissions) = emission.ctc_emissions() else {
+        return Ok(false);
     };
-    if labels.is_empty()
-        || labels.contains(&"*")
-        || labels.iter().any(|label| !supported(label))
-        || !emission.subject().range.contains(window).unwrap_or(false)
-    {
-        return false;
+    if !ctc_labels_supported(emission, window, labels).or_invalid()? {
+        return Ok(false);
     }
     let start = emissions
         .frames
@@ -206,7 +242,7 @@ pub(super) fn ctc_reading_usable(
         .frames
         .partition_point(|frame| frame.range.start().value() < window.end().value());
     let frames = &emissions.frames[start..end];
-    frames
+    Ok(frames
         .first()
         .is_some_and(|frame| frame.range.start().value() <= window.start().value())
         && frames
@@ -214,7 +250,7 @@ pub(super) fn ctc_reading_usable(
             .is_some_and(|frame| frame.range.end().value() >= window.end().value())
         && frames
             .windows(2)
-            .all(|pair| pair[0].range.end() == pair[1].range.start())
+            .all(|pair| pair[0].range.end() == pair[1].range.start()))
 }
 
 fn is_asr_reading(text: &str, project_config: &ProjectConfig) -> bool {
@@ -253,7 +289,7 @@ mod tests {
         let five_exact_phones = ["ch", "sh", "ts", "ky", "cl"];
         assert_eq!(
             ctc_reading_rejection(five_exact_phones.len(), 1.0, Some(5)),
-            Some("ctc_reading_too_short")
+            Some(Reason::CtcReadingTooShort)
         );
         let six_exact_phones = ["ch", "sh", "ts", "ky", "cl", "N"];
         assert_eq!(
@@ -262,15 +298,15 @@ mod tests {
         );
         assert_eq!(
             ctc_reading_rejection(5, 1.0, Some(3)),
-            Some("ctc_reading_too_short")
+            Some(Reason::CtcReadingTooShort)
         );
         assert_eq!(
             ctc_reading_rejection(4, 9.0, Some(2)),
-            Some("ctc_reading_too_long")
+            Some(Reason::CtcReadingTooLong)
         );
         assert_eq!(
             ctc_reading_rejection(10, 1.0, None),
-            Some("ctc_reading_length_unavailable")
+            Some(Reason::CtcReadingLengthUnavailable)
         );
     }
 }

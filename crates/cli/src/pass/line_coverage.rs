@@ -37,6 +37,34 @@ pub(super) enum Status {
     Missing,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Reason {
+    PerformanceUnmeasured,
+    PerformedUnmeasured,
+    ReadingUnavailable,
+    NoUniqueAsrBinding,
+    MatchingTake,
+    PartialTake,
+    MisreadTake,
+    AmbiguousBinding,
+    PositionUnverified,
+    MarkerCtcRecovered,
+    CtcReadingFound,
+    CtcReadingTooLong,
+    CtcReadingTooShort,
+    CtcReadingLengthUnavailable,
+    AsrWindowInconclusive,
+    AsrUnboundCtcNoMatch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum SpokenKind {
+    Dialogue,
+    Performance,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Fragment {
     pub(super) text: String,
@@ -109,7 +137,7 @@ pub(super) struct CtcEvidence {
 pub(super) struct LineIdentity {
     pub(super) line_number: usize,
     pub(super) line_id: String,
-    pub(super) kind: String,
+    pub(super) kind: SpokenKind,
     pub(super) expected_text: String,
     pub(super) text_occurrence: usize,
 }
@@ -119,7 +147,7 @@ pub(super) struct Row {
     #[serde(flatten)]
     pub(super) line: LineIdentity,
     pub(super) status: Status,
-    pub(super) reason: String,
+    pub(super) reason: Reason,
     pub(super) takes: Vec<Take>,
     pub(super) adopted_source_frames: Option<[i64; 2]>,
     pub(super) final_voice: String,
@@ -142,25 +170,6 @@ pub(super) struct Document {
     pub(super) rows: Vec<Row>,
 }
 
-impl Document {
-    pub(super) fn empty(track: &PreparedTrack) -> io::Result<Self> {
-        let snapshot = &track.snapshot;
-        let source = snapshot
-            .audio(AudioRole::Edit)
-            .ok_or_else(|| invalid("収録カバレッジには原音が必要です"))?;
-        Ok(Self {
-            schema: "otohane.line-coverage.v1".into(),
-            g2p_dictionary_sha256: None,
-            snapshot_sha256: snapshot.identity().to_hex(),
-            script_sha256: snapshot.script().to_hex(),
-            source_sha256: source.sha256().to_hex(),
-            sample_rate: u64::from(source.clock().rate().hz()),
-            cue_candidates: BTreeMap::new(),
-            rows: Vec::new(),
-        })
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct LineCoverageEvidence {
     pub matching_lines: BTreeSet<String>,
@@ -174,9 +183,9 @@ impl LineCoverageEvidence {
             .rows
             .into_iter()
             .filter(|row| {
-                row.line.kind == "dialogue"
+                row.line.kind == SpokenKind::Dialogue
                     && row.status == Status::Covered
-                    && row.reason == "matching_take"
+                    && row.reason == Reason::MatchingTake
             })
             .map(|row| row.line.line_id)
             .collect();
@@ -187,27 +196,33 @@ impl LineCoverageEvidence {
     }
 }
 
-pub(super) fn line_text(kind: &LineKind) -> Option<(&'static str, &str)> {
+pub(super) fn line_text(kind: &LineKind) -> Option<(SpokenKind, &str)> {
     match kind {
-        LineKind::Dialogue(text) => Some(("dialogue", text.as_str())),
-        LineKind::Performance(text) => Some(("performance", text.as_str())),
+        LineKind::Dialogue(text) => Some((SpokenKind::Dialogue, text.as_str())),
+        LineKind::Performance(text) => Some((SpokenKind::Performance, text.as_str())),
         _ => None,
     }
 }
 
 impl Row {
-    pub(super) fn new(number: usize, id: &str, kind: &str, text: &str, occurrence: usize) -> Self {
+    pub(super) fn new(
+        number: usize,
+        id: &str,
+        kind: SpokenKind,
+        text: &str,
+        occurrence: usize,
+    ) -> Self {
         let line = LineIdentity {
             line_number: number,
             line_id: id.into(),
-            kind: kind.into(),
+            kind,
             expected_text: text.into(),
             text_occurrence: occurrence,
         };
         Self {
             line,
             status: Status::Uncertain,
-            reason: "performance_unmeasured".into(),
+            reason: Reason::PerformanceUnmeasured,
             takes: Vec::new(),
             adopted_source_frames: None,
             final_voice: "unmeasured".into(),
@@ -217,98 +232,121 @@ impl Row {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "pass the immutable project alongside the existing analysis inputs"
-)]
-fn evaluate_take(
-    indices: Vec<usize>,
-    segments: &[AsrSegment],
-    expected: Option<&[Token]>,
-    local: Option<&RecordedDialogue>,
-    claims: &BTreeMap<usize, BTreeSet<&str>>,
-    line_id: &str,
-    methods: &mut BTreeMap<usize, &'static str>,
-    project_config: &ProjectConfig,
-) -> io::Result<(Take, &'static str)> {
-    let mut tokens = Vec::new();
-    let mut observed_text = String::new();
-    let mut unavailable = false;
-    let mut verified = true;
-    let mut contested = false;
-    let mut range = [i64::MAX, i64::MIN];
-    for &index in &indices {
-        let segment = segments
-            .get(index)
-            .ok_or_else(|| invalid("coverage binding references an unknown ASR segment"))?;
-        contested |= claims
-            .get(&index)
-            .is_some_and(|ids| ids.iter().any(|&id| id != line_id));
-        verified &= segment.position == AsrPositionEvidence::ProviderVerified;
-        range = [
-            range[0].min(segment.range.start().value()),
-            range[1].max(segment.range.end().value()),
-        ];
-        observed_text.push_str(&segment.text);
-        let (heard, method) = reading(
-            &segment.text,
-            local.and_then(|local| local.segment_words.get(&index)),
-            project_config,
-        );
-        methods.entry(index).or_insert(method);
-        match heard {
-            Heard::Tokens(found) => tokens.extend(found),
-            Heard::Performed => (),
-            Heard::Unavailable => unavailable = true,
+struct TakeReader<'a> {
+    segments: &'a [AsrSegment],
+    claims: BTreeMap<usize, BTreeSet<&'a str>>,
+    local: Option<&'a RecordedDialogue>,
+    project: &'a ProjectConfig,
+}
+
+impl TakeReader<'_> {
+    fn evaluate(
+        &self,
+        indices: Vec<usize>,
+        line_id: &str,
+        expected: Option<&[Token]>,
+        methods: &mut BTreeMap<usize, &'static str>,
+    ) -> io::Result<(Take, Reason)> {
+        let mut tokens = Vec::new();
+        let mut observed_text = String::new();
+        let mut unavailable = false;
+        let mut verified = true;
+        let mut contested = false;
+        let mut range = [i64::MAX, i64::MIN];
+        for &index in &indices {
+            let segment = self
+                .segments
+                .get(index)
+                .ok_or_else(|| invalid("coverage binding references an unknown ASR segment"))?;
+            contested |= self
+                .claims
+                .get(&index)
+                .is_some_and(|ids| ids.iter().any(|&id| id != line_id));
+            verified &= segment.position == AsrPositionEvidence::ProviderVerified;
+            range = [
+                range[0].min(segment.range.start().value()),
+                range[1].max(segment.range.end().value()),
+            ];
+            observed_text.push_str(&segment.text);
+            let (heard, method) = reading(
+                &segment.text,
+                self.local.and_then(|local| local.segment_words.get(&index)),
+                self.project,
+            );
+            methods.entry(index).or_insert(method);
+            match heard {
+                Heard::Tokens(found) => tokens.extend(found),
+                Heard::Performed => (),
+                Heard::Unavailable => unavailable = true,
+            }
         }
-    }
-    let mut observed_kana = (!tokens.is_empty()).then(|| concat(&tokens));
-    let mut expected_kana = expected.map(concat);
-    let mut difference_found = None;
-    let (mut status, mut reason) = match (unavailable, observed_kana.is_some(), expected) {
-        (false, false, _) => (Status::Uncertain, "performed_unmeasured"),
-        (false, true, Some(expected)) => {
-            let (status, e, o) = compare(expected, &tokens);
-            difference_found =
-                matches!(status, Status::Partial | Status::Mismatch).then(|| difference(&e, &o));
-            expected_kana = Some(e);
-            observed_kana = Some(o);
-            (
-                status,
-                match status {
-                    Status::Covered => "matching_take",
-                    Status::Mismatch => "misread_take",
-                    Status::Partial => "partial_take",
-                    _ => "reading_unavailable",
-                },
-            )
+        let mut observed_kana = (!tokens.is_empty()).then(|| concat(&tokens));
+        let mut expected_kana = expected.map(concat);
+        let mut difference_found = None;
+        let (mut status, mut reason) = match (unavailable, observed_kana.is_some(), expected) {
+            (false, false, _) => (Status::Uncertain, Reason::PerformedUnmeasured),
+            (false, true, Some(expected)) => {
+                let (status, e, o) = compare(expected, &tokens);
+                difference_found = matches!(status, Status::Partial | Status::Mismatch)
+                    .then(|| difference(&e, &o));
+                expected_kana = Some(e);
+                observed_kana = Some(o);
+                (
+                    status,
+                    match status {
+                        Status::Covered => Reason::MatchingTake,
+                        Status::Mismatch => Reason::MisreadTake,
+                        Status::Partial => Reason::PartialTake,
+                        _ => Reason::ReadingUnavailable,
+                    },
+                )
+            }
+            _ => (Status::Uncertain, Reason::ReadingUnavailable),
+        };
+        if verified && !contested {
+            contested = self.segments.iter().enumerate().any(|(i, segment)| {
+                segment.position == AsrPositionEvidence::ProviderVerified
+                    && indices.binary_search(&i).is_err()
+                    && crate::util::overlaps(source_frames(segment.range), range)
+            });
         }
-        _ => (Status::Uncertain, "reading_unavailable"),
-    };
-    if verified && !contested {
-        contested = segments.iter().enumerate().any(|(i, segment)| {
-            segment.position == AsrPositionEvidence::ProviderVerified
-                && indices.binary_search(&i).is_err()
-                && crate::util::overlaps(source_frames(segment.range), range)
-        });
+        if contested {
+            (status, reason) = (Status::Uncertain, Reason::AmbiguousBinding);
+        } else if !verified {
+            (status, reason) = (Status::Uncertain, Reason::PositionUnverified);
+        }
+        let take = Take {
+            asr_indices: indices,
+            source_frames: (verified && !contested).then_some(range),
+            observed_text,
+            expected_kana,
+            observed_kana,
+            status,
+            difference: difference_found,
+            marker_recovery: None,
+            asr_status: None,
+        };
+        Ok((take, reason))
     }
-    if contested {
-        (status, reason) = (Status::Uncertain, "ambiguous_binding");
-    } else if !verified {
-        (status, reason) = (Status::Uncertain, "position_unverified");
+}
+
+fn take_groups(coarse: &CoarseAlignment, line_id: &str, bound: &[usize]) -> Vec<Vec<usize>> {
+    let mut groups = coarse.occurrences.get(line_id).cloned().unwrap_or_default();
+    let covered: BTreeSet<usize> = groups.iter().flatten().copied().collect();
+    groups.extend(
+        bound
+            .iter()
+            .filter(|index| !covered.contains(index))
+            .map(|&index| vec![index]),
+    );
+    for group in &mut groups {
+        group.sort_unstable();
+        group.dedup();
     }
-    let take = Take {
-        asr_indices: indices,
-        source_frames: (verified && !contested).then_some(range),
-        observed_text,
-        expected_kana,
-        observed_kana,
-        status,
-        difference: difference_found,
-        marker_recovery: None,
-        asr_status: None,
-    };
-    Ok((take, reason))
+    groups.retain(|group| !group.is_empty());
+    groups.sort_by(|a, b| a[0].cmp(&b[0]).then(a.len().cmp(&b.len())));
+    groups.dedup();
+    groups
 }
 
 pub(super) fn measure(
@@ -318,7 +356,10 @@ pub(super) fn measure(
     local: Option<&RecordedDialogue>,
     refined: &[DialogueRead],
 ) -> io::Result<Document> {
-    let mut document = Document::empty(track)?;
+    let snapshot = &track.snapshot;
+    let source = snapshot
+        .audio(AudioRole::Edit)
+        .ok_or_else(|| invalid("収録カバレッジには原音が必要です"))?;
     let transcript = asr.asr();
     let segments: &[AsrSegment] = transcript.map(|t| t.segments.as_slice()).unwrap_or(&[]);
     let mut claims: BTreeMap<usize, BTreeSet<&str>> = BTreeMap::new();
@@ -334,8 +375,14 @@ pub(super) fn measure(
         claims.entry(index).or_default().insert(line.as_str());
         bound_segments.entry(line.as_str()).or_default().push(index);
     }
+    let takes = TakeReader {
+        segments,
+        claims,
+        local,
+        project: &track.project,
+    };
     let asr_id = asr.id().as_str().to_owned();
-    let mut occurrence_counts: BTreeMap<(&'static str, &str), usize> = BTreeMap::new();
+    let mut occurrence_counts: BTreeMap<(SpokenKind, &str), usize> = BTreeMap::new();
     let mut expected_by_line: BTreeMap<&str, Option<String>> = BTreeMap::new();
     let mut rows = Vec::new();
     for line in &track.script.lines {
@@ -346,8 +393,8 @@ pub(super) fn measure(
         *count += 1;
         let mut row = Row::new(line.line_number, &line.id, kind, text, *count);
         let expected = match kind {
-            "performance" => Heard::Performed,
-            _ => match track.script.readings.get(&line.id) {
+            SpokenKind::Performance => Heard::Performed,
+            SpokenKind::Dialogue => match track.script.readings.get(&line.id) {
                 Some((kana, map)) if map.is_empty() => reading(kana, None, &track.project).0,
                 _ => {
                     reading(
@@ -368,24 +415,6 @@ pub(super) fn measure(
             Heard::Unavailable => None,
         };
         expected_by_line.insert(&line.id, expected.as_deref().map(concat));
-        let mut groups: Vec<Vec<usize>> = coarse
-            .occurrences
-            .get(&line.id)
-            .cloned()
-            .unwrap_or_default();
-        let covered: BTreeSet<usize> = groups.iter().flatten().copied().collect();
-        for &index in bound_segments.get(line.id.as_str()).into_iter().flatten() {
-            if !covered.contains(&index) {
-                groups.push(vec![index]);
-            }
-        }
-        for group in &mut groups {
-            group.sort_unstable();
-            group.dedup();
-        }
-        groups.retain(|group| !group.is_empty());
-        groups.sort_by(|a, b| a[0].cmp(&b[0]).then(a.len().cmp(&b.len())));
-        groups.dedup();
         let priority = |status| match status {
             Status::Covered => 0,
             Status::Mismatch => 1,
@@ -393,21 +422,16 @@ pub(super) fn measure(
             _ => 3,
         };
         let mut methods = BTreeMap::new();
-        row.reason = "no_unique_asr_binding".into();
-        for group in groups {
-            let (take, reason) = evaluate_take(
-                group,
-                segments,
-                expected.as_deref(),
-                local,
-                &claims,
-                &line.id,
-                &mut methods,
-                &track.project,
-            )?;
+        row.reason = Reason::NoUniqueAsrBinding;
+        let bound = bound_segments
+            .get(line.id.as_str())
+            .map_or(&[][..], Vec::as_slice);
+        for group in take_groups(coarse, &line.id, bound) {
+            let (take, reason) =
+                takes.evaluate(group, &line.id, expected.as_deref(), &mut methods)?;
             if row.takes.is_empty() || priority(take.status) < priority(row.status) {
                 row.status = take.status;
-                row.reason = reason.into();
+                row.reason = reason;
             }
             row.takes.push(take);
         }
@@ -440,8 +464,14 @@ pub(super) fn measure(
     if let (Some(transcript), Some(local)) = (transcript, local) {
         check_unbound_readings(track, transcript, local, &mut rows)?;
     }
-    document.cue_candidates = cue_candidates(track, &rows, local)?;
-    document.g2p_dictionary_sha256 = local.map(|local| local.g2p_dictionary_sha256.to_hex());
-    document.rows = rows;
-    Ok(document)
+    Ok(Document {
+        cue_candidates: cue_candidates(track, &rows, local)?,
+        schema: "otohane.line-coverage.v1".into(),
+        g2p_dictionary_sha256: local.map(|local| local.g2p_dictionary_sha256.to_hex()),
+        snapshot_sha256: snapshot.identity().to_hex(),
+        script_sha256: snapshot.script().to_hex(),
+        source_sha256: source.sha256().to_hex(),
+        sample_rate: u64::from(source.clock().rate().hz()),
+        rows,
+    })
 }

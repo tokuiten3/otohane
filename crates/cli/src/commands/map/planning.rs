@@ -1159,7 +1159,7 @@ pub(super) mod recovery_tests {
             ("partial", "partial_take"),
             ("uncertain", "position_unverified"),
             ("missing", "asr_unbound_ctc_no_match"),
-            ("covered", "not_matching_take"),
+            ("covered", "ambiguous_binding"),
             ("covered", "matching_take"),
         ] {
             archive.matching_lines = coverage(status, reason);

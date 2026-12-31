@@ -4,7 +4,9 @@ use otohane_plan::timeline::TimelineIr;
 
 use super::{Finding, InspectionRow, ProjectedSpan, Recommendation, RowVoice, TakeProjection};
 use crate::pass::line_coverage;
-use crate::pass::line_coverage::{Row as CoverageRow, Status as CoverageStatus};
+use crate::pass::line_coverage::{
+    Reason, Row as CoverageRow, SpokenKind, Status as CoverageStatus,
+};
 
 struct VoiceClips(crate::util::IntervalIndex<(usize, i64)>);
 
@@ -180,7 +182,7 @@ fn row_verdict(
             );
         }
         if coverage.status == CoverageStatus::Missing
-            && coverage.reason == "asr_unbound_ctc_no_match"
+            && coverage.reason == Reason::AsrUnboundCtcNoMatch
             && coverage
                 .ctc
                 .as_ref()
@@ -194,25 +196,31 @@ fn row_verdict(
             );
         }
     }
-    let (recommendation, reason) = if coverage.line.kind == "performance"
-        || matches!(
-            coverage.reason.as_str(),
-            "performed_unmeasured" | "reading_unavailable" | "ctc_reading_found"
-        ) {
-        (Recommendation::ProducerReview, "performance_or_reading")
-    } else if matches!(
-        coverage.reason.as_str(),
-        "no_unique_asr_binding"
-            | "ambiguous_binding"
-            | "position_unverified"
-            | "asr_window_inconclusive"
-            | "ctc_reading_too_long"
-            | "ctc_reading_too_short"
-            | "ctc_reading_length_unavailable"
-    ) {
-        (Recommendation::Unknown, "no_unique_usable_binding")
-    } else {
-        (Recommendation::ProducerReview, "insufficient_evidence")
+    let (recommendation, reason) = match (coverage.line.kind, coverage.reason) {
+        (SpokenKind::Performance, _)
+        | (
+            SpokenKind::Dialogue,
+            Reason::PerformedUnmeasured | Reason::ReadingUnavailable | Reason::CtcReadingFound,
+        ) => (Recommendation::ProducerReview, "performance_or_reading"),
+        (
+            SpokenKind::Dialogue,
+            Reason::NoUniqueAsrBinding
+            | Reason::AmbiguousBinding
+            | Reason::PositionUnverified
+            | Reason::AsrWindowInconclusive
+            | Reason::CtcReadingTooLong
+            | Reason::CtcReadingTooShort
+            | Reason::CtcReadingLengthUnavailable,
+        ) => (Recommendation::Unknown, "no_unique_usable_binding"),
+        (
+            SpokenKind::Dialogue,
+            Reason::PerformanceUnmeasured
+            | Reason::MatchingTake
+            | Reason::PartialTake
+            | Reason::MisreadTake
+            | Reason::MarkerCtcRecovered
+            | Reason::AsrUnboundCtcNoMatch,
+        ) => (Recommendation::ProducerReview, "insufficient_evidence"),
     };
     (
         RowVoice::Uncertain,
@@ -296,7 +304,7 @@ pub(super) fn build_rows(
             editing_line_id: mapping.editing_line_id,
             line: coverage.line.clone(),
             status: coverage.status,
-            reason: coverage.reason.clone(),
+            reason: coverage.reason,
             takes,
             adopted_source_frames: coverage.adopted_source_frames,
             final_voice: status,
@@ -324,10 +332,10 @@ pub(super) fn build_rows(
 mod tests {
     use super::*;
 
-    fn coverage_row(line: usize, kind: &str, text: &str, occurrence: usize) -> CoverageRow {
-        let mut row = CoverageRow::new(line, &format!("L{line}"), kind, text, occurrence);
+    fn coverage_row(line: usize, text: &str) -> CoverageRow {
+        let mut row = CoverageRow::new(line, &format!("L{line}"), SpokenKind::Dialogue, text, 1);
         row.status = CoverageStatus::Covered;
-        row.reason = "matching_take".into();
+        row.reason = Reason::MatchingTake;
         row
     }
 
@@ -354,7 +362,7 @@ mod tests {
 
     #[test]
     fn source_present_but_dropped_by_final_ir_is_editor_fix() {
-        let mut row = coverage_row(1, "dialogue", "収録済み", 1);
+        let mut row = coverage_row(1, "収録済み");
         row.takes = vec![take([100, 200], CoverageStatus::Covered)];
         let (status, verdict) = row_verdict(&row, &[vec![]], true);
         assert_eq!(status, RowVoice::Missing);
@@ -378,7 +386,7 @@ mod tests {
 
     #[test]
     fn retained_wrong_take_is_mismatch_with_editor_fix() {
-        let mut row = coverage_row(1, "dialogue", "収録済み", 1);
+        let mut row = coverage_row(1, "収録済み");
         row.takes = vec![
             take([0, 50], CoverageStatus::Mismatch),
             take([100, 200], CoverageStatus::Covered),
@@ -393,7 +401,7 @@ mod tests {
 
     fn missing_reading(row: &mut CoverageRow, matched: Option<[i64; 2]>) {
         row.status = CoverageStatus::Missing;
-        row.reason = "asr_unbound_ctc_no_match".into();
+        row.reason = Reason::AsrUnboundCtcNoMatch;
         row.ctc = Some(line_coverage::CtcEvidence {
             emission_id: "ctc".into(),
             window_source_frames: [0, 100],
@@ -407,7 +415,7 @@ mod tests {
 
     #[test]
     fn rerecord_requires_raw_missing_evidence_not_edit_loss() {
-        let mut row = coverage_row(1, "dialogue", "未収録", 1);
+        let mut row = coverage_row(1, "未収録");
         missing_reading(&mut row, None);
         let (status, verdict) = row_verdict(&row, &[], true);
         assert_eq!(status, RowVoice::Missing);
@@ -422,7 +430,7 @@ mod tests {
         );
 
         row.takes = vec![take([100, 200], CoverageStatus::Covered)];
-        row.reason = "matching_take".into();
+        row.reason = Reason::MatchingTake;
         let (_, verdict) = row_verdict(&row, &[vec![]], true);
         assert_eq!(verdict.unwrap().2, Recommendation::EditorFix);
     }
@@ -442,7 +450,7 @@ mod tests {
 
     #[test]
     fn archive_rows_keep_their_editing_lines() {
-        let document = document(vec![coverage_row(7, "dialogue", "既存", 1)]);
+        let document = document(vec![coverage_row(7, "既存")]);
         let mappings = archive_mappings(&document);
         assert_eq!(mappings[0].editing_line_number, Some(7));
         assert_eq!(mappings[0].editing_line_id.as_deref(), Some("L7"));
@@ -450,7 +458,7 @@ mod tests {
 
     #[test]
     fn ctc_matched_range_does_not_yield_rerecord() {
-        let mut ctc_row = coverage_row(1, "dialogue", "未収録", 1);
+        let mut ctc_row = coverage_row(1, "未収録");
         missing_reading(&mut ctc_row, Some([10, 90]));
         let (status, verdict) = row_verdict(&ctc_row, &[], true);
         assert_ne!(

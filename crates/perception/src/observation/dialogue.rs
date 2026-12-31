@@ -21,7 +21,7 @@ mod ranges;
 mod recovered_reads;
 mod words;
 
-pub(super) use alignment::ctc_labels_supported;
+pub use alignment::ctc_labels_supported;
 use alignment::{lexical_range, local_alignment};
 pub use analysis::analyze_dialogue;
 pub use marker_recovery::MarkerRecoveryEvidence;
