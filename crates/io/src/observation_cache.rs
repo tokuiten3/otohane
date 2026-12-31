@@ -2,7 +2,7 @@ use crate::envelope_levels::{
     hex32, EnvelopeKey, EnvelopeLevels, EnvelopeRole, WindowLevels, ENVELOPE_SCHEMA,
     MAX_ENVELOPE_WINDOWS,
 };
-use otohane_dsp::synchronization::{StoredSyncReport, SyncProfile};
+use otohane_dsp::synchronization::{DetectorVersion, SyncProfile, SyncReport};
 use otohane_foundation::single_flight::SingleFlight;
 use otohane_plan::snapshot::ContentHash;
 use serde::{Deserialize, Serialize};
@@ -29,7 +29,7 @@ static SYNC_MEASUREMENTS: AtomicU64 = AtomicU64::new(0);
 pub struct ObservationCache {
     root: Option<PathBuf>,
     envelopes: Arc<SingleFlight<EnvelopeKey, EnvelopeLevels>>,
-    syncs: Arc<SingleFlight<SyncCacheKey, StoredSyncReport>>,
+    syncs: Arc<SingleFlight<SyncCacheKey, SyncReport>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,8 +128,8 @@ impl ObservationCache {
         &self,
         key: SyncCacheKey,
         profile: SyncProfile,
-        measure: impl FnOnce() -> io::Result<StoredSyncReport>,
-    ) -> io::Result<(StoredSyncReport, CacheSource)> {
+        measure: impl FnOnce() -> io::Result<SyncReport>,
+    ) -> io::Result<(SyncReport, CacheSource)> {
         if let Some(report) = self.load_sync(key, profile) {
             return Ok((report, CacheSource::Disk));
         }
@@ -155,74 +155,42 @@ impl ObservationCache {
         )
     }
 
-    pub fn load_sync(&self, key: SyncCacheKey, profile: SyncProfile) -> Option<StoredSyncReport> {
+    pub fn load_sync(&self, key: SyncCacheKey, profile: SyncProfile) -> Option<SyncReport> {
         let path = self.sync_path(&key)?;
         let report = load_entry(&path, sync_size_bound(key.frames, profile)?, |bytes| {
             let wrapper: SyncCacheFile = serde_json::from_slice(bytes).ok()?;
-            (wrapper.report.profile == profile
-                && wrapper.report.frames == key.frames
-                && wrapper.valid(&key))
-            .then_some(wrapper.report)
+            (wrapper.report.profile == profile && wrapper.valid(&key)).then_some(wrapper.report)
         })?;
         SYNC_HITS.fetch_add(1, Ordering::Relaxed);
         Some(report)
     }
 
-    pub fn store_sync_for_audio(
-        &self,
-        edit: ContentHash,
-        processed: ContentHash,
-        sample_rate: u32,
-        method: ContentHash,
-        channels: usize,
-        report: &StoredSyncReport,
-    ) -> io::Result<()> {
+    pub fn store_sync(&self, key: &SyncCacheKey, report: &SyncReport) -> io::Result<()> {
         report
-            .validate(report.frames, channels, report.profile)
+            .validate_proof(key.frames, key.channels)
             .map_err(|message| io::Error::new(io::ErrorKind::InvalidData, message))?;
-        let key = SyncCacheKey {
-            edit_sha256: edit,
-            processed_sha256: processed,
-            sample_rate,
-            channels,
-            frames: report.frames,
-            method_sha256: method,
-        };
         let payload = serde_json::to_vec(report)?;
         let wrapper = SyncCacheFile {
             schema: SYNC_SCHEMA,
-            key_sha256: hex32(&sync_key_digest(&key)),
-            edit_sha256: edit.to_hex(),
-            processed_sha256: processed.to_hex(),
+            key_sha256: hex32(&sync_key_digest(key)),
+            edit_sha256: key.edit_sha256.to_hex(),
+            processed_sha256: key.processed_sha256.to_hex(),
             sample_rate: key.sample_rate,
             channels: key.channels,
             frames: key.frames,
-            method_sha256: method.to_hex(),
+            method_sha256: key.method_sha256.to_hex(),
             payload_sha256: hex32(&Sha256::digest(&payload).into()),
             report: report.clone(),
         };
         let bytes = serde_json::to_vec_pretty(&wrapper)?;
-        let Some(path) = self.sync_path(&key) else {
+        let Some(path) = self.sync_path(key) else {
             return Ok(());
         };
-        let bound = sync_size_bound(report.frames, report.profile)
+        let bound = sync_size_bound(key.frames, report.profile)
             .ok_or_else(|| crate::invalid("invalid synchronization cache size"))?;
         write_cache_file(&path, &bytes, bound, |candidate| {
-            serde_json::from_slice::<SyncCacheFile>(candidate)
-                .is_ok_and(|stored| stored.valid(&key))
+            serde_json::from_slice::<SyncCacheFile>(candidate).is_ok_and(|stored| stored.valid(key))
         })
-    }
-
-    pub fn store_sync_for_audio_nonfatal(
-        &self,
-        edit: ContentHash,
-        processed: ContentHash,
-        sample_rate: u32,
-        method: ContentHash,
-        channels: usize,
-        report: &StoredSyncReport,
-    ) {
-        let _ = self.store_sync_for_audio(edit, processed, sample_rate, method, channels, report);
     }
 }
 
@@ -248,7 +216,7 @@ struct SyncCacheFile {
     frames: usize,
     method_sha256: String,
     payload_sha256: String,
-    report: StoredSyncReport,
+    report: SyncReport,
 }
 
 impl SyncCacheFile {
@@ -267,10 +235,7 @@ impl SyncCacheFile {
         self.matches(key)
             && serde_json::to_vec(&self.report)
                 .is_ok_and(|payload| hex32(&Sha256::digest(&payload).into()) == self.payload_sha256)
-            && self
-                .report
-                .validate(key.frames, key.channels, self.report.profile)
-                .is_ok()
+            && self.report.validate_proof(key.frames, key.channels).is_ok()
     }
 }
 
@@ -278,7 +243,7 @@ pub fn sync_method_identity(profile: SyncProfile) -> ContentHash {
     let mut hash = Sha256::new();
     hash.update(b"otohane.processed-sync.v1\0");
     hash.update(SYNC_METHOD_VERSION.to_le_bytes());
-    hash.update(otohane_dsp::synchronization::DETECTOR_VERSION.as_bytes());
+    hash.update(DetectorVersion::GccPhatV2.as_str().as_bytes());
     hash.update(b"\0peak-normalize-then-remove-mean\0");
     hash.update(b"three regions; stride plus tail; middle midpoint\0");
     hash.update(b"rustfft gcc-phat f64\0");

@@ -117,8 +117,8 @@ fn overrides_marker_and_measured_processed_audio() {
     );
     assert_eq!(evidence.report.status, SyncStatus::Synchronized);
     assert_eq!(
-        evidence.report.detector_version,
-        otohane_dsp::synchronization::DETECTOR_VERSION
+        serde_json::to_value(evidence.report.detector_version).unwrap(),
+        evidence.report.detector_version.as_str()
     );
     assert_eq!(evidence.report.windows.len(), 13);
     assert_eq!(

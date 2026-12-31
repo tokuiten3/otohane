@@ -4,9 +4,7 @@ use crate::{
     audio::{AudioInfo, AudioReader, StableSource, VerifiedFileStamp},
     filesystem::resolve_input,
 };
-use otohane_dsp::synchronization::{
-    self, StoredSyncReport, SyncProfile, SyncReadError, SyncReport, SyncStatus,
-};
+use otohane_dsp::synchronization::{self, SyncProfile, SyncReadError, SyncReport, SyncStatus};
 use otohane_plan::{
     bundle::{ChannelBundle, Channels, LagWindow, MediaAsset, MediaId, SynchronizedProcessed},
     decisions::{BindingInput, SourceBinding},
@@ -448,47 +446,43 @@ fn read_processed_pair(
     }
     let channels = info.channels as usize;
     let frames = usize::try_from(info.frames).map_err(invalid)?;
-    let method = sync_method_identity(processed_input.sync_profile);
-    let (stored, source) = cache.load_or_measure_sync(
-        SyncCacheKey {
-            edit_sha256: edit.hash,
-            processed_sha256: processed.hash,
-            sample_rate: info.sample_rate,
-            method_sha256: method,
+    let key = SyncCacheKey {
+        edit_sha256: edit.hash,
+        processed_sha256: processed.hash,
+        sample_rate: info.sample_rate,
+        method_sha256: sync_method_identity(processed_input.sync_profile),
+        frames,
+        channels,
+    };
+    let (report, source) = cache.load_or_measure_sync(key, processed_input.sync_profile, || {
+        let report = synchronization::measure_windows(
             frames,
             channels,
-        },
-        processed_input.sync_profile,
-        || {
-            let report = synchronization::measure_windows(
-                frames,
-                channels,
-                processed_input.sync_profile,
-                |start, a, b| {
-                    edit.reader.seek_frame(start as u64)?;
-                    processed.reader.seek_frame(start as u64)?;
-                    if edit.reader.read_frames(a)? != a.len() / channels
-                        || processed.reader.read_frames(b)? != b.len() / channels
-                    {
-                        return Err(io::Error::new(
-                            io::ErrorKind::UnexpectedEof,
-                            "incomplete synchronization window",
-                        ));
-                    }
-                    Ok(())
-                },
-            )
-            .map_err(|error| match error {
-                SyncReadError::Invalid(message) => invalid(message),
-                SyncReadError::Read(error) => error,
-            })?;
-            edit.source.verify()?;
-            processed.source.verify()?;
-            crate::observation_cache::record_sync_measurement();
-            Ok::<_, io::Error>(StoredSyncReport::from_report(&report))
-        },
-    )?;
-    let report = stored.into_report().map_err(invalid)?;
+            processed_input.sync_profile,
+            |start, a, b| {
+                edit.reader.seek_frame(start as u64)?;
+                processed.reader.seek_frame(start as u64)?;
+                if edit.reader.read_frames(a)? != a.len() / channels
+                    || processed.reader.read_frames(b)? != b.len() / channels
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "incomplete synchronization window",
+                    ));
+                }
+                Ok(())
+            },
+        )
+        .map_err(|error| match error {
+            SyncReadError::Invalid(message) => invalid(message),
+            SyncReadError::Read(error) => error,
+        })?;
+        edit.source.verify()?;
+        processed.source.verify()?;
+        crate::observation_cache::record_sync_measurement();
+        Ok(report)
+    })?;
+    report.verify_status().map_err(invalid)?;
     let edit = edit.finish(registry)?;
     let processed = processed.finish(registry)?;
     let evidence = ProcessedSyncEvidence {
@@ -505,14 +499,7 @@ fn read_processed_pair(
         ));
     }
     if source == crate::observation_cache::CacheSource::Measured {
-        cache.store_sync_for_audio_nonfatal(
-            evidence.edit_sha256,
-            evidence.processed_sha256,
-            info.sample_rate,
-            method,
-            channels,
-            &StoredSyncReport::from_report(&evidence.report),
-        );
+        let _ = cache.store_sync(&key, &evidence.report);
     }
     Ok((edit, processed, evidence))
 }
@@ -528,10 +515,7 @@ fn plan_lags(clock: Clock<Source>, evidence: &ProcessedSyncEvidence) -> io::Resu
                 i64::try_from(window.end_frame).map_err(invalid)?,
             )
             .map_err(invalid)?;
-            let (left, right) = window.zero_lags().ok_or_else(|| {
-                invalid("uncertain channel cannot become a synchronization proof")
-            })?;
-            Ok(LagWindow::new(range, Some(left), right))
+            Ok(LagWindow::new(range, Some(0), window.right.map(|_| 0)))
         })
         .collect()
 }
@@ -707,7 +691,7 @@ pub(crate) fn load_snapshot(
             .to_be_bytes(),
     );
     if let (Some(evidence), Some(processed)) = (&processed_sync, bundle.processed()) {
-        field(&mut fields, evidence.report.detector_version);
+        field(&mut fields, evidence.report.detector_version.as_str());
         let profile = evidence.report.profile;
         field(&mut fields, (profile.window_frames as u64).to_be_bytes());
         field(

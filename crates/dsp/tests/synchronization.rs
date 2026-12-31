@@ -1,5 +1,6 @@
 use otohane_dsp::synchronization::{
-    measure, ChannelLag, SyncPreprocessing, SyncProfile, SyncReport, SyncStatus, Unmeasured,
+    measure_windows, ChannelLag, SyncPreprocessing, SyncProfile, SyncReadError, SyncReport,
+    SyncStatus, Unmeasured,
 };
 
 fn fixture_profile() -> SyncProfile {
@@ -11,6 +12,25 @@ fn fixture_profile() -> SyncProfile {
         min_phat_peak_margin: 0.05,
         min_correlation_margin: 0.05,
     }
+}
+
+fn measure(
+    original: &[f64],
+    processed: &[f64],
+    channels: usize,
+    profile: SyncProfile,
+) -> Result<SyncReport, SyncReadError<std::convert::Infallible>> {
+    measure_windows(
+        original.len() / channels,
+        channels,
+        profile,
+        |start, a, b| {
+            let begin = start * channels;
+            a.copy_from_slice(&original[begin..begin + a.len()]);
+            b.copy_from_slice(&processed[begin..begin + b.len()]);
+            Ok(())
+        },
+    )
 }
 
 fn broadband(mut seed: u32, frames: usize) -> Vec<f64> {
@@ -139,7 +159,11 @@ fn mono_uncertainty_preserves_rms_and_candidate() {
     let report = measure(short, short, 1, profile).unwrap();
     assert_eq!(report.status, SyncStatus::Unmeasured);
     assert!(report.windows.is_empty());
-    assert!(measure(&[0., f64::NAN], &[0., 0.], 1, profile).is_err());
+    let mut nonfinite = noise.clone();
+    nonfinite[1000] = f64::NAN;
+    assert!(measure(&nonfinite, &noise, 1, profile).is_err());
+    assert!(measure(&noise, &nonfinite, 1, profile).is_err());
+    assert!(measure(&noise, &noise, 3, profile).is_err());
 }
 
 #[test]
@@ -247,4 +271,18 @@ fn distributed_stereo_evidence() {
             assert!(lags.contains(&(Some(1), Some(1))));
         }
     }
+}
+
+#[test]
+fn a_midpoint_on_the_regular_grid_is_measured_once() {
+    let profile = fixture_profile();
+    let signal = broadband(5, 5 * 3 * profile.window_frames);
+    let report = measure(&signal, &signal, 1, profile).unwrap();
+    let starts: Vec<_> = report.windows.iter().map(|w| w.start_frame).collect();
+    assert_eq!(
+        starts,
+        (0..15)
+            .map(|index| index * profile.window_frames)
+            .collect::<Vec<_>>()
+    );
 }

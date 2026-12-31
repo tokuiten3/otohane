@@ -276,10 +276,10 @@ fn rejected_measurement_does_not_poison_an_identical_source() {
 fn sync_cache_roundtrip_validates_full_proof_and_recovers_from_corruption() {
     let _guard = test_lock();
     use otohane_dsp::synchronization::{
-        ChannelLag, LagWindow, PeakEvidence, StoredSyncReport, SyncPreprocessing, SyncProfile,
-        SyncStatus,
+        ChannelLag, DetectorVersion, LagWindow, PeakEvidence, SyncPreprocessing, SyncProfile,
+        SyncReport, SyncStatus,
     };
-    use otohane_io::observation_cache::sync_method_identity;
+    use otohane_io::observation_cache::{sync_method_identity, SyncCacheKey};
 
     let profile = SyncProfile {
         window_frames: 64,
@@ -295,8 +295,8 @@ fn sync_cache_roundtrip_validates_full_proof_and_recovers_from_corruption() {
         correlation: 0.95,
         other_correlation_magnitude: 0.2,
     };
-    let report = StoredSyncReport {
-        detector_version: otohane_dsp::synchronization::DETECTOR_VERSION.into(),
+    let report = SyncReport {
+        detector_version: DetectorVersion::GccPhatV2,
         frames: 192,
         profile,
         preprocessing: SyncPreprocessing::PeakNormalizeThenRemoveMean,
@@ -315,23 +315,20 @@ fn sync_cache_roundtrip_validates_full_proof_and_recovers_from_corruption() {
     let method = sync_method_identity(profile);
     let temp = tempfile::tempdir().unwrap();
     let cache = ObservationCache::with_root_for_testing(temp.path().join("cache"));
-    let load = |sample_rate, frames, channels| {
-        let key = otohane_io::observation_cache::SyncCacheKey {
-            edit_sha256: edit,
-            processed_sha256: processed,
-            sample_rate,
-            method_sha256: method,
-            frames,
-            channels,
-        };
-        cache.load_sync(key, profile)
+    let key = |sample_rate, frames, channels| SyncCacheKey {
+        edit_sha256: edit,
+        processed_sha256: processed,
+        sample_rate,
+        method_sha256: method,
+        frames,
+        channels,
     };
-    assert!(cache
-        .store_sync_for_audio(edit, processed, 48_000, method, 1, &report)
-        .is_err());
-    cache
-        .store_sync_for_audio(edit, processed, 48_000, method, 2, &report)
-        .unwrap();
+    let load = |sample_rate, frames, channels| {
+        cache.load_sync(key(sample_rate, frames, channels), profile)
+    };
+    assert!(cache.store_sync(&key(48_000, 192, 1), &report).is_err());
+    assert!(cache.store_sync(&key(48_000, 191, 2), &report).is_err());
+    cache.store_sync(&key(48_000, 192, 2), &report).unwrap();
     assert_eq!(load(48_000, 192, 2), Some(report.clone()));
     assert_eq!(load(44_100, 192, 2), None);
     assert_eq!(load(48_000, 192, 1), None);
@@ -346,22 +343,27 @@ fn sync_cache_roundtrip_validates_full_proof_and_recovers_from_corruption() {
         .next()
         .unwrap()
         .path();
-    let mut raw: serde_json::Value = serde_json::from_slice(&fs::read(&entry).unwrap()).unwrap();
-    raw["report"]["windows"][1]["left"]["lag"] = serde_json::json!(1);
-    let payload = serde_json::to_vec(&raw["report"]).unwrap();
-    raw["payload_sha256"] = serde_json::json!(format!("{:x}", Sha256::digest(payload)));
-    fs::write(&entry, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
-    assert_eq!(load(48_000, 192, 2), None);
-    cache
-        .store_sync_for_audio(edit, processed, 48_000, method, 2, &report)
-        .unwrap();
-    assert_eq!(load(48_000, 192, 2), Some(report.clone()));
+    for (pointer, value) in [
+        ("/windows/1/left/lag", serde_json::json!(1)),
+        (
+            "/detector_version",
+            serde_json::json!("otohane.gcc-phat.v1"),
+        ),
+    ] {
+        let mut raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(&entry).unwrap()).unwrap();
+        *raw["report"].pointer_mut(pointer).unwrap() = value;
+        let payload = serde_json::to_vec(&raw["report"]).unwrap();
+        raw["payload_sha256"] = serde_json::json!(format!("{:x}", Sha256::digest(payload)));
+        fs::write(&entry, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+        assert_eq!(load(48_000, 192, 2), None);
+        cache.store_sync(&key(48_000, 192, 2), &report).unwrap();
+        assert_eq!(load(48_000, 192, 2), Some(report.clone()));
+    }
 
     let mut failed = report;
     failed.status = SyncStatus::Misaligned;
-    assert!(cache
-        .store_sync_for_audio(edit, processed, 48_000, method, 2, &failed)
-        .is_err());
+    assert!(cache.store_sync(&key(48_000, 192, 2), &failed).is_err());
 }
 
 #[test]

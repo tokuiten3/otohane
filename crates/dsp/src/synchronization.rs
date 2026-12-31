@@ -1,7 +1,19 @@
 use rustfft::{num_complex::Complex, Fft, FftPlanner};
 use serde::{Deserialize, Serialize};
 
-pub const DETECTOR_VERSION: &str = "otohane.gcc-phat.v2";
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub enum DetectorVersion {
+    #[serde(rename = "otohane.gcc-phat.v2")]
+    GccPhatV2,
+}
+
+impl DetectorVersion {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::GccPhatV2 => "otohane.gcc-phat.v2",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -153,10 +165,9 @@ impl LagWindow {
         std::iter::once(self.left).chain(self.right)
     }
 
-    pub fn zero_lags(&self) -> Option<(i64, Option<i64>)> {
+    fn is_zero_lag(&self) -> bool {
         self.channels()
             .all(|ch| matches!(ch, ChannelLag::Measured { lag: 0, .. }))
-            .then(|| (0, self.right.map(|_| 0)))
     }
 }
 
@@ -176,8 +187,8 @@ pub enum SyncPreprocessing {
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct SyncReport<V = &'static str> {
-    pub detector_version: V,
+pub struct SyncReport {
+    pub detector_version: DetectorVersion,
     pub frames: usize,
     pub profile: SyncProfile,
     pub preprocessing: SyncPreprocessing,
@@ -186,40 +197,27 @@ pub struct SyncReport<V = &'static str> {
 }
 
 impl SyncReport {
+    /// Non-overlapping windows of a synchronized report that measured zero lag in every channel.
     pub fn proof_windows(&self) -> impl Iterator<Item = &LagWindow> {
-        let proven = self.detector_version == DETECTOR_VERSION
-            && self.status == SyncStatus::Synchronized
-            && self.validated_status(self.channel_count()) == Ok(SyncStatus::Synchronized);
         let mut previous_end = 0;
         self.windows.iter().filter(move |window| {
-            if !proven || window.start_frame < previous_end || window.zero_lags().is_none() {
+            if window.start_frame < previous_end || !window.is_zero_lag() {
                 return false;
             }
             previous_end = window.end_frame;
             true
         })
     }
-}
 
-pub type StoredSyncReport = SyncReport<String>;
-
-impl StoredSyncReport {
-    pub fn from_report(report: &SyncReport) -> Self {
-        report
-            .clone()
-            .with_version(report.detector_version.to_owned())
+    pub fn verify_status(&self) -> Result<(), &'static str> {
+        if self.validated_status(self.channel_count())? != self.status {
+            return Err("stored synchronization status differs from its evidence");
+        }
+        Ok(())
     }
 
-    pub fn validate(
-        &self,
-        frames: usize,
-        channels: usize,
-        profile: SyncProfile,
-    ) -> Result<(), &'static str> {
-        if self.detector_version != DETECTOR_VERSION
-            || self.frames != frames
-            || self.profile != profile
-            || self.preprocessing != SyncPreprocessing::PeakNormalizeThenRemoveMean
+    pub fn validate_proof(&self, frames: usize, channels: usize) -> Result<(), &'static str> {
+        if self.frames != frames
             || self.status != SyncStatus::Synchronized
             || !matches!(channels, 1 | 2)
         {
@@ -231,18 +229,6 @@ impl StoredSyncReport {
         Ok(())
     }
 
-    pub fn into_report(self) -> Result<SyncReport, &'static str> {
-        if self.detector_version != DETECTOR_VERSION {
-            return Err("unsupported cached synchronization detector");
-        }
-        if self.validated_status(self.channel_count())? != self.status {
-            return Err("stored synchronization status differs from its evidence");
-        }
-        Ok(self.with_version(DETECTOR_VERSION))
-    }
-}
-
-impl<V> SyncReport<V> {
     fn channel_count(&self) -> usize {
         1 + usize::from(
             self.windows
@@ -252,10 +238,11 @@ impl<V> SyncReport<V> {
     }
 
     fn validated_status(&self, channels: usize) -> Result<SyncStatus, &'static str> {
+        self.profile.validate()?;
         let invalid = "synchronization evidence has invalid windows";
         let mut windows = self.windows.iter();
-        let mut each_third_proven = self.frames / self.profile.window_frames.max(1) >= 3;
-        for starts in expected_window_regions(self.frames, self.profile)? {
+        let mut each_third_proven = self.frames / self.profile.window_frames >= 3;
+        for starts in expected_window_regions(self.frames, self.profile.window_frames) {
             let mut proven = false;
             for start in starts {
                 let window = windows.next().ok_or(invalid)?;
@@ -268,7 +255,7 @@ impl<V> SyncReport<V> {
                 {
                     return Err(invalid);
                 }
-                proven |= window.zero_lags().is_some();
+                proven |= window.is_zero_lag();
             }
             each_third_proven &= proven;
         }
@@ -277,63 +264,12 @@ impl<V> SyncReport<V> {
         }
         Ok(synchronization_status(&self.windows, each_third_proven))
     }
-
-    fn with_version<W>(self, detector_version: W) -> SyncReport<W> {
-        let Self {
-            frames,
-            profile,
-            preprocessing,
-            windows,
-            status,
-            ..
-        } = self;
-        SyncReport {
-            detector_version,
-            frames,
-            profile,
-            preprocessing,
-            windows,
-            status,
-        }
-    }
 }
 
 #[derive(Debug)]
 pub enum SyncReadError<E> {
     Invalid(&'static str),
     Read(E),
-}
-
-pub fn measure(
-    original: &[f64],
-    processed: &[f64],
-    channels: usize,
-    profile: SyncProfile,
-) -> Result<SyncReport, &'static str> {
-    if !matches!(channels, 1 | 2)
-        || original.len() != processed.len()
-        || !original.len().is_multiple_of(channels)
-        || original
-            .iter()
-            .chain(processed)
-            .any(|sample| !sample.is_finite())
-    {
-        return Err("invalid synchronization PCM geometry");
-    }
-    measure_windows(
-        original.len() / channels,
-        channels,
-        profile,
-        |start, a, b| {
-            let begin = start * channels;
-            a.copy_from_slice(&original[begin..begin + a.len()]);
-            b.copy_from_slice(&processed[begin..begin + b.len()]);
-            Ok::<(), &'static str>(())
-        },
-    )
-    .map_err(|error| match error {
-        SyncReadError::Invalid(error) | SyncReadError::Read(error) => error,
-    })
 }
 
 pub fn measure_windows<E>(
@@ -350,7 +286,7 @@ pub fn measure_windows<E>(
     }
     let width = profile.window_frames;
     let mut report = SyncReport {
-        detector_version: DETECTOR_VERSION,
+        detector_version: DetectorVersion::GccPhatV2,
         frames,
         profile,
         preprocessing: SyncPreprocessing::PeakNormalizeThenRemoveMean,
@@ -370,7 +306,7 @@ pub fn measure_windows<E>(
     let mut original = vec![0.0; samples];
     let mut processed = vec![0.0; samples];
     let mut each_third_proven = true;
-    for starts in expected_window_regions(frames, profile).map_err(SyncReadError::Invalid)? {
+    for starts in expected_window_regions(frames, width) {
         let mut region_proven = false;
         for start in starts {
             original.fill(f64::NAN);
@@ -406,7 +342,7 @@ pub fn measure_windows<E>(
                 left: channels_at(0),
                 right: (channels == 2).then(|| channels_at(1)),
             };
-            region_proven |= window.zero_lags().is_some();
+            region_proven |= window.is_zero_lag();
             report.windows.push(window);
         }
         each_third_proven &= region_proven;
@@ -417,36 +353,27 @@ pub fn measure_windows<E>(
 
 fn expected_window_regions(
     frames: usize,
-    profile: SyncProfile,
-) -> Result<impl Iterator<Item = impl Iterator<Item = usize>>, &'static str> {
-    profile.validate()?;
-    let width = profile.window_frames;
+    width: usize,
+) -> impl Iterator<Item = impl Iterator<Item = usize>> {
     let third = frames / 3;
     let boundaries = [0, third, frames - third, frames];
-    let regions = (0..3)
+    (0..3)
         .take(if third >= width { 3 } else { 0 })
         .map(move |index| {
             let first = boundaries[index];
             let anchored_at_end = boundaries[index + 1] - width;
-            let mut regular = (first..anchored_at_end)
+            let regular = (first..anchored_at_end)
                 .step_by(width)
-                .chain([anchored_at_end])
-                .peekable();
-            let mut midpoint = (index == 1).then(|| (frames - width) / 2);
-            std::iter::from_fn(move || {
-                if let Some(center) = midpoint {
-                    if regular.peek().is_none_or(|&start| center <= start) {
-                        midpoint = None;
-                        if regular.peek() == Some(&center) {
-                            regular.next();
-                        }
-                        return Some(center);
-                    }
-                }
-                regular.next()
-            })
-        });
-    Ok(regions)
+                .chain([anchored_at_end]);
+            let midpoint = (index == 1).then(|| (frames - width) / 2);
+            regular
+                .clone()
+                .take_while(move |&start| midpoint.is_none_or(|center| start < center))
+                .chain(midpoint)
+                .chain(
+                    regular.skip_while(move |&start| midpoint.is_none_or(|center| start <= center)),
+                )
+        })
 }
 
 fn synchronization_status(windows: &[LagWindow], each_third_proven: bool) -> SyncStatus {
