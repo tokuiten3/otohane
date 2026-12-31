@@ -36,7 +36,7 @@ const PARTIAL_READING_CHARS: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Origin {
+pub(super) enum Origin {
     CandidateEdge,
     Marker,
     QuietValley,
@@ -71,7 +71,7 @@ impl Origin {
 pub(super) struct Boundary {
     pub id: String,
     pub frame: i64,
-    origin: Origin,
+    pub origin: Origin,
 }
 
 impl Boundary {
@@ -79,10 +79,6 @@ impl Boundary {
         self.id == point.id.as_str()
             && self.frame == point.frame.value()
             && self.origin.planning() == point.origin
-    }
-
-    pub(super) fn origin_name(&self) -> &'static str {
-        self.origin.name()
     }
 }
 

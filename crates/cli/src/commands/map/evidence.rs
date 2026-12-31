@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use super::archive::Archive;
 use super::clips::planned_clip_ranges;
-use super::planning::{Boundary, Plan};
+use super::planning::{Boundary, Origin, Plan};
 use super::{audio, bind_clip_ranges, review, Map, ReviewQuestion, VoicePositions, SCHEMA};
 use crate::util::{invalid, InvalidResultExt};
 
@@ -30,7 +30,7 @@ pub(super) struct SpliceEdgeHints {
 #[derive(Serialize)]
 struct SpliceEdgeHint {
     boundary_id: String,
-    origin: &'static str,
+    origin: Origin,
     source_frame: i64,
     before_rms_dbfs: f64,
     after_rms_dbfs: f64,
@@ -198,41 +198,33 @@ pub(crate) fn edit_evidence(
     })
 }
 
-pub(crate) fn collect_loud_splice_evidence(
+fn collect_loud_splice_evidence(
     ledger: &EditLedgerV3,
     envelope: &audio::Envelope,
 ) -> io::Result<BTreeMap<i64, LoudSpliceEvidence>> {
     let clock = ledger.binding().clock();
-    let radius_frames = i64::from(clock.rate().hz()) * audio::SPLICE_VALLEY_SEARCH_MS / 1_000;
     let mut out = BTreeMap::new();
     for edge in ledger.splice_edges() {
-        let frame = edge.boundary.frame.value();
+        let point = edge.boundary.frame;
         let bounds = [
             edge.left_range.start().value(),
             edge.right_range.end().value(),
         ];
-        let Some(levels) = envelope.loud_splice_at(frame, bounds) else {
+        let Some(splice) = envelope.loud_splice(point.value(), bounds, clock.rate().hz()) else {
             continue;
         };
-        let nearest_quiet_valley = envelope
-            .nearest_mintable_quiet_valley(
-                frame,
-                bounds,
-                radius_frames,
-                levels.threshold_dbfs_centi,
-            )
-            .map(|(candidate, rms_dbfs_centi)| {
-                Ok::<SpliceValleyCandidate, io::Error>(SpliceValleyCandidate {
-                    point: clock.at(candidate).or_invalid()?,
-                    rms_dbfs_centi,
-                })
-            })
-            .transpose()?;
+        let nearest_quiet_valley = match splice.nearest_quiet_valley {
+            Some((frame, rms_dbfs_centi)) => Some(SpliceValleyCandidate {
+                point: clock.at(frame).or_invalid()?,
+                rms_dbfs_centi,
+            }),
+            None => None,
+        };
         out.insert(
-            frame,
+            point.value(),
             LoudSpliceEvidence {
-                point: edge.boundary.frame,
-                levels,
+                point,
+                levels: splice.levels,
                 nearest_quiet_valley,
             },
         );
@@ -241,70 +233,54 @@ pub(crate) fn collect_loud_splice_evidence(
 }
 
 pub(super) fn splice_edge_hints(
+    archive: &Archive,
     boundaries: &[Boundary],
     envelope: &audio::Envelope,
-    source_sha256: String,
-    analysis_id: String,
-    rate: u32,
-    frames: i64,
-) -> io::Result<SpliceEdgeHints> {
+) -> SpliceEdgeHints {
+    let source = &archive.source;
+    let rate = source.clock().rate().hz();
+    let frames = source.frame_count();
     let db = |centi: i32| f64::from(centi) / 100.0;
-    let radius = i64::from(rate) * audio::SPLICE_VALLEY_SEARCH_MS / 1_000;
-    let mut by_frame = BTreeMap::new();
-    for boundary in boundaries
+    let by_frame: BTreeMap<i64, &Boundary> = boundaries
         .iter()
-        .filter(|boundary| matches!(boundary.origin_name(), "reading_edge" | "candidate_edge"))
-    {
-        by_frame
-            .entry(boundary.frame)
-            .and_modify(|selected| {
-                if boundary.origin_name() == "reading_edge" {
-                    *selected = boundary;
-                }
+        .filter(|boundary| matches!(boundary.origin, Origin::ReadingEdge | Origin::CandidateEdge))
+        .map(|boundary| (boundary.frame, boundary))
+        .collect();
+    let hints = by_frame
+        .into_iter()
+        .filter_map(|(frame, boundary)| {
+            let audio::LoudSplice {
+                levels,
+                nearest_quiet_valley,
+            } = envelope.loud_splice(frame, [0, frames], rate)?;
+            Some(SpliceEdgeHint {
+                boundary_id: boundary.id.clone(),
+                origin: boundary.origin,
+                source_frame: frame,
+                before_rms_dbfs: db(levels.before_dbfs_centi),
+                after_rms_dbfs: db(levels.after_dbfs_centi),
+                crossing_rms_dbfs: levels.crossing_dbfs_centi.map(db),
+                quiet_floor_dbfs: db(levels.floor_dbfs_centi),
+                threshold_dbfs: db(levels.threshold_dbfs_centi),
+                nearest_quiet_valley: nearest_quiet_valley.map(|(candidate, rms_dbfs_centi)| {
+                    let offset = candidate - frame;
+                    SpliceValleyHint {
+                        source_frame: candidate,
+                        offset_frames: offset,
+                        offset_ms: offset as f64 * 1_000.0 / f64::from(rate),
+                        rms_dbfs: db(rms_dbfs_centi),
+                        suggested_boundary_id: format!("mint:{}:{candidate}", source.sha256()),
+                    }
+                }),
             })
-            .or_insert(boundary);
-    }
-    let mut hints = Vec::new();
-    for boundary in by_frame.into_values() {
-        let frame = boundary.frame;
-        let bounds = [
-            frame.saturating_sub(radius).max(0),
-            frame.saturating_add(radius).min(frames),
-        ];
-        let Some(levels) = envelope.loud_splice_at(frame, bounds) else {
-            continue;
-        };
-        let nearest_quiet_valley = envelope
-            .nearest_mintable_quiet_valley(frame, bounds, radius, levels.threshold_dbfs_centi)
-            .map(|(candidate, rms_dbfs_centi)| {
-                let offset = candidate - frame;
-                Ok::<SpliceValleyHint, io::Error>(SpliceValleyHint {
-                    source_frame: candidate,
-                    offset_frames: offset,
-                    offset_ms: offset as f64 * 1_000.0 / f64::from(rate),
-                    rms_dbfs: db(rms_dbfs_centi),
-                    suggested_boundary_id: format!("mint:{}:{candidate}", source_sha256),
-                })
-            })
-            .transpose()?;
-        hints.push(SpliceEdgeHint {
-            boundary_id: boundary.id.clone(),
-            origin: boundary.origin_name(),
-            source_frame: frame,
-            before_rms_dbfs: db(levels.before_dbfs_centi),
-            after_rms_dbfs: db(levels.after_dbfs_centi),
-            crossing_rms_dbfs: levels.crossing_dbfs_centi.map(db),
-            quiet_floor_dbfs: db(levels.floor_dbfs_centi),
-            threshold_dbfs: db(levels.threshold_dbfs_centi),
-            nearest_quiet_valley,
-        });
-    }
-    Ok(SpliceEdgeHints {
+        })
+        .collect();
+    SpliceEdgeHints {
         schema: SPLICE_HINTS_SCHEMA,
-        source_sha256,
-        analysis_id,
+        source_sha256: source.sha256().to_owned(),
+        analysis_id: archive.analysis_id.to_hex(),
         sample_rate: rate,
         frame_count: frames,
         hints,
-    })
+    }
 }

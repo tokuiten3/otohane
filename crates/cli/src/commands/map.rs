@@ -264,14 +264,7 @@ fn render_lane_into(
         let plan = Plan::from_archive(archive, script, &envelope, true, &work.project)?;
         let decisions =
             review::review(archive, script, &plan.draft, &envelope.audible, &plan.short).points;
-        let splice_hints = splice_edge_hints(
-            &plan.boundaries,
-            &envelope,
-            sha256.to_hex(),
-            archive.analysis_id.to_hex(),
-            rate,
-            frames,
-        )?;
+        let splice_hints = splice_edge_hints(archive, &plan.boundaries, &envelope);
         fs::write(
             stage.join(SPLICE_HINTS),
             serde_json::to_vec_pretty(&splice_hints).or_invalid()?,

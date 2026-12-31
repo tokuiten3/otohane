@@ -20,8 +20,8 @@ use crate::wav;
 
 const LISTEN_PEAK_DBFS: f64 = -1.0;
 pub(crate) const SPLICE_ABSOLUTE_DBFS: f32 = -48.0;
-pub(crate) const SPLICE_FLOOR_MARGIN_DB: f32 = 20.0;
-pub(crate) const SPLICE_VALLEY_SEARCH_MS: i64 = 1_000;
+const SPLICE_FLOOR_MARGIN_DB: f32 = 20.0;
+const SPLICE_VALLEY_SEARCH_MS: i64 = 1_000;
 
 const VALLEY_MIN_WINDOWS: usize = 3;
 const VALLEY_CONTEXT_WINDOWS: usize = 25;
@@ -39,6 +39,11 @@ pub(super) enum ValleyMethod {
 pub(super) struct ValleyContext<'a> {
     pub local_excluded: &'a [Span],
     pub reading_gaps: &'a [Span],
+}
+
+pub(super) struct LoudSplice {
+    pub levels: SpliceEdgeLevels,
+    pub nearest_quiet_valley: Option<(i64, i32)>,
 }
 
 pub(crate) struct Envelope {
@@ -223,11 +228,40 @@ impl Envelope {
             })
     }
 
-    pub(crate) fn mint_quiet_windows(&self, range: Span) -> impl Iterator<Item = (Span, f32)> + '_ {
-        self.windows_below(range, self.mint_quiet_below)
+    pub(crate) fn mint_quiet_windows(
+        &self,
+        [start, end]: Span,
+    ) -> impl Iterator<Item = (Span, f32)> + '_ {
+        let first = (start as u64).div_ceil(self.window as u64) as i64;
+        let last = if end == self.frames {
+            self.levels.len() as i64
+        } else {
+            end / self.window
+        };
+        (first..last)
+            .map(|index| {
+                let from = index * self.window;
+                let to = (from + self.window).min(self.frames);
+                ([from, to], self.levels[index as usize])
+            })
+            .filter(|&(_, level)| level < self.mint_quiet_below || level == -200.0)
     }
 
-    pub(crate) fn loud_splice_at(&self, frame: i64, adjacent: Span) -> Option<SpliceEdgeLevels> {
+    pub(super) fn loud_splice(&self, frame: i64, bounds: Span, rate: u32) -> Option<LoudSplice> {
+        let levels = self.loud_splice_at(frame, bounds)?;
+        let nearest_quiet_valley = self.nearest_mintable_quiet_valley(
+            frame,
+            bounds,
+            i64::from(rate) * SPLICE_VALLEY_SEARCH_MS / 1_000,
+            levels.threshold_dbfs_centi,
+        );
+        Some(LoudSplice {
+            levels,
+            nearest_quiet_valley,
+        })
+    }
+
+    fn loud_splice_at(&self, frame: i64, adjacent: Span) -> Option<SpliceEdgeLevels> {
         let [start, end] = adjacent;
         if start < 0 || end > self.frames || frame <= start || frame >= end {
             return None;
@@ -264,7 +298,7 @@ impl Envelope {
         })
     }
 
-    pub(crate) fn nearest_mintable_quiet_valley(
+    fn nearest_mintable_quiet_valley(
         &self,
         frame: i64,
         search_bounds: Span,
@@ -305,26 +339,6 @@ impl Envelope {
             return None;
         }
         self.levels.get(index as usize).copied()
-    }
-
-    fn windows_below(
-        &self,
-        [start, end]: Span,
-        threshold: f32,
-    ) -> impl Iterator<Item = (Span, f32)> + '_ {
-        let first = (start as u64).div_ceil(self.window as u64) as i64;
-        let last = if end == self.frames {
-            self.levels.len() as i64
-        } else {
-            end / self.window
-        };
-        (first..last)
-            .map(|index| {
-                let from = index * self.window;
-                let to = (from + self.window).min(self.frames);
-                ([from, to], self.levels[index as usize])
-            })
-            .filter(move |&(_, level)| level < threshold || level == -200.0)
     }
 
     pub(super) fn mint_quiet_at(&self, frame: i64) -> bool {
