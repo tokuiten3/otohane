@@ -19,9 +19,10 @@ use otohane_plan::{
     },
 };
 use otohane_render::{
-    soundcraft::render::ProjectionRender,
+    soundcraft::render::{EarFinding, ProjectionRender},
     voice_build::{measure_published, VoiceQcInputs},
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, io, path::Path, sync::Arc};
 
@@ -160,21 +161,85 @@ fn placed_ir(
         .map_err(invalid)
 }
 
-fn review_finding(
-    speaker: &str,
-    id: &str,
-    reason: &str,
-    scope: Value,
-    pcm: &str,
-    observation: &str,
-) -> io::Result<(String, String, Value)> {
-    let mut detail =
-        json!({"id":id,"speaker":speaker,"reason":reason,"blocks":scope,"target_pcm":pcm});
-    let fingerprint = ContentHash::of(serde_json::to_vec(&(&detail, observation))?).to_hex();
-    otohane_plan::decisions::Id::parse(id.into()).map_err(invalid)?;
-    detail["fingerprint"] = json!(fingerprint);
-    detail["acceptance"] = Value::Null;
-    Ok((id.into(), fingerprint, detail))
+#[derive(Debug, Serialize, Deserialize)]
+struct LaneReview {
+    id: String,
+    speaker: String,
+    reason: String,
+    blocks: Value,
+    target_pcm: String,
+    fingerprint: String,
+    acceptance: Value,
+}
+
+impl LaneReview {
+    fn new(
+        speaker: &str,
+        id: &str,
+        reason: &str,
+        scope: Value,
+        pcm: &str,
+        observation: &str,
+    ) -> io::Result<Self> {
+        let detail =
+            json!({"id":id,"speaker":speaker,"reason":reason,"blocks":scope,"target_pcm":pcm});
+        let fingerprint = ContentHash::of(serde_json::to_vec(&(&detail, observation))?).to_hex();
+        otohane_plan::decisions::Id::parse(id.into()).map_err(invalid)?;
+        Ok(Self {
+            id: id.into(),
+            speaker: speaker.into(),
+            reason: reason.into(),
+            blocks: scope,
+            target_pcm: pcm.into(),
+            fingerprint,
+            acceptance: Value::Null,
+        })
+    }
+}
+
+fn spoken_segments(
+    lane: &Lane,
+    m: &otohane_render::cutcheck::script::ScriptMatch,
+    clock: u32,
+) -> Vec<(i64, i64, String)> {
+    let chars: Vec<_> = m
+        .output
+        .text
+        .chars()
+        .zip(&m.output.times)
+        .map(|(ch, t)| (ch, (*t * f64::from(clock)).round() as i64))
+        .collect();
+    let mut parts = Vec::new();
+    for c in &lane.clips {
+        let tokens: Vec<_> = chars
+            .iter()
+            .filter(|(_, f)| c.program[0] <= *f && *f < c.program[1])
+            .collect();
+        if let (Some(a), Some(b)) = (tokens.first(), tokens.last()) {
+            parts.push((a.1, b.1 + 1, tokens.iter().map(|x| x.0).collect::<String>()));
+        }
+    }
+    parts
+}
+
+fn audible(
+    pcm: &otohane_io::audio::Pcm24File,
+    clips: &[otohane_io::timeline_v3::Clip],
+) -> io::Result<bool> {
+    let verified = clips.iter().any(|c| !c.speech.is_empty());
+    let mut audible = false;
+    for clip in clips {
+        let spans = if verified {
+            &clip.speech
+        } else {
+            clip.placement_ranges()
+        };
+        for [start, end] in spans {
+            let project = |frame: i64| clip.program_frame(frame) as usize;
+            audible |= !pcm.silent(project(*start)..project(*end))?;
+        }
+    }
+    Ok(audible)
 }
 
 pub(crate) struct LaneQa<'a> {
@@ -202,7 +267,7 @@ pub(crate) struct LaneMeasurement {
     stem_sha256: String,
     stem_pcm_sha256: String,
     timeline_sha256: String,
-    reviews: Vec<Value>,
+    reviews: Vec<LaneReview>,
     pub(super) checks: BTreeMap<String, checks::CheckReceipt>,
 }
 
@@ -282,11 +347,12 @@ pub(crate) fn measure(input: LaneQa<'_>) -> io::Result<(LaneMeasurement, Vec<Out
     let mut issues = Vec::new();
     let mut reviews = Vec::new();
     let mut review =
-        |id: &str, reason: &str, scope: Value, observation: &str| -> io::Result<(String, String)> {
-            let (id, fingerprint, detail) =
-                review_finding(speaker, id, reason, scope, &stem.pcm_sha256, observation)?;
+        |id: &str, reason: &str, scope: Value, observation: &str| -> io::Result<String> {
+            let detail =
+                LaneReview::new(speaker, id, reason, scope, &stem.pcm_sha256, observation)?;
+            let fingerprint = detail.fingerprint.clone();
             reviews.push(detail);
-            Ok((id, fingerprint))
+            Ok(fingerprint)
         };
     let seams: BTreeMap<_, _> = ir
         .seams()
@@ -339,8 +405,8 @@ pub(crate) fn measure(input: LaneQa<'_>) -> io::Result<(LaneMeasurement, Vec<Out
                     .map(|c| json!({"block_id":c.block_id,"program_range":c.program}))
                     .collect::<Vec<_>>();
                 let qualified = qualify_finding_id(speaker, &f.id);
-                (f.id, f.fingerprint) =
-                    review(&qualified, &f.reason, json!(blocks), &f.fingerprint)?;
+                f.fingerprint = review(&qualified, &f.reason, json!(blocks), &f.fingerprint)?;
+                f.id = qualified;
                 issues.push(OutcomeReason::Review(f.id.clone()));
             } else if f.severity == Known(Severity::Stop) {
                 issues.push(OutcomeReason::Stop(format!(
@@ -353,23 +419,7 @@ pub(crate) fn measure(input: LaneQa<'_>) -> io::Result<(LaneMeasurement, Vec<Out
     let mut repeats = None;
     let mut short_findings = Vec::new();
     if let otohane_plan::measurement::MeasurementState::Measured(m) = qc.cutcheck_script.state() {
-        let chars: Vec<_> = m
-            .output
-            .text
-            .chars()
-            .zip(&m.output.times)
-            .map(|(ch, t)| (ch, (*t * f64::from(timeline.program_clock)).round() as i64))
-            .collect();
-        let mut parts = Vec::new();
-        for c in &lane.clips {
-            let tokens: Vec<_> = chars
-                .iter()
-                .filter(|(_, f)| c.program[0] <= *f && *f < c.program[1])
-                .collect();
-            if let (Some(a), Some(b)) = (tokens.first(), tokens.last()) {
-                parts.push((a.1, b.1 + 1, tokens.iter().map(|x| x.0).collect::<String>()));
-            }
-        }
+        let parts = spoken_segments(lane, m, timeline.program_clock);
         let segments = parts
             .iter()
             .map(|(a, b, t)| (*a, *b, t.as_str()))
@@ -389,19 +439,19 @@ pub(crate) fn measure(input: LaneQa<'_>) -> io::Result<(LaneMeasurement, Vec<Out
                 .map(|c| json!({"block_id":c.block_id,"program_range":c.program}))
                 .collect::<Vec<_>>();
             let reason = f.note();
-            let (finding_id, fingerprint) = review(
+            let fingerprint = review(
                 &f.id,
                 &reason,
                 json!({"blocks":blocks,"range":f.seam_program}),
                 &serde_json::to_string(f)?,
             )?;
             short_findings.push(checks::CheckFinding {
-                id: finding_id.clone(),
+                id: f.id.clone(),
                 fingerprint,
                 severity: Known(Severity::Review),
                 reason,
             });
-            issues.push(OutcomeReason::Review(finding_id));
+            issues.push(OutcomeReason::Review(f.id.clone()));
         }
         repeats = Some(found);
     }
@@ -425,20 +475,7 @@ pub(crate) fn measure(input: LaneQa<'_>) -> io::Result<(LaneMeasurement, Vec<Out
     let mut by_utterance = BTreeMap::new();
     for clips in lane.utterances() {
         let id = &clips[0].utterance_id;
-        let verified = clips.iter().any(|c| !c.speech.is_empty());
-        let mut audible = false;
-        for clip in clips {
-            let spans = if verified {
-                &clip.speech
-            } else {
-                clip.placement_ranges()
-            };
-            for [start, end] in spans {
-                let project = |frame: i64| clip.program_frame(frame) as usize;
-                audible |= !pcm.silent(project(*start)..project(*end))?;
-            }
-        }
-        if !audible {
+        if !audible(&pcm, clips)? {
             issues.push(OutcomeReason::Stop(format!(
                 "{speaker}/{id}: missing_active_voice"
             )));
@@ -523,6 +560,35 @@ fn qualify_finding_id(speaker: &str, id: &str) -> String {
     }
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct EarReview {
+    finding: EarFinding,
+    pub id: String,
+    fingerprint: String,
+    acceptance: Value,
+}
+
+impl EarReview {
+    pub(crate) fn new(finding: &EarFinding) -> io::Result<Self> {
+        let fingerprint = ContentHash::of(serde_json::to_vec(finding).map_err(invalid)?).to_hex();
+        let id = format!(
+            "{}.{}.{}.{}.{}-{}",
+            finding.check,
+            finding.speaker,
+            finding.block_id,
+            finding.ear,
+            finding.range[0],
+            finding.range[1]
+        );
+        Ok(Self {
+            finding: finding.clone(),
+            id,
+            fingerprint,
+            acceptance: Value::Null,
+        })
+    }
+}
+
 pub(crate) fn projection(
     script: &otohane_io::script::Script,
     timeline: &Timeline,
@@ -587,7 +653,7 @@ pub(crate) struct SpeakerBuild {
     pub projection_sha256: String,
     pub settings: BTreeMap<String, String>,
     pub measurements: BTreeMap<String, LaneMeasurement>,
-    pub ears: Vec<Value>,
+    pub ears: Vec<EarReview>,
     pub gains: BTreeMap<String, SpeakerGain>,
 }
 
@@ -713,7 +779,7 @@ fn build_receipt_checks(
     snapshot_sha256: &str,
     timeline_sha256: &str,
     mix_pcm_sha256: &str,
-) -> io::Result<BTreeMap<String, checks::CheckReceipt>> {
+) -> BTreeMap<String, checks::CheckReceipt> {
     let mut all = BTreeMap::new();
     for (speaker, qa) in &speakers.measurements {
         for (key, check) in &qa.checks {
@@ -727,26 +793,14 @@ fn build_receipt_checks(
         let mut ear_findings = Vec::with_capacity(speakers.ears.len());
         let mut seen = std::collections::BTreeSet::new();
         for ear in &speakers.ears {
-            let id = ear["id"]
-                .as_str()
-                .ok_or_else(|| invalid("missing ear finding id"))?
-                .to_owned();
-            if !seen.insert(id.clone()) {
+            if !seen.insert(&ear.id) {
                 continue;
             }
-            let fingerprint = ear["fingerprint"]
-                .as_str()
-                .ok_or_else(|| invalid("missing ear finding fingerprint"))?
-                .to_owned();
-            let reason = ear["finding"]["check"]
-                .as_str()
-                .unwrap_or("ear_finding")
-                .to_owned();
             ear_findings.push(checks::CheckFinding {
-                id,
-                fingerprint,
+                id: ear.id.clone(),
+                fingerprint: ear.fingerprint.clone(),
                 severity: Known(Severity::Review),
-                reason,
+                reason: ear.finding.check.to_string(),
             });
         }
         all.insert(
@@ -761,7 +815,7 @@ fn build_receipt_checks(
             ),
         );
     }
-    Ok(all)
+    all
 }
 
 fn combined_speaker_ledger(
@@ -777,16 +831,11 @@ fn combined_speaker_ledger(
     let mut owners: BTreeMap<String, String> = BTreeMap::new();
     for (speaker, qa) in &speakers.measurements {
         for review in &qa.reviews {
-            if let Some(id) = review["id"].as_str() {
-                owners.insert(id.to_owned(), speaker.clone());
-            }
+            owners.insert(review.id.clone(), speaker.clone());
         }
     }
     for ear in &speakers.ears {
-        if let (Some(id), Some(speaker)) = (ear["id"].as_str(), ear["finding"]["speaker"].as_str())
-        {
-            owners.insert(id.to_owned(), speaker.to_owned());
-        }
+        owners.insert(ear.id.clone(), ear.finding.speaker.clone());
     }
     let mut accepted = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
@@ -835,7 +884,6 @@ pub(crate) fn publish(input: Publication<'_>) -> Result<PublishedSpeaker, super:
     let inputs = speakers.measurements.iter().map(|(speaker,qa)| (speaker,json!({
         "map":qa.map_sha256, "heard":qa.heard_sha256, "script_match":qa.script_match_input_sha256
     }))).collect::<BTreeMap<_,_>>();
-    let recording = &script.sha256;
     let work_gain_identity: BTreeMap<&str, GainTrackIdentity> = work_gain
         .iter()
         .map(|(project_id, track)| (project_id.as_str(), GainTrackIdentity::from(track)))
@@ -845,7 +893,7 @@ pub(crate) fn publish(input: Publication<'_>) -> Result<PublishedSpeaker, super:
         "contract":"otohane.multi-speaker.v1",
         "speakers":timeline.lanes,
         "script_sha256":script.sha256,
-        "recording_sha256":recording,
+        "recording_sha256":script.sha256,
         "decisions_sha256":decisions.to_hex(),
         "pcm":pcm, "settings":speakers.settings, "gains":speakers.gains,
         "inputs":inputs, "timeline_sha256":render.ir_sha256,
@@ -888,7 +936,7 @@ pub(crate) fn publish(input: Publication<'_>) -> Result<PublishedSpeaker, super:
         &render.snapshot_sha256,
         &render.ir_sha256,
         mix_pcm,
-    )?;
+    );
     let combined_ledger = combined_speaker_ledger(ledgers, &speakers)?;
     let receipt = BuildReceipt {
         build_id: build.to_hex(),
@@ -1250,9 +1298,59 @@ mod tests {
         assert_eq!(found[0].line.as_deref(), Some("L1"));
     }
     #[test]
+    fn speaker_review_bytes_and_fingerprints_are_stable() {
+        let review = LaneReview::new(
+            "a",
+            "voice.review",
+            "observed",
+            json!([["b0001", [10, 20]]]),
+            "pcm1",
+            "measurement",
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_string(&review).unwrap(),
+            r#"{"id":"voice.review","speaker":"a","reason":"observed","blocks":[["b0001",[10,20]]],"target_pcm":"pcm1","fingerprint":"51b490043cb651ac18a769d0523f67f1623634a27481d538876ef84217b0622c","acceptance":null}"#
+        );
+        let finding = otohane_render::soundcraft::render::EarFinding {
+            check: "se_qc".into(),
+            speaker: "a".into(),
+            block_id: "b0001".into(),
+            ear: "L".into(),
+            range: [10, 20],
+            target_pcm: "pcm1".into(),
+        };
+        let ear = EarReview::new(&finding).unwrap();
+        assert_eq!(
+            serde_json::to_string(&ear).unwrap(),
+            r#"{"finding":{"check":"se_qc","speaker":"a","block_id":"b0001","ear":"L","range":[10,20],"target_pcm":"pcm1"},"id":"se_qc.a.b0001.L.10-20","fingerprint":"2925ba6748881275b25d996e9a76127723d3bcff72d6c9cb10eb8494998b4b91","acceptance":null}"#
+        );
+        let gain = SpeakerGain {
+            recording_session: "room".into(),
+            normal_lufs: -23.,
+            offset_db: 1.5,
+        };
+        assert_eq!(
+            serde_json::to_string(&gain).unwrap(),
+            r#"{"recording_session":"room","normal_lufs":-23.0,"offset_db":1.5}"#
+        );
+        let build = SpeakerBuild {
+            project: "p".into(),
+            projection_sha256: "a".repeat(64),
+            settings: BTreeMap::new(),
+            measurements: BTreeMap::new(),
+            ears: vec![ear],
+            gains: BTreeMap::from([("a".into(), gain)]),
+        };
+        let bytes = serde_json::to_vec_pretty(&build).unwrap();
+        let decoded: SpeakerBuild = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(serde_json::to_vec_pretty(&decoded).unwrap(), bytes);
+    }
+
+    #[test]
     fn first_layer_review_requires_the_same_stem_speaker_block_and_frames() {
         let fingerprint = |speaker, block, range: [i64; 2], pcm| {
-            review_finding(
+            LaneReview::new(
                 speaker,
                 "voice.review",
                 "observed",
@@ -1261,7 +1359,7 @@ mod tests {
                 "measurement",
             )
             .unwrap()
-            .1
+            .fingerprint
         };
         let bound = fingerprint("a", "b0001", [10, 20], "pcm1");
         assert_eq!(fingerprint("a", "b0001", [10, 20], "pcm1"), bound);

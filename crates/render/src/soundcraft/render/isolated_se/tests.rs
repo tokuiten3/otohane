@@ -95,7 +95,7 @@ fn separate_speaker_stems_sum_to_the_voice_bus_with_only_active_regions() {
         .iter()
         .any(|f| f.check == "voice_masks_voice" && f.ear == "L"));
     assert!(render.ear_findings.iter().all(|f| matches!(
-        (f.check, f.ear),
+        (f.check.as_ref(), f.ear.as_ref()),
         ("se_qc", "R") | ("voice_masks_voice", "L")
     )));
     projection.regions[1].utterance.as_mut().unwrap().role = "peer".into();

@@ -3,15 +3,16 @@ use crate::projection::session::SessionProjection;
 use otohane_dsp::loudness::{lufs_to_energy, LoudnessMeter};
 use otohane_io::audio::Pcm24File;
 use otohane_plan::snapshot::ContentHash;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::{collections::BTreeMap, path::Path};
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct EarFinding {
-    pub check: &'static str,
+    pub check: Cow<'static, str>,
     pub speaker: String,
     pub block_id: String,
-    pub ear: &'static str,
+    pub ear: Cow<'static, str>,
     pub range: [usize; 2],
     pub target_pcm: String,
 }
@@ -129,10 +130,10 @@ pub(super) fn measure(
                             && other.weighted_energy > main.weighted_energy * 10f64.powf(6. / 10.)
                         {
                             findings.push(EarFinding {
-                                check,
+                                check: check.into(),
                                 speaker: speaker.into(),
                                 block_id: block.into(),
-                                ear: if ear == 0 { "L" } else { "R" },
+                                ear: if ear == 0 { "L" } else { "R" }.into(),
                                 range: [start + main.start_frame, start + main.end_frame],
                                 target_pcm: wavs["mix"].pcm_sha256.clone(),
                             });

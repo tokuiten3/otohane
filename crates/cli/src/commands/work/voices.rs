@@ -651,19 +651,10 @@ impl Runner<'_> {
         let track_decisions = self.work.load_track_decisions(&track.name)?;
         let mut ears = Vec::new();
         for finding in &bounce.ear_findings {
-            let bytes = serde_json::to_vec(finding).map_err(invalid)?;
-            let fingerprint = ContentHash::of(&bytes).to_hex();
-            let id = format!(
-                "{}.{}.{}.{}.{}-{}",
-                finding.check,
-                finding.speaker,
-                finding.block_id,
-                finding.ear,
-                finding.range[0],
-                finding.range[1]
-            );
-            let detail = serde_json::json!({"finding":finding,"id":id,"fingerprint":fingerprint,"acceptance":serde_json::Value::Null});
-            report.reasons.push(OutcomeReason::Review(id));
+            let detail = pass::speaker_qa::EarReview::new(finding)?;
+            report
+                .reasons
+                .push(OutcomeReason::Review(detail.id.clone()));
             ears.push(detail);
         }
         let staging_root = self.staging.as_ref().expect("production staging").path();
