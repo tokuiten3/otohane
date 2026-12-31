@@ -7,6 +7,69 @@ pub struct KanaAxes {
     pub pronunciation: String,
 }
 
+impl KanaAxes {
+    pub(super) fn distances(&self, other: &Self) -> (f64, f64) {
+        (
+            normalized_distance(&self.surface, &other.surface),
+            normalized_distance(&self.pronunciation, &other.pronunciation),
+        )
+    }
+
+    pub fn mean_distance(&self, other: &Self) -> f64 {
+        let (surface, pronunciation) = self.distances(other);
+        (surface + pronunciation) / 2.0
+    }
+
+    pub(crate) fn max_distance(&self, other: &Self) -> f64 {
+        let (surface, pronunciation) = self.distances(other);
+        surface.max(pronunciation)
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct CountedAxes {
+    axes: KanaAxes,
+    surface_len: usize,
+    pronunciation_len: usize,
+}
+
+impl CountedAxes {
+    pub fn new(text: &str) -> Self {
+        let axes = kana_axes(text);
+        Self {
+            surface_len: axes.surface.chars().count(),
+            pronunciation_len: axes.pronunciation.chars().count(),
+            axes,
+        }
+    }
+
+    pub fn axes(&self) -> &KanaAxes {
+        &self.axes
+    }
+
+    pub fn surface_len(&self) -> usize {
+        self.surface_len
+    }
+
+    pub(super) fn pronunciation_len(&self) -> usize {
+        self.pronunciation_len
+    }
+
+    pub fn mean_floor(&self, other: &Self) -> f64 {
+        fn floor(a: usize, b: usize) -> f64 {
+            let longer = a.max(b);
+            if longer == 0 {
+                0.0
+            } else {
+                a.abs_diff(b) as f64 / longer as f64
+            }
+        }
+        (floor(self.surface_len, other.surface_len)
+            + floor(self.pronunciation_len, other.pronunciation_len))
+            / 2.0
+    }
+}
+
 fn hiragana(c: char) -> char {
     if ('ァ'..='ヶ').contains(&c) {
         char::from_u32(c as u32 - 0x60).unwrap_or(c)
@@ -143,6 +206,18 @@ pub fn normalized_distance(left: &str, right: &str) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retake_and_repeat_distances_use_different_axis_rules() {
+        let kana = CountedAxes::new("カナ");
+        let reading = CountedAxes::new("かな");
+        let empty = CountedAxes::new("ー");
+        assert_eq!(kana.axes().mean_distance(reading.axes()), 0.5);
+        assert_eq!(kana.axes().max_distance(reading.axes()), 1.0);
+        assert_eq!(kana.mean_floor(&reading), 0.0);
+        assert_eq!(empty.mean_floor(&empty), 0.0);
+        assert_eq!(kana.mean_floor(&empty), 1.0);
+    }
+
     #[test]
     fn basics() {
         let a = kana_axes(" 漢字・ガャー ");

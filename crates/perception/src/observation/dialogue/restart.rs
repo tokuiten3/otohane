@@ -10,7 +10,7 @@ use otohane_plan::{
 };
 
 use crate::dialogue::{
-    kana::{kana_axes, normalized_distance, KanaAxes},
+    kana::{kana_axes, KanaAxes},
     retake::common_subsequence,
 };
 
@@ -236,8 +236,8 @@ fn detect_text_cut(text: &str, script: &[&str]) -> Option<(usize, usize)> {
         return None;
     }
     let head_axes = kana_axes(&head);
-    if span_distance(&head_axes, &kana_axes(&substring(&rest, 0, n))) > REPEAT
-        || span_distance(&head_axes, &kana_axes(&substring(&rest, n, 2 * n))) <= REPEAT
+    if head_axes.max_distance(&kana_axes(&substring(&rest, 0, n))) > REPEAT
+        || head_axes.max_distance(&kana_axes(&substring(&rest, n, 2 * n))) <= REPEAT
     {
         return None;
     }
@@ -262,13 +262,6 @@ fn detect_text_cut(text: &str, script: &[&str]) -> Option<(usize, usize)> {
             >= n
     })?;
     Some((cut, second))
-}
-
-fn span_distance(left: &KanaAxes, right: &KanaAxes) -> f64 {
-    normalized_distance(&left.surface, &right.surface).max(normalized_distance(
-        &left.pronunciation,
-        &right.pronunciation,
-    ))
 }
 
 fn duplicate_distance(fragment: &KanaAxes, container: &KanaAxes) -> f64 {

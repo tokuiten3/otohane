@@ -5,7 +5,7 @@ use std::io;
 use otohane_io::analysis::SourceAsrSegment;
 use otohane_io::script::Script;
 use otohane_io::timeline::Span;
-use otohane_perception::dialogue::kana::{kana_axes, normalized_distance, KanaAxes};
+use otohane_perception::dialogue::kana::CountedAxes;
 use otohane_perception::dialogue::looks_nonverbal;
 use otohane_perception::dialogue::performed_sound::is_nonlexical;
 use otohane_plan::decisions::SourceBinding;
@@ -113,53 +113,19 @@ fn lexical_clauses<'a>(text: &'a str, rate: i64, project_config: &ProjectConfig)
         .collect()
 }
 
-struct Counted {
-    axes: KanaAxes,
-    surface: usize,
-    pronunciation: usize,
-}
-
-impl Counted {
-    fn new(axes: KanaAxes) -> Self {
-        Self {
-            surface: axes.surface.chars().count(),
-            pronunciation: axes.pronunciation.chars().count(),
-            axes,
-        }
-    }
-}
-
 const RETAKE_MATCH_LIMIT: f64 = 0.44;
 
-fn axes_distance(a: &KanaAxes, b: &KanaAxes) -> f64 {
-    (normalized_distance(&a.surface, &b.surface)
-        + normalized_distance(&a.pronunciation, &b.pronunciation))
-        / 2.0
-}
-
-fn length_bound(a: &Counted, b: &Counted) -> f64 {
-    let part = |x: usize, y: usize| {
-        let longest = x.max(y);
-        if longest == 0 {
-            0.0
-        } else {
-            x.abs_diff(y) as f64 / longest as f64
-        }
-    };
-    (part(a.surface, b.surface) + part(a.pronunciation, b.pronunciation)) / 2.0
-}
-
-fn match_score(views: &[Counted], joined: &Counted, query: &Counted) -> Option<f64> {
-    if joined.axes.pronunciation.is_empty() || query.axes.pronunciation.is_empty() {
+fn match_score(views: &[CountedAxes], joined: &CountedAxes, query: &CountedAxes) -> Option<f64> {
+    if joined.axes().pronunciation.is_empty() || query.axes().pronunciation.is_empty() {
         return None;
     }
-    if joined.surface < 4 || query.surface < 4 {
-        return (joined.axes == query.axes).then_some(0.0);
+    if joined.surface_len() < 4 || query.surface_len() < 4 {
+        return (joined.axes() == query.axes()).then_some(0.0);
     }
     let best = views
         .iter()
-        .filter(|view| length_bound(view, query) <= RETAKE_MATCH_LIMIT)
-        .map(|view| axes_distance(&view.axes, &query.axes))
+        .filter(|view| view.mean_floor(query) <= RETAKE_MATCH_LIMIT)
+        .map(|view| view.axes().mean_distance(query.axes()))
         .fold(f64::INFINITY, f64::min);
     (best <= RETAKE_MATCH_LIMIT).then_some(best)
 }
@@ -177,11 +143,11 @@ fn add_retake_positions(
             let clauses = lexical_clauses(text, rate, project_config);
             let views = (0..clauses.len())
                 .flat_map(|start| (start + 1..=clauses.len()).map(move |end| (start, end)))
-                .map(|(start, end)| Counted::new(kana_axes(&clauses[start..end].concat())))
+                .map(|(start, end)| CountedAxes::new(&clauses[start..end].concat()))
                 .collect::<Vec<_>>();
             (
                 line.id.as_str(),
-                (views, Counted::new(kana_axes(&clauses.concat()))),
+                (views, CountedAxes::new(&clauses.concat())),
             )
         })
         .collect();
@@ -191,11 +157,11 @@ fn add_retake_positions(
     });
     for segment in lexical_asr {
         let clauses = lexical_clauses(&segment.text, rate, project_config);
-        let queries = std::iter::once(Counted::new(kana_axes(&clauses.concat()))).chain(
+        let queries = std::iter::once(CountedAxes::new(&clauses.concat())).chain(
             clauses
                 .iter()
-                .map(|clause| Counted::new(kana_axes(clause)))
-                .filter(|query| query.surface >= 4),
+                .map(|clause| CountedAxes::new(clause))
+                .filter(|query| query.surface_len() >= 4),
         );
         if let Some(id) = segment.raw_dialogue_id.as_deref() {
             if let (Some((views, joined)), Some(ranges)) = (

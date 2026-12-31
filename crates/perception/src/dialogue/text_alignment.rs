@@ -1,4 +1,4 @@
-use super::kana::{kana_axes, normalized_distance, KanaAxes};
+use super::kana::{kana_axes, CountedAxes};
 use super::performed_sound::{classify_sound, is_nonlexical, SoundKind};
 use otohane_foundation::config::ProjectConfig;
 use regex::Regex;
@@ -39,13 +39,9 @@ pub struct AlignmentResult {
     pub repeated_matches: Vec<RepeatedScriptMatch>,
 }
 
-fn length(text: &str) -> usize {
-    text.chars().count()
-}
-
 struct WindowKana<'t, 'a> {
     transcript: &'t [Utterance<'a>],
-    cache: HashMap<(usize, usize, bool), (KanaAxes, usize, usize)>,
+    cache: HashMap<(usize, usize, bool), CountedAxes>,
 }
 
 impl<'t, 'a> WindowKana<'t, 'a> {
@@ -55,7 +51,7 @@ impl<'t, 'a> WindowKana<'t, 'a> {
             cache: HashMap::new(),
         }
     }
-    fn get(&mut self, start: usize, end: usize, collapsed: bool) -> &(KanaAxes, usize, usize) {
+    fn get(&mut self, start: usize, end: usize, collapsed: bool) -> &CountedAxes {
         let transcript = self.transcript;
         self.cache
             .entry((start, end, collapsed))
@@ -65,20 +61,8 @@ impl<'t, 'a> WindowKana<'t, 'a> {
                     .map(|item| item.text)
                     .collect();
                 let text = if collapsed { collapse(&text) } else { text };
-                let axes = kana_axes(&text);
-                let surface = length(&axes.surface);
-                let pronunciation = length(&axes.pronunciation);
-                (axes, surface, pronunciation)
+                CountedAxes::new(&text)
             })
-    }
-}
-
-fn distance_floor(left: usize, right: usize) -> f64 {
-    let longer = left.max(right);
-    if longer == 0 {
-        0.0
-    } else {
-        left.abs_diff(right) as f64 / longer as f64
     }
 }
 
@@ -127,37 +111,28 @@ fn lexical_clauses(text: &str) -> Vec<String> {
         })
         .collect()
 }
-fn whole_line_views(text: &str, clauses: &[String]) -> Vec<KanaAxes> {
-    let full = kana_axes(text);
-    let words = kana_axes(&clauses.concat());
-    if length(&words.surface) < 4 || words == full {
+fn whole_line_views(text: &str, clauses: &[String]) -> Vec<CountedAxes> {
+    let full = CountedAxes::new(text);
+    let words = CountedAxes::new(&clauses.concat());
+    if words.surface_len() < 4 || words == full {
         vec![full]
     } else {
         vec![full, words]
     }
 }
-fn alignment_axes(whole: &[KanaAxes], clauses: &[String]) -> Vec<KanaAxes> {
+fn alignment_axes(whole: &[CountedAxes], clauses: &[String]) -> Vec<CountedAxes> {
     let mut result = whole.to_vec();
     for clause in clauses {
-        let axes = kana_axes(clause);
-        if length(&axes.surface) >= 4 && !result.contains(&axes) {
+        let axes = CountedAxes::new(clause);
+        if axes.surface_len() >= 4 && !result.contains(&axes) {
             result.push(axes);
         }
     }
     result
 }
-fn axis_distances(left: &KanaAxes, right: &KanaAxes) -> (f64, f64) {
-    (
-        normalized_distance(&left.surface, &right.surface),
-        normalized_distance(&left.pronunciation, &right.pronunciation),
-    )
-}
 
 pub fn observed_text_distance(left: &str, right: &str) -> f64 {
-    let left = kana_axes(left);
-    let right = kana_axes(right);
-    let (surface, pronunciation) = axis_distances(&left, &right);
-    surface.max(pronunciation)
+    kana_axes(left).max_distance(&kana_axes(right))
 }
 
 struct Match {
@@ -166,6 +141,7 @@ struct Match {
     surface: f64,
     pronunciation: f64,
 }
+
 struct RepeatSpan {
     start: usize,
     end: usize,
@@ -173,23 +149,16 @@ struct RepeatSpan {
 }
 
 fn candidate_windows(
-    view: &KanaAxes,
+    view: &CountedAxes,
     kana: &mut WindowKana<'_, '_>,
     collapsed: bool,
 ) -> Vec<Match> {
     let mut windows = Vec::new();
-    let view_surface = length(&view.surface);
-    let view_pronunciation = length(&view.pronunciation);
     for start in 0..kana.transcript.len() {
         for end in start + 1..=kana.transcript.len() {
-            let (axes, surface_length, pronunciation_length) = kana.get(start, end, collapsed);
-            let floors = (
-                distance_floor(view_surface, *surface_length),
-                distance_floor(view_pronunciation, *pronunciation_length),
-            );
-            let floor = (floors.0 + floors.1) / 2.0;
-            if floor <= MAX_DISTANCE {
-                let (surface, pronunciation) = axis_distances(view, axes);
+            let window = kana.get(start, end, collapsed);
+            if view.mean_floor(window) <= MAX_DISTANCE {
+                let (surface, pronunciation) = view.axes().distances(window.axes());
                 let distance = (surface + pronunciation) / 2.0;
                 if distance <= MAX_DISTANCE {
                     windows.push(Match {
@@ -200,8 +169,9 @@ fn candidate_windows(
                     });
                 }
             }
-            if *surface_length as f64 > view_surface as f64 / (1.0 - MAX_DISTANCE)
-                && *pronunciation_length as f64 > view_pronunciation as f64 / (1.0 - MAX_DISTANCE)
+            if window.surface_len() as f64 > view.surface_len() as f64 / (1.0 - MAX_DISTANCE)
+                && window.pronunciation_len() as f64
+                    > view.pronunciation_len() as f64 / (1.0 - MAX_DISTANCE)
             {
                 break;
             }
@@ -234,7 +204,7 @@ fn monotonic_windows(mut candidates: Vec<Window>) -> Vec<Window> {
 fn absorb_adjacent_fragments(
     mut selected: Vec<Window>,
     kana: &mut WindowKana<'_, '_>,
-    line_views: &[(Vec<KanaAxes>, Option<KanaAxes>)],
+    line_views: &[(Vec<CountedAxes>, Option<CountedAxes>)],
     project_config: &ProjectConfig,
 ) -> Vec<Window> {
     let transcript = kana.transcript;
@@ -243,7 +213,7 @@ fn absorb_adjacent_fragments(
         taken[window.start..window.end].fill(true);
     }
     let mut distances = |line: usize, start: usize, end: usize, collapsed: bool| -> Vec<f64> {
-        let (axes, _, _) = kana.get(start, end, collapsed);
+        let axes = kana.get(start, end, collapsed).axes();
         let (whole, shortened) = &line_views[line];
         let views = match (collapsed, shortened) {
             (true, Some(view)) => std::slice::from_ref(view),
@@ -251,10 +221,7 @@ fn absorb_adjacent_fragments(
         };
         views
             .iter()
-            .map(|view| {
-                let (surface, pronunciation) = axis_distances(view, axes);
-                (surface + pronunciation) / 2.0
-            })
+            .map(|view| view.axes().mean_distance(axes))
             .collect()
     };
 
@@ -353,7 +320,7 @@ pub(super) fn align(
     let mut observed = vec![0usize];
     let mut total = 0;
     for item in &transcript {
-        total += length(&kana_axes(item.text).pronunciation);
+        total += kana_axes(item.text).pronunciation.chars().count();
         observed.push(total);
     }
 
@@ -366,7 +333,7 @@ pub(super) fn align(
         let whole = whole_line_views(item.text, &clauses);
         let views = alignment_axes(&whole, &clauses);
         let shortened = if clauses.is_empty() {
-            Some(kana_axes(&collapse(item.text))).filter(|view| length(&view.surface) > 0)
+            Some(CountedAxes::new(&collapse(item.text))).filter(|view| view.surface_len() > 0)
         } else {
             None
         };
@@ -377,7 +344,7 @@ pub(super) fn align(
             .chain(shortened.iter().map(|v| (v, true)))
         {
             let include_repeats = !collapsed && view == &whole[0];
-            let view_length = length(&view.pronunciation);
+            let view_length = view.pronunciation_len();
             for Match {
                 start,
                 end,
@@ -394,7 +361,7 @@ pub(super) fn align(
                     });
                 }
                 let window_length = if collapsed {
-                    kana.get(start, end, true).2
+                    kana.get(start, end, true).pronunciation_len()
                 } else {
                     observed[end] - observed[start]
                 };
