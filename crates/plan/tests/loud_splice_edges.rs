@@ -239,7 +239,7 @@ fn loud_splice_warning_preserves_ready_and_foreign_clock_is_reported() {
     measured
         .loud_splice_edges
         .insert(20, loud(clock.at(20).unwrap()));
-    let (report, ready) = ReadyEditLedgerV3::check(draft.clone(), measured.clone());
+    let (report, ready) = ReadyEditLedgerV3::check(draft.clone(), measured.clone()).unwrap();
     assert_eq!(report.findings.len(), 1);
     assert!(matches!(
         &report.findings[0],
@@ -252,24 +252,22 @@ fn loud_splice_warning_preserves_ready_and_foreign_clock_is_reported() {
     let other_clock = Clock::new(2, clock.rate()).unwrap();
     let foreign_point = other_clock.at(20).unwrap();
     measured.loud_splice_edges.insert(20, loud(foreign_point));
-    let report = check_ledger(&draft, &measured);
     assert!(matches!(
-        report.findings.as_slice(),
-        [CheckFinding::SpliceEvidenceClockMismatch { point, .. }] if *point == foreign_point
+        check_ledger(&draft, &measured),
+        Err(otohane_plan::Error::ClockMismatch)
     ));
-    assert!(report.is_blocking());
     measured.loud_splice_edges.clear();
     measured
         .loud_splice_edges
         .insert(30, loud(clock.at(30).unwrap()));
-    assert!(check_ledger(&draft, &measured).findings.is_empty());
+    assert!(check_ledger(&draft, &measured).unwrap().findings.is_empty());
 
     measured.loud_splice_edges.clear();
     measured
         .loud_splice_edges
         .insert(20, loud(clock.at(20).unwrap()));
     measured.dialogue_lines.push(id("missing"));
-    let (report, ready) = ReadyEditLedgerV3::check(draft, measured);
+    let (report, ready) = ReadyEditLedgerV3::check(draft, measured).unwrap();
     assert!(report.is_blocking());
     assert!(ready.is_none());
     assert!(report

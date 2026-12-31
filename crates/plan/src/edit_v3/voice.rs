@@ -113,8 +113,11 @@ impl ReadyEditLedgerV3 {
         &self.ledger
     }
 
-    pub fn check(ledger: EditLedgerV3, evidence: CheckEvidence) -> (CheckReport, Option<Self>) {
-        let report = check_ledger(&ledger, &evidence);
+    pub fn check(
+        ledger: EditLedgerV3,
+        evidence: CheckEvidence,
+    ) -> crate::Result<(CheckReport, Option<Self>)> {
+        let report = check_ledger(&ledger, &evidence)?;
         let ready = if report.is_blocking() {
             None
         } else {
@@ -127,7 +130,7 @@ impl ReadyEditLedgerV3 {
                     drop_proofs: evidence.drop_proofs,
                 })
         };
-        (report, ready)
+        Ok((report, ready))
     }
 
     pub fn known_clips(&self) -> Option<&BTreeMap<String, Vec<SourceRange>>> {

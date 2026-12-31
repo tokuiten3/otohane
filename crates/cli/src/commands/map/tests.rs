@@ -148,7 +148,7 @@ fn a_clean_take_two_uses_recovered_ranges_without_a_dialogue_outside_finding() {
         known_clips: None,
         drop_proofs: BTreeMap::new(),
     };
-    let clean = check_ledger(&ledger(&archive.source, [336_000, 504_000]), &evidence);
+    let clean = check_ledger(&ledger(&archive.source, [336_000, 504_000]), &evidence).unwrap();
     assert!(
         !clean
             .findings
@@ -157,7 +157,7 @@ fn a_clean_take_two_uses_recovered_ranges_without_a_dialogue_outside_finding() {
         "{:?}",
         clean.findings
     );
-    let unrelated = check_ledger(&ledger(&archive.source, [100_000, 200_000]), &evidence);
+    let unrelated = check_ledger(&ledger(&archive.source, [100_000, 200_000]), &evidence).unwrap();
     assert!(unrelated.findings.iter().any(|finding| matches!(
         finding,
         CheckFinding::DialogueLineOutsideUse { line_id, .. } if line_id == &id("L2")

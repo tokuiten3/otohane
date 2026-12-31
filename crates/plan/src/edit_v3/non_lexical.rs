@@ -5,25 +5,24 @@ use super::{
 use crate::{decisions::Id, interval::SourceRange};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub fn non_lexical_drops(ledger: &EditLedgerV3, evidence: &CheckEvidence) -> Vec<NonLexicalDrop> {
+pub fn non_lexical_drops(
+    ledger: &EditLedgerV3,
+    evidence: &CheckEvidence,
+) -> crate::Result<Vec<NonLexicalDrop>> {
+    evidence.require_clock(ledger.binding.clock())?;
     if !evidence.script_lines.iter().any(|line| line.non_lexical) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let mut kept = BTreeMap::<&Id, Vec<usize>>::new();
     let mut dropped = BTreeMap::<&Id, Vec<usize>>::new();
     for (index, segment) in ledger.segments.iter().enumerate() {
-        let (target, lines, performances) = match &segment.kind {
-            SegmentKindV3::Use {
-                lines,
-                performance_lines,
-                ..
-            } => (&mut kept, lines, performance_lines),
-            SegmentKindV3::Drop {
-                lines,
-                performance_lines,
-                ..
-            } => (&mut dropped, lines, performance_lines),
-            SegmentKindV3::Unreviewed { .. } => continue,
+        let Some((lines, performances)) = segment.kind.attributed_lines() else {
+            continue;
+        };
+        let target = if segment.kind.is_use() {
+            &mut kept
+        } else {
+            &mut dropped
         };
         for line in lines.iter().chain(performances) {
             target.entry(line).or_default().push(index);
@@ -65,10 +64,7 @@ pub fn non_lexical_drops(ledger: &EditLedgerV3, evidence: &CheckEvidence) -> Vec
                 .reduce(select)
                 .or_else(|| ranges.map(edge).reduce(select))
         } else {
-            readings(&line.id)
-                .filter(|range| range.clock() == clock)
-                .map(edge)
-                .reduce(select)
+            readings(&line.id).map(edge).reduce(select)
         }
     };
     let anchors: Vec<_> = ledger
@@ -98,9 +94,7 @@ pub fn non_lexical_drops(ledger: &EditLedgerV3, evidence: &CheckEvidence) -> Vec
             .chain(removed.iter().copied())
             .collect();
         if retained.is_empty() && removed.is_empty() {
-            let mut expected: Vec<_> = readings(&line.id)
-                .filter(|range| range.clock() == clock)
-                .collect();
+            let mut expected: Vec<_> = readings(&line.id).collect();
             if expected.is_empty() {
                 let before = evidence.script_lines[..index]
                     .iter()
@@ -176,5 +170,5 @@ pub fn non_lexical_drops(ledger: &EditLedgerV3, evidence: &CheckEvidence) -> Vec
         }
     }
     out.sort_by_key(|drop| !drop.non_quiet);
-    out
+    Ok(out)
 }

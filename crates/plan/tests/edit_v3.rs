@@ -199,7 +199,7 @@ fn non_lexical_drop_checks_listening_coverage_source_energy_and_anchors() {
         (reviewed("short-001", Some(DropContent::Noise)), &unresolved),
     ] {
         let (report, ready) =
-            ReadyEditLedgerV3::check(make(gap, assigned.clone()), evidence.clone());
+            ReadyEditLedgerV3::check(make(gap, assigned.clone()), evidence.clone()).unwrap();
         assert!(ready.is_none());
         let finding = report
             .findings
@@ -229,14 +229,14 @@ fn non_lexical_drop_checks_listening_coverage_source_energy_and_anchors() {
             reviewed(heard, Some(DropContent::Silence)),
             assigned.clone(),
         );
-        let quiet = check_ledger(&silence, evidence);
+        let quiet = check_ledger(&silence, evidence).unwrap();
         assert!(!quiet.is_blocking());
         assert!(quiet.findings.is_empty());
         assert!(quiet.non_lexical_drops[0].verified_non_performance);
-        assert!(check_ledger(&silence, &audible).is_blocking());
+        assert!(check_ledger(&silence, &audible).unwrap().is_blocking());
         for content in [DropContent::Noise, DropContent::Staff, DropContent::Breath] {
             let ledger = make(reviewed(heard, Some(content)), assigned.clone());
-            let report = check_ledger(&ledger, &audible);
+            let report = check_ledger(&ledger, &audible).unwrap();
             assert!(!report.is_blocking());
             assert!(
                 matches!(report.findings.as_slice(), [CheckFinding::NonLexicalLineAdjacentDrop(drop)]
@@ -247,19 +247,22 @@ fn non_lexical_drop_checks_listening_coverage_source_energy_and_anchors() {
     let unassigned = check_ledger(
         &make(drop(DropReasonV3::Noise), vec![next.clone()]),
         &evidence,
-    );
+    )
+    .unwrap();
     assert_eq!(unassigned.non_lexical_drops[0].line_id, line);
     let (restored, ready) = ReadyEditLedgerV3::check(
         make(use_lines(vec![line.clone()]), vec![next.clone()]),
         evidence.clone(),
-    );
+    )
+    .unwrap();
     assert!(ready.is_some());
     assert!(restored.findings.is_empty());
     let mut lexical = evidence;
     lexical.script_lines[1].non_lexical = false;
     lexical.known_clips = None;
     let (quiet, ready) =
-        ReadyEditLedgerV3::check(make(drop(DropReasonV3::Wait), vec![line, next]), lexical);
+        ReadyEditLedgerV3::check(make(drop(DropReasonV3::Wait), vec![line, next]), lexical)
+            .unwrap();
     assert!(ready.is_some());
     assert!(quiet.findings.is_empty());
 }
@@ -305,6 +308,7 @@ fn short_use_requires_two_drops_and_no_dialogue_or_performance() {
                 ..empty_evidence(clock)
             },
         )
+        .unwrap()
         .findings
         .into_iter()
         .find(|finding| matches!(finding, CheckFinding::OrphanShortUse { .. }))
@@ -642,7 +646,8 @@ fn checks_report_attribution_audibility_and_marker_and_anchor_geometry() {
                 .to_vec(),
             ..empty_evidence(clock)
         },
-    );
+    )
+    .unwrap();
     assert!(report.is_blocking());
     let marker_warning = MarkerInsideUse {
         segment_id: id("use"),
@@ -664,7 +669,7 @@ fn checks_report_attribution_audibility_and_marker_and_anchor_geometry() {
         },
         UnverifiedHeard {
             segment_id: id("wait"),
-            heard: "excerpt".into(),
+            heard: id("excerpt"),
         },
         MissingDropContent {
             segment_id: id("wait"),
@@ -772,7 +777,8 @@ fn performance_attribution_prefers_adopted_takes_and_reports_multiple_uses() {
                 .into(),
             ..empty_evidence(ledger.binding().clock())
         },
-    );
+    )
+    .unwrap();
     let adopted = PerformanceAttribution::Use(id("first-use"));
     assert_eq!(
         report.findings,
@@ -837,7 +843,8 @@ fn heard_must_cover_the_entire_drop_even_when_clip_ranges_overlap() {
                 known_clips: Some([("take".into(), ranges)].into_iter().collect()),
                 ..empty_evidence(clock)
             },
-        );
+        )
+        .unwrap();
         assert_eq!(result.is_blocking(), blocking, "{result:?}");
     }
 }
@@ -910,7 +917,8 @@ fn audible_or_short_flagged_drops_need_specific_listening_evidence_and_content()
                         .collect(),
                     ..empty_evidence(clock)
                 },
-            );
+            )
+            .unwrap();
             assert_eq!(ready.is_none(), report.is_blocking());
             report.findings
         };
@@ -943,7 +951,7 @@ fn audible_or_short_flagged_drops_need_specific_listening_evidence_and_content()
                         check(reason, Some(heard), Some(Noise), proof),
                         [UnverifiedHeard {
                             segment_id: segment_id.clone(),
-                            heard: heard.into(),
+                            heard: id(heard),
                         }]
                     );
                 }
@@ -957,7 +965,7 @@ fn audible_or_short_flagged_drops_need_specific_listening_evidence_and_content()
                 check(DropReasonV3::Noise, Some(heard), Some(Noise), listened),
                 [InadequateHeardClip {
                     segment_id: segment_id.clone(),
-                    heard: heard.into(),
+                    heard: id(heard),
                     expected_short_clips: expected_short_clips.clone(),
                 }]
             );
@@ -979,7 +987,7 @@ fn audible_or_short_flagged_drops_need_specific_listening_evidence_and_content()
                 check(DropReasonV3::Noise, Some(invalid), Some(Noise), listened),
                 [InvalidHeardReference {
                     segment_id: segment_id.clone(),
-                    heard: invalid.into()
+                    heard: id(invalid)
                 }]
             );
         }
@@ -997,7 +1005,7 @@ fn se_anchors_at_dropped_source_edges_propose_retained_boundaries() {
         [0, 20, 80, 100].map(point_anchor).to_vec(),
     )
     .unwrap();
-    let report = check_ledger(&ledger, &empty_evidence(ledger.binding().clock()));
+    let report = check_ledger(&ledger, &empty_evidence(ledger.binding().clock())).unwrap();
     assert_eq!(
         report.findings,
         [
@@ -1063,13 +1071,7 @@ fn evidence_clocks_and_snapshot_marker_binding_are_checked() {
             ..empty_evidence(other_clock)
         },
     );
-    assert_eq!(
-        report.findings,
-        [
-            CheckFinding::AudibleSpansClockMismatch,
-            CheckFinding::MarkerPointClockMismatch { point },
-        ]
-    );
+    assert!(matches!(report, Err(Error::ClockMismatch)));
     let snapshot = snapshot(&binding_input(100), true);
     let mismatch = Error::Invalid("marker snapshot binding mismatch");
     for (digest, expected) in [
@@ -1307,7 +1309,7 @@ fn heard_lines_verify_outside_dialogue_when_clip_intersects_use_segment() {
         ..empty_evidence(clock)
     };
 
-    let unverified = check_ledger(&base, &evidence);
+    let unverified = check_ledger(&base, &evidence).unwrap();
     assert_eq!(
         unverified.findings,
         [CheckFinding::DialogueLineOutsideUse {
@@ -1327,13 +1329,13 @@ fn heard_lines_verify_outside_dialogue_when_clip_intersects_use_segment() {
                 note: "非交差または未知クリップ".into(),
             }])
             .unwrap();
-        let report = check_ledger(&bad, &evidence);
+        let report = check_ledger(&bad, &evidence).unwrap();
         assert_eq!(
             report.findings,
             [
                 CheckFinding::InvalidHeardReference {
                     segment_id: id("kept-take"),
-                    heard: bad_clip.to_owned(),
+                    heard: id(bad_clip),
                 },
                 CheckFinding::DialogueLineOutsideUse {
                     line_id: id("b0001"),
@@ -1352,7 +1354,7 @@ fn heard_lines_verify_outside_dialogue_when_clip_intersects_use_segment() {
             note: "実聴により採用テイクあり".into(),
         }])
         .unwrap();
-    let ok_report = check_ledger(&verified, &evidence);
+    let ok_report = check_ledger(&verified, &evidence).unwrap();
     assert!(ok_report.findings.is_empty(), "{:?}", ok_report.findings);
     assert!(!ok_report.is_blocking());
 }
@@ -1414,7 +1416,7 @@ fn proven(proof: Option<DropProof>) -> CheckEvidence {
 }
 
 fn unique_performance(ledger: &EditLedgerV3, proof: DropProof) -> bool {
-    let report = check_ledger(ledger, &proven(Some(proof)));
+    let report = check_ledger(ledger, &proven(Some(proof))).unwrap();
     let found = report
         .findings
         .iter()
@@ -1503,6 +1505,7 @@ fn a_line_tag_explains_a_performance_only_where_that_line_was_read() {
             evidence.dialogue_ranges.insert(id("L1"), readings);
         }
         check_ledger(ledger, &evidence)
+            .unwrap()
             .findings
             .iter()
             .any(|finding| matches!(finding, CheckFinding::UniquePerformance { .. }))
@@ -1528,12 +1531,12 @@ fn a_line_tag_explains_a_performance_only_where_that_line_was_read() {
 #[test]
 fn a_reported_performance_or_unknown_blocks_even_a_quiet_drop() {
     let quiet = discarded(DropReasonV3::Wait, None, None, &[], &[]);
-    let report = check_ledger(&quiet, &proven(Some(DropProof::Unresolved)));
+    let report = check_ledger(&quiet, &proven(Some(DropProof::Unresolved))).unwrap();
     assert_eq!(
         report.findings,
         [CheckFinding::UnverifiedHeard {
             segment_id: id("dropped"),
-            heard: "drop-001".into(),
+            heard: id("drop-001"),
         }]
     );
     assert!(report.is_blocking());
@@ -1548,16 +1551,17 @@ fn a_handwritten_drop_reference_is_not_listening_evidence() {
         &[],
         &[],
     );
-    let handwritten = check_ledger(&ledger, &proven(None));
+    let handwritten = check_ledger(&ledger, &proven(None)).unwrap();
     assert_eq!(
         handwritten.findings,
         [CheckFinding::UnverifiedHeard {
             segment_id: id("dropped"),
-            heard: "drop-001".into(),
+            heard: id("drop-001"),
         }]
     );
     assert!(handwritten.is_blocking());
     assert!(check_ledger(&ledger, &proven(Some(DropProof::LogVerified)))
+        .unwrap()
         .findings
         .is_empty());
 }
@@ -1586,6 +1590,7 @@ fn director_cut_requires_owner_confirmation_note_and_no_replacement() {
     assert!(unique_performance(&cut, DropProof::LogVerified));
     assert!(!unique_performance(&cut, DropProof::OwnerConfirmed));
     assert!(check_ledger(&cut, &proven(Some(DropProof::OwnerConfirmed)))
+        .unwrap()
         .findings
         .is_empty());
 
@@ -1628,7 +1633,7 @@ fn director_cut_requires_owner_confirmation_note_and_no_replacement() {
         vec![],
     )
     .unwrap();
-    let report = check_ledger(&without_note, &proven(Some(DropProof::OwnerConfirmed)));
+    let report = check_ledger(&without_note, &proven(Some(DropProof::OwnerConfirmed))).unwrap();
     assert_eq!(
         report.findings,
         [CheckFinding::MissingDirectorCutNote {

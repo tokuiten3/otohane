@@ -54,16 +54,6 @@ pub(super) fn finding(value: &CheckFinding) -> Value {
         PerformanceDroppedAsWaitOrNoise("performance_dropped_as_wait_or_noise", segment_id),
         UniquePerformance("unique_performance", segment_id, replaced_by);
         NonLexicalLineAdjacentDrop(drop) => adjacent_drop(drop, None),
-        AudibleSpansClockMismatch => json!({"kind": "audible_spans_clock_mismatch"}),
-        DialogueRangeClockMismatch { line_id, range } => json!({
-            "kind": "dialogue_range_clock_mismatch",
-            "line_id": line_id, "clock_id": range.clock().id(),
-            "source_frames": [range.start().value(), range.end().value()]
-        }),
-        SpliceEvidenceClockMismatch { boundary_id, point } => json!({
-            "kind": "splice_evidence_clock_mismatch",
-            "boundary_id": boundary_id, "clock_id": point.clock().id(), "frame": point.value()
-        }),
         OrphanShortUse { segment_id, range } => json!({
             "kind": "orphan_short_use", "segment_id": segment_id,
             "duration_ms": range.len() as f64 * 1000.0 / f64::from(range.clock().rate().hz())
@@ -72,9 +62,6 @@ pub(super) fn finding(value: &CheckFinding) -> Value {
             "kind": "conflicting_performance_line",
             "line_id": line_id, "first": attribution(first), "other": attribution(other)
         }),
-        MarkerPointClockMismatch { point } => {
-            json!({"kind": "marker_point_clock_mismatch", "frame": point.value()})
-        }
         MarkerInsideUse { segment_id, point } => json!({
             "kind": "marker_inside_use", "segment_id": segment_id, "frame": point.value()
         }),

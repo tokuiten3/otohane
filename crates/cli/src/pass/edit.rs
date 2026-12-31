@@ -264,11 +264,11 @@ pub(crate) fn check_voice(
     evidence.drop_proofs = drop_proofs;
     augment_verified_retake_ranges(&ledger, &track.script, &heard_texts, &mut evidence);
     let omitted_lines = ledger.omitted_lines().to_vec();
-    let drops = non_lexical_drops(&ledger, &evidence);
+    let drops = non_lexical_drops(&ledger, &evidence).or_invalid()?;
     let powers = measure_drop_powers(&drops, definition, &track.snapshot)?;
     evidence.non_quiet_drop_segments = evaluate_non_quiet_drops(&powers, quiet_floor_dbfs, None);
     let preview = draft.then(|| ledger.clone());
-    let (report, mut ready) = ReadyEditLedgerV3::check(ledger, evidence);
+    let (report, mut ready) = ReadyEditLedgerV3::check(ledger, evidence).or_invalid()?;
     if let Some(ledger) = preview.filter(|_| ready.is_none()) {
         use otohane_plan::edit_v3::CheckFinding;
         if report.findings.iter().all(|finding| {

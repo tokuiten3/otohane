@@ -745,7 +745,7 @@ impl Plan {
             known_clips: None,
             drop_proofs: BTreeMap::new(),
         };
-        let report = check_ledger(&draft, &evidence);
+        let report = check_ledger(&draft, &evidence).or_invalid()?;
         if let Some(finding) = report.findings.iter().find(|finding| {
             !matches!(
                 finding,
