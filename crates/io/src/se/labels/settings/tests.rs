@@ -60,13 +60,26 @@ fn build_binding_normalizes_decimal_seconds_and_signed_zero() {
         build_parsed_binding_hash("波", &binding()).unwrap(),
         build_parsed_binding_hash("波", &equivalent).unwrap()
     );
-    let mut positive = binding();
-    positive.gain_db = Some(0.0);
-    let mut negative = positive.clone();
-    negative.gain_db = Some(-0.0);
+    let zeroed = |zero: f64| ParsedBinding {
+        spatial_role: Some(SpatialRole::Fixed { fixed: zero }),
+        gain_db: Some(zero),
+        gain_reference_lufs: Some(zero),
+        patterns: Some(vec![ParsedPattern {
+            layers: vec![ParsedLayer {
+                asset: Some("wave".into()),
+                path: None,
+                source_start_s: None,
+                source_end_s: None,
+                range_s: None,
+                at_s: "0".into(),
+                gain_db: Some(zero),
+            }],
+        }]),
+        ..binding()
+    };
     assert_eq!(
-        build_parsed_binding_hash("波", &positive).unwrap(),
-        build_parsed_binding_hash("波", &negative).unwrap()
+        build_parsed_binding_hash("波", &zeroed(0.0)).unwrap(),
+        build_parsed_binding_hash("波", &zeroed(-0.0)).unwrap()
     );
 }
 

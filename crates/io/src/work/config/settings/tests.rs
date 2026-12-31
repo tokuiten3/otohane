@@ -506,3 +506,56 @@ fn per_track_build_settings_bind_local_voice_diff_lu_but_not_cross_track_diff_lu
     assert_eq!(local_stage_build, base_stage_build);
     assert_ne!(local_track_settings, base_track_settings);
 }
+
+#[test]
+fn the_sign_of_zero_does_not_change_configuration_hashes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write_test_wav(&root.join("Tr1.wav"), 4_800, 10_000);
+    write_test_wav(&root.join("rain.wav"), 4_800, 10_000);
+    let sha = crate::snapshot::hash_path(&root.join("rain.wav"))
+        .unwrap()
+        .to_hex();
+    std::fs::write(root.join("Tr1.txt"), "こんにちは。\n[SE: 雨]\n").unwrap();
+    std::fs::write(
+        root.join("se_labels.yaml"),
+        "雨: {asset: rain, gain_db: -1}\n",
+    )
+    .unwrap();
+    let hashes = |zero: &str| {
+        std::fs::write(
+            root.join("library.yaml"),
+            format!(
+                "schema: otohane.se-library.v1\nid: lib\nloudness_reference_lufs: {zero}\nassets:\n  - {{id: rain, path: rain.wav, sha256: {sha}}}\nsounds:\n  - {{id: s, names: [雨], mode: one_shot, asset: rain, gain_db: 0, gain_reference_lufs: {zero}}}\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("otohane.yaml"),
+            format!(
+                "schema: otohane.work.v1\nwork_id: W\nscript: '{{track}}.txt'\naudio: {{edit: '{{track}}.wav', reference_lufs: {zero}}}\nse: {{libraries: [library.yaml], labels: se_labels.yaml}}\ntracks: [{{id: Tr1, overlay_gain_db: {zero}}}]\n"
+            ),
+        )
+        .unwrap();
+        let work = Work::load(root).unwrap();
+        let libraries = super::super::load_se_libraries(&work.se_libraries).unwrap();
+        let labels = crate::se::Labels::load_with_libraries(
+            work.se_labels.as_ref().unwrap(),
+            root,
+            &libraries,
+        )
+        .unwrap();
+        let used = BTreeSet::from(["雨".to_owned()]);
+        (
+            work.build_settings_for_track("Tr1", Some(&labels), &used)
+                .unwrap(),
+            work.project.hash.clone(),
+            work.stage_hashes,
+        )
+    };
+    let (build, project, stages) = hashes("0.0");
+    let (negative_build, negative_project, negative_stages) = hashes("-0.0");
+    assert_eq!(negative_build, build);
+    assert_eq!(negative_project, project);
+    assert_eq!(negative_stages, stages);
+}

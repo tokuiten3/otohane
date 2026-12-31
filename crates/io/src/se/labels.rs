@@ -924,6 +924,94 @@ mod tests {
     }
 
     #[test]
+    fn direct_path_ids_drop_current_directory_and_repeated_separators() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        fs::create_dir_all(root.join("dir")).expect("mkdir");
+        write_pcm24(&root.join("dir/a.wav"), &vec![0i32; 4_800], 48_000, 1).expect("write wav");
+        let labels_path = root.join("se_labels.yaml");
+        fs::write(
+            &labels_path,
+            "x: {path: ./dir/a.wav}\ny: {path: dir//a.wav}\n",
+        )
+        .expect("write");
+        let labels = Labels::load_in_work(&labels_path, root, &[]).expect("load");
+        assert_eq!(
+            labels.assets().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            ["path:dir/a.wav", "path:dir/a.wav"]
+        );
+    }
+
+    #[test]
+    fn source_errors_name_the_label_layer_source_and_length() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let wav = root.join("a.wav");
+        write_pcm24(&wav, &vec![0i32; 4_800], 48_000, 1).expect("write wav");
+        let entry = CatalogEntry {
+            id: "a".into(),
+            category_id: None,
+            path: wav.clone(),
+            sha256: crate::snapshot::hash_path(&wav).expect("hash").to_hex(),
+            rate: 48_000,
+            channels: 1,
+            frames: 4_800,
+        };
+        let labels_path = root.join("se_labels.yaml");
+        for (document, expected) in [
+            (
+                "x: {path: a.wav, range_s: [0.0, 0.5]}",
+                r#"SE "x", path "a.wav", range_s=(0.0, 0.5), length=0.1 s (4800 frames): SE range too short or out of bounds"#,
+            ),
+            (
+                "x: {asset: a, source_start_s: 0}",
+                r#"SE "x", asset "a", source_start_s=0, source_end_s=omitted, length=0.1 s (4800 frames): both SE range ends are required"#,
+            ),
+            (
+                "x: {asset: b}",
+                r#"SE "x", asset "b", source_start_s=omitted, source_end_s=omitted, length=unknown: unknown SE asset b"#,
+            ),
+            (
+                "x: {path: ' '}",
+                r#"SE "x", path " ", range_s=(omitted, omitted), length=unknown: SE direct path must not be empty"#,
+            ),
+            (
+                "x: {patterns: [{layers: [{path: a.wav, range_s: [0, 0.1], at_s: 0.01}]}]}",
+                r#"SE "x", pattern 1, layer 1, path "a.wav", range_s=(0, 0.1), length=0.1 s (4800 frames): first layer requires at_s=0, got 0.01"#,
+            ),
+            (
+                "x: {patterns: [{layers: [{asset: a, range_s: [0, 0.1], at_s: 0.01}]}]}",
+                r#"SE "x", pattern 1, layer 1, asset "a", source_start_s=0, source_end_s=0.1, length=0.1 s (4800 frames): first layer requires at_s=0, got 0.01"#,
+            ),
+            (
+                "x: {patterns: [{layers: [{asset: a, path: a.wav, range_s: [0, 0.1], at_s: 0}]}]}",
+                r#"SE "x", pattern 1, layer 1: requires exactly one of asset or path"#,
+            ),
+            (
+                "x: {patterns: [{layers: [{path: a.wav, at_s: 0}]}]}",
+                r#"SE "x", pattern 1, layer 1: requires range_s or both source_start_s and source_end_s"#,
+            ),
+            (
+                "x: {asset: a, path: a.wav}",
+                "SE label requires exactly one of asset, path, or patterns",
+            ),
+            (
+                "x: {asset: a, path: a.wav, patterns: [{layers: [{asset: a, range_s: [0, 0.1], at_s: 0}]}]}",
+                "SE label requires exactly one of asset, path, or patterns",
+            ),
+            (
+                "x: {object: door}",
+                "SE label requires exactly one of asset, path, or patterns",
+            ),
+        ] {
+            fs::write(&labels_path, document).expect("write");
+            let error = Labels::load_in_work(&labels_path, root, std::slice::from_ref(&entry))
+                .expect_err(document);
+            assert_eq!(error.to_string(), expected, "{document}");
+        }
+    }
+
+    #[test]
     fn schema_envelope_and_analysis_hash_work() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
