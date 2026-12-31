@@ -527,7 +527,7 @@ impl Script {
                     kind: LineKind::Binaural {
                         angle: binaural.angle.to_string(),
                         distance: binaural.distance_m.to_string(),
-                        voice: binaural.voice,
+                        voice: binaural.voice.to_owned(),
                     },
                 });
                 let rest_trimmed = txt::trim_line(rest);

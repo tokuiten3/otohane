@@ -1,6 +1,6 @@
 use crate::invalid;
 use otohane_foundation::config::CastMember;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,97 +10,92 @@ use unicode_normalization::UnicodeNormalization;
 pub const SCRIPT_SCHEMA_VERSION: &str = "otohane.script.v1";
 pub const SCRIPT_INSPECT_SCHEMA_VERSION: &str = "otohane.script-inspect.v1";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScriptMode {
     U2,
     U2m,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct InspectCastMember {
     pub display_name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub acting: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct InspectRawLine {
     pub line_no: usize,
     pub kind: String,
     pub raw: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct InspectBinaural {
     pub angle: u16,
     pub distance_m: f64,
-    pub voice: String,
+    pub voice: &'static str,
     pub overlap_ok: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct InspectRubySpan {
     pub base_start: usize,
     pub base_end: usize,
     pub reading: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct InspectCue {
     pub codepoint_offset: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct InspectSeEvent {
     pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub anchor_id: Option<String>,
     pub label: String,
     pub action: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub stream: Option<String>,
     pub at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pan: Option<f64>,
     pub mode: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct InspectUtterance {
     pub id: String,
     pub display_no: usize,
     pub speaker: String,
     pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub binaural: Option<InspectBinaural>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transition: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub direction: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_hint_sec: Option<u64>,
-    #[serde(default)]
     pub ruby_spans: Vec<InspectRubySpan>,
-    #[serde(default)]
     pub cues: BTreeMap<String, InspectCue>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub anchor: Option<String>,
-    #[serde(default)]
     pub se_events: Vec<InspectSeEvent>,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ScriptInspectDocument {
     pub schema: String,
     pub mode: ScriptMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub track: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub cast: BTreeMap<String, InspectCastMember>,
     pub raw_lines: Vec<InspectRawLine>,
@@ -155,7 +150,7 @@ pub fn parse_japanese_binaural_prefix(input: &str) -> Option<(InspectBinaural, &
         InspectBinaural {
             angle,
             distance_m,
-            voice: voice.to_owned(),
+            voice,
             overlap_ok,
         },
         rest,
@@ -259,47 +254,30 @@ pub(crate) fn is_rule_line(text: &str) -> bool {
     chars.next().is_some_and(is_rule) && chars.next().is_some_and(is_rule) && chars.all(is_rule)
 }
 
-fn normalize_digits(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if ('０'..='９').contains(&c) {
-                char::from(b'0' + (c as u32 - '０' as u32) as u8)
-            } else {
-                c
-            }
+fn ascii_digits(text: &str) -> Option<String> {
+    let digits: String = text
+        .chars()
+        .map(|c| match c {
+            '０'..='９' => char::from(b'0' + (c as u32 - '０' as u32) as u8),
+            _ => c,
         })
-        .collect()
+        .collect();
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(digits)
 }
 
 fn parse_positive_u64(text: &str) -> Option<u64> {
-    let ascii = normalize_digits(text);
-    if ascii.is_empty() || !ascii.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    ascii.parse::<u64>().ok().filter(|&v| v > 0)
+    ascii_digits(text)?.parse::<u64>().ok().filter(|&v| v > 0)
 }
 
-fn format_cue_digits(input: Option<&str>) -> Option<String> {
-    let raw = input.unwrap_or("1");
-    let ascii = normalize_digits(raw);
-    if ascii.is_empty() || !ascii.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let trimmed = ascii.trim_start_matches('0');
-    Some(match trimmed.len() {
-        0 => "00".to_owned(),
-        1 => format!("0{trimmed}"),
-        _ => trimmed.to_owned(),
-    })
+fn format_cue_digits(raw: &str) -> Option<String> {
+    let digits = ascii_digits(if raw.is_empty() { "1" } else { raw })?;
+    Some(format!("{:0>2}", digits.trim_start_matches('0')))
 }
 
 pub(crate) fn parse_track_heading(line: &str) -> Option<(String, String)> {
     let rest = line.strip_prefix("トラック")?;
     let (num_raw, title_raw) = rest.split_once(['：', ':'])?;
-    let digits = normalize_digits(num_raw);
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
+    let digits = ascii_digits(num_raw)?;
     let title = normalize_inline(trim_line(title_raw));
     if title.is_empty() {
         return None;
@@ -639,7 +617,7 @@ fn parse_speaker_header(
     let mut cue_number = None;
     if let Some(after_cue) = rest.strip_prefix("[＊") {
         if let Some((digits_raw, tail)) = after_cue.split_once(']') {
-            let formatted = format_cue_digits((!digits_raw.is_empty()).then_some(digits_raw))
+            let formatted = format_cue_digits(digits_raw)
                 .ok_or_else(|| line_err(line_no, "開始アンカー番号が不正です"))?;
             cue_number = Some(formatted);
             rest = tail;
@@ -736,40 +714,32 @@ fn is_valid_ruby_reading(reading: &str) -> bool {
     !reading.is_empty() && !reading.contains('《')
 }
 
+fn strip_escape(cursor: &str) -> Option<(char, &str)> {
+    let rest = cursor.strip_prefix('\\')?;
+    [':', '：', '[']
+        .into_iter()
+        .find_map(|escaped| Some((escaped, rest.strip_prefix(escaped)?)))
+}
+
 fn classify_explicit_ruby_ahead(rest: &str) -> ExplicitRubyAhead {
-    let mut base_len = 0usize;
+    let mut has_base = false;
     let mut cursor = rest;
     while let Some(ch) = cursor.chars().next() {
-        if ch == '\\' {
-            if let Some(after) = cursor
-                .strip_prefix("\\:")
-                .or_else(|| cursor.strip_prefix("\\："))
-                .or_else(|| cursor.strip_prefix("\\["))
-            {
-                base_len += 1;
-                cursor = after;
-                continue;
-            }
-        }
-        if ch == '《' {
-            let after_open = cursor.strip_prefix('《').unwrap_or("");
-            let Some((reading, _)) = after_open.split_once('》') else {
-                return ExplicitRubyAhead::None;
+        if let Some((_, after)) = strip_escape(cursor) {
+            has_base = true;
+            cursor = after;
+        } else if let Some(after_open) = cursor.strip_prefix('《') {
+            return match after_open.split_once('》') {
+                Some((reading, _)) if is_valid_ruby_reading(reading) => {
+                    if has_base {
+                        ExplicitRubyAhead::Valid
+                    } else {
+                        ExplicitRubyAhead::EmptyBase
+                    }
+                }
+                _ => ExplicitRubyAhead::None,
             };
-            if !is_valid_ruby_reading(reading) {
-                return ExplicitRubyAhead::None;
-            }
-            return if base_len == 0 {
-                ExplicitRubyAhead::EmptyBase
-            } else {
-                ExplicitRubyAhead::Valid
-            };
-        }
-        if matches!(ch, '｜' | '》') {
-            return ExplicitRubyAhead::None;
-        }
-        if ch == '[' {
-            let after_open = cursor.strip_prefix('[').unwrap_or("");
+        } else if let Some(after_open) = cursor.strip_prefix('[') {
             let Some((_, after_close)) = after_open.split_once(']') else {
                 return if after_open.contains('《') && after_open.contains('》') {
                     ExplicitRubyAhead::UnclosedTagInBase
@@ -777,20 +747,16 @@ fn classify_explicit_ruby_ahead(rest: &str) -> ExplicitRubyAhead {
                     ExplicitRubyAhead::None
                 };
             };
-            if let Some(after_brace) = after_close.strip_prefix('{') {
-                if let Some((_, after_attr)) = after_brace.split_once('}') {
-                    cursor = after_attr;
-                    continue;
-                }
-            }
-            cursor = after_close;
-            continue;
-        }
-        if ch == ']' {
+            cursor = after_close
+                .strip_prefix('{')
+                .and_then(|attribute| attribute.split_once('}'))
+                .map_or(after_close, |(_, after_attribute)| after_attribute);
+        } else if matches!(ch, '｜' | '》' | ']') {
             return ExplicitRubyAhead::None;
+        } else {
+            has_base = true;
+            cursor = cursor.get(ch.len_utf8()..).unwrap_or("");
         }
-        base_len += 1;
-        cursor = cursor.get(ch.len_utf8()..).unwrap_or("");
     }
     ExplicitRubyAhead::None
 }
@@ -893,113 +859,79 @@ pub(crate) fn parse_speech(
     let mut cursor = body;
 
     while let Some(ch) = cursor.chars().next() {
-        if ch == '\\' {
-            if let Some(rest) = cursor.strip_prefix("\\:") {
-                text.push(':');
-                plain.push('\0');
-                cursor = rest;
-                continue;
-            }
-            if let Some(rest) = cursor.strip_prefix("\\：") {
-                text.push('：');
-                plain.push('\0');
-                cursor = rest;
-                continue;
-            }
-            if let Some(rest) = cursor.strip_prefix("\\[") {
-                text.push('[');
-                plain.push('\0');
-                cursor = rest;
-                continue;
+        if let Some((escaped, rest)) = strip_escape(cursor) {
+            text.push(escaped);
+            plain.push('\0');
+            cursor = rest;
+            continue;
+        }
+        if let Some(rest) = cursor.strip_prefix('｜') {
+            match classify_explicit_ruby_ahead(rest) {
+                ExplicitRubyAhead::Valid => {
+                    ruby_start = Some(normalize_inline(&text).chars().count());
+                    plain.push('\0');
+                    cursor = rest;
+                    continue;
+                }
+                ExplicitRubyAhead::EmptyBase => {
+                    return Err(line_err(line_no, "ルビ親文字がありません"));
+                }
+                ExplicitRubyAhead::UnclosedTagInBase => {
+                    return Err(line_err(line_no, "ルビ親文字内の '[' が閉じていません"));
+                }
+                ExplicitRubyAhead::None => {}
             }
         }
-        if ch == '｜' {
-            if let Some(rest) = cursor.strip_prefix('｜') {
-                match classify_explicit_ruby_ahead(rest) {
-                    ExplicitRubyAhead::Valid => {
-                        ruby_start = Some(normalize_inline(&text).chars().count());
-                        plain.push('\0');
-                        cursor = rest;
-                        continue;
-                    }
-                    ExplicitRubyAhead::EmptyBase => {
-                        return Err(line_err(line_no, "ルビ親文字がありません"));
-                    }
-                    ExplicitRubyAhead::UnclosedTagInBase => {
-                        return Err(line_err(line_no, "ルビ親文字内の '[' が閉じていません"));
-                    }
-                    ExplicitRubyAhead::None => {}
-                }
-            }
+        if let Some((reading, rest)) = cursor
+            .strip_prefix('《')
+            .and_then(|after_open| after_open.split_once('》'))
+            .filter(|(reading, _)| is_valid_ruby_reading(reading))
+        {
+            let normalized = normalize_inline(&text);
+            let offset = normalized.chars().count();
+            let start = ruby_start
+                .take()
+                .or_else(|| find_kanji_run_start(&normalized, min_implicit_start))
+                .filter(|&start| start < offset)
+                .ok_or_else(|| line_err(line_no, "ルビ親文字がありません"))?;
+            ruby_spans.push(InspectRubySpan {
+                base_start: start,
+                base_end: offset,
+                reading: reading.nfc().collect(),
+            });
+            min_implicit_start = offset;
+            plain.push('\0');
+            cursor = rest;
+            continue;
         }
-        if ch == '《' {
-            if let Some(after_open) = cursor.strip_prefix('《') {
-                if let Some((reading, rest)) = after_open.split_once('》') {
-                    if is_valid_ruby_reading(reading) {
-                        let normalized = normalize_inline(&text);
-                        let offset = normalized.chars().count();
-                        let start = ruby_start
-                            .take()
-                            .or_else(|| find_kanji_run_start(&normalized, min_implicit_start))
-                            .ok_or_else(|| line_err(line_no, "ルビ親文字がありません"))?;
-                        if offset <= start {
-                            return Err(line_err(line_no, "ルビ親文字がありません"));
-                        }
-                        ruby_spans.push(InspectRubySpan {
-                            base_start: start,
-                            base_end: offset,
-                            reading: reading.nfc().collect(),
-                        });
-                        min_implicit_start = offset;
-                        plain.push('\0');
-                        cursor = rest;
-                        continue;
-                    }
+        if let Some((inner, after_bracket)) = cursor
+            .strip_prefix('[')
+            .and_then(|after_open| after_open.split_once(']'))
+        {
+            let offset = normalize_inline(&text).chars().count();
+            let unknown_tag = || line_err(line_no, format!("未登録タグ [{inner}]"));
+            cursor = if let Some(cue_digits) = inner.strip_prefix('＊') {
+                let number = format_cue_digits(cue_digits).ok_or_else(unknown_tag)?;
+                let cue = InspectCue {
+                    codepoint_offset: offset,
+                };
+                if cues.insert(format!("cue_{number}"), cue).is_some() {
+                    return Err(line_err(line_no, "開始アンカー重複"));
                 }
-            }
-        }
-        if ch == '[' {
-            if let Some(after_open) = cursor.strip_prefix('[') {
-                if let Some((inner, after_bracket)) = after_open.split_once(']') {
-                    let offset = normalize_inline(&text).chars().count();
-                    if let Some(cue_digits) = inner.strip_prefix('＊') {
-                        let formatted =
-                            format_cue_digits((!cue_digits.is_empty()).then_some(cue_digits))
-                                .ok_or_else(|| {
-                                    line_err(line_no, format!("未登録タグ [{inner}]"))
-                                })?;
-                        let key = format!("cue_{formatted}");
-                        if cues
-                            .insert(
-                                key,
-                                InspectCue {
-                                    codepoint_offset: offset,
-                                },
-                            )
-                            .is_some()
-                        {
-                            return Err(line_err(line_no, "開始アンカー重複"));
-                        }
-                        min_implicit_start = offset;
-                        plain.push('\0');
-                        cursor = after_bracket;
-                        continue;
-                    }
-                    if let Some((parsed_se, rest)) =
-                        parse_se_tag_prefix(cursor, name_to_id, cast, line_no, validate_se_owner)?
-                    {
-                        if parsed_se.is_gap {
-                            return Err(line_err(line_no, "間は独立行で指定してください"));
-                        }
-                        raw_events.push((offset, parsed_se));
-                        min_implicit_start = offset;
-                        plain.push('\0');
-                        cursor = rest;
-                        continue;
-                    }
-                    return Err(line_err(line_no, format!("未登録タグ [{inner}]")));
+                after_bracket
+            } else {
+                let (parsed_se, rest) =
+                    parse_se_tag_prefix(cursor, name_to_id, cast, line_no, validate_se_owner)?
+                        .ok_or_else(unknown_tag)?;
+                if parsed_se.is_gap {
+                    return Err(line_err(line_no, "間は独立行で指定してください"));
                 }
-            }
+                raw_events.push((offset, parsed_se));
+                rest
+            };
+            min_implicit_start = offset;
+            plain.push('\0');
+            continue;
         }
         text.push(ch);
         plain.push(ch);
@@ -1087,7 +1019,7 @@ pub(crate) fn track_se_anchors(
 
 fn track_se_streams(
     events: &[InspectSeEvent],
-    active_streams: &mut BTreeMap<String, String>,
+    active_streams: &mut BTreeSet<String>,
     line_no: usize,
 ) -> io::Result<()> {
     for ev in events {
@@ -1097,10 +1029,7 @@ fn track_se_streams(
                     .stream
                     .as_ref()
                     .ok_or_else(|| line_err(line_no, "継続 SE に stream がありません"))?;
-                if active_streams
-                    .insert(stream.clone(), ev.label.clone())
-                    .is_some()
-                {
+                if !active_streams.insert(stream.clone()) {
                     return Err(line_err(
                         line_no,
                         format!("継続 SE ストリームが既に開始されています: {stream}"),
@@ -1112,7 +1041,7 @@ fn track_se_streams(
                     .stream
                     .as_ref()
                     .ok_or_else(|| line_err(line_no, "継続 SE 停止に stream がありません"))?;
-                if active_streams.remove(stream).is_none() {
+                if !active_streams.remove(stream) {
                     return Err(line_err(
                         line_no,
                         format!("未開始の継続 SE ストリーム停止: {stream}"),
@@ -1127,7 +1056,7 @@ fn track_se_streams(
 
 fn track_se_streams_and_anchors(
     events: &[InspectSeEvent],
-    active_streams: &mut BTreeMap<String, String>,
+    active_streams: &mut BTreeSet<String>,
     seen_anchors: &mut BTreeSet<String>,
     line_no: usize,
 ) -> io::Result<()> {
@@ -1396,7 +1325,7 @@ pub fn parse_script_txt(
     let mut timeline: Vec<Value> = Vec::new();
     let mut positions: BTreeMap<String, InspectBinaural> = BTreeMap::new();
     let mut active_beds: BTreeSet<String> = BTreeSet::new();
-    let mut active_streams: BTreeMap<String, String> = BTreeMap::new();
+    let mut active_streams: BTreeSet<String> = BTreeSet::new();
     let mut seen_anchors: BTreeSet<String> = BTreeSet::new();
     let mut sim_group: Option<SimultaneousGroup> = None;
 
@@ -1819,7 +1748,7 @@ pub fn parse_script_txt(
         let current_duration = duration_hint_sec.take();
 
         let make_utt = |speaker: &str,
-                        utt_role: &str,
+                        role: &'static str,
                         anchor: Option<String>,
                         se_events: Vec<InspectSeEvent>|
          -> InspectUtterance {
@@ -1829,12 +1758,12 @@ pub fn parse_script_txt(
                 speaker: speaker.to_owned(),
                 text: parsed.text.clone(),
                 binaural: positions.get(speaker).cloned(),
-                transition: Some(current_transition.to_owned()),
+                transition: current_transition,
                 direction: current_direction.clone(),
                 duration_hint_sec: current_duration,
                 ruby_spans: parsed.ruby_spans.clone(),
                 cues: parsed.cues.clone(),
-                role: Some(utt_role.to_owned()),
+                role,
                 anchor,
                 se_events,
             }
@@ -2036,15 +1965,9 @@ fn canonical_dialogue_timeline(timeline: &[Value]) -> Vec<Value> {
     for block in timeline {
         match block["kind"].as_str() {
             Some("se_event") => continue,
-            Some("utterance") => {
+            Some(kind @ ("utterance" | "bed_start")) => {
                 out.push(json!({
-                    "kind": "utterance",
-                    "voice": canonical_dialogue_utterance(block, None),
-                }));
-            }
-            Some("bed_start") => {
-                out.push(json!({
-                    "kind": "bed_start",
+                    "kind": kind,
                     "voice": canonical_dialogue_utterance(block, None),
                 }));
             }
@@ -2211,18 +2134,15 @@ mod tests {
             ("【正面・近・重複可】", 0, 0.3, "normal", true),
         ];
         for (raw, angle, distance_m, voice, overlap_ok) in cases {
-            let parsed = parse_japanese_binaural_prefix(raw);
+            let binaural = InspectBinaural {
+                angle,
+                distance_m,
+                voice,
+                overlap_ok,
+            };
             assert_eq!(
-                parsed,
-                Some((
-                    InspectBinaural {
-                        angle,
-                        distance_m,
-                        voice: voice.to_owned(),
-                        overlap_ok,
-                    },
-                    ""
-                )),
+                parse_japanese_binaural_prefix(raw),
+                Some((binaural, "")),
                 "case {raw}"
             );
         }
