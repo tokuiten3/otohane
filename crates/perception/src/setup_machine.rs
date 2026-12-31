@@ -7,7 +7,7 @@ use otohane_foundation::config::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const DOCTOR_SCHEMA_VERSION: &str = "otohane.doctor.v1";
@@ -487,67 +487,6 @@ fn build_and_activate_runtime(
     Ok(receipt)
 }
 
-fn validate_secret_key_file(path: &Path) -> Result<()> {
-    if !path.is_absolute() {
-        return Err(Error::value("API key path must be absolute"));
-    }
-    let meta = std::fs::symlink_metadata(path)
-        .map_err(|_| Error::value("API key file is missing or unreadable"))?;
-    if !meta.is_file() || otohane_foundation::platform::link(&meta) {
-        return Err(Error::value(
-            "API key path must be a regular non-symlink file",
-        ));
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    let file = {
-        use std::os::unix::fs::OpenOptionsExt;
-        options
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-            .map_err(|_| Error::value("API key file could not be opened"))?
-    };
-    #[cfg(windows)]
-    let file = otohane_foundation::windows::open(&mut options, path)
-        .map_err(|_| Error::value("API key file could not be opened"))?;
-    let metadata = file
-        .metadata()
-        .map_err(|_| Error::value("API key file metadata could not be read"))?;
-    if !metadata.is_file() || otohane_foundation::platform::link(&metadata) || metadata.len() > 4096
-    {
-        return Err(Error::value(
-            "API key file must be a regular file within 4096 bytes",
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if !matches!(metadata.mode() & 0o7777, 0o400 | 0o600)
-            || metadata.uid() != rustix::process::geteuid().as_raw()
-        {
-            return Err(Error::value(
-                "API key file must be owned by the current user with mode 0400 or 0600",
-            ));
-        }
-    }
-    let mut key = String::new();
-    file.take(4097)
-        .read_to_string(&mut key)
-        .map_err(|_| Error::value("API key file could not be read"))?;
-    if key.len() > 4096 {
-        return Err(Error::value("API key file exceeds 4096 bytes"));
-    }
-    let key = key
-        .strip_prefix('\u{feff}')
-        .unwrap_or(&key)
-        .trim_end_matches(['\r', '\n']);
-    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(Error::value("API key file contains invalid data"));
-    }
-    Ok(())
-}
-
 fn check_onnx_runtime(home: &Path) -> DiagnosticCheck {
     let base = home
         .join("runtime")
@@ -775,12 +714,12 @@ fn check_asr_provider(
         );
     }
     if let Some(key_path) = &resolved_key {
-        if let Err(error) = validate_secret_key_file(key_path) {
+        if let Err(reason) = crate::cloud_asr::read_key(key_path) {
             return (
                 DiagnosticCheck {
                     name: format!("asr.{name}"),
                     status: CheckStatus::Error,
-                    message: error.message,
+                    message: reason.into(),
                     path: Some(key_path.clone()),
                     hint: Some(format!(
                         "ensure '{}' exists with mode 0600 or 0400",
@@ -1607,8 +1546,12 @@ api_key_file = "{}"
             good_key.display()
         ))
         .expect("parse primary_bad");
-        let (summary, _) = check_asr_routing(Some(&primary_bad), false, &home);
+        let (summary, providers) = check_asr_routing(Some(&primary_bad), false, &home);
         assert_eq!(summary.status, CheckStatus::Error);
+        assert_eq!(
+            providers[0].message,
+            "API key file must be owned by the current user with mode 0400 or 0600"
+        );
 
         let backup_bad_key = MachineTomlConfig::parse_toml(&format!(
             r#"

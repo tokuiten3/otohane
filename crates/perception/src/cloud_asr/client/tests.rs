@@ -440,6 +440,19 @@ fn gemini_replies_are_classified() {
 }
 
 #[test]
+fn unusable_key_files_are_configuration_errors() {
+    let entry = entry(AsrProviderKind::Openai, "gpt-transcribe");
+    let missing = tempfile::tempdir().unwrap().path().join("missing.key");
+    let client = new_client(&entry, Some(&missing), None).unwrap();
+    let error = transcribe(&client, BUDGET).unwrap_err();
+    assert_eq!(error.kind, CONFIG_ERROR);
+    assert_eq!(
+        error.message,
+        "cloud ASR API key file is missing or unreadable"
+    );
+}
+
+#[test]
 fn terminal_errors_timeout_and_retry_budget() {
     for (status, body, wait, kind) in [
         (302, "{}", 0, "RuntimeError"),

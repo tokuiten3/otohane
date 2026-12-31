@@ -7,7 +7,9 @@ use serde_json::Value;
 use std::net::IpAddr;
 
 mod client;
+mod key;
 pub use client::{Client, UNAVAILABLE};
+pub(crate) use key::read_key;
 
 pub const TRANSCRIPT_SCHEMA: &str = "otohane.cloud-asr-transcript.v1";
 pub const ALIGNED_SCHEMA: &str = "otohane.cloud-asr-ctc.v1";

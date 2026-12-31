@@ -1,3 +1,4 @@
+use super::read_key;
 use crate::{observation_windows::ObservationInput, replay::ReplayStore, Error, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use otohane_foundation::config::machine::gemini_accepts_thinking_level;
@@ -10,7 +11,6 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs,
     io::{self, Read},
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
@@ -84,68 +84,6 @@ fn is_tls_failure(error: &reqwest::Error) -> bool {
         };
     }
     false
-}
-
-fn read_key(path: &Path) -> Result<String> {
-    if !path.is_absolute() {
-        return Err(config_error("cloud ASR API key path must be absolute"));
-    }
-    let meta = fs::symlink_metadata(path)
-        .map_err(|_| config_error("cloud ASR API key file is missing or unreadable"))?;
-    if !meta.is_file() || otohane_foundation::platform::link(&meta) {
-        return Err(config_error(
-            "cloud ASR API key path must be a regular non-symlink file",
-        ));
-    }
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    let file = {
-        use std::os::unix::fs::OpenOptionsExt;
-        options
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-            .map_err(|_| config_error("cloud ASR API key file could not be opened"))?
-    };
-    #[cfg(windows)]
-    let file = otohane_foundation::windows::open(&mut options, path)
-        .map_err(|_| config_error("cloud ASR API key file could not be opened"))?;
-    let metadata = file
-        .metadata()
-        .map_err(|_| config_error("cloud ASR API key file metadata could not be read"))?;
-    if !metadata.is_file() || otohane_foundation::platform::link(&metadata) || metadata.len() > 4096
-    {
-        return Err(config_error(
-            "cloud ASR API key file must be a regular file within 4096 bytes",
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if !matches!(metadata.mode() & 0o7777, 0o400 | 0o600)
-            || metadata.uid() != rustix::process::geteuid().as_raw()
-        {
-            return Err(config_error(
-                "cloud ASR API key file must be owned by the current user with mode 0400 or 0600",
-            ));
-        }
-    }
-    let mut key = String::new();
-    file.take(4097)
-        .read_to_string(&mut key)
-        .map_err(|_| config_error("cloud ASR API key file could not be read"))?;
-    if key.len() > 4096 {
-        return Err(config_error("cloud ASR API key file exceeds 4096 bytes"));
-    }
-    let key = key
-        .strip_prefix('\u{feff}')
-        .unwrap_or(&key)
-        .trim_end_matches(['\r', '\n'])
-        .to_owned();
-    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(config_error("cloud ASR API key file contains invalid data"));
-    }
-    Ok(key)
 }
 
 impl Client {
@@ -341,7 +279,13 @@ impl Client {
             .redirect(Policy::none())
             .build()
             .map_err(|_| invalid())?;
-        let key = Arc::new(self.key.as_deref().map(read_key).transpose()?);
+        let key = self
+            .key
+            .as_deref()
+            .map(read_key)
+            .transpose()
+            .map_err(|reason| config_error(format!("cloud ASR {reason}")))?;
+        let key = Arc::new(key);
         let mut pending = JoinSet::new();
         let mut results = vec![Value::Null; cuts.len()];
         let mut cuts = cuts.iter().enumerate();
@@ -599,53 +543,6 @@ fn texts(parts: &Value) -> Result<String> {
         );
     }
     Ok(result)
-}
-
-#[cfg(test)]
-mod key_tests {
-    use super::*;
-
-    #[test]
-    fn read_key_accepts_crlf_and_utf8_bom() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("openai.key");
-        std::fs::write(&path, "\u{feff}sk-test-key-12345\r\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        }
-        assert_eq!(read_key(&path).unwrap(), "sk-test-key-12345");
-    }
-
-    #[test]
-    fn read_key_returns_config_error_on_missing_or_insecure_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let missing = dir.path().join("missing.key");
-        assert_eq!(read_key(&missing).unwrap_err().kind, CONFIG_ERROR);
-        assert_eq!(
-            read_key(Path::new("relative.key")).unwrap_err().kind,
-            CONFIG_ERROR
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let open = dir.path().join("open.key");
-            std::fs::write(&open, "sk-secret-value\n").unwrap();
-            std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o644)).unwrap();
-            let err = read_key(&open).unwrap_err();
-            assert_eq!(err.kind, CONFIG_ERROR);
-            assert!(!err.message.contains("sk-secret-value"));
-
-            let link = dir.path().join("link.key");
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "test symlink rejection in read_key"
-            )]
-            std::os::unix::fs::symlink(&open, &link).unwrap();
-            assert_eq!(read_key(&link).unwrap_err().kind, CONFIG_ERROR);
-        }
-    }
 }
 
 #[cfg(test)]
