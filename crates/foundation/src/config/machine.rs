@@ -148,10 +148,6 @@ pub fn valid_asr_base_url(value: &str) -> bool {
     host_valid && (!is_http || loopback)
 }
 
-fn invalid(message: impl Into<String>) -> Error {
-    Error::new("invalid_machine", message)
-}
-
 fn is_drive_relative(raw: &str) -> bool {
     matches!(
         raw.as_bytes(),
@@ -162,13 +158,13 @@ fn is_drive_relative(raw: &str) -> bool {
 
 fn validate_machine_path_syntax(raw: &str) -> Result<()> {
     if raw.trim().is_empty() {
-        return Err(invalid("path must be non-empty"));
+        return Err(Error::new("path must be non-empty"));
     }
     if raw.starts_with('~') {
         let current_user =
             raw == "~" || raw.starts_with("~/") || (cfg!(windows) && raw.starts_with("~\\"));
         if !current_user {
-            return Err(invalid(format!(
+            return Err(Error::new(format!(
                 "other users' home directories are not supported: {raw:?}"
             )));
         }
@@ -181,7 +177,7 @@ fn validate_machine_path_syntax(raw: &str) -> Result<()> {
                 .components()
                 .any(|c| matches!(c, Component::Prefix(_) | Component::RootDir)))
     {
-        return Err(invalid(format!(
+        return Err(Error::new(format!(
             "drive-relative or root-relative path is not supported: {raw:?}"
         )));
     }
@@ -193,9 +189,9 @@ pub fn resolve_machine_path(raw: &str, home: &Path) -> Result<PathBuf> {
     let path = Path::new(raw);
     if raw.starts_with('~') {
         let expanded = crate::tempspace::expand_current_user(path)
-            .map_err(|error| invalid(format!("cannot expand home path {raw:?}: {error}")))?;
+            .map_err(|error| Error::new(format!("cannot expand home path {raw:?}: {error}")))?;
         if !expanded.is_absolute() {
-            return Err(invalid(format!(
+            return Err(Error::new(format!(
                 "expanded path for {raw:?} must be absolute"
             )));
         }
@@ -273,7 +269,7 @@ impl MachineConfig {
     pub fn parse_toml(source: &str) -> Result<Self> {
         let source = source.strip_prefix('\u{feff}').unwrap_or(source);
         let config: Self = toml::from_str(source)
-            .map_err(|error| invalid(format!("invalid config.toml: {error}")))?;
+            .map_err(|error| Error::new(format!("invalid config.toml: {error}")))?;
         config.validate()?;
         Ok(config)
     }
@@ -292,7 +288,7 @@ impl MachineConfig {
         #[cfg(windows)]
         let opened = crate::windows::open(&mut options, &path);
         let at_path =
-            |problem: &dyn std::fmt::Display| invalid(format!("{}: {problem}", path.display()));
+            |problem: &dyn std::fmt::Display| Error::new(format!("{}: {problem}", path.display()));
         let file = match opened {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -317,16 +313,18 @@ impl MachineConfig {
 
     pub fn validate(&self) -> Result<()> {
         if self.schema != MACHINE_SCHEMA_VERSION {
-            return Err(invalid("config.toml uses an unsupported schema version"));
+            return Err(Error::new("config.toml uses an unsupported schema version"));
         }
         let validate_path = |label: &str, raw: &str| -> Result<()> {
             validate_machine_path_syntax(raw)
-                .map_err(|error| invalid(format!("{label}: {}", error.message)))?;
+                .map_err(|error| Error::new(format!("{label}: {}", error.message)))?;
             if raw.starts_with('~') {
                 let expanded = crate::tempspace::expand_current_user(Path::new(raw))
-                    .map_err(|error| invalid(format!("{label}: {error}")))?;
+                    .map_err(|error| Error::new(format!("{label}: {error}")))?;
                 if !expanded.is_absolute() {
-                    return Err(invalid(format!("{label}: expanded path must be absolute")));
+                    return Err(Error::new(format!(
+                        "{label}: expanded path must be absolute"
+                    )));
                 }
             }
             Ok(())
@@ -346,19 +344,19 @@ impl MachineConfig {
         let mut seen_order = HashSet::new();
         for name in &self.asr.order {
             if !seen_order.insert(name.as_str()) {
-                return Err(invalid(format!(
+                return Err(Error::new(format!(
                     "asr.order contains duplicate provider {name:?}"
                 )));
             }
             if !self.asr.providers.contains_key(name) {
-                return Err(invalid(format!(
+                return Err(Error::new(format!(
                     "asr.order references unknown provider {name:?}"
                 )));
             }
         }
         for (name, entry) in &self.asr.providers {
             if !valid_asr_model_name(entry.provider, &entry.model) {
-                return Err(invalid(format!(
+                return Err(Error::new(format!(
                     "asr.providers.{name}.model is invalid: {:?}",
                     entry.model
                 )));
@@ -371,40 +369,40 @@ impl MachineConfig {
                 AsrProviderKind::Openai | AsrProviderKind::Gemini
             ) && entry.api_key_file.is_none()
             {
-                return Err(invalid(format!(
+                return Err(Error::new(format!(
                     "asr.providers.{name}.api_key_file is required for {}",
                     entry.provider.as_str()
                 )));
             }
             if entry.provider == AsrProviderKind::OpenaiCompatible {
                 let Some(url) = entry.base_url.as_deref() else {
-                    return Err(invalid(format!(
+                    return Err(Error::new(format!(
                         "asr.providers.{name}.base_url is required for openai-compatible"
                     )));
                 };
                 if !valid_asr_base_url(url) {
-                    return Err(invalid(format!(
+                    return Err(Error::new(format!(
                         "asr.providers.{name}.base_url is invalid: {url:?}"
                     )));
                 }
             } else if entry.base_url.is_some() {
-                return Err(invalid(format!(
+                return Err(Error::new(format!(
                     "asr.providers.{name}.base_url is only allowed for openai-compatible"
                 )));
             }
             if let Some(level) = entry.thinking_level.as_deref() {
                 if entry.provider != AsrProviderKind::Gemini {
-                    return Err(invalid(format!(
+                    return Err(Error::new(format!(
                         "asr.providers.{name}.thinking_level is only allowed for gemini"
                     )));
                 }
                 if !matches!(level, "minimal" | "low" | "medium" | "high") {
-                    return Err(invalid(format!(
+                    return Err(Error::new(format!(
                         "asr.providers.{name}.thinking_level has unsupported value {level:?}"
                     )));
                 }
                 if !gemini_accepts_thinking_level(&entry.model) {
-                    return Err(invalid(format!(
+                    return Err(Error::new(format!(
                         "asr.providers.{name}.thinking_level is not supported for model {:?}",
                         entry.model
                     )));
@@ -615,14 +613,14 @@ base_url = "http://[::1]:8000/v1""#
         assert_eq!(
             resolve_machine_path("~other/bin/ffmpeg", home)
                 .expect_err("reject ~other")
-                .kind,
-            "invalid_machine"
+                .message,
+            r#"other users' home directories are not supported: "~other/bin/ffmpeg""#
         );
         assert_eq!(
             resolve_machine_path("C:bin/ffmpeg", home)
                 .expect_err("reject drive-relative")
-                .kind,
-            "invalid_machine"
+                .message,
+            r#"drive-relative or root-relative path is not supported: "C:bin/ffmpeg""#
         );
     }
 
@@ -632,11 +630,19 @@ base_url = "http://[::1]:8000/v1""#
         let config_path = dir.path().join(MACHINE_CONFIG_FILE);
 
         std::fs::create_dir(&config_path).expect("mkdir config.toml");
-        assert_eq!(
-            MachineConfig::load_from_home(dir.path())
-                .expect_err("reject dir")
-                .kind,
-            "invalid_machine"
+        let error = MachineConfig::load_from_home(dir.path()).expect_err("reject dir");
+        assert!(
+            error
+                .message
+                .starts_with(&format!("{}: ", config_path.display())),
+            "{error}"
+        );
+        #[cfg(unix)]
+        assert!(
+            error
+                .message
+                .ends_with("must be a regular non-symlink file"),
+            "{error}"
         );
         std::fs::remove_dir(&config_path).expect("rmdir config.toml");
 
@@ -645,8 +651,11 @@ base_url = "http://[::1]:8000/v1""#
         assert_eq!(
             MachineConfig::load_from_home(dir.path())
                 .expect_err("reject oversized")
-                .kind,
-            "invalid_machine"
+                .message,
+            format!(
+                "{}: config.toml exceeds {MAX_MACHINE_CONFIG_BYTES} bytes",
+                config_path.display()
+            )
         );
     }
 
@@ -666,8 +675,12 @@ base_url = "http://[::1]:8000/v1""#
         assert_eq!(
             MachineConfig::load_from_home(dir.path())
                 .expect_err("reject symlink")
-                .kind,
-            "invalid_machine"
+                .message,
+            format!(
+                "{}: {}",
+                config_path.display(),
+                std::io::Error::from_raw_os_error(libc::ELOOP)
+            )
         );
         std::fs::remove_file(&config_path).expect("remove symlink");
 
@@ -678,8 +691,11 @@ base_url = "http://[::1]:8000/v1""#
         assert_eq!(
             MachineConfig::load_from_home(dir.path())
                 .expect_err("reject fifo")
-                .kind,
-            "invalid_machine"
+                .message,
+            format!(
+                "{}: config.toml must be a regular non-symlink file",
+                config_path.display()
+            )
         );
     }
 }

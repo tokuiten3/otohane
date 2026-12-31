@@ -7,12 +7,12 @@ const SR: f64 = 48000.0;
 
 fn validate_transcript(tr: &NormalizedTranscript) -> Result<()> {
     if tr.text.chars().count() != tr.times.len() {
-        return Err(Error::value(
+        return Err(Error::new(
             "transcript text and character times must have equal length",
         ));
     }
     if tr.times.iter().any(|t| !t.is_finite()) {
-        return Err(Error::value("transcript character times must be finite"));
+        return Err(Error::new("transcript character times must be finite"));
     }
     Ok(())
 }
@@ -189,10 +189,10 @@ pub(crate) fn match_segments(
     segment_ends: Option<&[f64]>,
 ) -> Result<(Vec<LineItem>, LineStatistics)> {
     if segment_ends.is_some_and(|ends| ends.len() != raw_transcript.times.len()) {
-        return Err(Error::value("source segment timing count mismatch"));
+        return Err(Error::new("source segment timing count mismatch"));
     }
     if lines.is_empty() || lines.iter().any(|l| l.kana.is_empty()) {
-        return Err(Error::value(
+        return Err(Error::new(
             "script must contain nonempty normalized kana lines",
         ));
     }
@@ -324,7 +324,7 @@ struct AlignmentWindow {
 use otohane_dsp::ncc::{Signal, Workspace};
 
 fn read_error() -> Error {
-    Error::value("invalid cutcheck PCM")
+    Error::new("invalid cutcheck PCM")
 }
 
 fn align(f: &mut impl Signal, r: &mut impl Signal) -> Result<Vec<AlignmentWindow>> {
@@ -337,7 +337,7 @@ fn align(f: &mut impl Signal, r: &mut impl Signal) -> Result<Vec<AlignmentWindow
     }
     let mut nz: Vec<_> = lv.iter().copied().filter(|x| *x > -200.0).collect();
     if nz.is_empty() {
-        return Err(Error::value("voice has no nonzero alignment windows"));
+        return Err(Error::new("voice has no nonzero alignment windows"));
     }
     let floor = percentile(&mut nz, 0.1);
     let mut out = vec![];
@@ -684,7 +684,7 @@ pub(crate) fn measure_cut_defects(
         || rendered_8k.sample_count() != rendered.len().div_ceil(6)
         || source_8k.sample_count() < 4_000
     {
-        return Err(Error::value("invalid cutcheck PCM"));
+        return Err(Error::new("invalid cutcheck PCM"));
     }
     let aligned = align(rendered_8k, source_8k)?;
     aligned_cut_metrics(rendered, rendered_8k, source_8k, &aligned, ir)
@@ -721,7 +721,7 @@ fn click_at(
     }
     let data = rendered
         .stereo(start..end)
-        .map_err(|_| Error::value("click PCM read failed"))?;
+        .map_err(|_| Error::new("click PCM read failed"))?;
     let mut result = if channels {
         rendered_click_measurement(&data, t - start, left - start, right - start)
     } else {
@@ -742,7 +742,7 @@ fn aligned_cut_metrics(
 ) -> Result<AlignmentMetrics> {
     let segs = segments(al);
     if segs.is_empty() {
-        return Err(Error::value(
+        return Err(Error::new(
             "voice could not be aligned to any source segment",
         ));
     }
@@ -774,7 +774,7 @@ fn aligned_cut_metrics(
             .unwrap_or(t)
             .max(t);
         let mut click = click_at(rendered, t, ta, tb, false)?
-            .ok_or_else(|| Error::value("invalid click measurement range"))?;
+            .ok_or_else(|| Error::new("invalid click measurement range"))?;
         if !click.qualifies() {
             let transition_window = (a.end - W) * 6..=(b.start + W) * 6;
             for seam in edited_seams(ir)

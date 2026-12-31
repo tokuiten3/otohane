@@ -29,7 +29,7 @@ fn require_within(name: &str, value: f64, range: RangeInclusive<f64>, unit: &str
     if range.contains(&value) {
         return Ok(());
     }
-    Err(Error::value(format!(
+    Err(Error::new(format!(
         "{name} must be finite and within [{:?}, {:?}] {unit}",
         range.start(),
         range.end()
@@ -74,7 +74,7 @@ impl Preset {
             "narration" => Ok(Self::Narration),
             "dialogue" => Ok(Self::Dialogue),
             "asmr" => Ok(Self::Asmr),
-            _ => Err(Error::value(format!("unknown preset: {name}"))),
+            _ => Err(Error::new(format!("unknown preset: {name}"))),
         }
     }
 
@@ -140,7 +140,7 @@ impl NonverbalParams {
             .iter()
             .map(|pattern| {
                 Regex::new(&format!(r"\A(?:{pattern})\z"))
-                    .map_err(|error| Error::value(format!("analysis.nonverbal.patterns: {error}")))
+                    .map_err(|error| Error::new(format!("analysis.nonverbal.patterns: {error}")))
             })
             .collect()
     }
@@ -239,7 +239,7 @@ impl FadeParams {
             ),
         ] {
             if !value.is_finite() || !(MIN_FADE_MS..=MAX_FADE_MS).contains(&value) {
-                return Err(Error::value(format!(
+                return Err(Error::new(format!(
                     "{name} must be finite and within [{MIN_FADE_MS}, {MAX_FADE_MS}] ms"
                 )));
             }
@@ -410,9 +410,9 @@ impl ProfileDocument {
     pub fn parse_toml(source: &str) -> Result<Self> {
         let source = source.strip_prefix('\u{feff}').unwrap_or(source);
         let doc: Self = toml::from_str(source)
-            .map_err(|error| Error::value(format!("invalid profile: {error}")))?;
+            .map_err(|error| Error::new(format!("invalid profile: {error}")))?;
         if doc.schema != PROFILE_SCHEMA_VERSION {
-            return Err(Error::value(format!(
+            return Err(Error::new(format!(
                 "unsupported profile schema: {}",
                 doc.schema
             )));
@@ -422,11 +422,11 @@ impl ProfileDocument {
 
     pub fn load(path: &Path) -> Result<Self> {
         let bytes =
-            std::fs::read(path).map_err(|e| Error::value(format!("{}: {e}", path.display())))?;
+            std::fs::read(path).map_err(|e| Error::new(format!("{}: {e}", path.display())))?;
         let text = crate::diagnostics::decode_utf8(bytes)
-            .map_err(|e| Error::value(format!("{}: {e}", path.display())))?;
+            .map_err(|e| Error::new(format!("{}: {e}", path.display())))?;
         Self::parse_toml(&text)
-            .map_err(|e| Error::value(format!("{}: {}", path.display(), e.message)))
+            .map_err(|e| Error::new(format!("{}: {}", path.display(), e.message)))
     }
 
     pub fn layer(&self, path: &Path) -> SettingsLayer<'_> {
@@ -469,7 +469,7 @@ impl ResolvedSettings {
             .as_deref()
             .is_some_and(|text| text.trim().is_empty())
         {
-            return Err(Error::value("analysis.asr_prompt must not be empty"));
+            return Err(Error::new("analysis.asr_prompt must not be empty"));
         }
         if self.analysis.retake_markers.is_empty()
             || self
@@ -485,19 +485,19 @@ impl ResolvedSettings {
                 .len()
                 != self.analysis.retake_markers.len()
         {
-            return Err(Error::value(
+            return Err(Error::new(
                 "analysis.retake_markers must be non-empty, unique, non-blank strings",
             ));
         }
         for (surface, entries) in &self.analysis.reading_aliases {
             if surface.trim().is_empty() {
-                return Err(Error::value(
+                return Err(Error::new(
                     "analysis.reading_aliases surface key must be non-blank",
                 ));
             }
             for (kana, replacement) in entries {
                 if kana.trim().is_empty() || replacement.trim().is_empty() {
-                    return Err(Error::value(
+                    return Err(Error::new(
                         "analysis.reading_aliases kana and replacement must be non-blank",
                     ));
                 }
@@ -513,7 +513,7 @@ impl ResolvedSettings {
             ),
         ] {
             if items.iter().any(|item| item.trim().is_empty()) {
-                return Err(Error::value(format!("{field} entries must be non-blank")));
+                return Err(Error::new(format!("{field} entries must be non-blank")));
             }
         }
         self.analysis.nonverbal.compile_patterns()?;
@@ -524,12 +524,12 @@ impl ResolvedSettings {
                 || max_s < min_s
                 || max_s > MAX_PAUSE_SECONDS
             {
-                return Err(Error::value(
+                return Err(Error::new(
                     "editing.pause requires finite 0 <= min_s <= max_s <= 600.0",
                 ));
             }
         } else if self.editing.pause.min_s.is_some() != self.editing.pause.max_s.is_some() {
-            return Err(Error::value(
+            return Err(Error::new(
                 "editing.pause requires both min_s and max_s or neither",
             ));
         }

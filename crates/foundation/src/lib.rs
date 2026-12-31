@@ -9,18 +9,13 @@ pub mod tempspace;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
-    pub kind: String,
     pub message: String,
 }
 impl Error {
-    pub fn new(kind: impl Into<String>, message: impl Into<String>) -> Self {
+    pub fn new(message: impl Into<String>) -> Self {
         Self {
-            kind: kind.into(),
             message: message.into(),
         }
-    }
-    pub fn value(message: impl Into<String>) -> Self {
-        Self::new("ValueError", message)
     }
 }
 impl std::fmt::Display for Error {

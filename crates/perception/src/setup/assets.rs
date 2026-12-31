@@ -217,7 +217,7 @@ fn resolve_ffmpeg_for_home(
     }
     if let Some(home) = home {
         if let Some(path) = otohane_foundation::config::configured_ffmpeg(home)
-            .map_err(|e| Error::new(e.kind, e.message))?
+            .map_err(|e| Error::new("invalid_machine", e.message))?
         {
             return find_executable(&path.to_string_lossy()).map_err(|_| {
                 Error::value(format!(
@@ -317,6 +317,19 @@ mod tests {
         assert!(!sanitized.contains("secret"));
         assert!(!sanitized.contains("pass"));
         assert!(!sanitized.contains("frag"));
+    }
+    #[test]
+    fn unreadable_machine_config_is_an_invalid_machine_error() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.toml");
+        for body in [
+            "schema = \"otohane.machine.v0\"\n",
+            "schema = \"otohane.machine.v1\"\n[paths]\nffmpeg = \"~other/ffmpeg\"\n",
+        ] {
+            fs::write(&config, body).unwrap();
+            let error = resolve_ffmpeg_for_home(Some(home.path()), None).unwrap_err();
+            assert_eq!(error.kind, "invalid_machine", "{error}");
+        }
     }
     #[test]
     fn offline_cache() {
