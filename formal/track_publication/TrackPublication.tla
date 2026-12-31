@@ -1,5 +1,5 @@
 --------------------------- MODULE TrackPublication ---------------------------
-EXTENDS Naturals, FiniteSets
+EXTENDS Naturals
 
 CONSTANTS
     Tracks,
@@ -24,7 +24,6 @@ variables
     frozenGainRef = "none",
     gainRefPresent = FALSE,
     trackGainRef = [t \in Tracks |-> "none"],
-    initialBuild = [t \in Tracks |-> 0],
     publishedBuild = [t \in Tracks |-> 0],
     buildHash = [t \in Tracks |-> 1],
     publishedHash = [t \in Tracks |-> 0],
@@ -122,7 +121,6 @@ begin
           with t = committing do
             either
               published := published \cup {t};
-              initialBuild[t] := stagedHash[t];
               publishedHash[t] := stagedHash[t];
               trackValid[t] := TRUE;
               staged[t] := "none";
@@ -192,7 +190,7 @@ begin
 end algorithm; *)
 
 PublishedArtifactsImmutable ==
-    \A t \in published : publishedBuild[t] = initialBuild[t]
+    \A t \in published : publishedBuild[t] = publishedHash[t]
 
 PublishedTracksMatchFrozenGainReference ==
     /\ ((published # {} \/ moved # {}) => frozenGainRef # "none")
