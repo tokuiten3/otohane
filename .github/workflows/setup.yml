@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths: &setup
       - .github/workflows/setup.yml
+      - rust-toolchain.toml
       - crates/perception/src/setup**
       - crates/perception/src/ctc**
       - crates/cli/src/commands/lifecycle.rs
