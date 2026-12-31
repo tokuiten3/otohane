@@ -3,7 +3,8 @@ use std::sync::Arc;
 use rustfft::{num_complex::Complex, Fft, FftPlanner};
 
 use crate::dialogue_gap::{
-    LINE_GAP_CUT_SNAP_SECONDS, LINE_GAP_KEEP_AFTER_SECONDS, LINE_GAP_KEEP_BEFORE_SECONDS,
+    quietest_window, LINE_GAP_CUT_SNAP_SECONDS, LINE_GAP_KEEP_AFTER_SECONDS,
+    LINE_GAP_KEEP_BEFORE_SECONDS,
 };
 use crate::silence::{levels_db, quiet_cutoff_db, window_rms, WINDOW_SECONDS};
 
@@ -170,25 +171,6 @@ impl LevelMeter {
 }
 
 impl Levels {
-    fn quietest(&self, lo: i64, hi: i64, prefer_late: bool) -> Option<i64> {
-        let w = self.window;
-        if w <= 0 {
-            return None;
-        }
-        let first = i64::try_from((lo.max(0) as u64).div_ceil(w as u64)).ok()?;
-        let last = hi / w;
-        (first..last.min(self.db.len() as i64))
-            .filter_map(|i| Some((i, *self.db.get(usize::try_from(i).ok()?)?)))
-            .min_by(|x, y| {
-                x.1.total_cmp(&y.1).then(if prefer_late {
-                    y.0.cmp(&x.0)
-                } else {
-                    x.0.cmp(&y.0)
-                })
-            })
-            .map(|(i, _)| i * w + w / 2)
-    }
-
     fn level_at(&self, frame: i64) -> Option<f32> {
         if self.window <= 0 {
             return None;
@@ -247,9 +229,18 @@ pub fn cut(edge: Edge, gap: (i64, i64), levels: &Levels, rate: f64) -> Cut {
             let split = lo + (hi - lo) * after / (after + before);
             (split, lo, hi, CutMethod::Proportional)
         };
+        let quietest = |from: i128, to: i128| {
+            quietest_window(
+                levels.window,
+                &levels.db,
+                (from as i64, to as i64),
+                edge == Edge::Start,
+                |&db| f64::from(db),
+            )
+        };
         let at = match edge {
-            Edge::Start => levels.quietest((anchor - snap).max(floor) as i64, anchor as i64, true),
-            Edge::End => levels.quietest(anchor as i64, (anchor + snap).min(ceiling) as i64, false),
+            Edge::Start => quietest((anchor - snap).max(floor), anchor),
+            Edge::End => quietest(anchor, (anchor + snap).min(ceiling)),
         };
         (at.map_or(anchor, i128::from), method)
     };
@@ -306,7 +297,10 @@ mod tests {
         assert!(start.quiet);
         let end = cut(Edge::End, (20, 400), &l, 100.0);
         assert_eq!(end.method, CutMethod::Margin);
-        assert!(end.frame >= 110 && end.frame <= 160);
+        assert_eq!(end.frame, 115);
+        let flat = levels(vec![-20.0; 40]);
+        assert_eq!(cut(Edge::Start, (0, 380), &flat, 100.0).frame, 215);
+        assert_eq!(cut(Edge::End, (20, 400), &flat, 100.0).frame, 115);
     }
 
     #[test]

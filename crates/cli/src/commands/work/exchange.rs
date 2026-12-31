@@ -4,6 +4,7 @@ use super::{
 };
 use crate::commands::{excerpt, transcript};
 use crate::util::{invalid, InvalidResultExt};
+use otohane_dsp::dialogue_gap::ClipSpan;
 use otohane_io::{
     excerpt::Endpoint,
     timeline::{self, Item},
@@ -167,7 +168,10 @@ impl Runner<'_> {
                 .filter_map(|item| match item {
                     Item::Voice {
                         source, program, ..
-                    } => Some((program[0], program[1], source[0])),
+                    } => Some(ClipSpan {
+                        program: (program[0], program[1]),
+                        source_start: source[0],
+                    }),
                     Item::Silence { .. } => None,
                 })
                 .collect();

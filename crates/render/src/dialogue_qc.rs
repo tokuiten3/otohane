@@ -5,7 +5,8 @@ use std::{
 };
 
 use otohane_dsp::dialogue_gap::{
-    gap_run, shorten_proposal, LINE_GAP_MIX_WINDOW_SECONDS, LINE_GAP_NO_VOICE_SECONDS,
+    gap_run, shorten_proposal, ClipSpan, DeleteCandidate, LINE_GAP_MIX_WINDOW_SECONDS,
+    LINE_GAP_NO_VOICE_SECONDS,
 };
 use otohane_plan::{
     decisions::{Id, Severity},
@@ -66,12 +67,6 @@ pub struct DialogueGapMetric {
     pub proposed_delete: Option<DeleteCandidate>,
 }
 
-#[derive(Debug, Serialize)]
-pub struct DeleteCandidate {
-    pub source: (i64, i64),
-    pub program: (i64, i64),
-}
-
 pub const MISSING_EVIDENCE_CHECK: &str = "voice.dialogue-gap";
 
 pub(crate) fn unmeasured_dialogue_gap(
@@ -102,9 +97,9 @@ fn meter() -> io::Result<otohane_plan::observation::MethodIdentity> {
     method_identity("dialogue-gap").map_err(invalid)
 }
 
-fn clips_in_program(clips: &[(i64, i64, i64)], start: i64, end: i64) -> &[(i64, i64, i64)] {
-    let first = clips.partition_point(|&(_, p1, _)| p1 <= start);
-    let last = clips.partition_point(|&(p0, _, _)| p0 < end);
+fn clips_in_program(clips: &[ClipSpan], start: i64, end: i64) -> &[ClipSpan] {
+    let first = clips.partition_point(|clip| clip.program.1 <= start);
+    let last = clips.partition_point(|clip| clip.program.0 < end);
     &clips[first..last]
 }
 
@@ -149,12 +144,9 @@ pub fn check_dialogue_gaps(
         .items()
         .iter()
         .filter_map(|item| item.voice())
-        .map(|clip| {
-            (
-                clip.program().start().value(),
-                clip.program().end().value(),
-                clip.source().start().value(),
-            )
+        .map(|clip| ClipSpan {
+            program: (clip.program().start().value(), clip.program().end().value()),
+            source_start: clip.source().start().value(),
         })
         .collect();
     let placement_range = |placement: &otohane_plan::se::SePlacement| {
@@ -221,10 +213,13 @@ pub fn check_dialogue_gaps(
                 {
                     clips_in_program(&clips, previous.value(), next.value())
                         .iter()
-                        .map(|&(p0, p1, s0)| {
-                            let start = p0.max(previous.value());
-                            let end = p1.min(next.value());
-                            (start, end, s0 + (start - p0))
+                        .map(|clip| {
+                            let start = clip.program.0.max(previous.value());
+                            let end = clip.program.1.min(next.value());
+                            ClipSpan {
+                                program: (start, end),
+                                source_start: start + clip.source_offset(),
+                            }
                         })
                         .collect()
                 }
@@ -241,11 +236,11 @@ pub fn check_dialogue_gaps(
                 let coverage = run.program.iter().all(|&(start, end)| {
                     clips_in_program(&pair_clips, start, end)
                         .iter()
-                        .all(|&(p0, p1, s0)| {
+                        .all(|clip| {
                             SourceRange::from_values(
                                 clock,
-                                s0 + start.max(p0) - p0,
-                                s0 + end.min(p1) - p0,
+                                start.max(clip.program.0) + clip.source_offset(),
+                                end.min(clip.program.1) + clip.source_offset(),
                             )
                             .and_then(|span| evidence.coverage.contains(span))
                             .unwrap_or(false)
@@ -277,11 +272,7 @@ pub fn check_dialogue_gaps(
                                     candidate.program.1,
                                 )
                                 .iter()
-                                .all(|&(p0, _, s0)| s0 - p0 == offset)
-                        })
-                        .map(|proposal| DeleteCandidate {
-                            source: proposal.source,
-                            program: proposal.program,
+                                .all(|clip| clip.source_offset() == offset)
                         })
                     } else {
                         None

@@ -7,7 +7,7 @@ use std::{
 };
 
 use otohane_dsp::{
-    dialogue_gap::to_program,
+    dialogue_gap::{to_program, ClipSpan},
     excerpt::{cut, Cut, CutMethod, Edge, LevelMeter, Levels},
     fade::{envelope, FadeLaw},
 };
@@ -36,7 +36,7 @@ pub(super) struct Target {
     pub sha256: ContentHash,
     pub build_id: Option<String>,
     pub analysis_id: String,
-    pub voice: Option<Vec<(i64, i64, i64)>>,
+    pub voice: Option<Vec<ClipSpan>>,
 }
 
 pub(super) struct Inputs<'a> {
@@ -54,7 +54,7 @@ pub(super) struct Outcome {
     pub artifacts: Vec<PathBuf>,
 }
 
-fn voiced(spans: &[[i64; 2]], voice: Option<&[(i64, i64, i64)]>) -> Vec<(i64, i64)> {
+fn voiced(spans: &[[i64; 2]], voice: Option<&[ClipSpan]>) -> Vec<(i64, i64)> {
     let mut out: Vec<(i64, i64)> = spans
         .iter()
         .flat_map(|&[a, b]| match voice {
@@ -106,10 +106,7 @@ enum Position {
     Missing(&'static str),
 }
 
-fn positions(
-    readings: &[Reading],
-    voice: Option<&[(i64, i64, i64)]>,
-) -> BTreeMap<String, Position> {
+fn positions(readings: &[Reading], voice: Option<&[ClipSpan]>) -> BTreeMap<String, Position> {
     let mut mapped: BTreeMap<&str, Vec<(i64, i64)>> = BTreeMap::new();
     for reading in readings {
         let [a, b] = reading.range;
@@ -810,7 +807,10 @@ mod tests {
         assert_eq!(source["a"], Position::At(100, 200));
         assert_eq!(source["b"], Position::Missing("multiple_reads"));
         assert_eq!(source["c"], Position::At(420, 450));
-        let voice = [(0, 250, 0), (250, 750, 500)];
+        let voice = [((0, 250), 0), ((250, 750), 500)].map(|(program, source_start)| ClipSpan {
+            program,
+            source_start,
+        });
         let build = positions(&readings, Some(&voice));
         assert_eq!(build["a"], Position::At(100, 200));
         assert_eq!(build["b"], Position::At(250, 350));
