@@ -92,6 +92,37 @@ impl Scene<'_> {
     }
 }
 
+pub(crate) fn unavailable_emissions(snapshot: &InputSnapshot) -> Observation {
+    use otohane_plan::observation::{ObservationAbsence, ObservationKind};
+    Observation::new(
+        ObservationInput {
+            id: "absent-ctc".into(),
+            snapshot_id: snapshot.identity(),
+            subject: ObservationSubject {
+                role: AudioRole::Edit,
+                range: snapshot.bundle().extent(),
+                media_id: Some(
+                    snapshot
+                        .audio(AudioRole::Edit)
+                        .unwrap()
+                        .media()
+                        .id()
+                        .clone(),
+                ),
+            },
+            method: None,
+            origin: None,
+            provenance: None,
+            state: ObservationState::NotObserved {
+                requested: ObservationKind::CtcEmissions,
+                reason: ObservationAbsence::NotRequested,
+            },
+        },
+        snapshot,
+    )
+    .unwrap()
+}
+
 pub(crate) fn scores(count: usize, class: usize) -> Vec<f64> {
     let mut values = vec![-9.0; count];
     values[class] = -0.01;

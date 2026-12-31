@@ -159,10 +159,10 @@ pub(super) fn resolve(
         return Ok(result);
     };
     let line_by_id: BTreeMap<_, _> = input
-        .script_readings
+        .script
         .iter()
         .enumerate()
-        .map(|(line, &(id, _))| (id, line))
+        .map(|(index, line)| (line.id, index))
         .collect();
     let mut owners = BTreeMap::new();
     let mut grouped = BTreeSet::new();
@@ -204,7 +204,7 @@ pub(super) fn resolve(
         let owner = owners.get(&index).copied();
         let previous = owners.range(..index).next_back().map(|(_, line)| *line);
         let next = owners.range((index + 1)..).next().map(|(_, line)| *line);
-        let Some(nearby) = nearby_lines(input.script_readings.len(), owner, previous, next) else {
+        let Some(nearby) = nearby_lines(input.script.len(), owner, previous, next) else {
             continue;
         };
         let phrases = match_phrases(input, transcript, &timeline, nearby, owner, next);
@@ -326,7 +326,7 @@ fn match_phrases(
     let observed = labels.as_slice();
     let mut proposals = Vec::new();
     for line in nearby {
-        let (_, expected) = input.script_readings[line];
+        let expected = input.script[line].labels;
         if expected.is_empty() || expected == observed {
             continue;
         }
@@ -370,10 +370,9 @@ fn match_phrases(
                     && end == words.len()
                     && edges
                     && expected.len() < MIN_LOCATED_LABELS
-                    && input.script.len() == input.script_readings.len()
                     && short_adjacent_variant(
                         &super::words::slice_text(words, start, end, transcript),
-                        input.script[line],
+                        input.script[line].text,
                     )
                 {
                     Match::AdjacentVariant
@@ -559,7 +558,7 @@ fn lay_out(
         let range = SourceRange::from_values(clock, bound[0], bound[1])?;
         let dialogue_id = group
             .phrase
-            .map(|phrase| input.script_readings[phrase.line].0.to_owned());
+            .map(|phrase| input.script[phrase.line].id.to_owned());
         if dialogue_id.is_some() && !input.audible.intersects(range)? {
             return Ok(None);
         }

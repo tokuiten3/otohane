@@ -1,5 +1,5 @@
 use super::dialogue_fixture::{
-    analysis_input, dialogue_fixture, dialogue_input, occ, target, word,
+    analysis_input, dialogue_fixture, dialogue_input, occ, script_line, target, word,
 };
 use super::scene::{hash, scores, Scene};
 use observation::dialogue::DialogueInput;
@@ -130,15 +130,11 @@ fn ordinary_observations_produce_dialogue_take_and_independent_gap_evidence() {
                 occ("L2", &[2], &[]),
             ],
             restart_targets: &[target(2, &targets)],
-            script: &script,
-            ..dialogue_input(
-                &snapshot,
-                &asr,
-                Some(&emissions),
-                &envelope,
-                &audible,
-                &protected,
-            )
+            script: &[
+                script_line("L1", script[0], &[]),
+                script_line("L2", script[1], &[]),
+            ],
+            ..dialogue_input(&snapshot, &asr, &emissions, &envelope, &audible, &protected)
         };
         let (output, gaps) =
             observation::gaps::analyze_with_gaps(input, &Default::default(), &Default::default())
@@ -146,7 +142,7 @@ fn ordinary_observations_produce_dialogue_take_and_independent_gap_evidence() {
         if with_marker && with_wrong_marker && phonetic_gap && origin == ObservationOrigin::Live {
             let (without_ctc, gaps) = observation::gaps::analyze_with_gaps(
                 DialogueInput {
-                    emissions: None,
+                    emissions: &super::scene::unavailable_emissions(&snapshot),
                     ..input
                 },
                 &Default::default(),

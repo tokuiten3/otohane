@@ -15,7 +15,7 @@ pub(super) fn local_alignment(
     labels: &[&str],
     outer_wildcards: bool,
 ) -> Result<(Option<usize>, Option<SourceRange>)> {
-    let Some(emission) = input.emissions else {
+    let Some((emission, _)) = input.emission_data() else {
         return Ok((None, None));
     };
     if !ctc_labels_supported(emission, range, labels)? {
@@ -133,7 +133,11 @@ pub(super) fn refine_restart(
         target.segment,
         observation,
         &words,
-        input.script,
+        &input
+            .script
+            .iter()
+            .map(|line| line.text)
+            .collect::<Vec<_>>(),
         veto,
     )?;
     if let Some(split) = &proposal {

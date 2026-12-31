@@ -46,31 +46,47 @@ pub struct RestartTarget<'a> {
 }
 
 #[derive(Clone, Copy)]
+pub struct ScriptLine<'a> {
+    pub id: &'a str,
+    pub text: &'a str,
+    pub labels: &'a [&'a str],
+    pub kana_count: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
 pub struct DialogueInput<'a> {
     pub snapshot: &'a InputSnapshot,
     pub asr: &'a Observation,
-    pub emissions: Option<&'a Observation>,
+    pub emissions: &'a Observation,
     pub envelope: &'a Observation,
     pub marker: Option<&'a Observation>,
     pub audible: &'a DisjointSpans<Source>,
     pub protected: &'a DisjointSpans<Source>,
     pub occurrences: &'a [DialogueOccurrence<'a>],
     pub restart_targets: &'a [RestartTarget<'a>],
-    pub script: &'a [&'a str],
-    pub script_readings: &'a [(&'a str, &'a [&'a str])],
-    /// Kana counts in `script_readings` order, used to bound CTC reading speed.
-    pub script_kana_counts: &'a [Option<usize>],
+    pub script: &'a [ScriptLine<'a>],
     pub pickup_segments: &'a [usize],
 }
 
 impl<'a> DialogueInput<'a> {
+    pub(super) fn script_position(&self, id: &str) -> Option<usize> {
+        self.script.iter().position(|line| line.id == id)
+    }
+
+    fn other_lines<'b>(&'b self, id: &'b str) -> impl Iterator<Item = &'a [&'a str]> + 'b {
+        self.script
+            .iter()
+            .filter(move |line| line.id != id)
+            .map(|line| line.labels)
+    }
+
     pub(super) fn emission_data(&self) -> Option<(&'a Observation, &'a CtcEmissions)> {
-        let emission = self.emissions?;
+        let emission = self.emissions;
         Some((emission, emission.ctc_emissions()?))
     }
 
     pub(super) fn has_local_script_bindings(&self) -> bool {
-        !self.script.is_empty() && self.emissions.is_some()
+        !self.script.is_empty()
     }
 }
 

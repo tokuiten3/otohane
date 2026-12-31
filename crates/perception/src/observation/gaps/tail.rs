@@ -36,10 +36,10 @@ pub(super) fn ask_hidden_retake(
     dialogue: &mut DialogueAnalysis,
     gaps: &GapDiscovery,
 ) -> Result<()> {
-    let Some(emission) = input.emissions else {
+    let Some((emission, _)) = input.emission_data() else {
         return Ok(());
     };
-    if input.script_readings.is_empty() || dialogue.reads.len() < 2 {
+    if input.script.is_empty() || dialogue.reads.len() < 2 {
         return Ok(());
     }
     let extent = input.snapshot.bundle().extent();
@@ -78,17 +78,13 @@ pub(super) fn ask_hidden_retake(
         if next.lexical.is_none() {
             continue;
         }
-        let Some(position) = input
-            .script_readings
-            .iter()
-            .position(|&(id, _)| id == prior.dialogue_id)
-        else {
+        let Some(position) = input.script_position(&prior.dialogue_id) else {
             continue;
         };
-        let Some(&(next_id, next_labels)) = input.script_readings.get(position + 1) else {
+        let Some(next_line) = input.script.get(position + 1) else {
             continue;
         };
-        if next_id != next.dialogue_id {
+        if next_line.id != next.dialogue_id {
             continue;
         }
         let Ok(tail) =
@@ -115,13 +111,13 @@ pub(super) fn ask_hidden_retake(
         if shadowed {
             continue;
         }
-        let mut attempts: Vec<(usize, &[&str])> = vec![(1, next_labels)];
-        if let (Some(&(second_id, second_labels)), Some(after)) = (
-            input.script_readings.get(position + 2),
+        let mut attempts: Vec<(usize, &[&str])> = vec![(1, next_line.labels)];
+        if let (Some(second_line), Some(after)) = (
+            input.script.get(position + 2),
             dialogue.reads.get(index + 2),
         ) {
-            if second_id == after.dialogue_id && after.lexical.is_some() {
-                attempts.push((2, second_labels));
+            if second_line.id == after.dialogue_id && after.lexical.is_some() {
+                attempts.push((2, second_line.labels));
             }
         }
         let mut found = None;

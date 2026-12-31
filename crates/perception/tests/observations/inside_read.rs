@@ -1,5 +1,5 @@
 use super::dialogue_fixture::{
-    analysis_input, dialogue_fixture, dialogue_input, occ, target, word,
+    analysis_input, dialogue_fixture, dialogue_input, occ, script_line, target, word,
 };
 use super::edit_fixture;
 use super::lexical_scene::{analyze_scene, ctc_regions, lexical_scene, SceneSpec, V};
@@ -8,21 +8,18 @@ use observation::dialogue::{DialogueAnalysis, DialogueInput};
 use otohane_perception::observation;
 use otohane_plan::discovery::{CandidateInput, DiscoveryGroupKindInput};
 use otohane_plan::edit_v3::DropReasonV3;
-use otohane_plan::interval::{DisjointSpans, SourceRange};
 
 #[test]
 fn inside_read_cues_and_restarts_become_scoped_or_plain_spans() {
     use observation::dialogue::analyze_dialogue;
-    use otohane_plan::{discovery::DiscoveryGroupKindInput, observation::AsrPositionEvidence};
+    use otohane_plan::discovery::DiscoveryGroupKindInput;
 
     let (snapshot, method) = dialogue_fixture(288_000, false);
     let extent = snapshot.bundle().extent();
-    let clock = extent.clock();
-    let range = |start, end| SourceRange::from_values(clock, start, end).unwrap();
     let scene = Scene::edit(&snapshot, &method);
     let asr = scene.asr(
         "asr-1",
-        DisjointSpans::new(clock, vec![extent]).unwrap(),
+        scene.spans(&[(0, extent.len())]),
         [
             (24_000, 79_200, "リテク、あいう"),
             (96_000, 120_000, "あいう"),
@@ -30,28 +27,16 @@ fn inside_read_cues_and_restarts_become_scoped_or_plain_spans() {
             (240_000, 288_000, "かきあいうえ"),
         ]
         .into_iter()
-        .map(|(start, end, text)| {
-            (
-                range(start, end),
-                text,
-                AsrPositionEvidence::ProviderVerified,
-            )
-        }),
+        .map(|(a, b, text)| (scene.range(a, b), text, V)),
     );
-    let audible = DisjointSpans::new(
-        clock,
-        [
-            range(24_000, 74_000),
-            range(97_000, 118_000),
-            range(169_920, 174_720),
-            range(182_400, 216_000),
-            range(240_000, 246_000),
-            range(249_600, 288_000),
-        ]
-        .into_iter()
-        .collect::<Vec<_>>(),
-    )
-    .unwrap();
+    let audible = scene.spans(&[
+        (24_000, 74_000),
+        (97_000, 118_000),
+        (169_920, 174_720),
+        (182_400, 216_000),
+        (240_000, 246_000),
+        (249_600, 288_000),
+    ]);
     let envelope = scene.audible_envelope("envelope-1", 0..extent.len(), &audible);
     let emissions = scene.emissions(
         "emission-1",
@@ -78,7 +63,7 @@ fn inside_read_cues_and_restarts_become_scoped_or_plain_spans() {
             scores(12, class)
         },
     );
-    let protected = DisjointSpans::empty(clock);
+    let protected = scene.spans(&[]);
     let script = ["あいう", "あ、いう", "かきあいうえ"];
     let l1 = &["a", "b", "c"];
     let l2 = &["d", "e", "f"];
@@ -123,16 +108,12 @@ fn inside_read_cues_and_restarts_become_scoped_or_plain_spans() {
                 occ("L3", &[3], l3),
             ],
             restart_targets: &targets,
-            script: &script,
-            script_readings: &[("L1", l1), ("L2", l2), ("L3", l3)],
-            ..dialogue_input(
-                &snapshot,
-                &asr,
-                Some(&emissions),
-                &envelope,
-                &audible,
-                &protected,
-            )
+            script: &[
+                script_line("L1", script[0], l1),
+                script_line("L2", script[1], l2),
+                script_line("L3", script[2], l3),
+            ],
+            ..dialogue_input(&snapshot, &asr, &emissions, &envelope, &audible, &protected)
         },
         &Default::default(),
     )
@@ -187,11 +168,11 @@ fn inside_read_cues_and_restarts_become_scoped_or_plain_spans() {
     assert_eq!(
         kept,
         [
-            range(0, 24_000),
-            range(33_600, 91_680),
-            range(129_120, 190_080),
-            range(199_680, 240_000),
-            range(249_600, extent.len()),
+            scene.range(0, 24_000),
+            scene.range(33_600, 91_680),
+            scene.range(129_120, 190_080),
+            scene.range(199_680, 240_000),
+            scene.range(249_600, extent.len()),
         ]
     );
 
@@ -199,10 +180,10 @@ fn inside_read_cues_and_restarts_become_scoped_or_plain_spans() {
     assert_eq!(
         kept,
         [
-            range(0, 24_000),
-            range(79_200, 190_080),
-            range(199_680, 240_000),
-            range(249_600, extent.len()),
+            scene.range(0, 24_000),
+            scene.range(79_200, 190_080),
+            scene.range(199_680, 240_000),
+            scene.range(249_600, extent.len()),
         ]
     );
 }
@@ -210,16 +191,13 @@ fn inside_read_cues_and_restarts_become_scoped_or_plain_spans() {
 #[test]
 fn inside_gap_phonemes_are_not_edit_candidates_but_spoken_cues_are() {
     use observation::dialogue::analyze_dialogue;
-    use otohane_plan::observation::AsrPositionEvidence;
 
     let (snapshot, method) = dialogue_fixture(384_000, false);
     let extent = snapshot.bundle().extent();
-    let clock = extent.clock();
-    let range = |start, end| SourceRange::from_values(clock, start, end).unwrap();
     let scene = Scene::edit(&snapshot, &method);
     let asr = scene.asr(
         "asr-1",
-        DisjointSpans::new(clock, vec![extent]).unwrap(),
+        scene.spans(&[(0, extent.len())]),
         [
             (24_000, 96_000, "あいう"),
             (108_000, 180_000, "りてく、あいう"),
@@ -227,30 +205,18 @@ fn inside_gap_phonemes_are_not_edit_candidates_but_spoken_cues_are() {
             (276_000, 348_000, "あ、リテイク、あいう"),
         ]
         .into_iter()
-        .map(|(start, end, text)| {
-            (
-                range(start, end),
-                text,
-                AsrPositionEvidence::ProviderVerified,
-            )
-        }),
+        .map(|(a, b, text)| (scene.range(a, b), text, V)),
     );
-    let audible = DisjointSpans::new(
-        clock,
-        [
-            range(24_000, 33_600),
-            range(38_400, 43_200),
-            range(48_000, 57_600),
-            range(62_400, 67_200),
-            range(72_000, 81_600),
-            range(108_000, 152_000),
-            range(192_000, 236_000),
-            range(276_000, 326_400),
-        ]
-        .into_iter()
-        .collect::<Vec<_>>(),
-    )
-    .unwrap();
+    let audible = scene.spans(&[
+        (24_000, 33_600),
+        (38_400, 43_200),
+        (48_000, 57_600),
+        (62_400, 67_200),
+        (72_000, 81_600),
+        (108_000, 152_000),
+        (192_000, 236_000),
+        (276_000, 326_400),
+    ]);
     let envelope = scene.audible_envelope("envelope-1", 0..extent.len(), &audible);
     let emissions = scene.emissions(
         "emission-1",
@@ -274,7 +240,7 @@ fn inside_gap_phonemes_are_not_edit_candidates_but_spoken_cues_are() {
             scores(9, class)
         },
     );
-    let protected = DisjointSpans::empty(clock);
+    let protected = scene.spans(&[]);
     let script = ["あいう", "あいう", "あいう", "あいう"];
     let l = &["a", "b", "c"];
     let plain = [
@@ -310,16 +276,13 @@ fn inside_gap_phonemes_are_not_edit_candidates_but_spoken_cues_are() {
                 occ("L4", &[3], l),
             ],
             restart_targets: &targets,
-            script: &script,
-            script_readings: &[("L1", l), ("L2", l), ("L3", l), ("L4", l)],
-            ..dialogue_input(
-                &snapshot,
-                &asr,
-                Some(&emissions),
-                &envelope,
-                &audible,
-                &protected,
-            )
+            script: &[
+                script_line("L1", script[0], l),
+                script_line("L2", script[1], l),
+                script_line("L3", script[2], l),
+                script_line("L4", script[3], l),
+            ],
+            ..dialogue_input(&snapshot, &asr, &emissions, &envelope, &audible, &protected)
         },
         &Default::default(),
     )
@@ -495,17 +458,11 @@ fn inside_report_head_cue_omitted_onset_borrows_into_cue() {
         &[("L1", scripted, "いてくわたしの", &[0])],
         &[target(0, &words)],
     );
-    assert!(
-        !dialogue
-            .candidate_groups
-            .iter()
-            .any(|group| group.id.starts_with("group-inside-cue-")),
+    assert_eq!(
+        inside_kind_counts(&dialogue).0,
+        0,
         "scripted cue text must not become a cue: {:?}",
-        dialogue
-            .candidate_groups
-            .iter()
-            .map(|q| &q.id)
-            .collect::<Vec<_>>()
+        dialogue.candidate_groups
     );
 
     let scene = lexical_scene(SceneSpec {
@@ -526,17 +483,11 @@ fn inside_report_head_cue_omitted_onset_borrows_into_cue() {
         &[("L1", script, "あいうえお", &[0])],
         &[target(0, &words)],
     );
-    assert!(
-        !dialogue
-            .candidate_groups
-            .iter()
-            .any(|group| group.id.starts_with("group-inside-cue-")),
+    assert_eq!(
+        inside_kind_counts(&dialogue).0,
+        0,
         "an undelimited cue-like opening must not become a cue: {:?}",
-        dialogue
-            .candidate_groups
-            .iter()
-            .map(|q| &q.id)
-            .collect::<Vec<_>>()
+        dialogue.candidate_groups
     );
 }
 
@@ -562,17 +513,11 @@ fn inside_report_head_cue_rejects_breath_in_cue() {
         &[("L1", script, "あいうえお", &[0])],
         &[target(0, &words)],
     );
-    assert!(
-        !dialogue
-            .candidate_groups
-            .iter()
-            .any(|group| group.id.starts_with("group-inside-cue-")),
+    assert_eq!(
+        inside_kind_counts(&dialogue).0,
+        0,
         "a cue containing a performed breath must not become a cue: {:?}",
-        dialogue
-            .candidate_groups
-            .iter()
-            .map(|q| &q.id)
-            .collect::<Vec<_>>()
+        dialogue.candidate_groups
     );
 }
 
@@ -707,16 +652,10 @@ fn inside_report_segment_restart_keeps_scripted_repetition() {
         )],
         &targets,
     );
-    assert!(
-        !dialogue.candidate_groups.iter().any(|group| {
-            group.id.starts_with("group-inside-restart-")
-                || group.id.starts_with("group-inside-cue-")
-        }),
+    assert_eq!(
+        inside_kind_counts(&dialogue),
+        (0, 0),
         "a scripted repetition must not become a restart: {:?}",
-        dialogue
-            .candidate_groups
-            .iter()
-            .map(|q| &q.id)
-            .collect::<Vec<_>>()
+        dialogue.candidate_groups
     );
 }

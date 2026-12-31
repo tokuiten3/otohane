@@ -225,32 +225,27 @@ fn classify(
         ..
     } = timeline;
     let insertion = &observed[cum[i]..cum[j]];
-    let position = input
-        .script_readings
-        .iter()
-        .position(|(id, _)| *id == occurrence.dialogue_id);
+    let position = input.script_position(occurrence.dialogue_id);
     if i == 0 {
         if let Some(previous) = position
             .filter(|p| *p > 0)
-            .and_then(|p| input.script_readings.get(p - 1))
+            .and_then(|p| input.script.get(p - 1))
         {
-            if previous.1 == insertion {
+            if previous.labels == insertion {
                 return Verdict::NeighborBefore;
             }
         }
     }
     if j == words.len() {
-        if let Some(next) = position.and_then(|p| input.script_readings.get(p + 1)) {
-            if next.1 == insertion {
+        if let Some(next) = position.and_then(|p| input.script.get(p + 1)) {
+            if next.labels == insertion {
                 return Verdict::NeighborAfter;
             }
         }
     }
     if input
-        .script_readings
-        .iter()
-        .enumerate()
-        .any(|(p, (_, labels))| Some(p) != position && *labels == insertion)
+        .other_lines(occurrence.dialogue_id)
+        .any(|labels| labels == insertion)
     {
         return Verdict::Reject;
     }
@@ -284,10 +279,7 @@ fn edge_partial(
     timeline: &WordTimeline,
     project_config: &ProjectConfig,
 ) -> Option<(usize, usize, Verdict)> {
-    let position = input
-        .script_readings
-        .iter()
-        .position(|(id, _)| *id == occurrence.dialogue_id);
+    let position = input.script_position(occurrence.dialogue_id);
     let script = occurrence.labels;
     let WordTimeline {
         words,
@@ -298,8 +290,8 @@ fn edge_partial(
     let mut proposals = Vec::new();
     let previous = position
         .and_then(|p| p.checked_sub(1))
-        .and_then(|p| input.script_readings.get(p));
-    let next = position.and_then(|p| input.script_readings.get(p + 1));
+        .and_then(|p| input.script.get(p));
+    let next = position.and_then(|p| input.script.get(p + 1));
     for (b, &head) in cum.iter().enumerate().take(words.len()).skip(1) {
         let (front, tail) = observed.split_at(head);
         for (kept, extra, neighbor, verdict, i, j) in [
@@ -309,7 +301,7 @@ fn edge_partial(
             if kept.is_empty() || !(script.starts_with(kept) || script.ends_with(kept)) {
                 continue;
             }
-            if neighbor.is_some_and(|(_, labels)| *labels == extra) {
+            if neighbor.is_some_and(|line| line.labels == extra) {
                 proposals.push((i, j, verdict));
             } else if is_pure_retake_cue(&slice_text(words, i, j, transcript), project_config) {
                 proposals.push((i, j, Verdict::Edit(InsideEditKind::Cue)));
@@ -397,9 +389,8 @@ fn segment_restart_range(
     if !is_speechlike(&target.text, project_config)
         || is_pure_retake_cue(&target.text, project_config)
         || input
-            .script_readings
-            .iter()
-            .any(|(id, labels)| *id != occurrence.dialogue_id && *labels == fragment)
+            .other_lines(occurrence.dialogue_id)
+            .any(|labels| labels == fragment)
     {
         return Ok(None);
     }
@@ -469,9 +460,8 @@ fn head_cue(
             || !anchors_script
             || occurrence.labels.starts_with(&observed[..head])
             || input
-                .script_readings
-                .iter()
-                .any(|(id, labels)| *id != occurrence.dialogue_id && *labels == &observed[..head])
+                .other_lines(occurrence.dialogue_id)
+                .any(|labels| labels == &observed[..head])
             || !is_pure_retake_cue(&cue_text, project_config)
             || cue_has_performed_sound(&cue_text, project_config)
         {

@@ -15,35 +15,37 @@ const MARKER: i64 = 432_000;
 const WHOLE: [&str; 12] = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"];
 const SUFFIX: [&str; 6] = ["g", "h", "i", "j", "k", "l"];
 const SHORT: [&str; 3] = ["m", "n", "o"];
-const SCRIPT: [&str; 3] = ["L1 text", "L2 text", "L3 text"];
-const TWIN_SCRIPT: [&str; 4] = ["L1 text", "L2 text", "L2x text", "L3 text"];
-const READINGS: [(&str, &[&str]); 3] = [("L1", &SHORT), ("L2", &WHOLE), ("L3", &SHORT)];
-const TWIN_READINGS: [(&str, &[&str]); 4] = [
-    ("L1", &SHORT),
-    ("L2", &WHOLE),
-    ("L2x", &WHOLE),
-    ("L3", &SHORT),
+const fn line(
+    id: &'static str,
+    text: &'static str,
+    labels: &'static [&'static str],
+) -> super::super::ScriptLine<'static> {
+    super::super::ScriptLine {
+        id,
+        text,
+        labels,
+        kana_count: Some(labels.len()),
+    }
+}
+const SCRIPT: [super::super::ScriptLine; 3] = [
+    line("L1", "L1 text", &SHORT),
+    line("L2", "L2 text", &WHOLE),
+    line("L3", "L3 text", &SHORT),
 ];
-const KANA: [Option<usize>; 4] = [Some(3), Some(12), Some(12), Some(3)];
-
-const LONG_SCRIPT: [&str; 7] = ["L0", "L1", "L2", "L3", "L4", "L5", "L6"];
-const LONG_READINGS: [(&str, &[&str]); 7] = [
-    ("L0", &SHORT),
-    ("L1", &SHORT),
-    ("L2", &WHOLE),
-    ("L3", &SHORT),
-    ("L4", &SHORT),
-    ("L5", &SHORT),
-    ("L6", &SHORT),
+const TWIN_SCRIPT: [super::super::ScriptLine; 4] = [
+    SCRIPT[0],
+    SCRIPT[1],
+    line("L2x", "L2x text", &WHOLE),
+    SCRIPT[2],
 ];
-const LONG_KANA: [Option<usize>; 7] = [
-    Some(3),
-    Some(3),
-    Some(12),
-    Some(3),
-    Some(3),
-    Some(3),
-    Some(3),
+const LONG_SCRIPT: [super::super::ScriptLine; 7] = [
+    line("L0", "L0", &SHORT),
+    line("L1", "L1", &SHORT),
+    line("L2", "L2", &WHOLE),
+    line("L3", "L3", &SHORT),
+    line("L4", "L4", &SHORT),
+    line("L5", "L5", &SHORT),
+    line("L6", "L6", &SHORT),
 ];
 const fn occ(
     dialogue_id: &'static str,
@@ -287,15 +289,15 @@ impl Fixture {
             Shape::NoCue => (&OCCURRENCES_NO_CUE, HEARD_NO_CUE),
             Shape::Dropped | Shape::Twin => (&OCCURRENCES_DROPPED, HEARD_DROPPED),
         };
-        let (script, script_readings, script_kana_counts): (&[_], &[_], &[_]) = match shape {
-            Shape::Twin => (&TWIN_SCRIPT, &TWIN_READINGS, &KANA),
-            Shape::Long => (&LONG_SCRIPT, &LONG_READINGS, &LONG_KANA),
-            _ => (&SCRIPT, &READINGS, &[Some(3), Some(12), Some(3)]),
+        let script: &[_] = match shape {
+            Shape::Twin => &TWIN_SCRIPT,
+            Shape::Long => &LONG_SCRIPT,
+            _ => &SCRIPT,
         };
         DialogueInput {
             snapshot: &self.snapshot,
             asr: &self.asr,
-            emissions: Some(emissions),
+            emissions,
             envelope: &self.envelope,
             marker: self.marker.as_ref(),
             audible: &self.audible,
@@ -303,8 +305,6 @@ impl Fixture {
             occurrences,
             restart_targets,
             script,
-            script_readings,
-            script_kana_counts,
             pickup_segments: &[],
         }
     }
@@ -331,6 +331,56 @@ impl Fixture {
     fn proposals(&self, shape: Shape) -> Vec<RecoveryProposal> {
         self.recover_with(shape, &self.transcript(shape), &self.emissions, &[MARKER])
     }
+}
+
+#[test]
+fn applying_a_prefix_preserves_missing_pronunciation_before_new_issues() {
+    use super::super::{
+        occurrences::ReadDiscovery, recovered_reads::apply_recoveries, TakeBoundaryIssue,
+        TakeBoundaryReason,
+    };
+    let fixture = Fixture::new();
+    let transcript = fixture.transcript(Shape::Tail);
+    let mut baseline = fixture.baseline(&transcript, Shape::Tail);
+    let proposals = fixture.proposals(Shape::Tail);
+    let retained = proposals[0].retained;
+    let original = &mut baseline.reads[proposals[0].replace_read_index.unwrap()];
+    original.boundary_issues.push(TakeBoundaryIssue {
+        range: original.coarse,
+        reason: TakeBoundaryReason::MissingPronunciation,
+    });
+    let protected = DisjointSpans::new(retained.clock(), vec![retained]).unwrap();
+    let mut input = fixture.input(&fixture.emissions, Shape::Tail);
+    input.protected = &protected;
+    let measured = super::super::envelope_coverage(input.envelope).unwrap();
+    let quiet = measured.difference(input.audible).unwrap();
+    apply_recoveries(
+        &input,
+        &transcript,
+        &measured,
+        &quiet,
+        &mut baseline,
+        &mut ReadDiscovery::default(),
+        proposals,
+    )
+    .unwrap();
+    let recovered = baseline
+        .reads
+        .iter()
+        .find(|read| read.marker_recovery.is_some())
+        .unwrap();
+    assert_eq!(recovered.retained, None);
+    assert_eq!(
+        recovered.boundary_issues,
+        [
+            TakeBoundaryReason::MissingPronunciation,
+            TakeBoundaryReason::ProtectedAudio
+        ]
+        .map(|reason| TakeBoundaryIssue {
+            range: retained,
+            reason
+        })
+    );
 }
 
 #[test]
@@ -494,9 +544,10 @@ fn no_marker_or_no_saved_emissions_means_no_recovery() {
     let mut input = fixture.input(emissions, Shape::Tail);
     let measured = super::super::envelope_coverage(input.envelope).unwrap();
     let baseline = fixture.baseline(&transcript, Shape::Tail);
+    let unavailable = test_scene::unavailable_emissions(&fixture.snapshot);
     for (saved, markers) in [
-        (Some(emissions), DialogueMarkers::Unavailable),
-        (None, fixture.markers(&[MARKER])),
+        (emissions, DialogueMarkers::Unavailable),
+        (&unavailable, fixture.markers(&[MARKER])),
     ] {
         input.emissions = saved;
         assert!(recover(

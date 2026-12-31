@@ -12,7 +12,7 @@ pub(super) use otohane_perception::dialogue::looks_nonverbal;
 use otohane_perception::observation::{
     dialogue::{
         analyze_dialogue, DialogueAnalysis, DialogueInput, DialogueMarkers, DialogueOccurrence,
-        DialogueRead, MarkerRelation, RestartTarget, RestartWord,
+        DialogueRead, MarkerRelation, RestartTarget, RestartWord, ScriptLine,
     },
     gaps::analyze_with_gaps,
 };
@@ -181,18 +181,17 @@ fn with_local_input<T>(
             })
         })
         .collect();
-    let script_readings: Vec<_> = script
-        .iter()
-        .map(|&(id, _)| (id, line_labels.get(id).map_or(&[][..], Vec::as_slice)))
-        .collect();
-    let script_kana_counts: Vec<_> = script
-        .iter()
-        .map(|&(id, text)| {
-            super::line_coverage::ctc_reading_kana_count(
+    let script: Vec<_> = script
+        .into_iter()
+        .map(|(id, text)| ScriptLine {
+            id,
+            text,
+            labels: line_labels.get(id).map_or(&[][..], Vec::as_slice),
+            kana_count: super::line_coverage::ctc_reading_kana_count(
                 text,
                 recorded.line_words.get(id).map(Vec::as_slice),
                 &track.project,
-            )
+            ),
         })
         .collect();
     let pickup_segments: Vec<_> = coarse
@@ -204,16 +203,14 @@ fn with_local_input<T>(
     analyze(DialogueInput {
         snapshot: &track.snapshot,
         asr,
-        emissions: Some(&recorded.emissions),
+        emissions: &recorded.emissions,
         envelope,
         marker,
         audible,
         protected,
         occurrences: &occurrences,
         restart_targets: &[],
-        script: &script.iter().map(|&(_, text)| text).collect::<Vec<_>>(),
-        script_readings: &script_readings,
-        script_kana_counts: &script_kana_counts,
+        script: &script,
         pickup_segments: &pickup_segments,
     })
 }
@@ -284,13 +281,7 @@ fn analyze_edits(
             words,
         })
         .collect();
-    let scripted = scripted_gap_segments(
-        transcript,
-        coarse,
-        recorded,
-        input.script_readings,
-        input.script,
-    );
+    let scripted = scripted_gap_segments(transcript, coarse, recorded, input.script);
     analyze_with_gaps(
         DialogueInput {
             restart_targets: &restart_targets,
@@ -306,8 +297,7 @@ fn scripted_gap_segments(
     transcript: &AsrTranscript,
     coarse: &CoarseAlignment,
     recorded: &RecordedDialogue,
-    script_readings: &[(&str, &[&str])],
-    script: &[&str],
+    script: &[ScriptLine<'_>],
 ) -> BTreeSet<usize> {
     let reading = |index| {
         recorded
@@ -328,10 +318,9 @@ fn scripted_gap_segments(
                         && segment.range.end().value() <= next.range.start().value()
                         && coarse.position(index + 1) == Some(line)
                         && fold_text(&next.text).contains(&prefix)
-                        && script_readings
-                            .iter()
-                            .zip(script)
-                            .any(|((id, _), text)| *id == line && fold_text(text).contains(&prefix))
+                        && script.iter().any(|entry| {
+                            entry.id == line && fold_text(entry.text).contains(&prefix)
+                        })
                 });
                 if !restarts {
                     scripted.insert(index);
@@ -627,7 +616,13 @@ mod recovery_tests {
                     coarse: &fixture.coarse,
                     recorded: &fixture.local,
                 },
-                |input| Ok(input.script_kana_counts.to_vec()),
+                |input| {
+                    Ok(input
+                        .script
+                        .iter()
+                        .map(|line| line.kana_count)
+                        .collect::<Vec<_>>())
+                },
             )
             .unwrap()
         };

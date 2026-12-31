@@ -57,7 +57,7 @@ pub(super) fn discover(
     alignments: &mut Vec<Observation>,
     project_config: &ProjectConfig,
 ) -> Result<Vec<PreparedRead>> {
-    if input.script_readings.is_empty() || input.restart_targets.is_empty() {
+    if input.script.is_empty() || input.restart_targets.is_empty() {
         return Ok(Vec::new());
     }
     let Some((_, emissions)) = input.emission_data() else {
@@ -90,10 +90,8 @@ pub(super) fn discover(
             continue;
         }
         let Some(script) = input
-            .script_readings
-            .iter()
-            .find(|(id, _)| *id == occurrence.dialogue_id)
-            .map(|(_, labels)| *labels)
+            .script_position(occurrence.dialogue_id)
+            .map(|pos| input.script[pos].labels)
             .filter(|labels| !labels.is_empty())
         else {
             continue;
@@ -352,8 +350,7 @@ fn reread_candidate<'a>(
         let Some(words) = WordTimeline::verified(ctx, &[segment])? else {
             continue;
         };
-        let Some(split) = strict_suffix(script, &words, first, ctx.input.script_readings, line)
-        else {
+        let Some(split) = strict_suffix(script, &words, first, ctx.input, line) else {
             continue;
         };
         if found.is_some() {
@@ -404,8 +401,7 @@ fn grouped_candidate<'a>(
         ) else {
             return Ok(None);
         };
-        let Some(split) = strict_suffix(script, &reread, &first, ctx.input.script_readings, line)
-        else {
+        let Some(split) = strict_suffix(script, &reread, &first, ctx.input, line) else {
             continue;
         };
         if found.is_some() {
@@ -425,7 +421,7 @@ fn strict_suffix(
     script: &[&str],
     reread: &WordTimeline<'_>,
     first: &WordTimeline<'_>,
-    readings: &[(&str, &[&str])],
+    input: &DialogueInput<'_>,
     line: &str,
 ) -> Option<SuffixSplit> {
     let observed = reread.labels.as_slice();
@@ -436,9 +432,9 @@ fn strict_suffix(
     if split < 2
         || observed != &script[split..]
         || observed == &script[..observed.len()]
-        || readings.iter().any(|(id, labels)| {
-            *id != line && (labels.starts_with(observed) || labels.ends_with(observed))
-        })
+        || input
+            .other_lines(line)
+            .any(|labels| labels.starts_with(observed) || labels.ends_with(observed))
         || first.labels.len() < split
         || first.labels[..split] != script[..split]
     {
@@ -521,9 +517,10 @@ fn staff_trim(
         }
         let hits_line = script.get(head..).is_some_and(|rest| {
             !rest.is_empty() && (rest.starts_with(extra) || extra.starts_with(rest))
-        }) || ctx.input.script_readings.iter().any(|(id, labels)| {
-            *id != line && (labels.starts_with(extra) || labels.ends_with(extra))
-        });
+        }) || ctx
+            .input
+            .other_lines(line)
+            .any(|labels| labels.starts_with(extra) || labels.ends_with(extra));
         if hits_line {
             continue;
         }

@@ -105,7 +105,7 @@ fn check_input(input: &DialogueInput<'_>) -> Result<()> {
             AudioRole::Edit,
         ),
         (
-            input.emissions,
+            Some(input.emissions),
             ObservationKind::CtcEmissions,
             AudioRole::Edit,
         ),

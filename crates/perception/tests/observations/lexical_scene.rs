@@ -2,6 +2,7 @@ use super::dialogue_fixture::{dialogue_fixture, dialogue_input};
 use super::scene::{scores, Scene};
 use observation::dialogue::{DialogueAnalysis, DialogueInput, DialogueOccurrence, RestartTarget};
 use otohane_perception::observation;
+use otohane_perception::observation::dialogue::ScriptLine;
 use otohane_plan::gap_discovery::GapDiscovery;
 use otohane_plan::interval::DisjointSpans;
 use otohane_plan::observation::AsrPositionEvidence as Position;
@@ -23,7 +24,7 @@ pub(super) struct SceneSpec<'a> {
 pub(super) struct LexicalScene {
     pub(super) snapshot: InputSnapshot,
     asr: Observation,
-    emissions: Option<Observation>,
+    emissions: Observation,
     envelope: Observation,
     pub(super) audible: DisjointSpans<Source>,
     protected: DisjointSpans<Source>,
@@ -59,16 +60,19 @@ pub(super) fn lexical_scene(spec: SceneSpec<'_>) -> LexicalScene {
     );
     let audible = scene.spans(spec.sounds);
     let protected = scene.spans(&[]);
-    let emissions = spec.ctc.map(|regions| {
-        let labels = LABELS;
-        scene.emissions("ctc-midline", labels, 480, |start| {
-            let class = regions
-                .iter()
-                .find(|&&(s, e, _)| s <= start && start < e)
-                .map_or(0, |&(_, _, class)| class);
-            scores(labels.len(), class)
-        })
-    });
+    let emissions = spec.ctc.map_or_else(
+        || super::scene::unavailable_emissions(&snapshot),
+        |regions| {
+            let labels = LABELS;
+            scene.emissions("ctc-midline", labels, 480, |start| {
+                let class = regions
+                    .iter()
+                    .find(|&&(s, e, _)| s <= start && start < e)
+                    .map_or(0, |&(_, _, class)| class);
+                scores(labels.len(), class)
+            })
+        },
+    );
     let envelope = scene.audible_envelope("envelope-midline", 0..FRAMES, &audible);
     LexicalScene {
         snapshot,
@@ -102,22 +106,25 @@ pub(super) fn analyze_scene_with_pickups(
             labels,
         })
         .collect();
-    let readings: Vec<_> = lines
+    let script: Vec<_> = lines
         .iter()
-        .map(|&(id, labels, _, _)| (id, labels))
+        .map(|&(id, labels, text, _)| ScriptLine {
+            id,
+            labels,
+            text,
+            kana_count: None,
+        })
         .collect();
-    let script: Vec<_> = lines.iter().map(|&(_, _, text, _)| text).collect();
     observation::gaps::analyze_with_gaps(
         DialogueInput {
             occurrences: &occurrences,
             restart_targets: targets,
             script: &script,
-            script_readings: &readings,
             pickup_segments,
             ..dialogue_input(
                 &scene.snapshot,
                 &scene.asr,
-                scene.emissions.as_ref(),
+                &scene.emissions,
                 &scene.envelope,
                 &scene.audible,
                 &scene.protected,

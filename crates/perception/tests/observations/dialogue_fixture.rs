@@ -1,7 +1,9 @@
 use super::asr_fixture::asr_method;
 use super::scene;
 use super::scene::{hash, Scene};
-use observation::dialogue::{DialogueInput, DialogueOccurrence, RestartTarget, RestartWord};
+use observation::dialogue::{
+    DialogueInput, DialogueOccurrence, RestartTarget, RestartWord, ScriptLine,
+};
 use otohane_perception::observation;
 use otohane_plan::discovery::{DiscoveryGroupInput, DiscoveryGroupKindInput};
 use otohane_plan::interval::{DisjointSpans, SourceRange};
@@ -20,6 +22,19 @@ pub(super) const fn word<'a>(
         text,
         pronunciation,
         labels,
+    }
+}
+
+pub(super) const fn script_line<'a>(
+    id: &'a str,
+    text: &'a str,
+    labels: &'a [&'a str],
+) -> ScriptLine<'a> {
+    ScriptLine {
+        id,
+        text,
+        labels,
+        kana_count: None,
     }
 }
 
@@ -42,7 +57,7 @@ pub(super) const fn target<'a>(segment: usize, words: &'a [RestartWord<'a>]) -> 
 pub(super) fn dialogue_input<'a>(
     snapshot: &'a InputSnapshot,
     asr: &'a Observation,
-    emissions: Option<&'a Observation>,
+    emissions: &'a Observation,
     envelope: &'a Observation,
     audible: &'a DisjointSpans<Source>,
     protected: &'a DisjointSpans<Source>,
@@ -58,8 +73,6 @@ pub(super) fn dialogue_input<'a>(
         occurrences: &[],
         restart_targets: &[],
         script: &[],
-        script_readings: &[],
-        script_kana_counts: &[],
         pickup_segments: &[],
     }
 }

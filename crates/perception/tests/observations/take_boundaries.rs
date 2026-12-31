@@ -1,12 +1,11 @@
 use super::dialogue_fixture::{
-    analysis_input, dialogue_fixture, dialogue_input, occ, target, word,
+    analysis_input, dialogue_fixture, dialogue_input, occ, script_line, target, word,
 };
 use super::edit_fixture;
 use super::scene::{scores, Scene};
 use observation::dialogue::{DialogueInput, DialogueOccurrence};
 use otohane_perception::observation;
 use otohane_plan::edit_v3::DropReasonV3;
-use otohane_plan::interval::{DisjointSpans, SourceRange};
 use otohane_plan::observation::AsrPositionEvidence as Position;
 use otohane_plan::observation::AsrPositionEvidence::{ProviderVerified as V, Unverified as U};
 
@@ -69,14 +68,7 @@ fn analyze_take_fixture(spec: TakeScene<'_>) -> observation::dialogue::DialogueA
     analyze_dialogue(
         DialogueInput {
             occurrences: spec.occurrences,
-            ..dialogue_input(
-                &snapshot,
-                &asr,
-                Some(&emissions),
-                &envelope,
-                &audible,
-                &protected,
-            )
+            ..dialogue_input(&snapshot, &asr, &emissions, &envelope, &audible, &protected)
         },
         &Default::default(),
     )
@@ -299,41 +291,23 @@ fn take_spanning_asr_coverage_gap_can_use_acoustic_boundaries() {
 #[test]
 fn inside_neighbor_prefix_take_rejection_keeps_the_previous_line() {
     use observation::dialogue::analyze_dialogue;
-    use otohane_plan::{discovery::CandidateInput, observation::AsrPositionEvidence};
+    use otohane_plan::discovery::CandidateInput;
 
     let (snapshot, method) = dialogue_fixture(240_000, false);
     let extent = snapshot.bundle().extent();
-    let clock = extent.clock();
-    let range = |start, end| SourceRange::from_values(clock, start, end).unwrap();
     let scene = Scene::edit(&snapshot, &method);
     let asr = scene.asr(
         "asr-1",
-        DisjointSpans::new(clock, vec![extent]).unwrap(),
+        scene.spans(&[(0, extent.len())]),
         [
             (24_000, 60_000, "まえ"),
             (72_000, 144_000, "まえあい"),
             (156_000, 204_000, "あいう"),
         ]
         .into_iter()
-        .map(|(start, end, text)| {
-            (
-                range(start, end),
-                text,
-                AsrPositionEvidence::ProviderVerified,
-            )
-        }),
+        .map(|(a, b, text)| (scene.range(a, b), text, V)),
     );
-    let audible = DisjointSpans::new(
-        clock,
-        [
-            range(24_000, 60_000),
-            range(72_000, 144_000),
-            range(156_000, 204_000),
-        ]
-        .into_iter()
-        .collect::<Vec<_>>(),
-    )
-    .unwrap();
+    let audible = scene.spans(&[(24_000, 60_000), (72_000, 144_000), (156_000, 204_000)]);
     let envelope = scene.audible_envelope("envelope-1", 0..extent.len(), &audible);
     let emissions = scene.emissions(
         "emission-1",
@@ -355,7 +329,7 @@ fn inside_neighbor_prefix_take_rejection_keeps_the_previous_line() {
             scores(7, class)
         },
     );
-    let protected = DisjointSpans::empty(clock);
+    let protected = scene.spans(&[]);
     let script = ["まえ", "あいう"];
     let l0 = &["p", "q"];
     let l1 = &["a", "b", "c"];
@@ -380,16 +354,11 @@ fn inside_neighbor_prefix_take_rejection_keeps_the_previous_line() {
                 occ("L1", &[2], l1),
             ],
             restart_targets: &targets,
-            script: &script,
-            script_readings: &[("L0", l0), ("L1", l1)],
-            ..dialogue_input(
-                &snapshot,
-                &asr,
-                Some(&emissions),
-                &envelope,
-                &audible,
-                &protected,
-            )
+            script: &[
+                script_line("L0", script[0], l0),
+                script_line("L1", script[1], l1),
+            ],
+            ..dialogue_input(&snapshot, &asr, &emissions, &envelope, &audible, &protected)
         },
         &Default::default(),
     )
@@ -426,9 +395,9 @@ fn inside_neighbor_prefix_take_rejection_keeps_the_previous_line() {
         &[(mixed.0, mixed.1, DropReasonV3::Retake)],
         None,
     );
-    assert!(kept.iter().any(|range| range
-        .contains(SourceRange::from_values(clock, clean.0, clean.1).unwrap())
-        .unwrap()));
+    assert!(kept
+        .iter()
+        .any(|range| range.contains(scene.range(clean.0, clean.1)).unwrap()));
     assert!(
         kept.iter()
             .any(|r| r.start().value() <= 30_000 && r.end().value() >= 50_000),

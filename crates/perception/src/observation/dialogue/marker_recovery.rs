@@ -194,13 +194,9 @@ pub(super) fn recover(
             };
             delta <= rate * NEARBY_ANCHOR_SECONDS
         }) {
-            if let Some(position) = input
-                .script_readings
-                .iter()
-                .position(|&(id, _)| id == anchor.dialogue_id)
-            {
+            if let Some(position) = input.script_position(&anchor.dialogue_id) {
                 let low = position.saturating_sub(SCRIPT_NEIGHBORS);
-                let high = (position + SCRIPT_NEIGHBORS).min(input.script_readings.len() - 1);
+                let high = (position + SCRIPT_NEIGHBORS).min(input.script.len() - 1);
                 lines.extend(low..=high);
             }
         }
@@ -208,8 +204,9 @@ pub(super) fn recover(
             &DisjointSpans::covering(clock, barriers(input, transcript, baseline, &[], None))?,
         )?;
         for &position in &lines {
-            let (line_id, labels) = input.script_readings[position];
-            let Some(kana_count) = input.script_kana_counts.get(position).copied().flatten() else {
+            let line = &input.script[position];
+            let (line_id, labels) = (line.id, line.labels);
+            let Some(kana_count) = line.kana_count else {
                 continue;
             };
             if skip_lines.contains(line_id)

@@ -1,9 +1,10 @@
-use super::dialogue_fixture::{analysis_input, dialogue_fixture, dialogue_input, occ};
+use super::dialogue_fixture::{analysis_input, dialogue_fixture, dialogue_input, occ, script_line};
 use super::edit_fixture;
 use super::scene::{scores, Scene};
 use observation::dialogue::DialogueInput;
 use otohane_foundation::config::ProjectConfig;
 use otohane_perception::observation;
+use otohane_perception::observation::dialogue::ScriptLine;
 use otohane_plan::edit_v3::DropReasonV3;
 use otohane_plan::interval::{DisjointSpans, SourceRange};
 use otohane_plan::observation::AsrPositionEvidence as Position;
@@ -56,24 +57,37 @@ fn hidden_retake_span_decisions_remove_tail_and_call_but_keep_the_reading() {
         },
     );
     let protected = DisjointSpans::empty(clock);
-    let (dialogue, gaps) = observation::gaps::analyze_with_gaps(
+    let input = DialogueInput {
+        occurrences: &[occ("L1", &[0], &["a", "b"]), occ("L2", &[1], &["c", "d"])],
+        script: &[
+            script_line("L1", "ab", &["a", "b"]),
+            script_line("L2", "cd", &["c", "d"]),
+        ],
+        ..dialogue_input(&snapshot, &asr, &emissions, &envelope, &audible, &protected)
+    };
+    let (overlap, _) = observation::gaps::analyze_with_gaps(
         DialogueInput {
-            occurrences: &[occ("L1", &[0], &["a", "b"]), occ("L2", &[1], &["c", "d"])],
-            script: &["ab", "cd"],
-            script_readings: &[("L1", &["a", "b"]), ("L2", &["c", "d"])],
-            ..dialogue_input(
-                &snapshot,
-                &asr,
-                Some(&emissions),
-                &envelope,
-                &audible,
-                &protected,
-            )
+            occurrences: &[
+                occ("L0", &[0], &[]),
+                occ("L1", &[0], &["a", "b"]),
+                occ("L2", &[1], &["c", "d"]),
+            ],
+            ..input
         },
         &Default::default(),
         &Default::default(),
     )
     .unwrap();
+    assert_eq!(overlap.reads[1].lexical, Some(words));
+    assert_eq!(overlap.reads[1].retained, Some(prior));
+    assert!(overlap.protected.contains(tail).unwrap());
+    assert!(overlap
+        .candidates
+        .iter()
+        .all(|item| !item.id.starts_with("hidden-retake-")));
+    let (dialogue, gaps) =
+        observation::gaps::analyze_with_gaps(input, &Default::default(), &Default::default())
+            .unwrap();
     assert_eq!(dialogue.reads[0].lexical, Some(words));
     assert_eq!(dialogue.reads[0].retained, Some(range(9_600, 24_000)));
     assert!(dialogue.protected.contains(words).unwrap());
@@ -125,18 +139,11 @@ fn unbound_retake_cues_and_staff_speech_become_gap_unbound_candidates() {
         occ("L5", &[9], &[]),
     ];
     let script = [
-        "はじめの台詞です",
-        "次の台詞です",
-        "連続する台詞です",
-        "その次の台詞です",
-        "最後の台詞です",
-    ];
-    let script_readings = [
-        ("L1", &[][..]),
-        ("L2", &[][..]),
-        ("L3", &[][..]),
-        ("L4", &[][..]),
-        ("L5", &[][..]),
+        script_line("L1", "はじめの台詞です", &[]),
+        script_line("L2", "次の台詞です", &[]),
+        script_line("L3", "連続する台詞です", &[]),
+        script_line("L4", "その次の台詞です", &[]),
+        script_line("L5", "最後の台詞です", &[]),
     ];
     let (dialogue, gaps) = analyze_gap_fixture(
         600_000,
@@ -144,7 +151,6 @@ fn unbound_retake_cues_and_staff_speech_become_gap_unbound_candidates() {
         &sounds,
         &occurrences,
         &script,
-        &script_readings,
         &ProjectConfig::default(),
     );
     let clock = dialogue.protected.clock();
@@ -197,8 +203,7 @@ fn analyze_gap_fixture(
     segments: &[(i64, i64, Position, &str)],
     sounds: &[(i64, i64)],
     occurrences: &[observation::dialogue::DialogueOccurrence<'_>],
-    script: &[&str],
-    script_readings: &[(&str, &[&str])],
+    script: &[ScriptLine<'_>],
     project_config: &ProjectConfig,
 ) -> (
     observation::dialogue::DialogueAnalysis,
@@ -226,15 +231,7 @@ fn analyze_gap_fixture(
         DialogueInput {
             occurrences,
             script,
-            script_readings,
-            ..dialogue_input(
-                &snapshot,
-                &asr,
-                Some(&emissions),
-                &envelope,
-                &audible,
-                &protected,
-            )
+            ..dialogue_input(&snapshot, &asr, &emissions, &envelope, &audible, &protected)
         },
         &Default::default(),
         project_config,
@@ -250,16 +247,15 @@ fn analyze_gap_take_edge(
 ) {
     let v = Position::ProviderVerified;
     let script = [
-        "いっかいめのはいけつ",
-        "にかいめのはいけつ",
-        "べつのぎょうです",
+        script_line("L1", "いっかいめのはいけつ", &[]),
+        script_line("L2", "にかいめのはいけつ", &[]),
+        script_line("L3", "べつのぎょうです", &[]),
     ];
-    let script_readings = [("L1", &[][..]), ("L2", &[][..])];
     let (middle, sound, second_read) = if leading_unbound {
         (
             [
                 (84_000, 110_000, v, "んっ、はぁ…"),
-                (120_000, 144_000, v, script[1]),
+                (120_000, 144_000, v, script[1].text),
             ],
             (88_320, 153_600),
             2,
@@ -267,7 +263,7 @@ fn analyze_gap_take_edge(
     } else {
         (
             [
-                (120_000, 144_000, v, script[1]),
+                (120_000, 144_000, v, script[1].text),
                 (160_000, 178_000, v, "もう一回"),
             ],
             (115_200, 182_400),
@@ -277,10 +273,10 @@ fn analyze_gap_take_edge(
     analyze_gap_fixture(
         307_200,
         &[
-            (24_000, 48_000, v, script[0]),
+            (24_000, 48_000, v, script[0].text),
             middle[0],
             middle[1],
-            (200_000, 224_000, v, script[2]),
+            (200_000, 224_000, v, script[2].text),
         ],
         &[(24_000, 48_000), sound, (196_800, 230_400)],
         &[
@@ -289,7 +285,6 @@ fn analyze_gap_take_edge(
             occ("L2", &[3], &[]),
         ],
         &script,
-        &script_readings,
         &ProjectConfig::default(),
     )
 }
@@ -394,7 +389,6 @@ fn project_long_wait_threshold_decides_which_pauses_are_asked() {
                 (240_000, 288_000, Position::ProviderVerified, "声"),
             ],
             &[(0, 48_000), (240_000, 288_000)],
-            &[],
             &[],
             &[],
             &config,
