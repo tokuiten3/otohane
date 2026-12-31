@@ -13,6 +13,18 @@ use serde_json::{json, Value};
 fn decode(doc: &Value) -> std::io::Result<otohane_plan::edit_v3::EditLedgerV3> {
     decode_edit_v3(&doc.to_string())
 }
+fn voice_edit(speaker: &str, lines: &[&str]) -> Value {
+    let mut edit = document();
+    edit["speaker"] = json!(speaker);
+    edit["segments"][0]["lines"] = json!(lines);
+    edit["segments"][0]["performance_lines"] = json!([]);
+    edit["se_anchors"] = json!([]);
+    edit
+}
+fn edit_v4(voices: serde_json::Map<String, Value>) -> Value {
+    json!({"schema":"otohane.edit.v4","track":"Tr1","work_id":"work","voices":voices})
+}
+
 fn document() -> Value {
     let sha = "ab".repeat(32);
     let mint = format!("mint:{sha}:30");
@@ -389,11 +401,7 @@ fn interleaved_voice_allocations_require_a_confirmed_split_and_exact_coverage() 
     use otohane_io::edit_v4::{decode, encode};
     use otohane_plan::decisions::Id;
     use std::collections::BTreeMap;
-    let mut edit = document();
-    edit["speaker"] = json!("A");
-    edit["se_anchors"] = json!([]);
-    edit["segments"][0]["lines"] = json!(["b0001", "b0003"]);
-    edit["segments"][0]["performance_lines"] = json!([]);
+    let mut edit = voice_edit("A", &["b0001", "b0003"]);
     edit["boundaries"]
         .as_array_mut()
         .unwrap()
@@ -483,12 +491,8 @@ fn unison_heads_share_program_frames_and_overlapping_source_probes_return_both_l
     let script = Script::load(&path).unwrap();
     let mut voices = serde_json::Map::new();
     for (speaker, ids) in [("A", ["b0003", "b0006"]), ("B", ["b0004", "b0007"])] {
-        let mut edit = document();
-        edit["speaker"] = json!(speaker);
+        let mut edit = voice_edit(speaker, &ids);
         edit["source"]["source_id"] = json!(format!("work_Tr1:voice:{speaker}:edit"));
-        edit["se_anchors"] = json!([]);
-        edit["segments"][0]["lines"] = json!(ids);
-        edit["segments"][0]["performance_lines"] = json!([]);
         voices.insert(
             speaker.into(),
             json!({"edit":edit,"allocations":[
@@ -497,7 +501,7 @@ fn unison_heads_share_program_frames_and_overlapping_source_probes_return_both_l
             ]}),
         );
     }
-    let doc = json!({"schema":"otohane.edit.v4","track":"Tr1","work_id":"work","voices":voices});
+    let doc = edit_v4(voices);
     let ledgers = decode(
         &serde_json::to_vec(&doc).unwrap(),
         &script.voice_slots().unwrap(),
@@ -636,12 +640,8 @@ fn speaker_spacing_and_parallel_edit_controls_apply_on_the_program_clock() {
         let script = Script::load(&path)?;
         let mut voices = serde_json::Map::new();
         for (speaker, id) in [("a", "b0001"), ("b", "b0003")] {
-            let mut edit = document();
-            edit["speaker"] = json!(speaker);
+            let mut edit = voice_edit(speaker, &[id]);
             edit["source"]["source_id"] = json!(format!("work_Tr1:voice:{speaker}:edit"));
-            edit["segments"][0]["lines"] = json!([id]);
-            edit["segments"][0]["performance_lines"] = json!([]);
-            edit["se_anchors"] = json!([]);
             let mut allocations =
                 json!([{"segment":"spoken","utterance_id":id,"src_start":0,"src_end":30}]);
             if speaker == "b" && omit_b {
@@ -656,9 +656,7 @@ fn speaker_spacing_and_parallel_edit_controls_apply_on_the_program_clock() {
             );
         }
         let ledgers = decode(
-            &serde_json::to_vec(
-                &json!({"schema":"otohane.edit.v4","track":"Tr1","work_id":"work","voices":voices}),
-            )?,
+            &serde_json::to_vec(&edit_v4(voices))?,
             &script.voice_slots()?,
         )?;
         let hash = ContentHash::parse_hex(&"ab".repeat(32)).unwrap();
@@ -788,9 +786,7 @@ fn speaker_spacing_and_parallel_edit_controls_apply_on_the_program_clock() {
             );
         }
         let ledgers = decode(
-            &serde_json::to_vec(
-                &json!({"schema":"otohane.edit.v4","track":"Tr1","work_id":"work","voices":voices}),
-            )?,
+            &serde_json::to_vec(&edit_v4(voices))?,
             &seam_script.voice_slots()?,
         )?;
         let hash = ContentHash::parse_hex(&"ab".repeat(32)).unwrap();
@@ -865,8 +861,7 @@ fn speaker_spacing_and_parallel_edit_controls_apply_on_the_program_clock() {
         blocked_voices.insert(speaker.into(), json!({"edit": edit, "allocations": [{"segment": "spoken", "utterance_id": id, "src_start": 0, "src_end": end}]}));
     }
     let blocked_ledgers = decode(
-        &serde_json::to_vec(&json!({"schema": "otohane.edit.v4", "track": "Tr1", "work_id": "work", "voices": blocked_voices}))
-            .unwrap(),
+        &serde_json::to_vec(&edit_v4(blocked_voices)).unwrap(),
         &blocked_script.voice_slots().unwrap(),
     )
     .unwrap();

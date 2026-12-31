@@ -5,7 +5,7 @@ mod support;
 use otohane_io::{
     se::CatalogEntry,
     snapshot::{hash_path, preparation_io_stats, reset_preparation_io_stats},
-    work::{PreparationContext, PrepareOptions, Work},
+    work::{PreparationContext, PrepareOptions, PreparedTrack, Work},
 };
 use std::fs;
 
@@ -82,6 +82,22 @@ impl Fixture {
         }
     }
 
+    fn catalog(&self, context: &PreparationContext) -> std::sync::Arc<Vec<CatalogEntry>> {
+        context
+            .load_catalog(&self.catalog_path, &self.labels_path)
+            .unwrap()
+    }
+
+    fn prepare(
+        &self,
+        index: usize,
+        catalog: &[CatalogEntry],
+        context: &PreparationContext,
+    ) -> std::io::Result<PreparedTrack> {
+        self.work
+            .prepare_lane(&self.work.tracks[index], self.options(catalog), context)
+    }
+
     fn options<'a>(&'a self, catalog: &'a [CatalogEntry]) -> PrepareOptions<'a> {
         PrepareOptions {
             clock_id: 7,
@@ -97,18 +113,10 @@ fn shared_se_asset_labels_and_loop_are_measured_once_across_tracks() {
     let _guard = test_lock();
     let fixture = Fixture::new();
     let context = PreparationContext::discover();
-    let catalog = context
-        .load_catalog(&fixture.catalog_path, &fixture.labels_path)
-        .unwrap();
+    let catalog = fixture.catalog(&context);
     reset_preparation_io_stats();
-    let first = fixture
-        .work
-        .prepare_lane(&fixture.work.tracks[0], fixture.options(&catalog), &context)
-        .unwrap();
-    let second = fixture
-        .work
-        .prepare_lane(&fixture.work.tracks[1], fixture.options(&catalog), &context)
-        .unwrap();
+    let first = fixture.prepare(0, &catalog, &context).unwrap();
+    let second = fixture.prepare(1, &catalog, &context).unwrap();
     assert_eq!(preparation_io_stats().hash_calls, 1);
     assert_eq!(
         first.labels.as_ref().unwrap().sha256,
@@ -123,21 +131,13 @@ fn se_asset_replacement_between_tracks_is_rejected() {
     let _guard = test_lock();
     let fixture = Fixture::new();
     let context = PreparationContext::discover();
-    let catalog = context
-        .load_catalog(&fixture.catalog_path, &fixture.labels_path)
-        .unwrap();
-    fixture
-        .work
-        .prepare_lane(&fixture.work.tracks[0], fixture.options(&catalog), &context)
-        .unwrap();
+    let catalog = fixture.catalog(&context);
+    fixture.prepare(0, &catalog, &context).unwrap();
     let path = fixture._temp.path().join("effect.wav");
     let mut changed = fs::read(&path).unwrap();
     changed[44] ^= 1;
     fs::write(path, changed).unwrap();
-    assert!(fixture
-        .work
-        .prepare_lane(&fixture.work.tracks[1], fixture.options(&catalog), &context)
-        .is_err());
+    assert!(fixture.prepare(1, &catalog, &context).is_err());
 }
 
 #[test]
@@ -145,13 +145,8 @@ fn wrong_catalog_sha_is_not_hidden_by_another_successful_path() {
     let _guard = test_lock();
     let fixture = Fixture::new();
     let context = PreparationContext::discover();
-    let catalog = context
-        .load_catalog(&fixture.catalog_path, &fixture.labels_path)
-        .unwrap();
-    fixture
-        .work
-        .prepare_lane(&fixture.work.tracks[0], fixture.options(&catalog), &context)
-        .unwrap();
+    let catalog = fixture.catalog(&context);
+    fixture.prepare(0, &catalog, &context).unwrap();
     let mut wrong = fixture.catalog.clone();
     wrong.sha256 = "00".repeat(32);
     assert!(fixture
@@ -174,13 +169,8 @@ fn prepared_catalog_binds_the_version_that_selected_the_categories() {
     )
     .unwrap();
 
-    let catalog = context
-        .load_catalog(&fixture.catalog_path, &fixture.labels_path)
-        .unwrap();
-    let prepared = fixture
-        .work
-        .prepare_lane(&fixture.work.tracks[0], fixture.options(&catalog), &context)
-        .unwrap();
+    let catalog = fixture.catalog(&context);
+    let prepared = fixture.prepare(0, &catalog, &context).unwrap();
     assert_eq!(
         prepared.snapshot.se_catalog(),
         Some(hash_path(&fixture.catalog_path).unwrap())

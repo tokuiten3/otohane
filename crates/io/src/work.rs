@@ -339,13 +339,12 @@ pub fn load_gain_reference(path: &Path) -> io::Result<Option<GainReference>> {
 }
 
 pub fn save_gain_reference(path: &Path, reference: &GainReference) -> io::Result<()> {
-    let validated = validated_gain_reference(reference)?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             otohane_persistence::durable_mkdirs(parent, 0o755).map_err(io::Error::from)?;
         }
     }
-    let bytes = serde_json::to_vec_pretty(&validated).map_err(crate::invalid)?;
+    let bytes = serde_json::to_vec_pretty(reference).map_err(crate::invalid)?;
     crate::filesystem::publish_file(path, |file| file.write_all(&bytes))
 }
 
@@ -478,6 +477,17 @@ mod decisions_and_gain_ref_tests {
         });
         write_track_decisions(root, "Tr1", &valid);
         assert_eq!(load_track_decisions(root, "Tr1").unwrap(), Some(valid));
+    }
+
+    #[test]
+    fn gain_reference_rejects_positive_peak_ceiling() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gain-reference.json");
+        std::fs::write(&path, r#"{"schema":"otohane.gain-reference.v1","voice_median_lufs":-26.0,"output_lufs":-23.0,"peak_ceiling_dbfs":0.1}"#).unwrap();
+        assert_eq!(
+            load_gain_reference(&path).unwrap_err().to_string(),
+            r#"Invalid("invalid gain reference values")"#
+        );
     }
 
     #[test]
