@@ -5,29 +5,20 @@ use otohane_perception::{
     asr_alignment::RawTranscript,
     cloud_asr::TRANSCRIPT_SCHEMA,
     observation_windows::{prepare_observation_input, ObservationInput},
-    setup,
 };
 
 const AUDIO: &str = "audio_16k.wav";
 const RESPONSE: &str = "otohane.asr-response.v1";
 
-pub(crate) struct Response {
-    path: PathBuf,
-    lane: Value,
-}
+struct Lane(Value);
 
-impl Response {
-    pub(crate) fn standalone(path: PathBuf) -> Self {
-        Self {
-            path,
-            lane: json!({"input_kind":"standalone_audio"}),
-        }
+impl Lane {
+    fn standalone() -> Self {
+        Self(json!({"input_kind":"standalone_audio"}))
     }
-    pub(crate) fn new(path: PathBuf, work: &Work, track: &Track) -> Self {
-        Self {
-            path,
-            lane: json!({"work_id":work.work_id,"track_id":track.name,"speaker":track.speaker}),
-        }
+
+    fn of(work: &Work, track: &Track) -> Self {
+        Self(json!({"work_id":work.work_id,"track_id":track.name,"speaker":track.speaker}))
     }
 
     fn documents(&self, input: &ObservationInput) -> io::Result<(Value, Value)> {
@@ -50,7 +41,7 @@ impl Response {
                 })
             })
             .collect::<Vec<_>>();
-        let mut pack = self.lane.clone();
+        let mut pack = self.0.clone();
         pack["schema"] = json!("otohane.pack.asr.v1");
         pack["source_sha256"] = json!(input.blob_sha256);
         pack["prepared_pcm_sha256"] = json!(prep.prepared_pcm_sha256);
@@ -66,11 +57,6 @@ impl Response {
             row["text"] = Value::Null;
         }
         Ok((pack, template))
-    }
-
-    pub(crate) fn load(&self, input: &ObservationInput) -> io::Result<(Value, RawTranscript)> {
-        let response = otohane_persistence::strict_json_loads(fs::read(&self.path)?)?;
-        self.validate(input, response)
     }
 
     fn validate(
@@ -111,8 +97,30 @@ impl Response {
     }
 }
 
-pub(crate) fn ffmpeg() -> io::Result<PathBuf> {
-    setup::local_ffmpeg().map_err(invalid)
+pub(crate) struct Response {
+    path: PathBuf,
+    lane: Lane,
+}
+
+impl Response {
+    pub(crate) fn standalone(path: PathBuf) -> Self {
+        Self {
+            path,
+            lane: Lane::standalone(),
+        }
+    }
+
+    pub(crate) fn new(path: PathBuf, work: &Work, track: &Track) -> Self {
+        Self {
+            path,
+            lane: Lane::of(work, track),
+        }
+    }
+
+    pub(crate) fn load(&self, input: &ObservationInput) -> io::Result<(Value, RawTranscript)> {
+        let response = otohane_persistence::strict_json_loads(fs::read(&self.path)?)?;
+        self.lane.validate(input, response)
+    }
 }
 
 pub(super) fn run(args: &[String]) -> io::Result<Value> {
@@ -142,14 +150,10 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
         }
     }
 
-    let (source, response, out_path) = match (base, track, audio) {
+    let (source, lane, out_path) = match (base, track, audio) {
         (None, None, Some(path)) if speaker.is_none() => {
             let out_dir = PathBuf::from(out.ok_or_else(|| invalid(HELP))?);
-            (
-                PathBuf::from(path),
-                Response::standalone(PathBuf::new()),
-                out_dir,
-            )
+            (PathBuf::from(path), Lane::standalone(), out_dir)
         }
         (Some(base), Some(id), None) => {
             let work = Work::load(&fs::canonicalize(base)?)?;
@@ -171,16 +175,12 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
                 lane.speaker.as_deref(),
                 out.map(Path::new),
             );
-            (
-                lane.audio.edit.clone(),
-                Response::new(PathBuf::new(), &work, lane),
-                out_dir,
-            )
+            (lane.audio.edit.clone(), Lane::of(&work, lane), out_dir)
         }
         _ => return Err(invalid(HELP)),
     };
     let source = source.as_path();
-    let encoder = ffmpeg()?;
+    let encoder = super::super::ffmpeg()?;
     let info = sound_info(source).map_err(invalid)?;
     let prepared = prepare_observation_input(
         source,
@@ -191,7 +191,7 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
         &resolve_temp_root()?,
     )
     .map_err(invalid)?;
-    let (mut pack, template) = response.documents(&prepared.input)?;
+    let (mut pack, template) = lane.documents(&prepared.input)?;
     let out = pack_destination_outside(&out_path, &[])?;
     let template = serde_json::to_vec_pretty(&template)?;
     let movie = "audio_16k.mp4";
@@ -376,23 +376,20 @@ mod tests {
                 window_policy: WINDOW_POLICY,
             },
         };
-        let mut response = Response {
-            path: PathBuf::new(),
-            lane: json!({"work_id":"sample","track_id":"Tr1","speaker":"A"}),
-        };
-        let (_, mut answer) = response.documents(&input).unwrap();
-        assert!(response.validate(&input, answer.clone()).is_err());
+        let mut lane = Lane(json!({"work_id":"sample","track_id":"Tr1","speaker":"A"}));
+        let (_, mut answer) = lane.documents(&input).unwrap();
+        assert!(lane.validate(&input, answer.clone()).is_err());
         answer["windows"][0]["text"] = json!("あ、あ。");
         answer["windows"][1]["text"] = json!("");
         let answer =
             otohane_persistence::strict_json_loads(serde_json::to_vec(&answer).unwrap()).unwrap();
-        let (first, _) = response.validate(&input, answer.clone()).unwrap();
-        let standalone = Response::standalone(PathBuf::new());
+        let (first, _) = lane.validate(&input, answer.clone()).unwrap();
+        let standalone = Lane::standalone();
         assert!(standalone.validate(&input, answer.clone()).is_err());
         let (_, mut final_answer) = standalone.documents(&input).unwrap();
         final_answer["windows"] = answer["windows"].clone();
         assert!(standalone.validate(&input, final_answer.clone()).is_ok());
-        assert!(response.validate(&input, final_answer).is_err());
+        assert!(lane.validate(&input, final_answer).is_err());
         for pointer in [
             "/source_sha256",
             "/prepared_pcm_sha256",
@@ -403,15 +400,15 @@ mod tests {
         ] {
             let mut bad = answer.clone();
             *bad.pointer_mut(pointer).unwrap() = json!(7);
-            assert!(response.validate(&input, bad).is_err());
+            assert!(lane.validate(&input, bad).is_err());
         }
         let mut missing = answer.clone();
         missing["windows"].as_array_mut().unwrap().pop();
-        assert!(response.validate(&input, missing).is_err());
+        assert!(lane.validate(&input, missing).is_err());
         let mut changed = answer.clone();
         changed["windows"][0]["text"] = json!("あ。");
-        assert_ne!(first, response.validate(&input, changed).unwrap().0);
-        response.lane["speaker"] = json!("B");
-        assert!(response.validate(&input, answer).is_err());
+        assert_ne!(first, lane.validate(&input, changed).unwrap().0);
+        lane.0["speaker"] = json!("B");
+        assert!(lane.validate(&input, answer).is_err());
     }
 }
