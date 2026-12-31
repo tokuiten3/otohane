@@ -449,7 +449,7 @@ Five PlusCal/TLA+ models under `formal/` check critical state-machine and concur
 | Held ranges | [`map/planning.rs`](../crates/cli/src/commands/map/planning.rs), [`map/audio.rs`](../crates/cli/src/commands/map/audio.rs) |
 | Review and finalization | [`edit_v3/checks.rs`](../crates/plan/src/edit_v3/checks.rs), [`edit_v3/non_lexical.rs`](../crates/plan/src/edit_v3/non_lexical.rs), [`edit_v3/voice.rs`](../crates/plan/src/edit_v3/voice.rs) |
 | Listening and reconciliation | [`pack.rs`](../crates/cli/src/pass/listening/pack.rs), [`attest.rs`](../crates/cli/src/pass/listening/attest.rs), [`rollout.rs`](../crates/cli/src/pass/listening/rollout.rs), [`log_check.rs`](../crates/cli/src/pass/listening/log_check.rs), [`waveform.rs`](../crates/cli/src/pass/listening/waveform.rs), [`receipt.rs`](../crates/cli/src/pass/listening/receipt.rs), [`facts.rs`](../crates/cli/src/pass/listening/facts.rs), [`reconcile.rs`](../crates/cli/src/pass/listening/reconcile.rs) |
-| Take selection and merging | [`propose.rs`](../crates/cli/src/commands/propose.rs), [`map/planning.rs`](../crates/cli/src/commands/map/planning.rs) |
+| Take selection and merging | [`propose.rs`](../crates/cli/src/commands/propose.rs), [`map/proposal.rs`](../crates/cli/src/commands/map/proposal.rs) |
 | Applied gain and drop levels | [`drop_levels.rs`](../crates/cli/src/pass/drop_levels.rs) |
 | Windows and alignment | [`observation_windows.rs`](../crates/perception/src/observation_windows.rs), [`asr_alignment.rs`](../crates/perception/src/asr_alignment.rs) |
 | Onset recovery | [`marker_recovery.rs`](../crates/perception/src/observation/dialogue/marker_recovery.rs) |

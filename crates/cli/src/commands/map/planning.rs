@@ -11,16 +11,13 @@ use otohane_plan::{
     decisions::{DiscoveryGroupKindInput, Id},
     edit_v3::{
         check_ledger, BoundaryCatalog, BoundaryOrigin, BoundaryPoint, CheckEvidence, CheckFinding,
-        DropContent, DropReasonV3, EditLedgerV3, SegmentAnnotationV3, SegmentKindV3, SegmentV3,
+        DropContent, DropReasonV3, EditLedgerV3, SegmentKindV3, SegmentV3,
     },
-    edit_v4::SegmentAllocation,
     gap_discovery::GapReasonKind,
     interval::{DisjointSpans, SourceRange},
     time::Source,
 };
 use serde::{Deserialize, Serialize};
-
-use crate::pass::facts::FactClass;
 
 use super::{
     archive::{Archive, ArchivedCandidate},
@@ -29,12 +26,9 @@ use super::{
 };
 
 const LONG_UNVERIFIED_SECONDS: i64 = 5;
-const DISTANT_TAKE_SECONDS: i64 = 60;
+pub(super) const DISTANT_TAKE_SECONDS: i64 = 60;
 const SHORT_SECONDS: i64 = 8;
 const SHORT_PREROLL_SECONDS: i64 = 1;
-const COMPLETE_TAKE_PERCENT: usize = 80;
-const PARTIAL_READING_CHARS: usize = 4;
-
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Origin {
@@ -133,11 +127,11 @@ pub(super) fn frames(range: SourceRange) -> Span {
     [range.start().value(), range.end().value()]
 }
 
-fn range_key(range: SourceRange) -> (i64, i64) {
+pub(super) fn range_key(range: SourceRange) -> (i64, i64) {
     (range.start().value(), range.end().value())
 }
 
-fn source_range(
+pub(super) fn source_range(
     binding: &otohane_plan::decisions::SourceBinding,
     [start, end]: Span,
 ) -> io::Result<SourceRange> {
@@ -417,252 +411,25 @@ fn reading_ranges<'a>(
     })
 }
 
-pub(super) struct Proposal {
-    pub ledger: EditLedgerV3,
-    pub allocations: Vec<SegmentAllocation>,
-    pub segments_before_merge: usize,
-    pub segments_after_merge: usize,
-    pub adopted_lines: Vec<String>,
-    pub unadopted_lines: Vec<UnadoptedLine>,
-    pub retake_drops: usize,
-    pub unreviewed_segments: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum UnadoptedReason {
-    CoverageNotMatched,
-    NoVerifiedTake,
-    LastTakeIncomplete,
-    LastTakeCrossesMarker,
-    LastTakeEdgeNotIssued,
-    TakesOverlap,
-    OutOfScriptOrder,
-    IsolatedBeforeUnboundSpeech,
-}
-
-#[derive(Debug, Serialize)]
-pub(super) struct UnadoptedLine {
-    pub line_id: String,
-    pub reason: UnadoptedReason,
-}
-
-#[derive(Clone, Copy)]
-struct Take {
-    range: SourceRange,
-    complete: bool,
-}
-
-fn spoken_completely(line: &str, heard: &str) -> bool {
-    let line: Vec<char> = line.chars().collect();
-    let heard: Vec<char> = heard.chars().collect();
-    let width = heard.len() + 1;
-    let mut table = vec![0usize; (line.len() + 1) * width];
-    for (i, a) in line.iter().enumerate() {
-        for (j, b) in heard.iter().enumerate() {
-            table[(i + 1) * width + j + 1] = if a == b {
-                table[i * width + j] + 1
-            } else {
-                table[i * width + j + 1].max(table[(i + 1) * width + j])
-            };
-        }
-    }
-    let (mut i, mut j) = (line.len(), heard.len());
-    let mut matched = Vec::new();
-    while i > 0 && j > 0 {
-        if line[i - 1] == heard[j - 1] {
-            matched.push(i - 1);
-            i -= 1;
-            j -= 1;
-        } else if table[(i - 1) * width + j] >= table[i * width + j - 1] {
-            i -= 1;
-        } else {
-            j -= 1;
-        }
-    }
-    let (Some(&last), Some(&first)) = (matched.first(), matched.last()) else {
-        return false;
-    };
-    first == 0
-        && last == line.len() - 1
-        && matched.len() * 100 >= line.len() * COMPLETE_TAKE_PERCENT
-}
-
-fn shares_reading(line: &str, heard: &str) -> bool {
-    line.chars().count().min(heard.chars().count()) >= PARTIAL_READING_CHARS
-        && (line.contains(heard) || heard.contains(line))
-}
-
-fn line_takes(archive: &Archive, script: &Script) -> io::Result<BTreeMap<String, Vec<Take>>> {
-    let source = &archive.source;
-    let by_text = unique_line_text(script);
-    let text_of: BTreeMap<&str, String> = script
-        .lines
-        .iter()
-        .filter_map(|line| match &line.kind {
-            LineKind::Dialogue(text) => Some((line.id.as_str(), fold_text(text))),
-            _ => None,
-        })
-        .collect();
-    let complete = |line: &str, heard: &str| {
-        text_of
-            .get(line)
-            .is_some_and(|text| spoken_completely(text, &fold_text(heard)))
-    };
-    let mut takes: BTreeMap<String, Vec<Take>> = BTreeMap::new();
-    let mut add = |line: &str, take: Take| {
-        let entry = takes.entry(line.to_owned()).or_default();
-        if !entry
-            .iter()
-            .any(|known| known.range.intersects(take.range).unwrap_or(true))
-        {
-            entry.push(take);
-        }
-    };
-    for read in &archive.refined {
-        let held = read.retained.or(read.lexical).unwrap_or(read.coarse);
-        let retained = match (read.retained, read.lexical) {
-            (Some([a, b]), Some([c, d])) => a <= c && d <= b,
-            _ => false,
-        };
-        let heard = read
-            .asr_indices
-            .iter()
-            .map(|index| {
-                let position = archive
-                    .asr
-                    .binary_search_by_key(index, |seg| seg.asr_index)
-                    .ok()?;
-                let seg = &archive.asr[position];
-                seg.position_verified.then_some(seg.text.as_str())
-            })
-            .collect::<Option<String>>();
-        let complete = retained && heard.is_some_and(|heard| complete(&read.dialogue_id, &heard));
-        add(
-            &read.dialogue_id,
-            Take {
-                range: source_range(source, held)?,
-                complete,
-            },
-        );
-    }
-    let mut candidates = BTreeMap::new();
-    for candidate in archive.candidates() {
-        let ArchivedCandidate { id, range, .. } = candidate?;
-        candidates.insert(id, range);
-    }
-    for group in &archive.discovery.candidate_groups {
-        let (DiscoveryGroupKindInput::Take {
-            dialogue_id,
-            candidate_ids,
-        }
-        | DiscoveryGroupKindInput::DialogueKeep {
-            dialogue_id,
-            candidate_ids,
-        }) = &group.kind
-        else {
-            continue;
-        };
-        for range in candidate_ids
-            .iter()
-            .filter_map(|id| candidates.get(id.as_str()).copied())
-        {
-            let heard: String = archive
-                .asr
-                .iter()
-                .filter(|seg| {
-                    seg.position_verified
-                        && range.start().value() <= seg.range.start().value()
-                        && seg.range.end().value() <= range.end().value()
-                })
-                .map(|seg| seg.text.as_str())
-                .collect();
-            if !heard.is_empty() {
-                let complete = complete(dialogue_id, &heard);
-                add(dialogue_id, Take { range, complete });
-            }
-        }
-    }
-    for seg in &archive.asr {
-        let heard = fold_text(&seg.text);
-        let line = seg
-            .dialogue_id
-            .as_deref()
-            .or(seg.raw_dialogue_id.as_deref())
-            .or_else(|| by_text.get(&heard).copied().flatten());
-        if let Some(line) = line {
-            add(
-                line,
-                Take {
-                    range: seg.range,
-                    complete: seg.position_verified && complete(line, &seg.text),
-                },
-            );
-            continue;
-        }
-        for (line, _) in text_of
-            .iter()
-            .filter(|(_, text)| shares_reading(text, &heard))
-        {
-            add(
-                line,
-                Take {
-                    range: seg.range,
-                    complete: false,
-                },
-            );
-        }
-    }
-    for takes in takes.values_mut() {
-        takes.sort_unstable_by_key(|take| range_key(take.range));
-    }
-    Ok(takes)
-}
-
-fn in_script_order(starts: &[i64]) -> Vec<bool> {
-    let count = starts.len();
-    let mut before = vec![1usize; count];
-    let mut after = vec![1usize; count];
-    for i in 0..count {
-        for j in 0..i {
-            if starts[j] < starts[i] {
-                before[i] = before[i].max(before[j] + 1);
-            }
-        }
-    }
-    for i in (0..count).rev() {
-        for j in i + 1..count {
-            if starts[i] < starts[j] {
-                after[i] = after[i].max(after[j] + 1);
-            }
-        }
-    }
-    let longest = before.iter().copied().max().unwrap_or(0);
-    let on_longest = |i: usize| before[i] + after[i] == longest + 1;
-    let mut ranks = vec![0usize; longest + 1];
-    for i in (0..count).filter(|&i| on_longest(i)) {
-        ranks[before[i]] += 1;
-    }
-    (0..count)
-        .map(|i| on_longest(i) && ranks[before[i]] == 1)
-        .collect()
-}
-
-fn boundary_ids(boundaries: &[Boundary]) -> io::Result<BTreeMap<i64, Id>> {
+pub(super) fn boundary_ids(boundaries: &[Boundary]) -> io::Result<BTreeMap<i64, Id>> {
     boundaries
         .iter()
         .map(|boundary| Ok((boundary.frame, id(boundary.id.clone())?)))
         .collect()
 }
 
-fn crosses_marker(marker_points: &[i64], range: SourceRange) -> bool {
+pub(super) fn crosses_marker(marker_points: &[i64], range: SourceRange) -> bool {
     let next = marker_points.partition_point(|&frame| frame <= range.start().value());
     marker_points
         .get(next)
         .is_some_and(|&frame| frame < range.end().value())
 }
 
-fn dropped(reason: DropReasonV3, content: Option<DropContent>, note: &str) -> SegmentKindV3 {
+pub(super) fn dropped(
+    reason: DropReasonV3,
+    content: Option<DropContent>,
+    note: &str,
+) -> SegmentKindV3 {
     SegmentKindV3::Drop {
         reason,
         content,
@@ -675,7 +442,7 @@ fn dropped(reason: DropReasonV3, content: Option<DropContent>, note: &str) -> Se
     }
 }
 
-fn quiet_waits(
+pub(super) fn quiet_waits(
     vacant: &DisjointSpans<Source>,
     envelope: &Envelope,
     audible: &DisjointSpans<Source>,
@@ -698,276 +465,6 @@ fn quiet_waits(
 }
 
 impl Plan {
-    pub fn propose(
-        &self,
-        archive: &Archive,
-        script: &Script,
-        envelope: &Envelope,
-        slots: Option<&BTreeMap<Id, usize>>,
-        cached: &BTreeMap<Span, FactClass>,
-    ) -> io::Result<Proposal> {
-        let source = &archive.source;
-        let end = source.frame_count();
-        let clock = source.clock();
-        let rate = i64::from(clock.rate().hz());
-        let edges = boundary_ids(&self.boundaries)?;
-        let issued = |r: SourceRange| {
-            edges.contains_key(&r.start().value()) && edges.contains_key(&r.end().value())
-        };
-
-        let takes = line_takes(archive, script)?;
-        let mut unadopted_lines = Vec::new();
-        let mut refuse = |line: &str, reason| {
-            unadopted_lines.push(UnadoptedLine {
-                line_id: line.to_owned(),
-                reason,
-            });
-        };
-        let mut last_takes: Vec<(&str, Take)> = Vec::new();
-        for line in self.evidence.dialogue_lines.iter().map(Id::as_str) {
-            match takes.get(line).and_then(|takes| takes.last()) {
-                Some(last) => last_takes.push((line, *last)),
-                None => refuse(line, UnadoptedReason::NoVerifiedTake),
-            }
-        }
-        let starts: Vec<i64> = last_takes
-            .iter()
-            .map(|(_, take)| take.range.start().value())
-            .collect();
-        let mut ordered: Vec<(&str, SourceRange)> = Vec::with_capacity(last_takes.len());
-        for ((line, Take { range, complete }), in_order) in
-            last_takes.into_iter().zip(in_script_order(&starts))
-        {
-            let reason = if !archive.matching_lines.contains(line) {
-                UnadoptedReason::CoverageNotMatched
-            } else if !complete {
-                UnadoptedReason::LastTakeIncomplete
-            } else if crosses_marker(&self.marker_points, range) {
-                UnadoptedReason::LastTakeCrossesMarker
-            } else if !issued(range) {
-                UnadoptedReason::LastTakeEdgeNotIssued
-            } else if !in_order {
-                UnadoptedReason::OutOfScriptOrder
-            } else if ordered
-                .last()
-                .is_some_and(|(_, last)| last.end().value() > range.start().value())
-            {
-                UnadoptedReason::TakesOverlap
-            } else {
-                ordered.push((line, range));
-                continue;
-            };
-            refuse(line, reason);
-        }
-
-        let script_index: BTreeMap<&str, usize> = script
-            .lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| (line.id.as_str(), index))
-            .collect();
-        let bound: Vec<SourceRange> = takes.values().flatten().map(|take| take.range).collect();
-        let isolated = |left: &(&str, SourceRange), right: &(&str, SourceRange)| {
-            let (from, to) = (left.1.end().value(), right.1.start().value());
-            let performed = script_index
-                .get(left.0)
-                .zip(script_index.get(right.0))
-                .is_some_and(|(&a, &b)| {
-                    script.lines[a..b]
-                        .iter()
-                        .any(|line| matches!(line.kind, LineKind::Performance(_)))
-                });
-            to - from >= DISTANT_TAKE_SECONDS * rate
-                && !performed
-                && archive.asr.iter().any(|seg| {
-                    from <= seg.range.start().value()
-                        && seg.range.end().value() <= to
-                        && !bound
-                            .iter()
-                            .any(|known| known.intersects(seg.range).unwrap_or(false))
-                })
-        };
-        let suspect = ordered
-            .windows(2)
-            .rposition(|pair| matches!(pair, [left, right] if isolated(left, right)))
-            .filter(|&index| (index + 1) * 2 < ordered.len())
-            .map_or(0, |index| index + 1);
-        for (line, _) in ordered.drain(..suspect) {
-            refuse(line, UnadoptedReason::IsolatedBeforeUnboundSpeech);
-        }
-
-        let mut occupied =
-            DisjointSpans::new(clock, ordered.iter().map(|(_, r)| *r).collect()).or_invalid()?;
-        let claim = |occupied: &mut DisjointSpans<Source>, range| -> io::Result<bool> {
-            if occupied.intersects(range).or_invalid()? {
-                return Ok(false);
-            }
-            *occupied = occupied
-                .union(&DisjointSpans::new(clock, vec![range]).or_invalid()?)
-                .or_invalid()?;
-            Ok(true)
-        };
-        let mut pieces: Vec<(SourceRange, SegmentKindV3)> = Vec::new();
-        let mut raw_annotations: Vec<(&str, Span, &'static str)> = Vec::new();
-        for &(line, range) in &ordered {
-            raw_annotations.push((line, frames(range), "dialogue_ctc"));
-            pieces.push((
-                range,
-                SegmentKindV3::Use {
-                    order: None,
-                    attenuation_db: None,
-                    lines: vec![id(line.to_owned())?],
-                    performance_lines: vec![],
-                    note: Some("最終完全テイク自動採用案".into()),
-                },
-            ));
-        }
-        for &(line, _) in &ordered {
-            for earlier in takes.get(line).into_iter().flatten().rev().skip(1) {
-                if !issued(earlier.range)
-                    || crosses_marker(&self.marker_points, earlier.range)
-                    || !claim(&mut occupied, earlier.range)?
-                {
-                    continue;
-                }
-                raw_annotations.push((line, frames(earlier.range), "retake_ctc"));
-                pieces.push((
-                    earlier.range,
-                    SegmentKindV3::Drop {
-                        reason: DropReasonV3::Retake,
-                        content: None,
-                        heard: None,
-                        replaced_by: Some(id(line.to_owned())?),
-                        in_place: false,
-                        lines: vec![id(line.to_owned())?],
-                        performance_lines: vec![],
-                        note: Some("最終テイクで置換された先行テイク".into()),
-                    },
-                ));
-            }
-        }
-
-        let mut evidenced: BTreeSet<Id> = BTreeSet::new();
-        for (&span, &class) in cached {
-            let range = source_range(source, span)?;
-            let drop =
-                |reason, content| dropped(reason, Some(content), "区間の聴取記録に基づく不採用案");
-            let kind = match class {
-                FactClass::Silence => drop(DropReasonV3::Wait, DropContent::Silence),
-                FactClass::Noise => drop(DropReasonV3::Noise, DropContent::Noise),
-                FactClass::Staff => drop(DropReasonV3::Staff, DropContent::Staff),
-                FactClass::Breath => drop(DropReasonV3::Noise, DropContent::Breath),
-                FactClass::Performance => SegmentKindV3::Unreviewed {
-                    note: Some("演技として聴取済み。採否を決める".into()),
-                },
-                FactClass::Unknown => continue,
-            };
-            if issued(range) && claim(&mut occupied, range)? {
-                evidenced.insert(draft_id(span)?);
-                pieces.push((range, kind));
-            }
-        }
-
-        let extent = SourceRange::from_values(clock, 0, end).or_invalid()?;
-        let full = DisjointSpans::new(clock, vec![extent]).or_invalid()?;
-        pieces.extend(quiet_waits(
-            &full.difference(&occupied).or_invalid()?,
-            envelope,
-            &self.evidence.audible_spans,
-            &edges.keys().copied().collect(),
-        )?);
-
-        let raw_segments = draft_segments(end, &edges, pieces, &BTreeSet::new())?;
-        let segments_before_merge = raw_segments.len();
-        let mut coalesced = coalesce_segments(raw_segments, &evidenced, slots)?;
-        let segments_after_merge = coalesced.len();
-
-        let frame_of: BTreeMap<&str, i64> = self
-            .boundaries
-            .iter()
-            .map(|b| (b.id.as_str(), b.frame))
-            .collect();
-        let uses: BTreeMap<Id, Id> = coalesced
-            .iter()
-            .filter_map(|seg| match &seg.kind {
-                SegmentKindV3::Use { lines, .. } => Some((lines, &seg.id)),
-                _ => None,
-            })
-            .flat_map(|(lines, segment)| {
-                lines
-                    .iter()
-                    .map(move |line| (line.clone(), segment.clone()))
-            })
-            .collect();
-        let mut retake_drops = 0usize;
-        let mut unreviewed_segments = 0usize;
-        for seg in &mut coalesced {
-            match &mut seg.kind {
-                SegmentKindV3::Drop {
-                    reason: DropReasonV3::Retake,
-                    replaced_by,
-                    ..
-                } => {
-                    retake_drops += 1;
-                    if let Some(segment) = replaced_by.as_ref().and_then(|line| uses.get(line)) {
-                        *replaced_by = Some(segment.clone());
-                    }
-                }
-                SegmentKindV3::Unreviewed { .. } => unreviewed_segments += 1,
-                _ => {}
-            }
-        }
-
-        let mut annotations = Vec::with_capacity(raw_annotations.len());
-        for (line, [start, stop], kind) in raw_annotations {
-            if let Some(seg) = coalesced.iter().find(|seg| {
-                frame_of[seg.start.as_str()] <= start && stop <= frame_of[seg.end.as_str()]
-            }) {
-                annotations.push(SegmentAnnotationV3 {
-                    line_id: id(line.to_owned())?,
-                    segment_id: seg.id.clone(),
-                    source_frames: [start, stop],
-                    kind: Some(kind.into()),
-                });
-            }
-        }
-        let allocations = ordered
-            .iter()
-            .map(|&(line, range)| {
-                let line = id(line.to_owned())?;
-                Ok(SegmentAllocation {
-                    segment: uses
-                        .get(&line)
-                        .cloned()
-                        .ok_or_else(|| invalid("採用した台詞の区間がありません"))?,
-                    utterance_id: line,
-                    source: range,
-                })
-            })
-            .collect::<io::Result<_>>()?;
-
-        let ledger = EditLedgerV3::new(
-            source.clone(),
-            archive.marker.clone(),
-            self.draft.boundaries().clone(),
-            coalesced,
-            vec![],
-        )
-        .and_then(|l| l.with_annotations(annotations))
-        .or_invalid()?;
-
-        Ok(Proposal {
-            ledger,
-            allocations,
-            segments_before_merge,
-            segments_after_merge,
-            adopted_lines: ordered.iter().map(|(line, _)| (*line).to_owned()).collect(),
-            unadopted_lines,
-            retake_drops,
-            unreviewed_segments,
-        })
-    }
-
     pub fn from_archive(
         archive: &Archive,
         script: &Script,
@@ -1311,7 +808,7 @@ fn recovered_reading_edges(archive: &Archive) -> io::Result<RecoveredReadingEdge
     })
 }
 
-fn unique_line_text(script: &Script) -> BTreeMap<String, Option<&str>> {
+pub(super) fn unique_line_text(script: &Script) -> BTreeMap<String, Option<&str>> {
     let mut lines = BTreeMap::new();
     for line in &script.lines {
         if let LineKind::Dialogue(text) = &line.kind {
@@ -1439,15 +936,15 @@ fn short_requests(
     Ok(short)
 }
 
-fn id(text: String) -> io::Result<Id> {
+pub(super) fn id(text: String) -> io::Result<Id> {
     Id::parse(text).map_err(|error| invalid(format!("{error:?}")))
 }
 
-fn draft_id([start, end]: Span) -> io::Result<Id> {
+pub(super) fn draft_id([start, end]: Span) -> io::Result<Id> {
     id(format!("draft:{start}:{end}"))
 }
 
-fn draft_segments(
+pub(super) fn draft_segments(
     end: i64,
     edges: &BTreeMap<i64, Id>,
     mut pieces: Vec<(SourceRange, SegmentKindV3)>,
@@ -1492,126 +989,8 @@ fn draft_segments(
     Ok(segments)
 }
 
-fn push_unique(target: &mut Vec<Id>, items: Vec<Id>) {
-    for item in items {
-        if !target.contains(&item) {
-            target.push(item);
-        }
-    }
-}
-
-fn coalesce_segments(
-    segments: Vec<SegmentV3>,
-    evidenced: &BTreeSet<Id>,
-    slots: Option<&BTreeMap<Id, usize>>,
-) -> io::Result<Vec<SegmentV3>> {
-    let contiguous = |left: &[Id], right: &[Id]| {
-        let (Some(slots), Some(left), Some(right)) = (slots, left.last(), right.first()) else {
-            return true;
-        };
-        matches!((slots.get(left), slots.get(right)), (Some(a), Some(b)) if a.abs_diff(*b) <= 1)
-    };
-    let mut previous_evidenced = false;
-    let mut merged: Vec<SegmentV3> = Vec::with_capacity(segments.len());
-    for seg in segments {
-        let bounded = evidenced.contains(&seg.id);
-        let across_evidence = std::mem::replace(&mut previous_evidenced, bounded) || bounded;
-        let can_merge = !across_evidence
-            && match (merged.last(), &seg.kind) {
-                (
-                    Some(SegmentV3 {
-                        kind:
-                            SegmentKindV3::Use {
-                                order: None,
-                                attenuation_db: a,
-                                lines: left,
-                                ..
-                            },
-                        ..
-                    }),
-                    SegmentKindV3::Use {
-                        order: None,
-                        attenuation_db: b,
-                        lines: right,
-                        ..
-                    },
-                ) => a == b && contiguous(left, right),
-                (
-                    Some(SegmentV3 {
-                        kind:
-                            SegmentKindV3::Drop {
-                                reason: r1,
-                                content: c1,
-                                heard: None,
-                                replaced_by: rb1,
-                                in_place: ip1,
-                                performance_lines: p1,
-                                ..
-                            },
-                        ..
-                    }),
-                    SegmentKindV3::Drop {
-                        reason: r2,
-                        content: c2,
-                        heard: None,
-                        replaced_by: rb2,
-                        in_place: ip2,
-                        performance_lines: p2,
-                        ..
-                    },
-                ) => {
-                    r1 == r2
-                        && c1 == c2
-                        && rb1 == rb2
-                        && ip1 == ip2
-                        && p1.is_empty()
-                        && p2.is_empty()
-                }
-                (
-                    Some(SegmentV3 {
-                        kind: SegmentKindV3::Unreviewed { .. },
-                        ..
-                    }),
-                    SegmentKindV3::Unreviewed { .. },
-                ) => true,
-                _ => false,
-            };
-        if can_merge {
-            let last = merged.last_mut().expect("nonempty merged");
-            last.end = seg.end;
-            match (&mut last.kind, seg.kind) {
-                (
-                    SegmentKindV3::Use {
-                        lines: l1,
-                        performance_lines: p1,
-                        ..
-                    },
-                    SegmentKindV3::Use {
-                        lines: l2,
-                        performance_lines: p2,
-                        ..
-                    },
-                ) => {
-                    push_unique(l1, l2);
-                    push_unique(p1, p2);
-                }
-                (SegmentKindV3::Drop { lines: l1, .. }, SegmentKindV3::Drop { lines: l2, .. }) => {
-                    push_unique(l1, l2);
-                }
-                _ => {}
-            }
-        } else {
-            merged.push(seg);
-        }
-    }
-    for (idx, seg) in merged.iter_mut().enumerate() {
-        seg.id = id(format!("seg-{:04}", idx + 1))?;
-    }
-    Ok(merged)
-}
-
 #[cfg(test)]
-mod recovery_tests {
+pub(super) mod recovery_tests {
     use super::*;
     use crate::commands::map::archive::RecoveredReadReference;
     use crate::commands::map::archive::RefinedRead;
@@ -1621,7 +1000,7 @@ mod recovery_tests {
         time::{Clock, SampleRate, Source},
     };
 
-    fn archive(recovery: Option<(&str, Vec<usize>)>) -> Archive {
+    pub(crate) fn archive(recovery: Option<(&str, Vec<usize>)>) -> Archive {
         let clock = Clock::<Source>::new(7, SampleRate::new(48_000).unwrap()).unwrap();
         let raw = BindingInput {
             work_id: "work".into(),
@@ -1662,115 +1041,6 @@ mod recovery_tests {
     }
 
     #[test]
-    fn a_take_is_complete_only_when_both_ends_of_the_line_were_read() {
-        let line = "はじめのことばをよみます";
-        for (heard, expected) in [
-            (line, true),
-            ("はじめのことばよみます", true),
-            ("はじめのことばを", false),
-            ("ことばをよみます", false),
-            ("じめのことばをよみます", false),
-            ("はじめのことばをよみま", false),
-            ("べつのはなし", false),
-            ("", false),
-        ] {
-            assert_eq!(spoken_completely(line, heard), expected, "{heard}");
-        }
-        assert!(shares_reading(line, "はじめのこと"));
-        assert!(!shares_reading(line, "はじ"));
-    }
-
-    #[test]
-    fn a_refined_read_is_complete_only_when_its_recognized_text_is() {
-        let line = "はじめのことばをよみます";
-        let script = script(line);
-        let last = |text: &str, verified: bool, indices: Vec<usize>| {
-            let mut archive = archive(None);
-            archive.asr[0].text = text.into();
-            archive.asr[0].dialogue_id = None;
-            archive.asr[0].raw_dialogue_id = None;
-            archive.asr[0].position_verified = verified;
-            archive.refined[0].asr_indices = indices;
-            let takes = line_takes(&archive, &script).unwrap();
-            takes["L2"].last().unwrap().complete
-        };
-        assert!(last(line, true, vec![0]));
-        assert!(!last(line, false, vec![0]));
-        assert!(!last(line, true, vec![]));
-        assert!(!last(line, true, vec![0, 9]));
-        for clipped in ["じめのことばをよみます", "はじめのことばをよみま"] {
-            assert!(!last(clipped, true, vec![0]), "{clipped}");
-        }
-    }
-
-    #[test]
-    fn only_takes_that_every_script_ordering_keeps_are_adopted() {
-        for (starts, expected) in [
-            (&[10, 20, 30][..], &[true, true, true][..]),
-            (&[10, 20, 5, 30, 40], &[true, true, false, true, true]),
-            (&[30, 5], &[false, false]),
-            (&[], &[]),
-        ] {
-            assert_eq!(in_script_order(starts), expected, "{starts:?}");
-        }
-    }
-
-    #[test]
-    fn segments_merge_neither_across_evidence_nor_across_another_speaker() {
-        let clock = Clock::<Source>::new(7, SampleRate::new(48_000).unwrap()).unwrap();
-        let edges: BTreeMap<i64, Id> = (0..=4)
-            .map(|frame| (frame, Id::parse(format!("b{frame}")).unwrap()))
-            .collect();
-        let line = |name: &str| Id::parse(name.to_owned()).unwrap();
-        let pieces = |kinds: Vec<SegmentKindV3>| {
-            let pieces = kinds
-                .into_iter()
-                .zip(0..)
-                .map(|(kind, at)| (SourceRange::from_values(clock, at, at + 1).unwrap(), kind))
-                .collect();
-            draft_segments(4, &edges, pieces, &BTreeSet::new()).unwrap()
-        };
-        let wait = SegmentKindV3::Drop {
-            reason: DropReasonV3::Wait,
-            content: None,
-            heard: None,
-            replaced_by: None,
-            in_place: false,
-            lines: vec![],
-            performance_lines: vec![],
-            note: None,
-        };
-        let waits = pieces(vec![wait; 4]);
-        let evidenced = BTreeSet::from([draft_id([1, 2]).unwrap()]);
-        for (evidenced, expected) in [(&BTreeSet::new(), 1), (&evidenced, 3)] {
-            let merged = coalesce_segments(waits.clone(), evidenced, None).unwrap();
-            assert_eq!(merged.len(), expected);
-        }
-
-        let uses = pieces(
-            ["L1", "L2", "L3", "L4"]
-                .map(|name| SegmentKindV3::Use {
-                    order: None,
-                    attenuation_db: None,
-                    lines: vec![line(name)],
-                    performance_lines: vec![],
-                    note: None,
-                })
-                .into(),
-        );
-        let slots = BTreeMap::from([
-            (line("L1"), 0),
-            (line("L2"), 1),
-            (line("L3"), 3),
-            (line("L4"), 4),
-        ]);
-        for (slots, expected) in [(None, 1), (Some(&slots), 2)] {
-            let merged = coalesce_segments(uses.clone(), &BTreeSet::new(), slots).unwrap();
-            assert_eq!(merged.len(), expected);
-        }
-    }
-
-    #[test]
     fn a_completed_prefix_suppresses_only_the_displaced_reading_edge() {
         let with_recovery = archive(Some(("prefix", vec![0])));
         let RecoveredReadingEdges {
@@ -1794,7 +1064,7 @@ mod recovery_tests {
         assert!(superseded.is_empty() && lexical.is_empty());
     }
 
-    fn script(dialogue: &str) -> Script {
+    pub(crate) fn script(dialogue: &str) -> Script {
         Script {
             compiled: None,
             readings: Default::default(),

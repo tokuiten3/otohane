@@ -27,6 +27,7 @@ mod clips;
 mod dialogue;
 mod evidence;
 mod planning;
+mod proposal;
 mod review;
 pub use review::ReviewQuestion;
 #[cfg(test)]
@@ -209,14 +210,14 @@ pub(crate) fn propose_lane(
         }
         reader.seek_frame(0)?;
         let (envelope, _) = audio::Envelope::load_or_measure(reader, sha256, frames, &cache)?;
-        Plan::from_archive(
+        let plan = Plan::from_archive(
             &archive,
             &script,
             &envelope,
             activity_boundaries,
             &work.project,
-        )?
-        .propose(&archive, &script, &envelope, slots.as_ref(), &cached)
+        )?;
+        proposal::propose(&plan, &archive, &script, &envelope, slots.as_ref(), &cached)
     })?;
     Ok(LaneProposal {
         summary: serde_json::json!({
