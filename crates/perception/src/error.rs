@@ -140,3 +140,32 @@ impl From<otohane_persistence::Error> for Error {
 }
 
 pub type Result<T = ()> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_that_json_reports_expose_stay_stable() {
+        for (kind, code) in [
+            (ErrorKind::UnsafeHome, "unsafe_home"),
+            (ErrorKind::UnsafeTempRoot, "unsafe_temp_root"),
+            (ErrorKind::UnsafeRootAlias, "unsafe_root_alias"),
+            (ErrorKind::UnsafeRootOverlap, "unsafe_root_overlap"),
+            (ErrorKind::UnsafePermissions, "unsafe_permissions"),
+            (ErrorKind::InvalidMachine, "invalid_machine"),
+            (ErrorKind::SetupBusy, "setup_busy"),
+            (ErrorKind::CloudAsrUnavailable, "cloud_asr_unavailable"),
+            (ErrorKind::CloudAsrAuth, "cloud_asr_auth_error"),
+            (ErrorKind::CloudAsrConfig, "cloud_asr_config_error"),
+            (ErrorKind::CloudAsrRejected, "cloud_asr_rejected"),
+            (ErrorKind::CloudAsrRequest, "cloud_asr_request_error"),
+            (ErrorKind::RuntimeUnavailable, "RuntimeUnavailable"),
+            (ErrorKind::StageTimeout, "StageTimeout"),
+            (ErrorKind::BatchCancelled, "BatchCancelled"),
+            (ErrorKind::Signal, "Signal"),
+        ] {
+            assert_eq!(kind.code(), code);
+        }
+    }
+}

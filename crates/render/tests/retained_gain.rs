@@ -4,8 +4,12 @@ pub mod qc_support;
 use qc_support::{material, measured_value, voice, write_pcm16};
 use std::{collections::BTreeMap, fs, path::Path};
 
-use otohane_io::work::{PrepareOptions, PreparedTrack, Work};
+use otohane_io::work::{
+    load_gain_reference, save_gain_reference, PreparationContext, PrepareOptions, PreparedTrack,
+    Work,
+};
 use otohane_plan::{
+    edit::GainReference,
     gain_plan::{GainInputIssue, GainOutcome},
     interval::{DisjointSpans, SourceRange},
     time::Clock,
@@ -70,7 +74,7 @@ fn retained_bodies_feed_one_loudness_meter_and_the_full_work_gain() {
                 catalog: &[],
                 sync_profile: None,
             },
-            &otohane_io::work::PreparationContext::discover(),
+            &PreparationContext::discover(),
         )
         .unwrap()
     };
@@ -196,6 +200,69 @@ fn retained_bodies_feed_one_loudness_meter_and_the_full_work_gain() {
         .to_string()
         .contains("differs from the recorded SHA-256"));
     println!("cached Tr2 gain preserves both floating-point values and the PCM SHA; replaced source refused on lookup");
+}
+
+#[test]
+fn later_tracks_keep_the_frozen_reference_and_stop_above_its_ceiling() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("otohane.yaml"), b"schema: otohane.work.v1\nwork_id: synthetic\noutput: out\nscript: script.txt\ntracks:\n  - id: Tr1\n    audio: {edit: quiet.wav}\n  - id: Tr2\n    audio: {edit: softer.wav}\n  - id: Tr3\n    audio: {edit: spiked.wav}\n").unwrap();
+    fs::write(root.join("script.txt"), "合成入力\n").unwrap();
+    write_wave(&root.join("quiet.wav"), 1000, 2);
+    write_wave(&root.join("softer.wav"), 900, 2);
+    let mut spiked: Vec<i16> = (0..48_000)
+        .map(|frame| if frame % 48 < 24 { 1000 } else { -1000 })
+        .collect();
+    spiked[100] = i16::MAX;
+    write_pcm16(&root.join("spiked.wav"), &spiked, 1);
+    let work = Work::load(root).unwrap();
+    let session = RetainedMeasurementCache::default();
+    let measure = |track: usize, reference: Option<&GainReference>| {
+        let prepared = work
+            .prepare_lane(
+                &work.tracks[track],
+                PrepareOptions {
+                    clock_id: 1,
+                    catalog_path: None,
+                    catalog: &[],
+                    sync_profile: None,
+                },
+                &PreparationContext::discover(),
+            )
+            .unwrap();
+        RetainedMeasurer {
+            work: &work,
+            cache: None,
+            session: &session,
+            verified: None,
+        }
+        .track_with_reference(
+            &RetainedTrack {
+                snapshot: &prepared.snapshot,
+                ir: &retained(&prepared),
+            },
+            -23.0,
+            reference,
+        )
+    };
+    let frozen = measure(0, None).unwrap().1.unwrap();
+    assert_eq!(frozen.output_lufs, -23.0);
+    assert_eq!(frozen.peak_ceiling_dbfs, -1.0);
+    let path = root.join("gain-reference.json");
+    save_gain_reference(&path, &frozen).unwrap();
+    let reloaded = load_gain_reference(&path).unwrap().unwrap();
+    assert_eq!(reloaded, frozen);
+    let (evidence, reference) = measure(1, Some(&reloaded)).unwrap();
+    assert_eq!(reference, Some(frozen));
+    let GainOutcome::Ready(gain) = evidence.outcome else {
+        panic!("a softer track must fit under the frozen reference");
+    };
+    assert_eq!(gain.median_lufs, frozen.voice_median_lufs);
+    let overflow = measure(2, Some(&reloaded)).unwrap_err();
+    assert!(
+        overflow.to_string().contains("gain_reference_unreachable"),
+        "{overflow}"
+    );
 }
 
 fn measure(
