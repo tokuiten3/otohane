@@ -6,13 +6,27 @@ use crate::{
 use otohane_foundation::config::FadeParams;
 use otohane_plan::interval::SourceRange;
 use serde_json::Value;
-use std::{collections::BTreeMap, io};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
 
 struct Turn {
     speaker: String,
     utterance: String,
     role: String,
     relative_onset: i64,
+}
+
+impl Turn {
+    fn new(node: &Value, speaker: &str, role: &str, relative_onset: i64) -> io::Result<Self> {
+        Ok(Self {
+            speaker: speaker.into(),
+            utterance: field(node, "id")?.into(),
+            role: role.into(),
+            relative_onset,
+        })
+    }
 }
 
 struct Utterance {
@@ -77,6 +91,224 @@ fn field<'a>(value: &'a Value, key: &str) -> io::Result<&'a str> {
     value[key]
         .as_str()
         .ok_or_else(|| invalid(format!("missing timeline {key}")))
+}
+
+impl LaneInput<'_> {
+    fn omits(&self, line: &str) -> bool {
+        self.ledger
+            .edit()
+            .omitted_lines()
+            .iter()
+            .any(|o| o.line_id.as_str() == line)
+    }
+
+    fn clips(&self) -> io::Result<BTreeMap<String, Vec<Clip>>> {
+        let mut bodies = self
+            .ir
+            .as_ref()
+            .map(|ir| {
+                ir.items()
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, item)| item.voice().map(|c| (i, c)))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        bodies.sort_by_key(|(_, body)| body.source().start().value());
+        let audible = self
+            .edges
+            .as_ref()
+            .map(|[measured, quiet, _]| measured.difference(quiet).map(|sound| (measured, sound)))
+            .transpose()
+            .map_err(invalid)?;
+        let mut parts = BTreeMap::<String, Vec<Clip>>::new();
+        for allocation in self.ledger.allocations() {
+            let id = allocation.utterance_id.as_str();
+            let clips = parts.entry(id.into()).or_default();
+            let src = [
+                allocation.source.start().value(),
+                allocation.source.end().value(),
+            ];
+            let mut pieces = Vec::new();
+            if self.ir.is_some() {
+                let first = bodies.partition_point(|(_, c)| c.source().end().value() <= src[0]);
+                for &(index, body) in bodies[first..]
+                    .iter()
+                    .take_while(|(_, c)| c.source().start().value() < src[1])
+                {
+                    let a = src[0].max(body.source().start().value());
+                    let b = src[1].min(body.source().end().value());
+                    if a < b {
+                        pieces.push(([a, b], Some((index, body))));
+                    }
+                }
+            } else {
+                pieces.push((src, None));
+            }
+            for (src, part) in pieces {
+                let mut start = clips.last().map_or(0, |c| c.program[1]);
+                let (mut fade_in, mut fade_out) = (0, 0);
+                if let (Some(ir), Some((index, body))) = (&self.ir, part) {
+                    use otohane_plan::timeline::SeamTransition;
+                    if src[0] == body.source().start().value() {
+                        if let Some(prev) = index.checked_sub(1).and_then(|i| ir.items().get(i)) {
+                            if prev.voice().is_none() && !clips.is_empty() {
+                                start = add(start, prev.program().len())?;
+                            }
+                        }
+                        if let Some(SeamTransition::Ramps { right: Some(f), .. }) = index
+                            .checked_sub(1)
+                            .and_then(|i| ir.seams().get(i))
+                            .map(|s| s.transition)
+                        {
+                            fade_in = f.range.len().min(src[1] - src[0]);
+                        }
+                    }
+                    if src[1] == body.source().end().value() {
+                        if let Some(SeamTransition::Ramps { left: Some(f), .. }) =
+                            ir.seams().get(index).map(|s| s.transition)
+                        {
+                            fade_out = f.range.len().min(src[1] - src[0] - fade_in);
+                        }
+                    }
+                }
+
+                let end = add(start, src[1] - src[0])?;
+                let acoustic = audible
+                    .as_ref()
+                    .filter(|(measured, _)| intersecting(measured.spans(), src).next().is_some())
+                    .map(|(_, sound)| intersecting(sound.spans(), src).collect());
+                clips.push(Clip {
+                    speech: self
+                        .speech
+                        .get(id)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|&range| clipped(range, src))
+                        .collect(),
+                    acoustic,
+                    fade_in,
+                    fade_out,
+                    segment: allocation.segment.as_str().into(),
+                    utterance_id: id.into(),
+                    block_id: String::new(),
+                    role: String::new(),
+                    source: src,
+                    program: [start, end],
+                });
+            }
+        }
+        Ok(parts)
+    }
+
+    fn pauses_before(&self) -> impl Iterator<Item = (i64, i64)> + '_ {
+        self.ir.iter().flat_map(|ir| {
+            ir.items().windows(2).filter_map(|pair| {
+                let next = pair[1].voice()?;
+                pair[0]
+                    .voice()
+                    .is_none()
+                    .then(|| (next.source().start().value(), pair[0].program().len()))
+            })
+        })
+    }
+}
+
+fn unison_rows(block: &Value) -> io::Result<Vec<(&str, Vec<Turn>)>> {
+    block["lines"]
+        .as_array()
+        .ok_or_else(|| invalid("invalid unison"))?
+        .iter()
+        .map(|line| {
+            let turns = line["voices"]
+                .as_object()
+                .ok_or_else(|| invalid("invalid unison voices"))?
+                .iter()
+                .map(|(speaker, voice)| Turn::new(voice, speaker, "peer", 0))
+                .collect::<io::Result<_>>()?;
+            Ok((field(line, "id")?, turns))
+        })
+        .collect()
+}
+
+fn parallel_turns(
+    block: &Value,
+    inputs: &BTreeMap<String, LaneInput<'_>>,
+    parts: &BTreeMap<String, Utterance>,
+    rate: u32,
+) -> io::Result<Vec<Turn>> {
+    let lead = &block["lead"];
+    let mut turns = vec![Turn::new(lead, field(lead, "speaker")?, "lead", 0)?];
+    for child in block["concurrent"]
+        .as_array()
+        .ok_or_else(|| invalid("invalid parallel"))?
+    {
+        let anchor_offset = match field(child, "anchor")? {
+            "start" => 0,
+            anchor => cue_offset(lead, anchor, inputs, parts)?,
+        };
+        let offset = add(
+            anchor_offset,
+            frames(child["offset_ms"].as_f64().unwrap_or(0.) / 1000., rate)?,
+        )?;
+        turns.push(Turn::new(
+            child,
+            field(child, "speaker")?,
+            field(child, "role")?,
+            offset,
+        )?);
+    }
+    Ok(turns)
+}
+
+fn cue_offset(
+    lead: &Value,
+    anchor: &str,
+    inputs: &BTreeMap<String, LaneInput<'_>>,
+    parts: &BTreeMap<String, Utterance>,
+) -> io::Result<i64> {
+    let lead_id = field(lead, "id")?;
+    let cue = anchor
+        .strip_prefix("cue:")
+        .ok_or_else(|| invalid("invalid parallel cue"))?;
+    let candidates = inputs[field(lead, "speaker")?]
+        .cue_candidates
+        .get(&format!("{lead_id}:cue:{cue}"))
+        .ok_or_else(|| invalid("unresolved parallel cue anchor"))?;
+    let lead = parts
+        .get(lead_id)
+        .ok_or_else(|| invalid("missing parallel lead"))?;
+    let points = candidates
+        .iter()
+        .flat_map(|&point| {
+            lead.clips
+                .iter()
+                .filter(move |clip| clip.source[0] <= point && point < clip.source[1])
+                .map(move |clip| clip.program_frame(point))
+        })
+        .collect::<BTreeSet<_>>();
+    match points.first() {
+        Some(point) if points.len() == 1 => Ok(point - lead.onset(true)),
+        _ => Err(invalid("unresolved parallel cue anchor")),
+    }
+}
+
+fn overrun_limit_ms(block: &Value) -> Option<f64> {
+    block["max_overrun_ms"].as_f64().or_else(|| {
+        block["concurrent"]
+            .as_array()?
+            .iter()
+            .any(|c| c["role"] == "overlay")
+            .then_some(2000.)
+    })
+}
+
+struct StandaloneGap {
+    block: String,
+    event: String,
+    at: i64,
+    end: i64,
+    length: i64,
 }
 
 impl Lane {
@@ -161,105 +393,7 @@ impl Timeline {
                     crossfades: BTreeMap::new(),
                 },
             );
-            let mut bodies = input
-                .ir
-                .as_ref()
-                .map(|ir| {
-                    ir.items()
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, item)| item.voice().map(|c| (i, c)))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            bodies.sort_by_key(|(_, body)| body.source().start().value());
-            let audible = input
-                .edges
-                .as_ref()
-                .map(|[measured, quiet, _]| {
-                    measured.difference(quiet).map(|sound| (measured, sound))
-                })
-                .transpose()
-                .map_err(invalid)?;
-            for allocation in input.ledger.allocations() {
-                let id = allocation.utterance_id.as_str();
-                let clips = parts.entry(id.into()).or_default();
-                let src = [
-                    allocation.source.start().value(),
-                    allocation.source.end().value(),
-                ];
-                let mut pieces = Vec::new();
-                if input.ir.is_some() {
-                    let first = bodies.partition_point(|(_, c)| c.source().end().value() <= src[0]);
-                    for &(index, body) in bodies[first..]
-                        .iter()
-                        .take_while(|(_, c)| c.source().start().value() < src[1])
-                    {
-                        let a = src[0].max(body.source().start().value());
-                        let b = src[1].min(body.source().end().value());
-                        if a < b {
-                            pieces.push(([a, b], Some((index, body))));
-                        }
-                    }
-                } else {
-                    pieces.push((src, None));
-                }
-                for (src, part) in pieces {
-                    let mut start = clips.last().map_or(0, |c| c.program[1]);
-                    let (mut fade_in, mut fade_out) = (0, 0);
-                    if let (Some(ir), Some((index, body))) = (&input.ir, part) {
-                        use otohane_plan::timeline::SeamTransition;
-                        if src[0] == body.source().start().value() {
-                            if let Some(prev) = index.checked_sub(1).and_then(|i| ir.items().get(i))
-                            {
-                                if prev.voice().is_none() && !clips.is_empty() {
-                                    start = add(start, prev.program().len())?;
-                                }
-                            }
-                            if let Some(SeamTransition::Ramps { right: Some(f), .. }) = index
-                                .checked_sub(1)
-                                .and_then(|i| ir.seams().get(i))
-                                .map(|s| s.transition)
-                            {
-                                fade_in = f.range.len().min(src[1] - src[0]);
-                            }
-                        }
-                        if src[1] == body.source().end().value() {
-                            if let Some(SeamTransition::Ramps { left: Some(f), .. }) =
-                                ir.seams().get(index).map(|s| s.transition)
-                            {
-                                fade_out = f.range.len().min(src[1] - src[0] - fade_in);
-                            }
-                        }
-                    }
-
-                    let end = add(start, src[1] - src[0])?;
-                    let acoustic = audible
-                        .as_ref()
-                        .filter(|(measured, _)| {
-                            intersecting(measured.spans(), src).next().is_some()
-                        })
-                        .map(|(_, sound)| intersecting(sound.spans(), src).collect());
-                    clips.push(Clip {
-                        speech: input
-                            .speech
-                            .get(id)
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|&range| clipped(range, src))
-                            .collect(),
-                        acoustic,
-                        fade_in,
-                        fade_out,
-                        segment: allocation.segment.as_str().into(),
-                        utterance_id: id.into(),
-                        block_id: String::new(),
-                        role: String::new(),
-                        source: src,
-                        program: [start, end],
-                    });
-                }
-            }
+            parts.extend(input.clips()?);
         }
         let mut parts = parts
             .into_iter()
@@ -270,21 +404,14 @@ impl Timeline {
             .collect::<io::Result<BTreeMap<_, _>>>()?;
         let targets = script.pause_targets()?;
         let mut cursor = 0;
-        let mut lane_pauses = BTreeMap::new();
-        for (speaker, input) in inputs {
-            if let Some(ir) = &input.ir {
-                for pair in ir.items().windows(2) {
-                    if pair[0].voice().is_none() {
-                        if let Some(right) = pair[1].voice() {
-                            lane_pauses.insert(
-                                (speaker.as_str(), right.source().start().value()),
-                                pair[0].program().len(),
-                            );
-                        }
-                    }
-                }
-            }
-        }
+        let lane_pauses: BTreeMap<_, _> = inputs
+            .iter()
+            .flat_map(|(speaker, input)| {
+                input
+                    .pauses_before()
+                    .map(move |(source, length)| ((speaker.as_str(), source), length))
+            })
+            .collect();
         let mut previous_turn: Option<(String, i64, i64)> = None;
         let mut gaps = Vec::new();
         let mut after_gap = false;
@@ -296,17 +423,7 @@ impl Timeline {
         let mut beds = BTreeMap::new();
         for (kind, block) in doc.input_blocks() {
             let block_id = field(block, "id")?;
-            let mut groups = Vec::new();
-            let turn =
-                |child: &Value, speaker: &str, role: &str, offset: i64| -> io::Result<Turn> {
-                    Ok(Turn {
-                        speaker: speaker.into(),
-                        utterance: field(child, "id")?.into(),
-                        role: role.into(),
-                        relative_onset: offset,
-                    })
-                };
-            match kind {
+            let rows = match kind {
                 BlockKind::BedStart => {
                     beds.insert(field(block, "speaker")?, (block_id, cursor));
                     continue;
@@ -317,13 +434,7 @@ impl Timeline {
                         .remove(speaker)
                         .ok_or_else(|| invalid("unmatched bed_stop"))?;
                     let Some(part) = parts.remove(id) else {
-                        if inputs[speaker]
-                            .ledger
-                            .edit()
-                            .omitted_lines()
-                            .iter()
-                            .any(|o| o.line_id.as_str() == id)
-                        {
+                        if inputs[speaker].omits(id) {
                             continue;
                         }
                         return Err(invalid(format!("unallocated utterance {id}")));
@@ -337,103 +448,34 @@ impl Timeline {
                     result.program_frames = result.program_frames.max(end);
                     continue;
                 }
-                BlockKind::Utterance => groups.push((
+                BlockKind::Utterance => vec![(
                     block_id,
-                    vec![turn(block, field(block, "speaker")?, "lead", 0)?],
-                )),
-                BlockKind::Unison => {
-                    for line in block["lines"]
-                        .as_array()
-                        .ok_or_else(|| invalid("invalid unison"))?
-                    {
-                        let voices = line["voices"]
-                            .as_object()
-                            .ok_or_else(|| invalid("invalid unison voices"))?;
-                        let turns = voices
-                            .iter()
-                            .map(|(s, v)| turn(v, s, "peer", 0))
-                            .collect::<io::Result<_>>()?;
-                        groups.push((field(line, "id")?, turns));
-                    }
-                }
+                    vec![Turn::new(block, field(block, "speaker")?, "lead", 0)?],
+                )],
+                BlockKind::Unison => unison_rows(block)?,
                 BlockKind::ParallelGroup => {
-                    let lead = &block["lead"];
-                    let mut turns = vec![turn(lead, field(lead, "speaker")?, "lead", 0)?];
-                    for child in block["concurrent"]
-                        .as_array()
-                        .ok_or_else(|| invalid("invalid parallel"))?
-                    {
-                        let anchor = field(child, "anchor")?;
-                        let anchor_offset = if anchor == "start" {
-                            0
-                        } else {
-                            let lead_id = field(lead, "id")?;
-                            let key = anchor
-                                .strip_prefix("cue:")
-                                .ok_or_else(|| invalid("invalid parallel cue"))?;
-                            let input = &inputs[field(lead, "speaker")?];
-                            let values = input
-                                .cue_candidates
-                                .get(&format!("{lead_id}:cue:{key}"))
-                                .ok_or_else(|| invalid("unresolved parallel cue anchor"))?;
-                            let lead = parts
-                                .get(lead_id)
-                                .ok_or_else(|| invalid("missing parallel lead"))?;
-                            let points = values
-                                .iter()
-                                .flat_map(|point| {
-                                    lead.clips
-                                        .iter()
-                                        .filter(move |clip| {
-                                            clip.source[0] <= *point && *point < clip.source[1]
-                                        })
-                                        .map(move |clip| {
-                                            clip.program[0] + (*point - clip.source[0])
-                                        })
-                                })
-                                .collect::<std::collections::BTreeSet<_>>();
-                            if points.len() != 1 {
-                                return Err(invalid("unresolved parallel cue anchor"));
-                            }
-                            *points
-                                .first()
-                                .ok_or_else(|| invalid("unresolved parallel cue anchor"))?
-                                - lead.onset(true)
-                        };
-                        let offset = add(
-                            anchor_offset,
-                            frames(child["offset_ms"].as_f64().unwrap_or(0.) / 1000., rate)?,
-                        )?;
-                        turns.push(turn(
-                            child,
-                            field(child, "speaker")?,
-                            field(child, "role")?,
-                            offset,
-                        )?);
-                    }
-                    groups.push((block_id, turns));
+                    vec![(block_id, parallel_turns(block, inputs, &parts, rate)?)]
                 }
                 BlockKind::SeEvent if block["mode"] == "standalone_gap" => {
                     previous_turn = None;
                     after_gap = true;
-                    gaps.push((
-                        block_id.to_owned(),
-                        field(&block["se"], "id")?.to_owned(),
-                        cursor,
-                        previous_extent.max(cursor),
-                        spacing
-                            .get(field(&block["se"], "id")?)
-                            .map(|v| Ok(v[1]))
-                            .unwrap_or_else(|| {
-                                frames(block["gap_override_s"].as_f64().unwrap_or(0.), rate)
-                            })?,
-                    ));
+                    let event = field(&block["se"], "id")?;
+                    gaps.push(StandaloneGap {
+                        block: block_id.to_owned(),
+                        event: event.to_owned(),
+                        at: cursor,
+                        end: previous_extent.max(cursor),
+                        length: match spacing.get(event) {
+                            Some([_, length]) => *length,
+                            None => frames(block["gap_override_s"].as_f64().unwrap_or(0.), rate)?,
+                        },
+                    });
                     continue;
                 }
                 BlockKind::SeEvent => continue,
-            }
+            };
             let mut extent = [i64::MAX, 0];
-            for (row, turns) in groups {
+            for (row, turns) in rows {
                 let mut origin = cursor;
                 if result.program_frames > 0 {
                     let switch = previous_turn.as_ref().filter(|(speaker, _, _)| {
@@ -492,12 +534,7 @@ impl Timeline {
                 previous_turn = None;
                 for t in turns {
                     let Some(part) = parts.remove(&t.utterance) else {
-                        if inputs[&t.speaker]
-                            .ledger
-                            .edit()
-                            .omitted_lines()
-                            .iter()
-                            .any(|o| o.line_id.as_str() == t.utterance)
+                        if inputs[&t.speaker].omits(&t.utterance)
                             && (row == t.utterance
                                 || block["lines"]
                                     .as_array()
@@ -544,13 +581,7 @@ impl Timeline {
                 }
                 if kind == BlockKind::ParallelGroup {
                     let lead = field(&block["lead"], "id")?;
-                    if let Some(limit) = block["max_overrun_ms"].as_f64().or_else(|| {
-                        block["concurrent"]
-                            .as_array()?
-                            .iter()
-                            .any(|c| c["role"] == "overlay")
-                            .then_some(2000.)
-                    }) {
+                    if let Some(limit) = overrun_limit_ms(block) {
                         if let Some(lead) = result.blocks.get(lead) {
                             if row_extent[1] - lead[1] > frames(limit / 1000., rate)? {
                                 return Err(invalid("parallel_lane_overflow"));
@@ -576,102 +607,22 @@ impl Timeline {
                 .ok_or_else(|| invalid("missing voice lane"))?;
             lane.apply_fades(input, rate, fade)?;
         }
-        for (block, _, at, _, _) in &gaps {
-            result.blocks.insert(block.clone(), [*at, *at]);
+        for gap in &gaps {
+            result.blocks.insert(gap.block.clone(), [gap.at, gap.at]);
         }
         result.resolve_events(script, inputs)?;
-        for (_, event, at, end, _) in &mut gaps {
-            if inputs
-                .values()
-                .any(|i| i.ledger.anchors().keys().any(|k| k.as_str() == event))
-            {
-                *at = result.se_anchors[event];
-                continue;
-            }
-            let mut candidates = std::collections::BTreeSet::from([*at, *end]);
-            for (speaker, lane) in &result.lanes {
-                for c in &lane.clips {
-                    candidates.extend(c.program);
-                    candidates.insert((c.program[0] + c.fade_in).saturating_add(1));
-                    for p in c
-                        .protected_ranges()
-                        .map(|r| r[1])
-                        .chain(inputs[speaker].quiet.iter().map(|q| q[0]))
-                    {
-                        if c.source[0] <= p && p < c.source[1] {
-                            candidates.insert(c.program[0] + (p - c.source[0]) + 1);
-                        }
-                    }
-                }
-                candidates.extend(
-                    lane.crossfades
-                        .values()
-                        .map(|f| f.program[1].saturating_add(1)),
-                );
-            }
-            let safe: Vec<i64> = candidates
-                .range(*at..=*end)
-                .copied()
-                .filter(|&p| {
-                    result
-                        .lanes
-                        .iter()
-                        .all(|(s, l)| l.quiet_split(p, &inputs[s].quiet).is_ok())
-                })
-                .collect();
-            *at = safe
-                .iter()
-                .copied()
-                .find(|&p| {
-                    !result
-                        .lanes
-                        .values()
-                        .any(|l| l.clips.iter().any(|c| c.program[0] < p && p < c.program[1]))
-                })
-                .or_else(|| safe.first().copied())
-                .ok_or_else(|| invalid("SpacingUnavailable"))?;
+        for gap in &mut gaps {
+            gap.at = result.gap_position(gap, inputs)?;
         }
-        gaps.sort_by_key(|g| g.2);
-        let mut inserted = BTreeMap::new();
-        for (id, event, at, _, length) in gaps.into_iter().rev() {
-            if length <= 0 {
-                return Err(invalid("SpacingUnavailable"));
-            }
-            for (speaker, lane) in &mut result.lanes {
-                lane.split_quiet(at, &inputs[speaker].quiet)?;
-                for clip in &mut lane.clips {
-                    if clip.program[0] >= at {
-                        clip.program =
-                            [add(clip.program[0], length)?, add(clip.program[1], length)?];
-                    }
-                }
-            }
-            for fade in result
-                .lanes
-                .values_mut()
-                .flat_map(|l| l.crossfades.values_mut())
-            {
-                if fade.program[0] >= at {
-                    fade.program = [add(fade.program[0], length)?, add(fade.program[1], length)?];
-                }
-            }
-            for span in result.blocks.values_mut() {
-                if span[0] >= at {
-                    span[0] = add(span[0], length)?;
-                }
-                if span[1] > at {
-                    span[1] = add(span[1], length)?;
-                }
-            }
-            result.spacing_blocks.push(id.clone());
-            inserted.insert(event, id.clone());
-            result.blocks.insert(id, [at, add(at, length)?]);
-            result.program_frames = add(result.program_frames, length)?;
+        gaps.sort_by_key(|gap| gap.at);
+        for gap in gaps.iter().rev() {
+            result.insert_gap(gap, inputs)?;
         }
-        result.spacing_blocks.reverse();
+        result.spacing_blocks = gaps.iter().map(|gap| gap.block.clone()).collect();
         result.resolve_events(script, inputs)?;
-        for (event, block) in inserted {
-            result.se_anchors.insert(event, result.blocks[&block][0]);
+        for gap in gaps {
+            let start = result.blocks[&gap.block][0];
+            result.se_anchors.insert(gap.event, start);
         }
         for (id, [lead, _]) in spacing {
             let point = result
@@ -681,6 +632,95 @@ impl Timeline {
             *point = add(*point, *lead)?;
         }
         Ok(result)
+    }
+
+    fn gap_position(
+        &self,
+        gap: &StandaloneGap,
+        inputs: &BTreeMap<String, LaneInput<'_>>,
+    ) -> io::Result<i64> {
+        if inputs
+            .values()
+            .any(|i| i.ledger.anchors().keys().any(|k| k.as_str() == gap.event))
+        {
+            return Ok(self.se_anchors[&gap.event]);
+        }
+        let mut candidates = BTreeSet::from([gap.at, gap.end]);
+        for (speaker, lane) in &self.lanes {
+            for c in &lane.clips {
+                candidates.extend(c.program);
+                candidates.insert((c.program[0] + c.fade_in).saturating_add(1));
+                for p in c
+                    .protected_ranges()
+                    .map(|r| r[1])
+                    .chain(inputs[speaker].quiet.iter().map(|q| q[0]))
+                {
+                    if c.source[0] <= p && p < c.source[1] {
+                        candidates.insert(c.program_frame(p) + 1);
+                    }
+                }
+            }
+            candidates.extend(
+                lane.crossfades
+                    .values()
+                    .map(|f| f.program[1].saturating_add(1)),
+            );
+        }
+        let safe: Vec<i64> = candidates
+            .range(gap.at..=gap.end)
+            .copied()
+            .filter(|&p| {
+                self.lanes
+                    .iter()
+                    .all(|(s, l)| l.quiet_split(p, &inputs[s].quiet).is_ok())
+            })
+            .collect();
+        safe.iter()
+            .copied()
+            .find(|&p| {
+                !self
+                    .lanes
+                    .values()
+                    .any(|l| l.clips.iter().any(|c| c.program[0] < p && p < c.program[1]))
+            })
+            .or_else(|| safe.first().copied())
+            .ok_or_else(|| invalid("SpacingUnavailable"))
+    }
+
+    fn insert_gap(
+        &mut self,
+        gap: &StandaloneGap,
+        inputs: &BTreeMap<String, LaneInput<'_>>,
+    ) -> io::Result<()> {
+        let &StandaloneGap { at, length, .. } = gap;
+        if length <= 0 {
+            return Err(invalid("SpacingUnavailable"));
+        }
+        for (speaker, lane) in &mut self.lanes {
+            lane.split_quiet(at, &inputs[speaker].quiet)?;
+            for program in lane
+                .clips
+                .iter_mut()
+                .map(|clip| &mut clip.program)
+                .chain(lane.crossfades.values_mut().map(|fade| &mut fade.program))
+            {
+                if program[0] >= at {
+                    *program = [add(program[0], length)?, add(program[1], length)?];
+                }
+            }
+        }
+        for span in self.blocks.values_mut() {
+            if span[0] >= at {
+                span[0] = add(span[0], length)?;
+            }
+            if span[1] > at {
+                span[1] = add(span[1], length)?;
+            }
+        }
+        self.blocks
+            .insert(gap.block.clone(), [at, add(at, length)?]);
+        self.program_frames = add(self.program_frames, length)?;
+        Ok(())
     }
 }
 
