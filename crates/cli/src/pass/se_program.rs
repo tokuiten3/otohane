@@ -8,7 +8,7 @@ mod tests;
 use crate::util::{ensure, invalid, InvalidResultExt};
 pub(super) use bindings::bind_ledger_anchors;
 use bindings::{active_cues, bind_se_anchors, pan_voice_mismatch};
-use layers::{select_layers, validated_binding, GainAdjustments};
+use layers::{cue_physical, select_layers, validated_binding, GainAdjustments};
 use otohane_io::{
     script::{CueMode, Line},
     work::PreparedTrack,
@@ -28,7 +28,7 @@ use spacing::{cue_spaces, silence_insertion_is_safe, CueSpace};
 pub(super) use spacing::{
     interior_se_splits, needs_spacing_activity, se_split_points, SeTimingEvidence,
 };
-pub(crate) use speaker::{speaker_effects, standalone_lengths};
+pub(crate) use speaker::{speaker_effects, standalone_lengths, SeRawGain, SpeakerEffects};
 use std::{collections::BTreeMap, io};
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -168,11 +168,7 @@ pub(super) fn plan(
         }
         let mut layers = select_layers(line, label, binding, rate, &mut assets, &mut adjustments)?;
         let event = track.script.events.get(&line.id);
-        let override_pan = track
-            .se_pan_adjustments
-            .get(line.id.as_str())
-            .copied()
-            .or_else(|| bindings.pans.get(line.id.as_str()).copied());
+        let override_pan = bindings.pans.get(line.id.as_str()).copied();
         let pan = override_pan.unwrap_or(
             Pan::new(
                 event
@@ -245,13 +241,7 @@ pub(super) fn plan(
             timing.insert(line.id.clone(), cue_timing);
         }
         cues.push(Cue {
-            physical: {
-                let mut physical = binding.physical.clone();
-                if let Some(owner) = event.and_then(|e| e.owner.as_ref()) {
-                    physical.insert("actor".into(), owner.clone());
-                }
-                physical
-            },
+            physical: cue_physical(binding, event.and_then(|e| e.owner.as_ref())),
             id: line.id.clone(),
             anchor: anchor(&bindings.bound[line.id.as_str()]),
             duration,

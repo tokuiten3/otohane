@@ -44,10 +44,21 @@ pub(super) fn require_voice_overlap(
             }
         }
     }
-    Err(invalid(format!(
+    Err(missing_overlap(line))
+}
+
+pub(super) fn missing_overlap(line: &Line) -> io::Error {
+    invalid(format!(
         "継続 SE の行 {} に台詞または演技の重なりが確認できません（continuous_se_onset）",
         line.line_number
-    )))
+    ))
+}
+
+pub(super) fn stop_before_start(label: &str, start: &Line, stop: &Line) -> io::Error {
+    invalid(format!(
+        "継続SE「{label}」の停止（行 {}）が開始（行 {}）以前です",
+        stop.line_number, start.line_number
+    ))
 }
 
 pub(super) struct SwitchPlan {

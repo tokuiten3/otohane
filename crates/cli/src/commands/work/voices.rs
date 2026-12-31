@@ -35,7 +35,7 @@ struct VoiceProjection {
     snapshot: ContentHash,
     hash: ContentHash,
     reasons: Vec<OutcomeReason>,
-    se_raw_gains: BTreeMap<String, (f64, f64)>,
+    se_raw_gains: BTreeMap<String, pass::SeRawGain>,
 }
 
 fn premix_peak(
@@ -195,8 +195,8 @@ impl Runner<'_> {
                     )
                 })
                 .transpose()?
-                .map_or((None, vec![], None), |(ir, quiet, edges)| {
-                    (Some(ir), quiet, edges)
+                .map_or((None, vec![], None), |lane| {
+                    (Some(lane.ir), lane.quiet, lane.edges)
                 });
             let mut by_utterance = BTreeMap::<&str, Vec<_>>::new();
             for allocation in voice.allocations() {
@@ -797,7 +797,7 @@ impl Runner<'_> {
             BTreeMap<String, String>,
             ContentHash,
             ContentHash,
-            BTreeMap<String, (f64, f64)>,
+            BTreeMap<String, pass::SeRawGain>,
         ),
         VoicePassError,
     > {
@@ -822,7 +822,11 @@ impl Runner<'_> {
             for (cue_id, pan) in self.work.se_pan_adjustments(track, &script)? {
                 timeline.pans.insert(cue_id, pan.value());
             }
-            let (effects, findings, raw_gains) = pass::speaker_effects(
+            let pass::SpeakerEffects {
+                ir: effects,
+                findings,
+                raw_gains,
+            } = pass::speaker_effects(
                 &prepared,
                 track,
                 &script,
@@ -1027,7 +1031,7 @@ fn distribute_voice_track_gains(project: &mut SessionProjection, delta_db: f64) 
 
 fn apply_se_common_gain(
     project: &mut SessionProjection,
-    se_raw_gains: &BTreeMap<String, (f64, f64)>,
+    se_raw_gains: &BTreeMap<String, pass::SeRawGain>,
     common: f64,
 ) -> io::Result<()> {
     for track in &mut project.se_tracks {
@@ -1039,11 +1043,14 @@ fn apply_se_common_gain(
         let net = regions
             .iter()
             .map(|r| {
-                let (word_db, layer_db) = se_raw_gains
+                let raw = se_raw_gains
                     .get(&r.placement_id)
                     .copied()
-                    .unwrap_or((r.instruction_gain_db, 0.0));
-                otohane_plan::gain_plan::se_mix_gain(common, word_db, layer_db)
+                    .unwrap_or(pass::SeRawGain {
+                        word_db: r.instruction_gain_db,
+                        layer_db: 0.0,
+                    });
+                otohane_plan::gain_plan::se_mix_gain(common, raw.word_db, raw.layer_db)
             })
             .collect::<otohane_plan::Result<Vec<_>>>()
             .map_err(invalid)?;
@@ -1336,7 +1343,13 @@ mod overlay_gain_tests {
             }],
             global_output_gain_db: 0.0,
         };
-        let raw_gains = BTreeMap::from([("se:se1:0".into(), (-0.05, 0.0))]);
+        let raw_gains = BTreeMap::from([(
+            "se:se1:0".into(),
+            crate::pass::SeRawGain {
+                word_db: -0.05,
+                layer_db: 0.0,
+            },
+        )]);
         apply_se_common_gain(&mut project, &raw_gains, 1.0).unwrap();
         assert_eq!(project.se_regions[0].instruction_gain_db, 1.0);
         assert_eq!(

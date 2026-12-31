@@ -3,7 +3,7 @@ use crate::pass::{
     analysis::LoadedAnalysis,
     dialogue_gaps::merge_source_spans,
     edit::{adopted_dialogue, adopted_dialogue_ranges},
-    se_program::{self},
+    se_program,
 };
 use crate::util::invalid;
 use otohane_io::{
@@ -327,13 +327,8 @@ fn continuous_se_spans(
     by_id: &BTreeMap<&str, SourcePoint>,
 ) -> io::Result<Vec<(i64, i64)>> {
     let map = |point: &SourcePoint| {
-        match point.edge() {
-            PointEdge::End => ir.map_source_end(point.sample()),
-            PointEdge::Inside | PointEdge::Start => ir.map_source_point(point.sample()),
-        }
-        .map_err(invalid)?
-        .map(|frame| frame.value())
-        .ok_or_else(|| invalid("continuous SE anchor is outside retained voice"))
+        se_program::resolve_program_point(ir, point)?
+            .ok_or_else(|| invalid("continuous SE anchor is outside retained voice"))
     };
     track
         .script

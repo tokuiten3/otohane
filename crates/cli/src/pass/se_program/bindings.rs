@@ -1,5 +1,5 @@
-use super::resolve_program_point;
 use super::spacing::SeTimingEvidence;
+use super::{continuous::stop_before_start, resolve_program_point};
 use crate::util::invalid;
 use otohane_io::{
     script::{cue_key, CueMode, EventAnchor, Line, LineKind},
@@ -223,10 +223,7 @@ pub(super) fn check_continuous_order(
         resolve_program_point(ir, stop_point)?,
     ) {
         if end <= start {
-            return Err(invalid(format!(
-                "継続SE「{label}」の停止（行 {}）が開始（行 {}）以前です",
-                stop.line_number, line.line_number
-            )));
+            return Err(stop_before_start(label, line, stop));
         }
     }
     Ok(())

@@ -63,7 +63,12 @@ impl<'a> GainAdjustments<'a> {
     }
 
     pub(super) fn finish(&self) -> io::Result<()> {
-        validate_gain_adjustments(&self.placements)?;
+        if let Some((placement, _)) = self.placements.first_key_value() {
+            return Err(invalid(format!(
+                "SE gain adjustment names an unknown placement: {}",
+                placement.as_str()
+            )));
+        }
         if let Some(label) = self.unused_labels.first() {
             use otohane_io::work::{SeLabelGainError, SeLabelGainErrorKind};
 
@@ -154,14 +159,12 @@ pub(super) fn select_layers(
     Ok(layers)
 }
 
-fn validate_gain_adjustments(adjustments: &BTreeMap<SePlacementId, GainDb>) -> io::Result<()> {
-    if let Some((placement, _)) = adjustments.first_key_value() {
-        return Err(invalid(format!(
-            "SE gain adjustment names an unknown placement: {}",
-            placement.as_str()
-        )));
+pub(super) fn cue_physical(binding: &Binding, owner: Option<&String>) -> BTreeMap<String, String> {
+    let mut physical = binding.physical.clone();
+    if let Some(owner) = owner {
+        physical.insert("actor".into(), owner.clone());
     }
-    Ok(())
+    physical
 }
 
 fn layer(

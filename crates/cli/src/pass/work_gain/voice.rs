@@ -42,11 +42,11 @@ pub(super) struct PlannedVoice {
     se_splits_done: bool,
 }
 
-type LanePlan = (
-    TimelineIr,
-    Vec<[i64; 2]>,
-    Option<otohane_io::timeline_v3::EdgeEvidence>,
-);
+pub(crate) struct LanePlan {
+    pub ir: TimelineIr,
+    pub quiet: Vec<[i64; 2]>,
+    pub edges: Option<otohane_io::timeline_v3::EdgeEvidence>,
+}
 
 pub(crate) fn lane_plan(
     track: &PreparedTrack,
@@ -73,13 +73,13 @@ pub(crate) fn lane_plan(
         None => vec![],
     };
     let ir = planner.with_fades(voice.pauses.ir, &voice.overlap)?;
-    Ok((
+    Ok(LanePlan {
         ir,
         quiet,
-        archive
+        edges: archive
             .acoustics
             .map(|a| [a.measured, a.quiet, a.protected]),
-    ))
+    })
 }
 
 impl VoicePlanner<'_> {

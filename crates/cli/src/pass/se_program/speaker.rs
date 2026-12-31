@@ -1,6 +1,8 @@
 use super::bindings::pan_voice_mismatch;
-use super::continuous::continuous_fade_limit;
-use super::layers::{frames, override_frames, select_layers, validated_binding, GainAdjustments};
+use super::continuous::{continuous_fade_limit, missing_overlap, stop_before_start};
+use super::layers::{
+    cue_physical, frames, override_frames, select_layers, validated_binding, GainAdjustments,
+};
 use crate::util::invalid;
 use otohane_io::{
     script::{CueMode, Line, LineKind, SeCue},
@@ -70,11 +72,17 @@ pub(crate) fn standalone_lengths(
     Ok(result)
 }
 
-pub(crate) type SpeakerEffectsResult = (
-    TimelineIr,
-    Vec<serde_json::Value>,
-    BTreeMap<String, (f64, f64)>,
-);
+#[derive(Clone, Copy)]
+pub(crate) struct SeRawGain {
+    pub word_db: f64,
+    pub layer_db: f64,
+}
+
+pub(crate) struct SpeakerEffects {
+    pub ir: TimelineIr,
+    pub findings: Vec<serde_json::Value>,
+    pub raw_gains: BTreeMap<String, SeRawGain>,
+}
 
 pub(crate) fn speaker_effects(
     track: &PreparedTrack,
@@ -83,7 +91,7 @@ pub(crate) fn speaker_effects(
     timeline: &otohane_io::timeline_v3::Timeline,
     clock: Clock<otohane_plan::time::Program>,
     median_lufs: f64,
-) -> io::Result<SpeakerEffectsResult> {
+) -> io::Result<SpeakerEffects> {
     use otohane_plan::timeline::{GapPurpose, ItemRequest, SilentGap};
     let gap = SilentGap::new(
         timeline.program_frames,
@@ -101,15 +109,16 @@ pub(crate) fn speaker_effects(
     let mut assets = BTreeMap::new();
     let mut adjustments = GainAdjustments::new(track);
     let mut cues = Vec::new();
-    let mut diagnostics = Vec::new();
+    let mut findings = Vec::new();
     let mut raw_gains = BTreeMap::new();
-    let anchor = |id: &str| {
+    let point = |id: &str| {
         timeline
             .se_anchors
             .get(id)
+            .copied()
             .ok_or_else(|| invalid(format!("missing SE point {id}")))
-            .and_then(|&p| clock.at(p).map(Anchor::Program).map_err(invalid))
     };
+    let anchor = |id: &str| clock.at(point(id)?).map(Anchor::Program).map_err(invalid);
     for SeCue {
         line, label, mode, ..
     } in script.se_cues()
@@ -150,7 +159,7 @@ pub(crate) fn speaker_effects(
                         clip.source[0] + (at - clip.program[0]),
                         pan,
                     )? {
-                        diagnostics.push(serde_json::json!({"kind":"se_pan_voice_mismatch","speaker":speaker,"cue_id":line.id,"program_frame":at}));
+                        findings.push(serde_json::json!({"kind":"se_pan_voice_mismatch","speaker":speaker,"cue_id":line.id,"program_frame":at}));
                     }
                 }
             }
@@ -165,13 +174,19 @@ pub(crate) fn speaker_effects(
         )?;
         let word = binding.word_gain_db(median_lufs)?;
         if word.is_none() {
-            diagnostics.push(serde_json::json!({"kind":"se_word_gain_default","cue_id":line.id,"line":line.line_number,"label":label,"gain_db":0.0}));
+            findings.push(serde_json::json!({"kind":"se_word_gain_default","cue_id":line.id,"line":line.line_number,"label":label,"gain_db":0.0}));
         }
         let word = word.unwrap_or(0.);
         let word_gain = GainDb::new(word).map_err(invalid)?;
         for layer in &mut layers {
             layer.pan = pan;
-            raw_gains.insert(layer.id.as_str().to_owned(), (word, layer.gain.db()));
+            raw_gains.insert(
+                layer.id.as_str().to_owned(),
+                SeRawGain {
+                    word_db: word,
+                    layer_db: layer.gain.db(),
+                },
+            );
         }
         let duration = if *mode == CueMode::Start {
             let stop = script
@@ -179,14 +194,8 @@ pub(crate) fn speaker_effects(
                 .iter()
                 .find(|l| matches!(&l.kind, LineKind::Se { linked_start: Some(start), .. } if start == &line.id))
                 .ok_or_else(|| invalid("missing stream stop"))?;
-            let start_frame = *timeline
-                .se_anchors
-                .get(&line.id)
-                .ok_or_else(|| invalid(format!("missing SE point {}", line.id)))?;
-            let stop_frame = *timeline
-                .se_anchors
-                .get(&stop.id)
-                .ok_or_else(|| invalid(format!("missing SE point {}", stop.id)))?;
+            let start_frame = point(&line.id)?;
+            let stop_frame = point(&stop.id)?;
             let post_roll = timeline.stream_post_roll(
                 stop_frame,
                 frames(binding.end_post_roll_s.as_ref(), clock.rate())?,
@@ -194,10 +203,7 @@ pub(crate) fn speaker_effects(
             if track.continuous_se_onset == ContinuousSeOnset::RequireVoiceOverlap {
                 let end_frame = stop_frame.saturating_add(post_roll);
                 if end_frame <= start_frame {
-                    return Err(invalid(format!(
-                        "継続SE「{label}」の停止（行 {}）が開始（行 {}）以前です",
-                        stop.line_number, line.line_number
-                    )));
+                    return Err(stop_before_start(label, line, stop));
                 }
                 let fade = continuous_fade_frames(
                     clock.rate(),
@@ -224,12 +230,8 @@ pub(crate) fn speaker_effects(
         } else {
             Duration::Once
         };
-        let mut physical = binding.physical.clone();
-        if let Some(owner) = &event.owner {
-            physical.insert("actor".into(), owner.clone());
-        }
         cues.push(Cue {
-            physical,
+            physical: cue_physical(binding, event.owner.as_ref()),
             id: line.id.clone(),
             anchor: anchor(&line.id)?,
             duration,
@@ -244,9 +246,13 @@ pub(crate) fn speaker_effects(
     let placed = se_plan::plan(&ir, &cues, GainDb::unity(), &BTreeMap::new(), |_| Ok(false))
         .map_err(invalid)?;
     for overlap in placed.overlaps {
-        diagnostics.push(serde_json::json!({"kind":"se_overlap","left":overlap.single_cue,"right":overlap.continuous_cue,"basis":format!("{:?}",overlap.basis)}));
+        findings.push(serde_json::json!({"kind":"se_overlap","left":overlap.single_cue,"right":overlap.continuous_cue,"basis":format!("{:?}",overlap.basis)}));
     }
-    Ok((placed.ir, diagnostics, raw_gains))
+    Ok(SpeakerEffects {
+        ir: placed.ir,
+        findings,
+        raw_gains,
+    })
 }
 
 fn require_speaker_voice_overlap(
@@ -276,10 +282,7 @@ fn require_speaker_voice_overlap(
             }
         }
     }
-    Err(invalid(format!(
-        "継続 SE の行 {} に台詞または演技の重なりが確認できません（continuous_se_onset）",
-        line.line_number
-    )))
+    Err(missing_overlap(line))
 }
 
 #[cfg(test)]
@@ -538,10 +541,10 @@ mod tests {
             se: vec![],
             spacing_blocks: vec![],
         };
-        let (ir, _, raw_gains) =
+        let SpeakerEffects { ir, raw_gains, .. } =
             speaker_effects(&prepared, definition, &script, &timeline, prog_clock, -23.0)
                 .expect("speaker effects");
-        let &(word_db, layer_db) = raw_gains.get("se:se1:0").expect("raw gain entry");
+        let SeRawGain { word_db, layer_db } = raw_gains["se:se1:0"];
         assert_eq!(word_db, -0.05);
         assert_eq!(layer_db, 0.0);
         assert_eq!(ir.se()[0].gain().db(), -0.1);
