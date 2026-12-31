@@ -17,6 +17,13 @@ impl SePlacementId {
         }
         Ok(Self(value))
     }
+    pub fn for_layer(cue: &str, layer: usize) -> Self {
+        Self(format!("se:{cue}:{layer}"))
+    }
+    pub fn cue_and_layer(id: &str) -> Option<(&str, usize)> {
+        let (cue, layer) = id.strip_prefix("se:")?.rsplit_once(':')?;
+        Some((cue, layer.parse().ok()?))
+    }
     pub fn as_str(&self) -> &str {
         &self.0
     }

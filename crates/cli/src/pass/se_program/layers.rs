@@ -182,7 +182,7 @@ fn layer(
     let from = i64::try_from(input.start).or_invalid()?;
     let to = i64::try_from(input.end).or_invalid()?;
     Ok(Layer {
-        id: SePlacementId::new(format!("se:{}:{index}", line.id)).or_invalid()?,
+        id: SePlacementId::for_layer(&line.id, index),
         source: AssetRange::from_values(asset.clock(), from, to).or_invalid()?,
         asset,
         semantic_offset: 0,

@@ -237,12 +237,7 @@ fn apply_decision_se_overrides(
                 )
             })
             .transpose()?;
-        let placement_cue = key
-            .strip_prefix("se:")
-            .and_then(|rest| rest.rsplit_once(':'))
-            .filter(|(_, layer)| layer.parse::<usize>().is_ok())
-            .map(|(cue, _)| cue);
-        if let Some(cue) = placement_cue {
+        if let Some((cue, _)) = SePlacementId::cue_and_layer(key) {
             if !cue_ids.contains(cue) {
                 return Err(invalid(format!(
                     "SE gain adjustment names an unknown placement: {key}"
@@ -628,12 +623,7 @@ impl Work {
             }
         };
         for placement in se_gain_adjustments.keys() {
-            let cue = placement
-                .as_str()
-                .strip_prefix("se:")
-                .and_then(|id| id.rsplit_once(':'))
-                .filter(|(_, layer)| layer.parse::<usize>().is_ok())
-                .map(|(cue, _)| cue);
+            let cue = SePlacementId::cue_and_layer(placement.as_str()).map(|(cue, _)| cue);
             if !script.lines.iter().any(|line| {
                 Some(line.id.as_str()) == cue
                     && matches!(
@@ -787,10 +777,7 @@ impl Work {
                 _ => 1,
             };
             for layer_index in 0..count {
-                se_gain_adjustments.insert(
-                    SePlacementId::new(format!("se:{cue_id}:{layer_index}")).map_err(invalid)?,
-                    gain,
-                );
+                se_gain_adjustments.insert(SePlacementId::for_layer(cue_id, layer_index), gain);
             }
         }
         let expected_track_config = self.analysis_config_for_track(&track.name)?;
@@ -942,13 +929,13 @@ mod prepare_regression_tests {
         assert_eq!(
             prepared
                 .se_gain_adjustments
-                .get(&SePlacementId::new(format!("se:{cue_id}:0")).unwrap()),
+                .get(&SePlacementId::for_layer(&cue_id, 0)),
             Some(&GainDb::new(-3.0).unwrap())
         );
         assert_eq!(
             prepared
                 .se_gain_adjustments
-                .get(&SePlacementId::new(format!("se:{cue_id}:1")).unwrap()),
+                .get(&SePlacementId::for_layer(&cue_id, 1)),
             Some(&GainDb::new(-3.0).unwrap())
         );
         let work = Work::load(root).unwrap();

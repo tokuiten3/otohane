@@ -12,7 +12,11 @@ use otohane_io::{
     filesystem::publish_file_in,
     script::{LineKind, Script},
 };
-use otohane_plan::{edit_v3::DropProof, se::Playback, snapshot::ContentHash};
+use otohane_plan::{
+    edit_v3::DropProof,
+    se::{Playback, SePlacementId},
+    snapshot::ContentHash,
+};
 use otohane_render::program::{LoudnessRatio, SE_LEVEL_CHECK};
 
 use super::{
@@ -328,11 +332,8 @@ pub(crate) fn published_se_levels(
         .into_iter()
         .filter_map(|placement| {
             let ratios = levels.remove(placement.id.as_str())?;
-            let label = placement
-                .id
-                .strip_prefix("se:")
-                .and_then(|id| id.rsplit_once(':'))
-                .and_then(|(id, _)| labels.get(id).map(|&label| label.clone()));
+            let label = SePlacementId::cue_and_layer(&placement.id)
+                .and_then(|(cue, _)| labels.get(cue).map(|&label| label.clone()));
             Some(
                 PublishedSeRatios::deserialize(ratios).map(|ratios| PublishedSeLevel {
                     track: track.into(),

@@ -283,7 +283,7 @@ pub(super) fn plan(
             .switch_to
             .map(|line| {
                 by_id
-                    .get(format!("se:{}:0", line.id).as_str())
+                    .get(SePlacementId::for_layer(&line.id, 0).as_str())
                     .ok_or_else(|| invalid("SE switch lost its incoming placement"))
             })
             .transpose()?;
