@@ -14,7 +14,6 @@ use otohane_plan::{
     se::{GainDb, Pan, SePlacementId},
     snapshot::ContentHash,
 };
-use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -56,28 +55,34 @@ fn hash_se_catalog(
     .map(Some)
 }
 
-fn array_items<'a>(node: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
-    node[key].as_array().into_iter().flatten()
-}
-
-fn se_event_nodes(block: &Value) -> impl Iterator<Item = &Value> {
-    block
-        .get("se")
-        .into_iter()
-        .chain(array_items(block, "se_events"))
-        .chain(array_items(block, "lines").flat_map(|line| array_items(line, "se_events")))
-}
-
 fn collect_anchor_to_cue_ids(
     script_path: &Path,
     cast: Option<&BTreeMap<String, CastMember>>,
     script: &Script,
+    cue_ids: &BTreeSet<&str>,
 ) -> io::Result<BTreeMap<String, String>> {
+    if let Some(compiled) = &script.compiled {
+        let mut map: BTreeMap<_, _> = cue_ids
+            .iter()
+            .map(|&id| (id.to_owned(), id.to_owned()))
+            .collect();
+        for (anchor, id) in &compiled.se_anchors {
+            if cue_ids.contains(id.as_str()) {
+                map.insert(anchor.clone(), id.clone());
+            }
+        }
+        return Ok(map);
+    }
     let inspect = Script::inspect(script_path, cast)?;
     let starts = inspect
         .timeline
         .iter()
-        .flat_map(se_event_nodes)
+        .flat_map(|block| {
+            block
+                .get("se")
+                .into_iter()
+                .chain(block["se_events"].as_array().into_iter().flatten())
+        })
         .filter(|event| matches!(event["action"].as_str(), Some("once" | "stream_start")));
     let mut map = BTreeMap::new();
     for (event, (line, ..)) in starts.zip(script.se_starts()) {
@@ -134,11 +139,11 @@ impl SeOverrides {
         else {
             return Ok(resolved);
         };
-        let anchor_map = collect_anchor_to_cue_ids(&track.script, cast, script)?;
         let cue_ids: BTreeSet<&str> = script
             .se_starts()
             .map(|(line, ..)| line.id.as_str())
             .collect();
+        let anchor_map = collect_anchor_to_cue_ids(&track.script, cast, script, &cue_ids)?;
         let mut placement_cues = BTreeSet::new();
         let mut cues = BTreeSet::new();
         for (key, item) in &decisions.se_overrides {
@@ -928,6 +933,51 @@ mod prepare_regression_tests {
             prepared2.build_settings_sha256,
             prepared1.build_settings_sha256
         );
+    }
+
+    #[test]
+    fn anchor_override_after_parallel_cue_targets_the_named_effect() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_constant(&root.join("a.wav"), 4800, 1000);
+        write_constant(&root.join("b.wav"), 4800, 1000);
+        std::fs::write(
+            root.join("Tr1.txt"),
+            "葵：あ[SE: 鐘]い\n＋凛：う\n[SE: 扉]{id=d}\n葵：え\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("otohane.yaml"),
+            concat!(
+                "schema: otohane.work.v1\nwork_id: demo\n",
+                "cast: { a: { name: 葵 }, b: { name: 凛 } }\n",
+                "script: '{track}.txt'\n",
+                "tracks: [{ id: Tr1, voices: { a: { edit: a.wav }, b: { edit: b.wav } } }]\n",
+            ),
+        )
+        .unwrap();
+        let work = Work::load(root).unwrap();
+        let track = &work.tracks[0];
+        let script = Script::load_with_cast(&track.script, work.cast()).unwrap();
+        let mut decisions = TrackDecisions::default();
+        decisions.se_overrides.insert(
+            "d".into(),
+            SeOverride {
+                label: "扉".into(),
+                anchor_id: Some("d".into()),
+                context_fingerprint: "fp".into(),
+                gain_db: Some(-3.0),
+                pan: Some(0.5),
+            },
+        );
+        let applied = SeOverrides::resolve(track, work.cast(), &script, Some(&decisions)).unwrap();
+        let door = script
+            .se_starts()
+            .find(|(_, label, _)| *label == "扉")
+            .unwrap()
+            .0;
+        assert_eq!(applied.cue_gains.keys().collect::<Vec<_>>(), [&door.id]);
+        assert_eq!(applied.cue_pans[&door.id].value(), 0.5);
     }
 
     #[test]

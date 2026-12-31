@@ -43,6 +43,7 @@ pub struct CompiledScript {
     raw: Value,
     headers: Vec<BlockHeader>,
     blocks: Vec<TimelineBlock>,
+    pub(crate) se_anchors: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -740,6 +741,7 @@ pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Res
         raw,
         headers,
         blocks: Vec::new(),
+        se_anchors: BTreeMap::new(),
     };
     compiled.blocks = timeline(compiled.input_blocks(), &mut seen)?;
     let mut script = Script {
@@ -751,7 +753,7 @@ pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Res
     };
     let mut streams = BTreeMap::new();
     let mut angles = BTreeMap::new();
-    let mut seen_anchors = BTreeSet::new();
+    let mut se_anchors = BTreeMap::new();
     let mut seen_display_nos = BTreeSet::new();
     for (index, entry) in compiled.blocks.iter().enumerate() {
         let block = compiled.node(entry);
@@ -897,7 +899,7 @@ pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Res
                     .as_str()
                     .filter(|s| txt::is_valid_anchor_id(s))
                     .ok_or_else(|| invalid("invalid SE anchor_id"))?;
-                if !seen_anchors.insert(anchor.to_owned()) {
+                if se_anchors.insert(anchor.to_owned(), key.clone()).is_some() {
                     return Err(invalid(format!("duplicate SE anchor_id {anchor}")));
                 }
             }
@@ -984,6 +986,7 @@ pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Res
     if !streams.is_empty() {
         return Err(invalid("unclosed stream"));
     }
+    compiled.se_anchors = se_anchors;
     script.compiled = Some(compiled);
     Ok(script)
 }

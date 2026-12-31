@@ -18,6 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Reject mix pack sections that round to zero frames instead of writing empty audio files.
 - Use the sealed final ASR provider identity when checking a published build without live credentials.
 - Classify performed dialogue such as laughter as performance or reading in acceptance findings.
+- Apply SE gain and pan overrides to the intended cue in and after parallel or unison dialogue.
 - Report the same unclosed SE stream on every run when several streams start on the same line.
 
 ## [0.2.0] - 2026-12-27
