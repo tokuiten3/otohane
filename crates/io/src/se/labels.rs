@@ -10,7 +10,7 @@ use super::{
     time::{interval, positive},
     Asset, Binding, Labels, Layer, Material, SePreparationCache, Seconds, SpatialRole,
 };
-use crate::{audio::StableSource, invalid};
+use crate::{audio::StableSource, invalid, settings_hash::settings_hash};
 pub(super) use catalog::parse_catalog;
 pub use catalog::CatalogEntry;
 use otohane_plan::snapshot::ContentHash;
@@ -576,12 +576,10 @@ impl Labels {
             };
             binding.gain_reference_lufs = Some(ref_lufs);
             if let Some(base_hash) = self.build_binding_hashes.get(label_name).copied() {
-                let bytes = crate::settings_hash::canonical_bytes(&(
-                    label_name.as_str(),
-                    base_hash.to_hex(),
-                    ref_lufs,
-                ))?;
-                let updated = crate::settings_hash::domain_hash(INHERITED_GAIN_REF_DOMAIN, &bytes);
+                let updated = settings_hash(
+                    INHERITED_GAIN_REF_DOMAIN,
+                    &(label_name.as_str(), base_hash.to_hex(), ref_lufs),
+                )?;
                 self.build_binding_hashes
                     .insert(label_name.clone(), updated);
             }

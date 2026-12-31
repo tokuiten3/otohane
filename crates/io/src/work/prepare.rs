@@ -85,11 +85,11 @@ fn hash_se_catalog(
         }
         _ => None,
     };
-    let bytes = crate::settings_hash::canonical_bytes(&(extra_catalog, library_entries))?;
-    Ok(Some(crate::settings_hash::domain_hash(
+    crate::settings_hash::settings_hash(
         b"otohane.se-libraries-catalog.v1\0",
-        &bytes,
-    )))
+        &(extra_catalog, library_entries),
+    )
+    .map(Some)
 }
 
 fn cue_layer_count(

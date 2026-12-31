@@ -61,9 +61,13 @@ fn canonicalize(value: serde_yaml::Value) -> io::Result<serde_json::Value> {
     })
 }
 
-pub(crate) fn canonical_bytes<T: Serialize>(value: &T) -> io::Result<Vec<u8>> {
+fn canonical_bytes<T: Serialize>(value: &T) -> io::Result<Vec<u8>> {
     let typed = serde_yaml::to_value(value).map_err(invalid)?;
     serde_json::to_vec(&canonicalize(typed)?).map_err(invalid)
+}
+
+pub(crate) fn settings_hash<T: Serialize>(domain: &[u8], value: &T) -> io::Result<ContentHash> {
+    Ok(domain_hash(domain, &canonical_bytes(value)?))
 }
 
 pub(crate) fn domain_hash(domain: &[u8], bytes: &[u8]) -> ContentHash {
@@ -172,7 +176,10 @@ mod tests {
 
     #[test]
     fn canonical_domain_separation() {
-        let bytes = canonical_bytes(&BTreeMap::from([("gain", -1.0)])).unwrap();
-        assert_ne!(domain_hash(b"work\0", &bytes), domain_hash(b"se\0", &bytes));
+        let value = BTreeMap::from([("gain", -1.0)]);
+        assert_ne!(
+            settings_hash(b"work\0", &value).unwrap(),
+            settings_hash(b"se\0", &value).unwrap()
+        );
     }
 }

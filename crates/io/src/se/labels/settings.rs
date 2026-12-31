@@ -1,8 +1,9 @@
-use super::{finite, label, parse_extended_labels, Labels, ParsedBinding, SpatialRole};
+use super::{label, parse_extended_labels, Labels, ParsedBinding};
 use crate::{
     filesystem::{open_source, resolve_input},
     invalid,
     se::time::normalized_seconds,
+    settings_hash::settings_hash,
 };
 use otohane_plan::snapshot::ContentHash;
 use sha2::{Digest, Sha256};
@@ -78,13 +79,6 @@ fn canonical_seconds(value: &str) -> io::Result<String> {
 
 fn normalize_parsed_build_binding(raw: &ParsedBinding) -> io::Result<ParsedBinding> {
     let mut normalized = raw.clone();
-    if let Some(SpatialRole::Fixed { fixed }) = &mut normalized.spatial_role {
-        if *fixed == 0.0 {
-            *fixed = 0.0;
-        }
-    }
-    normalized.gain_db = finite(normalized.gain_db)?;
-    normalized.gain_reference_lufs = finite(normalized.gain_reference_lufs)?;
     normalized.allow_nonverbal_overlap = Some(normalized.allow_nonverbal_overlap.unwrap_or(false));
     let seconds = |value: &mut Option<String>| -> io::Result<()> {
         if let Some(value) = value {
@@ -120,7 +114,6 @@ fn normalize_parsed_build_binding(raw: &ParsedBinding) -> io::Result<ParsedBindi
         seconds(&mut layer.source_start_s)?;
         seconds(&mut layer.source_end_s)?;
         layer.at_s = canonical_seconds(&layer.at_s)?;
-        layer.gain_db = finite(layer.gain_db)?;
     }
     Ok(normalized)
 }
@@ -133,11 +126,7 @@ pub(super) fn build_parsed_binding_hash(
     raw: &ParsedBinding,
 ) -> io::Result<ContentHash> {
     let normalized = normalize_parsed_build_binding(raw)?;
-    let bytes = crate::settings_hash::canonical_bytes(&(name, normalized))?;
-    Ok(crate::settings_hash::domain_hash(
-        LABEL_BUILD_SETTINGS_DOMAIN,
-        &bytes,
-    ))
+    settings_hash(LABEL_BUILD_SETTINGS_DOMAIN, &(name, normalized))
 }
 
 pub(crate) fn build_settings_hash(
@@ -151,11 +140,7 @@ pub(crate) fn build_settings_hash(
             .ok_or_else(|| invalid(format!("missing build settings for SE label: {name}")))?;
         selected.insert(name.as_str(), hash.to_hex());
     }
-    let bytes = crate::settings_hash::canonical_bytes(&selected)?;
-    Ok(crate::settings_hash::domain_hash(
-        BUILD_SETTINGS_DOMAIN,
-        &bytes,
-    ))
+    settings_hash(BUILD_SETTINGS_DOMAIN, &selected)
 }
 
 #[cfg(test)]

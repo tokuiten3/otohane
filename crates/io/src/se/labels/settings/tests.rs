@@ -2,6 +2,7 @@ use super::*;
 use crate::se::{
     label,
     labels::{ParsedLayer, ParsedPattern},
+    SpatialRole,
 };
 
 fn binding() -> ParsedBinding {

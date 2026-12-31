@@ -4,6 +4,7 @@ use super::{
 use crate::{
     filesystem::resolve_input,
     invalid,
+    settings_hash::{domain_hash, settings_hash},
     work::{load_track_decisions, Role, Work, WorkMode},
 };
 use otohane_foundation::config::{ResolvedSettings, StageHashes};
@@ -36,11 +37,7 @@ pub(super) fn v1_analysis_hash(
         marker_detection,
         &resolved.analysis,
     );
-    let bytes = crate::settings_hash::canonical_bytes(&payload)?;
-    Ok(crate::settings_hash::domain_hash(
-        STAGE_ANALYSIS_DOMAIN,
-        &bytes,
-    ))
+    settings_hash(STAGE_ANALYSIS_DOMAIN, &payload)
 }
 
 pub(super) fn v1_analysis_config_for_track(
@@ -99,11 +96,7 @@ pub(super) fn v1_analysis_config_for_track(
             recording_dialogue_sha256,
         ),
     );
-    let bytes = crate::settings_hash::canonical_bytes(&payload)?;
-    Ok(crate::settings_hash::domain_hash(
-        TRACK_ANALYSIS_CONFIG_DOMAIN,
-        &bytes,
-    ))
+    settings_hash(TRACK_ANALYSIS_CONFIG_DOMAIN, &payload)
 }
 
 pub(super) fn v1_stage_hashes(
@@ -130,8 +123,7 @@ pub(super) fn v1_stage_hashes(
             .transpose()?;
         edit_tracks.push((id, ledger_bytes, bindings_bytes));
     }
-    let edit_bytes = crate::settings_hash::canonical_bytes(&(analysis_hash.to_hex(), edit_tracks))?;
-    let edit_hash = crate::settings_hash::domain_hash(STAGE_EDIT_DOMAIN, &edit_bytes);
+    let edit_hash = settings_hash(STAGE_EDIT_DOMAIN, &(analysis_hash.to_hex(), edit_tracks))?;
 
     let common = raw.audio.clone().unwrap_or_default();
     let mut build_tracks = Vec::with_capacity(raw.tracks.len());
@@ -148,8 +140,7 @@ pub(super) fn v1_stage_hashes(
                 Some((
                     base.processed,
                     base.delivery,
-                    base.reference_lufs
-                        .map(crate::settings_hash::normalize_zero),
+                    base.reference_lufs,
                     base.recording_session,
                 )),
                 BTreeMap::new(),
@@ -163,9 +154,7 @@ pub(super) fn v1_stage_hashes(
                         (
                             audio.processed,
                             audio.delivery,
-                            audio
-                                .reference_lufs
-                                .map(crate::settings_hash::normalize_zero),
+                            audio.reference_lufs,
                             audio.recording_session,
                         ),
                     )
@@ -173,11 +162,9 @@ pub(super) fn v1_stage_hashes(
                 .collect();
             (None, per_speaker)
         };
-        let overlay = crate::settings_hash::normalize_zero(
-            track
-                .and_then(|t| t.overlay_gain_db)
-                .unwrap_or(resolved.editing.voice.overlay_gain_db),
-        );
+        let overlay = track
+            .and_then(|t| t.overlay_gain_db)
+            .unwrap_or(resolved.editing.voice.overlay_gain_db);
         let se_overrides = decisions
             .get(id)
             .filter(|d| !d.se_overrides.is_empty())
@@ -205,40 +192,30 @@ pub(super) fn v1_stage_hashes(
             let sounds: Vec<_> = lib
                 .sounds
                 .values()
-                .map(|sound| {
-                    (
-                        &sound.id,
-                        &sound.names,
-                        sound
-                            .gain_reference_lufs
-                            .map(crate::settings_hash::normalize_zero),
-                    )
-                })
+                .map(|sound| (&sound.id, &sound.names, sound.gain_reference_lufs))
                 .collect();
             (
                 &lib.manifest.id,
-                lib.manifest
-                    .loudness_reference_lufs
-                    .map(crate::settings_hash::normalize_zero),
+                lib.manifest.loudness_reference_lufs,
                 &lib.manifest.categories,
                 assets,
                 sounds,
             )
         })
         .collect();
-    let build_bytes = crate::settings_hash::canonical_bytes(&(
-        edit_hash.to_hex(),
-        build_tracks,
-        mute,
-        &resolved.editing,
-        se_labels_hash,
-        se_library_fingerprints,
-        gain_reference,
-    ))?;
-    let build_hash = crate::settings_hash::domain_hash(STAGE_BUILD_DOMAIN, &build_bytes);
-
-    let qc_bytes = crate::settings_hash::canonical_bytes(&(build_hash.to_hex(), &resolved.qc))?;
-    let qc_hash = crate::settings_hash::domain_hash(STAGE_QC_DOMAIN, &qc_bytes);
+    let build_hash = settings_hash(
+        STAGE_BUILD_DOMAIN,
+        &(
+            edit_hash.to_hex(),
+            build_tracks,
+            mute,
+            &resolved.editing,
+            se_labels_hash,
+            se_library_fingerprints,
+            gain_reference,
+        ),
+    )?;
+    let qc_hash = settings_hash(STAGE_QC_DOMAIN, &(build_hash.to_hex(), &resolved.qc))?;
 
     Ok(StageHashes {
         analysis: analysis_hash.to_hex(),
@@ -279,8 +256,7 @@ fn v1_build_settings_for_track(
             Some((
                 base.processed,
                 base.delivery,
-                base.reference_lufs
-                    .map(crate::settings_hash::normalize_zero),
+                base.reference_lufs,
                 base.recording_session,
             )),
             BTreeMap::new(),
@@ -294,9 +270,7 @@ fn v1_build_settings_for_track(
                     (
                         audio.processed,
                         audio.delivery,
-                        audio
-                            .reference_lufs
-                            .map(crate::settings_hash::normalize_zero),
+                        audio.reference_lufs,
                         audio.recording_session,
                     ),
                 )
@@ -304,11 +278,9 @@ fn v1_build_settings_for_track(
             .collect();
         (None, per_speaker)
     };
-    let overlay = crate::settings_hash::normalize_zero(
-        track
-            .and_then(|t| t.overlay_gain_db)
-            .unwrap_or(resolved.editing.voice.overlay_gain_db),
-    );
+    let overlay = track
+        .and_then(|t| t.overlay_gain_db)
+        .unwrap_or(resolved.editing.voice.overlay_gain_db);
     let mute = raw
         .recording
         .as_ref()
@@ -323,28 +295,25 @@ fn v1_build_settings_for_track(
         .map(|name| {
             let gain_ref = labels
                 .and_then(|l| l.bindings.get(name))
-                .and_then(|b| b.gain_reference_lufs)
-                .map(crate::settings_hash::normalize_zero);
+                .and_then(|b| b.gain_reference_lufs);
             (name.as_str(), gain_ref)
         })
         .collect();
-    let local_voice_diff_lu = crate::settings_hash::normalize_zero(resolved.qc.local_voice_diff_lu);
-    let bytes = crate::settings_hash::canonical_bytes(&(
-        track_name,
-        audio_build,
-        voices_build,
-        overlay,
-        mute,
-        &resolved.editing,
-        local_voice_diff_lu,
-        se_overrides,
-        se_hash.to_hex(),
-        effective_gain_refs,
-    ))?;
-    Ok(crate::settings_hash::domain_hash(
+    settings_hash(
         V1_TRACK_BUILD_SETTINGS_DOMAIN,
-        &bytes,
-    ))
+        &(
+            track_name,
+            audio_build,
+            voices_build,
+            overlay,
+            mute,
+            &resolved.editing,
+            resolved.qc.local_voice_diff_lu,
+            se_overrides,
+            se_hash.to_hex(),
+            effective_gain_refs,
+        ),
+    )
 }
 
 pub(crate) fn hash_analysis_config_for_track(
@@ -393,7 +362,7 @@ impl Work {
                 labels,
                 used_labels,
             ),
-            WorkMode::Final => Ok(crate::settings_hash::domain_hash(
+            WorkMode::Final => Ok(domain_hash(
                 INPUT_ONLY_SETTINGS_DOMAIN,
                 self.config_file_sha256.as_bytes(),
             )),

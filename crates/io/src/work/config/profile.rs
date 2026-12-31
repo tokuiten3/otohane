@@ -7,7 +7,6 @@ use otohane_foundation::config::{
     ProjectConfig, ResolvedSettings, Vocabulary, VOCABULARY_SCHEMA_VERSION,
 };
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, io, path::Path, sync::Arc};
 
 pub(super) fn project_config_from_resolved(
@@ -36,13 +35,11 @@ pub(super) fn project_config_from_resolved(
         retake_markers: resolved.analysis.retake_markers.clone(),
         reading_aliases: resolved.analysis.reading_aliases.clone(),
     }));
-    let mut hash = Sha256::new();
-    hash.update(b"otohane.project-config.v2\0");
-    hash.update(crate::settings_hash::canonical_bytes(&(
-        resolved,
-        se_categories,
-    ))?);
-    project.hash = format!("{:x}", hash.finalize());
+    project.hash = crate::settings_hash::settings_hash(
+        b"otohane.project-config.v2\0",
+        &(resolved, se_categories),
+    )?
+    .to_hex();
     Ok(project)
 }
 
