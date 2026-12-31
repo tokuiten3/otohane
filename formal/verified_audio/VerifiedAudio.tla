@@ -1,8 +1,7 @@
 --------------------------- MODULE VerifiedAudio ---------------------------
-EXTENDS Naturals, Sequences, FiniteSets, TLC
+EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
-    RegistryUsesPathLock,
     Callers,
     Preparers,
     MaxWrites,
@@ -15,7 +14,6 @@ CONSTANTS
 Contents == {"A", "B"}
 Inodes == 1..(MaxWrites + 1)
 Identities == Inodes \X (0..MaxWrites)
-FlightIds == 1..(Cardinality(Callers) + 1)
 Threads == Callers \cup Preparers
 NoEntry == [sha |-> "none", stamp |-> <<0, 0>>]
 EnvelopeSha == "A"
@@ -29,10 +27,6 @@ variables
     writes = 0,
     files = NoEntry,
     filesLocked = FALSE,
-    curFlight = 0,
-    nextFlight = 1,
-    ready = [f \in FlightIds |-> NoEntry],
-    flightLocked = [f \in FlightIds |-> FALSE],
     expected \in [Callers -> Contents],
     stable = [t \in Threads |-> FALSE],
     verifying = [c \in Callers |-> FALSE],
@@ -55,8 +49,7 @@ define
         \A c \in Callers : ret[c] \in Contents => ret[c] = expected[c]
 
     RegistryBindsBytes ==
-        /\ files # NoEntry => hist[files.stamp] = files.sha
-        /\ \A f \in FlightIds : ready[f] # NoEntry => hist[ready[f].stamp] = ready[f].sha
+        files # NoEntry => hist[files.stamp] = files.sha
 
     VerifyWitnessed ==
         \A c \in Callers : verifyRet[c] = "ok" => witness[c]
@@ -185,7 +178,6 @@ begin
         filesLocked := FALSE;
         if ~stable[self] then
             files := NoEntry;
-            curFlight := 0;
         end if;
         goto Done;
     p_open:
@@ -216,20 +208,13 @@ begin
         else
             p_base := Fstat(p_fd);
         end if;
-    p_invalidate:
+    p_insert:
         if ~stable[self] then
             goto Done;
         else
-            curFlight := 0;
-        end if;
-    p_insert:
-        await ~filesLocked;
-        if RegistryUsesPathLock then
+            await ~filesLocked;
             filesLocked := TRUE;
             call VerifyCurrent(p_base);
-        else
-            files := [sha |-> p_sha, stamp |-> p_base];
-            goto Done;
         end if;
     p_registered:
         if stable[self] then
@@ -240,7 +225,7 @@ end process;
 
 process caller \in Callers
 variables
-    entry = NoEntry, myFlight = 0, fd = 0, base = <<0, 0>>,
+    entry = NoEntry, fd = 0, base = <<0, 0>>,
     actual = "none", value = "none";
 begin
     v_start:
@@ -249,12 +234,8 @@ begin
     g_lookup:
         await ~filesLocked;
         if files = NoEntry then
-            if RegistryUsesPathLock then
-                filesLocked := TRUE;
-                goto i_open;
-            else
-                goto f_join;
-            end if;
+            filesLocked := TRUE;
+            goto i_open;
         elsif ~GetVerifiesCurrent then
             entry := files;
             goto v_hit;
@@ -268,30 +249,13 @@ begin
         filesLocked := FALSE;
         if ~stable[self] then
             files := NoEntry;
-            curFlight := 0;
             goto v_err;
         end if;
     v_hit:
-        if entry.sha # expected[self] then
+        if CallerChecksExpected /\ entry.sha # expected[self] then
             goto v_err;
         else
             goto v_ok;
-        end if;
-    f_join:
-        if curFlight = 0 then
-            curFlight := nextFlight;
-            myFlight := nextFlight;
-            nextFlight := nextFlight + 1;
-        else
-            myFlight := curFlight;
-        end if;
-    f_lock:
-        await ~flightLocked[myFlight];
-        if ready[myFlight] # NoEntry then
-            entry := ready[myFlight];
-            goto v_after_flight;
-        else
-            flightLocked[myFlight] := TRUE;
         end if;
     i_open:
         fd := pathIno;
@@ -301,11 +265,7 @@ begin
         call VerifyStable(fd, base);
     i_hash:
         if ~stable[self] then
-            if RegistryUsesPathLock then
-                filesLocked := FALSE;
-            else
-                flightLocked[myFlight] := FALSE;
-            end if;
+            filesLocked := FALSE;
             goto v_err;
         else
             actual := Read(fd);
@@ -314,47 +274,21 @@ begin
         call VerifyStable(fd, base);
     i_compare:
         if ~stable[self] \/ actual # expected[self] then
-            if RegistryUsesPathLock then
-                filesLocked := FALSE;
-            else
-                flightLocked[myFlight] := FALSE;
-            end if;
+            filesLocked := FALSE;
             goto v_err;
         elsif StampFromBaseline then
             call VerifyStable(fd, base);
         end if;
     i_stamp:
         if ~stable[self] then
-            if RegistryUsesPathLock then
-                filesLocked := FALSE;
-            else
-                flightLocked[myFlight] := FALSE;
-            end if;
+            filesLocked := FALSE;
             goto v_err;
         else
             entry := [sha |-> actual,
                       stamp |-> IF StampFromBaseline THEN base ELSE Fstat(fd)];
-            if RegistryUsesPathLock then
-                files := entry;
-                filesLocked := FALSE;
-                goto v_ok;
-            else
-                ready[myFlight] := entry;
-                flightLocked[myFlight] := FALSE;
-            end if;
+            files := entry;
+            filesLocked := FALSE;
         end if;
-    v_after_flight:
-        call VerifyCurrent(entry.stamp);
-    v_flight_checked:
-        if ~stable[self] then
-            curFlight := 0;
-            goto v_err;
-        elsif CallerChecksExpected /\ entry.sha # expected[self] then
-            goto v_err;
-        end if;
-    v_insert:
-        await ~filesLocked;
-        files := entry;
     v_ok:
         verifying[self] := FALSE;
         verifyRet[self] := "ok";

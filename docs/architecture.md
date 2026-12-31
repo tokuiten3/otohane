@@ -433,7 +433,7 @@ Five PlusCal/TLA+ models under `formal/` check critical state-machine and concur
 | [`ObservationJobs.tla`](../formal/observation_jobs/ObservationJobs.tla) | At most one worker per attempt, input remains held until worker exit, no orphan workers on timeout, and only validated outputs publish. |
 | [`TrackExecution.tla`](../formal/track_execution/TrackExecution.tla) | Bounded parallel track execution computes each track at most once, preserves conflict ordering, stops cleanly on commit panic, and never drops the final commit. |
 | [`TrackPublication.tla`](../formal/track_publication/TrackPublication.tla) | Independent N=1 track publication never overwrites published tracks, keeps every published track bound to the frozen `gain-reference.json`, marks a work complete only after every track publishes, and ensures review finding acceptance never invalidates a build. |
-| [`VerifiedAudio.tla`](../formal/verified_audio/VerifiedAudio.tla) | Content-verified audio cache and single-flight preparers never serve stale, unverified, or recaptured file stamps across concurrent updates. |
+| [`VerifiedAudio.tla`](../formal/verified_audio/VerifiedAudio.tla) | The path-locked verified audio registry and the single-flight envelope cache never serve stale or unverified results or trust recaptured file stamps across concurrent updates. |
 
 ## Source map
 

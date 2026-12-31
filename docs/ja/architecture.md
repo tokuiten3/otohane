@@ -433,7 +433,7 @@ stereo_correlation = Σ LR / sqrt(Σ L² × Σ R²)
 | [`ObservationJobs.tla`](../../formal/observation_jobs/ObservationJobs.tla) | 1 試行あたりワーカーは最大 1、ワーカー終了まで入力を保持、タイムアウト時に孤児プロセスを残さないこと、検証済み出力のみ公開すること。 |
 | [`TrackExecution.tla`](../../formal/track_execution/TrackExecution.tla) | 有界並列のトラック実行で各トラックの計算は最大 1 回、競合順序の維持、コミット失敗時のクリーン停止、最終コミットの欠落防止。 |
 | [`TrackPublication.tla`](../../formal/track_publication/TrackPublication.tla) | N=1 トラック単位独立公開において、後続ビルドが公開済みトラックを上書きしないこと、全公開トラックが凍結 `gain-reference.json` と一致すること、全トラック公開まで作品完了にしないこと、所見受領がビルドを失効させないこと。 |
-| [`VerifiedAudio.tla`](../../formal/verified_audio/VerifiedAudio.tla) | 内容検証済み音声キャッシュと single-flight 準備処理において、並行更新下でも古い・未検証・再取得スタンプの音声を返さないこと。 |
+| [`VerifiedAudio.tla`](../../formal/verified_audio/VerifiedAudio.tla) | パス単位でロックする検証済み音声レジストリと single-flight の包絡キャッシュが、並行更新下でも古い・未検証の結果を返さず、再取得したスタンプを信用しないこと。 |
 
 ## 実装の対応
 
