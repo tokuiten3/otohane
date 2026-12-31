@@ -54,15 +54,12 @@ pub fn check_voice_seams_with_identity(
     let identity = voice_identity_sha256
         .map(str::to_owned)
         .unwrap_or_else(|| ir_hash.to_hex());
-    const SCHEMA: &str = "otohane.voice-seam-measurements.v1";
-    let cache_key = sha256_json(&serde_json::json!({
-        "schema":SCHEMA,
-        "voice_pcm_sha256":hash.to_hex(),
-        "voice_identity_sha256":identity,
-        "sample_rate":OUTPUT_RATE,
-        "channels":OUTPUT_CHANNELS,
-        "product_code":otohane_foundation::product_code::current(),
-    }))
+
+    let cache_key = sha256_json(&key_document(
+        hash,
+        &identity,
+        otohane_foundation::product_code::current(),
+    ))
     .map_err(|_| otohane_plan::Error::Invalid("voice seam cache key"))?;
     let cache = BuildCache::from_env();
     let cached: BTreeMap<_, _> = cache
@@ -258,3 +255,31 @@ impl StepKind {
 
 #[cfg(test)]
 mod tests;
+
+const SCHEMA: &str = "otohane.voice-seam-measurements.v1";
+fn key_document(
+    hash: otohane_plan::snapshot::ContentHash,
+    identity: &str,
+    product_code: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "schema":SCHEMA,
+        "voice_pcm_sha256":hash.to_hex(),
+        "voice_identity_sha256":identity,
+        "sample_rate":OUTPUT_RATE,
+        "channels":OUTPUT_CHANNELS,
+        "product_code":product_code,
+    })
+}
+#[test]
+fn cache_identity_is_stable() {
+    assert_eq!(
+        sha256_json(&key_document(
+            otohane_plan::snapshot::ContentHash::of(b"pcm"),
+            "timeline",
+            "product"
+        ))
+        .unwrap(),
+        "c41023170f6c9c619a5c41ac552e28b11c2e8ae7cb60bdb8cb50d2311800e9c1"
+    );
+}

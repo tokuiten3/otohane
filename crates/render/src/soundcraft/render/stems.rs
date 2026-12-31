@@ -57,7 +57,6 @@ fn bounce_cached_voice(
     cache_context: Option<&RenderCacheContext>,
     run: impl FnOnce() -> Result<String, SoundcraftError>,
 ) -> Result<WavReadback, SoundcraftError> {
-    const SCHEMA: &str = "otohane.voice-render.v1";
     let (mut tracks, mut media_ids) = (HashSet::new(), HashSet::new());
     for placement in session.placements.iter().filter(|p| p.component == "voice") {
         tracks.insert(placement.soundcraft_track_id);
@@ -87,19 +86,14 @@ fn bounce_cached_voice(
         })
         .collect();
     media_identity.sort_by_key(|value| value["media_id"].as_str().unwrap_or("").to_owned());
-    let key = sha256_json(&json!({
-        "schema":SCHEMA,
-        "voice_session_sha256":stem_sha256,
-        "renderer_binary_sha256":renderer_binary_sha256,
-        "start_frame":0,
-        "end_frame":extent,
-        "sample_rate":48000,
-        "channels":2,
-        "bit_depth":24,
-        "product_code":otohane_foundation::product_code::current(),
-        "voice_input_sha256":cache_context.and_then(|context| context.voice_input_sha256.as_deref()),
-        "media":media_identity,
-    }))?;
+    let key = sha256_json(&key_document(
+        &stem_sha256,
+        renderer_binary_sha256,
+        extent,
+        cache_context,
+        &media_identity,
+        otohane_foundation::product_code::current(),
+    ))?;
     let kind = CacheKind::VoiceRender;
     if let Ok(hit) = cache.load::<Value>(kind, &key, SCHEMA) {
         if media().all(|m| {
@@ -205,4 +199,57 @@ pub(super) fn join_bounce<T>(
     handle
         .join()
         .unwrap_or_else(|_| Err("SoundCraft bounce thread panicked".into()))
+}
+
+const SCHEMA: &str = "otohane.voice-render.v1";
+fn key_document(
+    stem_sha256: &str,
+    renderer_binary_sha256: &str,
+    extent: i64,
+    cache_context: Option<&RenderCacheContext>,
+    media_identity: &[Value],
+    product_code: &str,
+) -> serde_json::Value {
+    json!({
+        "schema":SCHEMA,
+        "voice_session_sha256":stem_sha256,
+        "renderer_binary_sha256":renderer_binary_sha256,
+        "start_frame":0,
+        "end_frame":extent,
+        "sample_rate":48000,
+        "channels":2,
+        "bit_depth":24,
+        "product_code":product_code,
+        "voice_input_sha256":cache_context.and_then(|context| context.voice_input_sha256.as_deref()),
+        "media":media_identity,
+    })
+}
+#[test]
+fn cache_identity_is_stable() {
+    assert_eq!(
+        sha256_json(&key_document(
+            "session",
+            "binary",
+            48000,
+            None,
+            &[],
+            "product"
+        ))
+        .unwrap(),
+        "dbe90f7d96eb52ba0aedfba66534665e431e1d9ed0068afac0c0ecc75f88a6f9"
+    );
+    assert_eq!(
+        sha256_json(&key_document(
+            "session",
+            "binary",
+            48000,
+            Some(&RenderCacheContext {
+                voice_input_sha256: Some("timeline".into())
+            }),
+            &[],
+            "product"
+        ))
+        .unwrap(),
+        "827956297dab8cff04659d67e2a44803053d394a698ed56183aadabb11cd9dc9"
+    );
 }
