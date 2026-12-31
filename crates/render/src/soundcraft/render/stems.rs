@@ -1,5 +1,5 @@
 use super::{
-    bounce::Bounce,
+    bounce::{manifest_command, Bounce},
     session::{self, SoundcraftSession},
     wav::{restore_verified_wav, verify_soundcraft_wav},
     SoundcraftError, WavReadback,
@@ -33,11 +33,7 @@ pub(super) fn stem_document(
     Ok(document)
 }
 
-pub(super) fn write_stem(
-    root: &Path,
-    name: &str,
-    document: &Value,
-) -> Result<PathBuf, SoundcraftError> {
+fn write_stem(root: &Path, name: &str, document: &Value) -> Result<PathBuf, SoundcraftError> {
     let path = root.join("session").join(format!("{name}.scraft"));
     std::fs::write(&path, session::json_bytes(document)?)?;
     Ok(path)
@@ -86,10 +82,17 @@ fn bounce_cached_voice(
     Ok(wave)
 }
 
-pub(super) fn bounce_components(
+struct Job {
+    component: String,
+    stage: Option<TimingStage>,
+    document: Option<Value>,
+    path: PathBuf,
+}
+pub(super) fn bounce_all(
     binary: &Path,
     renderer_binary_sha256: &str,
     s: &SoundcraftSession,
+    speaker_stems: Vec<(String, Value)>,
     root: &Path,
     extent: i64,
     voice_timeline_sha256: Option<&str>,
@@ -109,58 +112,81 @@ pub(super) fn bounce_components(
             Some(document) => write_stem(root, component, document)?,
             None => s.session_path.clone(),
         };
-        commands.push(Bounce::new("", 0, extent).manifest_command(component));
-        jobs.push((component, stage, document, path));
+        commands.push(manifest_command(component, extent));
+        jobs.push(Job {
+            component: component.into(),
+            stage: Some(stage),
+            document,
+            path,
+        });
+    }
+    for (component, document) in speaker_stems {
+        let path = write_stem(root, &component, &document)?;
+        commands.push(manifest_command(&component, extent));
+        jobs.push(Job {
+            component,
+            stage: None,
+            document: None,
+            path,
+        });
     }
     let cache = &cache;
-    let results: Vec<Result<(&str, WavReadback), SoundcraftError>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = jobs
-            .into_iter()
-            .map(|(component, stage, document, path)| {
-                scope.spawn(move || {
-                    let output_path = root.join(format!("{component}.wav"));
-                    let output = output_path.to_string_lossy();
-                    let bounce = Bounce::new(&output, 0, extent);
-                    let run = || {
-                        build_timing::measure(stage, || {
-                            build_timing::record_process_launch(stage);
-                            bounce.run(binary, &path)
-                        })
-                    };
-                    let wave = match (cache.as_ref(), document) {
-                        (Some(cache), Some(document)) if component == "voice" => {
-                            bounce_cached_voice(
-                                cache,
-                                renderer_binary_sha256,
-                                s,
-                                document,
-                                &output_path,
-                                extent,
-                                voice_timeline_sha256,
-                                run,
-                            )
-                        }
-                        _ => {
-                            run()?;
-                            build_timing::measure(TimingStage::SoundcraftWavVerify, || {
-                                verify_soundcraft_wav(&output_path, extent)
-                            })
-                        }
-                    }?;
-                    Ok((component, wave))
+    let results: Vec<Result<(String, WavReadback), SoundcraftError>> =
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = jobs
+                .into_iter()
+                .map(|job| {
+                    scope.spawn(move || {
+                        let Job {
+                            component,
+                            stage,
+                            document,
+                            path,
+                        } = job;
+                        let output_path = root.join(format!("{component}.wav"));
+                        let output = output_path.to_string_lossy();
+                        let bounce = Bounce::new(&output, 0, extent);
+                        let run = || match stage {
+                            None => bounce.run(binary, &path),
+                            Some(stage) => build_timing::measure(stage, || {
+                                build_timing::record_process_launch(stage);
+                                bounce.run(binary, &path)
+                            }),
+                        };
+                        let wave = match (cache.as_ref(), document) {
+                            (Some(cache), Some(document)) if component == "voice" => {
+                                bounce_cached_voice(
+                                    cache,
+                                    renderer_binary_sha256,
+                                    s,
+                                    document,
+                                    &output_path,
+                                    extent,
+                                    voice_timeline_sha256,
+                                    run,
+                                )
+                            }
+                            _ => {
+                                run()?;
+                                let verify = || verify_soundcraft_wav(&output_path, extent);
+                                if stage.is_some() {
+                                    build_timing::measure(TimingStage::SoundcraftWavVerify, verify)
+                                } else {
+                                    verify()
+                                }
+                            }
+                        }?;
+                        Ok((component, wave))
+                    })
                 })
-            })
-            .collect();
-        handles.into_iter().map(join_bounce).collect()
-    });
-    let wavs = results
-        .into_iter()
-        .map(|result| result.map(|(component, wave)| (component.to_owned(), wave)))
-        .collect::<Result<_, _>>()?;
+                .collect();
+            handles.into_iter().map(join_bounce).collect()
+        });
+    let wavs = results.into_iter().collect::<Result<_, _>>()?;
     Ok((commands, wavs))
 }
 
-pub(super) fn join_bounce<T>(
+fn join_bounce<T>(
     handle: std::thread::ScopedJoinHandle<'_, Result<T, SoundcraftError>>,
 ) -> Result<T, SoundcraftError> {
     handle

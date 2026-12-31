@@ -55,8 +55,8 @@ impl IsolatedSeRenderer {
         }
         let placements = serde_json::to_value(&projection.placements)?;
         let media = serde_json::to_value(&projection.media)?;
-        if manifest["snapshot_sha256"] != projection.snapshot_sha256
-            || manifest["ir_sha256"] != projection.ir_sha256
+        if manifest["snapshot_sha256"] != projection.snapshot_sha256.to_hex()
+            || manifest["ir_sha256"] != projection.ir_sha256.to_hex()
             || manifest["session_sha256"] != projection.session_sha256
             || renderer_binary_sha256 != projection.soundcraft.binary_sha256
             || manifest["placements"] != placements

@@ -807,8 +807,10 @@ impl Runner<'_> {
                 &effects,
                 &mut project,
                 temp,
-                snapshot,
-                hash,
+                otohane_render::soundcraft::render::ProjectionBinding {
+                    snapshot_sha256: snapshot,
+                    ir_sha256: hash,
+                },
             )?;
             fs::write(
                 temp.join("se-render.json"),

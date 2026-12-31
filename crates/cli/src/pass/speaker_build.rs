@@ -370,8 +370,8 @@ pub(crate) fn publish(input: Publication<'_>) -> Result<PublishedSpeaker, super:
         .map_err(invalid)?,
     );
     let build = BuildId::from_inputs(BuildInputs {
-        snapshot: hash(&render.snapshot_sha256)?,
-        timeline: hash(&render.ir_sha256)?,
+        snapshot: render.snapshot_sha256,
+        timeline: render.ir_sha256,
         renderer: hash(&render.soundcraft.binary_sha256)?,
         product_code_sha: super::ExecutableIdentity::product_code_sha(),
         check_contract,
@@ -385,16 +385,16 @@ pub(crate) fn publish(input: Publication<'_>) -> Result<PublishedSpeaker, super:
         .unwrap_or("");
     let receipt_checks = build_receipt_checks(
         &speakers,
-        &render.snapshot_sha256,
-        &render.ir_sha256,
+        &render.snapshot_sha256.to_hex(),
+        &render.ir_sha256.to_hex(),
         mix_pcm,
     );
     let combined_ledger = combined_speaker_ledger(ledgers, &speakers)?;
     let receipt = BuildReceipt {
         build_id: build.to_hex(),
-        snapshot_sha256: render.snapshot_sha256.clone(),
+        snapshot_sha256: render.snapshot_sha256.to_hex(),
         analysis_id: analysis.to_hex(),
-        timeline_sha256: render.ir_sha256.clone(),
+        timeline_sha256: render.ir_sha256.to_hex(),
         decisions_sha256: decisions.to_hex(),
         build_settings_sha256: Some(analysis.to_hex()),
         executable: Some(super::ExecutableIdentity::current()?),

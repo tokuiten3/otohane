@@ -53,15 +53,6 @@ impl<'a> Bounce<'a> {
         }
     }
 
-    pub(super) fn manifest_command(self, component: &str) -> Value {
-        let filename = format!("{component}.wav");
-        json!({
-            "command": BOUNCE_MIX,
-            "component": component,
-            "parameters": Bounce { path: &filename, ..self },
-        })
-    }
-
     pub(super) fn run(self, binary: &Path, session_path: &Path) -> Result<String, SoundcraftError> {
         let Self {
             format,
@@ -75,4 +66,9 @@ impl<'a> Bounce<'a> {
         let command = format!("{BOUNCE_MIX}={{\"format\": \"{format}\", \"bit_depth\": {bit_depth}, \"dither\": {dither}, \"normalize\": {normalize}, \"path\": {}, \"start\": {start}, \"end\": {end}}}", ascii_string(path));
         run_session(binary, session_path, ["--cmd".into(), command])
     }
+}
+
+pub(super) fn manifest_command(component: &str, extent: i64) -> Value {
+    let filename = format!("{component}.wav");
+    json!({"command":BOUNCE_MIX,"component":component,"parameters":Bounce::new(&filename,0,extent)})
 }

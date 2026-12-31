@@ -42,13 +42,12 @@ fn soundcraft_renders_the_same_ir_with_the_edit_lane_only() {
     let built = render(&track, &ir, work, &binary(), &work.join("built")).unwrap();
     let rendered = built.soundcraft;
     let output = work.join("built/soundcraft");
-    assert_eq!(rendered.snapshot_sha256, track.snapshot.identity().to_hex());
+    assert_eq!(rendered.snapshot_sha256, track.snapshot.identity());
     assert_eq!(
         rendered.ir_sha256,
         otohane_io::timeline::encode(&track.snapshot, &ir)
             .unwrap()
             .sha256
-            .to_hex()
     );
     assert_eq!(rendered.media.len(), 1);
     assert_eq!(

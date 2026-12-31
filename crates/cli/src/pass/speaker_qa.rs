@@ -314,7 +314,7 @@ pub(crate) fn measure(input: LaneQa<'_>) -> io::Result<(LaneMeasurement, Vec<Out
         script_match::script_match_inputs(options, &track.script, &takes, &archive.analysis);
     let stem = &render.wavs[&format!("voice_{speaker}")];
     let wav = |key: &str| ContentHash::parse_hex(&render.wavs[key].wav_sha256).map_err(invalid);
-    let sha = ContentHash::parse_hex(&render.ir_sha256).map_err(invalid)?;
+    let sha = render.ir_sha256;
     let binding = otohane_plan::measurement::RenderBinding::new(&track.snapshot, &ir, sha)
         .map_err(invalid)?;
     let qc = measure_published(
@@ -474,7 +474,7 @@ pub(crate) fn measure(input: LaneQa<'_>) -> io::Result<(LaneMeasurement, Vec<Out
                 "script.short_duplicate",
                 format!("voice:{speaker}"),
                 track.snapshot.identity().to_hex(),
-                render.ir_sha256.clone(),
+                render.ir_sha256.to_hex(),
                 stem.pcm_sha256.clone(),
                 short_findings,
             ),
@@ -556,7 +556,7 @@ pub(crate) fn measure(input: LaneQa<'_>) -> io::Result<(LaneMeasurement, Vec<Out
             omitted_lines: evidence.ledger.ledger().omitted_lines().to_vec(),
             stem_sha256: stem.wav_sha256.clone(),
             stem_pcm_sha256: stem.pcm_sha256.clone(),
-            timeline_sha256: render.ir_sha256.clone(),
+            timeline_sha256: render.ir_sha256.to_hex(),
             reviews,
             checks,
         },

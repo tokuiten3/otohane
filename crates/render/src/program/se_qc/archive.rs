@@ -57,8 +57,8 @@ impl ProgramPcm {
                 .ok_or_else(|| invalid(format!("missing {name} WAV readback")))
         };
         Ok(Self {
-            snapshot_sha256: rendered.snapshot_sha256.clone(),
-            timeline_sha256: rendered.ir_sha256.clone(),
+            snapshot_sha256: rendered.snapshot_sha256.to_hex(),
+            timeline_sha256: rendered.ir_sha256.to_hex(),
             session_sha256: rendered.session_sha256.clone(),
             renderer_sha256: rendered.soundcraft.binary_sha256.clone(),
             voice: wav("voice")?,

@@ -615,8 +615,10 @@ fn offline_effect_projection_expands_panned_loops_and_bounds_the_region_count() 
             &ir,
             &mut p,
             scratch.path(),
-            track.snapshot.identity(),
-            ContentHash::from([0; 32]),
+            otohane_render::soundcraft::render::ProjectionBinding {
+                snapshot_sha256: track.snapshot.identity(),
+                ir_sha256: ContentHash::from([0; 32]),
+            },
         )?;
         Ok::<_, std::io::Error>(p)
     };

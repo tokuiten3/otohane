@@ -16,7 +16,6 @@ pub use wav::{verify_bus_sum, WavReadback};
 use super::{session, SoundcraftError};
 use crate::build_timing::{self, TimingStage};
 use crate::projection::session::SessionProjection;
-use bounce::Bounce;
 use identity::binary_identity;
 use inspection::{check_media, inspect};
 use otohane_persistence::move_path;
@@ -27,14 +26,13 @@ use std::{
     collections::{BTreeMap, HashSet},
     path::Path,
 };
-use stems::{bounce_components, join_bounce, stem_document, write_stem};
-use wav::verify_soundcraft_wav;
+use stems::{bounce_all, stem_document};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProjectionRender {
     pub schema_version: &'static str,
-    pub snapshot_sha256: String,
-    pub ir_sha256: String,
+    pub snapshot_sha256: ContentHash,
+    pub ir_sha256: ContentHash,
     pub soundcraft: BinaryIdentity,
     pub session_sha256: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -46,6 +44,7 @@ pub struct ProjectionRender {
     pub commands: Vec<Value>,
 }
 
+#[derive(Clone, Copy)]
 pub struct ProjectionBinding {
     pub snapshot_sha256: ContentHash,
     pub ir_sha256: ContentHash,
@@ -61,7 +60,7 @@ pub fn render_soundcraft_projection(
 ) -> Result<ProjectionRender, SoundcraftError> {
     render_selected_projection(
         projection,
-        &BTreeMap::from([(String::new(), voice_source_id.to_owned())]),
+        VoiceSelection::Single(voice_source_id),
         binding,
         binary,
         output,
@@ -114,29 +113,34 @@ pub fn render_speaker_projection(
             return Err(format!("missing_active_voice: {speaker}").into());
         }
     }
-    render_selected_projection(projection, speakers, binding, binary, output, None)
+    render_selected_projection(
+        projection,
+        VoiceSelection::Speakers(speakers),
+        binding,
+        binary,
+        output,
+        None,
+    )
 }
 
-fn render_selected_projection(
+#[derive(Clone, Copy)]
+enum VoiceSelection<'a> {
+    Single(&'a str),
+    Speakers(&'a BTreeMap<String, String>),
+}
+fn select_voices(
     projection: &SessionProjection,
-    speakers: &BTreeMap<String, String>,
-    binding: ProjectionBinding,
-    binary: &Path,
-    output: &Path,
-    voice_timeline_sha256: Option<&str>,
-) -> Result<ProjectionRender, SoundcraftError> {
-    let extent = session::validate_session_inputs(projection)?;
+    selection: VoiceSelection<'_>,
+) -> Result<SessionProjection, SoundcraftError> {
     let mut projection = projection.clone();
-    let multi = !speakers.contains_key("");
-    let sources: HashSet<_> = if multi {
-        projection
+    let sources: HashSet<_> = match selection {
+        VoiceSelection::Speakers(_) => projection
             .tracks
             .iter()
             .filter(|t| !t.muted)
             .map(|t| t.media_id.clone())
-            .collect()
-    } else {
-        speakers.values().cloned().collect()
+            .collect(),
+        VoiceSelection::Single(source) => HashSet::from([source.to_owned()]),
     };
     projection.media.retain(|m| sources.contains(&m.media_id));
     projection.tracks.retain(|t| sources.contains(&t.media_id));
@@ -148,19 +152,45 @@ fn render_selected_projection(
     projection
         .regions
         .retain(|r| tracks.contains(r.track_id.as_str()));
-    if (!multi && sources.len() != speakers.len())
-        || sources.iter().any(|source| {
-            projection
-                .media
-                .iter()
-                .filter(|m| &m.media_id == source)
-                .count()
-                != 1
-                || !projection.tracks.iter().any(|t| &t.media_id == source)
-        })
-    {
+    if sources.iter().any(|source| {
+        projection
+            .media
+            .iter()
+            .filter(|m| &m.media_id == source)
+            .count()
+            != 1
+            || !projection.tracks.iter().any(|t| &t.media_id == source)
+    }) {
         return Err("SoundCraft projection requires one selected voice medium per speaker".into());
     }
+
+    Ok(projection)
+}
+fn hide_host_paths(inspection: &mut Value) {
+    inspection["path"] = json!("session/program.scraft");
+    if let Some(sources) = inspection["sources"].as_array_mut() {
+        for source in sources {
+            if let Some(name) = source["path"]
+                .as_str()
+                .map(Path::new)
+                .filter(|path| path.is_absolute())
+                .and_then(Path::file_name)
+            {
+                source["path"] = json!(name.to_string_lossy());
+            }
+        }
+    }
+}
+fn render_selected_projection(
+    projection: &SessionProjection,
+    selection: VoiceSelection<'_>,
+    binding: ProjectionBinding,
+    binary: &Path,
+    output: &Path,
+    voice_timeline_sha256: Option<&str>,
+) -> Result<ProjectionRender, SoundcraftError> {
+    let extent = session::validate_session_inputs(projection)?;
+    let projection = select_voices(projection, selection)?;
     let root = std::path::absolute(output)?;
     let parent = root.parent().ok_or("output has no parent")?;
     if root.symlink_metadata().is_ok() {
@@ -184,65 +214,35 @@ fn render_selected_projection(
         build_timing::record_process_launch(TimingStage::SoundcraftInspect);
         inspect(&binary, &session)
     })?;
-    inspection["path"] = json!("session/program.scraft");
-    if let Some(sources) = inspection["sources"].as_array_mut() {
-        for source in sources {
-            if let Some(name) = source["path"]
-                .as_str()
-                .map(Path::new)
-                .filter(|path| path.is_absolute())
-                .and_then(Path::file_name)
-            {
-                source["path"] = json!(name.to_string_lossy());
-            }
+    hide_host_paths(&mut inspection);
+    let mut lanes = Vec::new();
+    let mut stems = Vec::new();
+    if let VoiceSelection::Speakers(speakers) = selection {
+        for speaker in speakers.keys() {
+            let tracks = projection
+                .tracks
+                .iter()
+                .filter(|t| t.speaker.as_ref() == Some(speaker))
+                .map(|t| &t.track_id)
+                .collect::<HashSet<_>>();
+            let mut lane = session.clone();
+            lane.placements
+                .retain(|p| tracks.contains(&p.track_id) && p.component == "voice");
+            let name = format!("voice_{speaker}");
+            let stem = stage.path().join(format!("{name}.wav"));
+            stems.push(stem);
+            lanes.push((name, stem_document(&lane, "voice")?));
         }
     }
-    let mut lanes = Vec::new();
-    for speaker in speakers.keys().filter(|speaker| !speaker.is_empty()) {
-        let tracks = projection
-            .tracks
-            .iter()
-            .filter(|t| t.speaker.as_ref() == Some(speaker))
-            .map(|t| &t.track_id)
-            .collect::<HashSet<_>>();
-        let mut lane = session.clone();
-        lane.placements
-            .retain(|p| tracks.contains(&p.track_id) && p.component == "voice");
-        let name = format!("voice_{speaker}");
-        let stem = stage.path().join(format!("{name}.wav"));
-        let path = write_stem(stage.path(), &name, &stem_document(&lane, "voice")?)?;
-        lanes.push((name, path, stem));
-    }
-    let (components, lane_runs) = std::thread::scope(|scope| {
-        let handles: Vec<_> = lanes
-            .iter()
-            .map(|(_, path, stem)| {
-                let binary = &binary;
-                scope.spawn(move || {
-                    let output = stem.to_string_lossy();
-                    Bounce::new(&output, 0, extent).run(binary, path).map(drop)
-                })
-            })
-            .collect();
-        let components = bounce_components(
-            &binary,
-            &identity.binary_sha256,
-            &session,
-            stage.path(),
-            extent,
-            voice_timeline_sha256,
-        );
-        let lane_runs: Vec<_> = handles.into_iter().map(join_bounce).collect();
-        (components, lane_runs)
-    });
-    let (mut commands, mut wavs) = components?;
-    let mut stems = Vec::new();
-    for ((name, _, stem), run) in lanes.into_iter().zip(lane_runs) {
-        run?;
-        commands.push(Bounce::new("", 0, extent).manifest_command(&name));
-        wavs.insert(name, verify_soundcraft_wav(&stem, extent)?);
-        stems.push(stem);
-    }
+    let (commands, wavs) = bounce_all(
+        &binary,
+        &identity.binary_sha256,
+        &session,
+        lanes,
+        stage.path(),
+        extent,
+        voice_timeline_sha256,
+    )?;
     if !stems.is_empty() {
         let voice = stage.path().join("voice.wav");
         verify_bus_sum(&voice, &stems)?;
@@ -261,8 +261,8 @@ fn render_selected_projection(
     }
     let result = ProjectionRender {
         schema_version: "otohane.soundcraft-program.v2",
-        snapshot_sha256: binding.snapshot_sha256.to_hex(),
-        ir_sha256: binding.ir_sha256.to_hex(),
+        snapshot_sha256: binding.snapshot_sha256,
+        ir_sha256: binding.ir_sha256,
         soundcraft: identity,
         session_sha256: session::file_sha256(&session.session_path)?,
         ear_findings: if stems.is_empty() {

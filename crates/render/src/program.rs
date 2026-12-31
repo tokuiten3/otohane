@@ -57,12 +57,16 @@ pub fn render_session(
     let snapshot = &track.snapshot;
 
     let mut project = voice_projection(snapshot, ir, lanes)?;
+    let binding = ProjectionBinding {
+        snapshot_sha256: snapshot.identity(),
+        ir_sha256: ir_sha,
+    };
     let effects = if ir.se().is_empty() {
         None
     } else {
         let converted =
             tempfile::TempDir::new_in(soundcraft_path.parent().unwrap_or(Path::new(".")))?;
-        let mut report = SeRenderReport::new(snapshot.identity(), ir_sha);
+        let mut report = SeRenderReport::new(binding);
         add_effects(track, ir, &mut project, &mut report, converted.path())?;
         Some((report, converted))
     };
@@ -70,10 +74,7 @@ pub fn render_session(
     let soundcraft = render_soundcraft_projection(
         &project,
         snapshot.bundle().render_voice().id().as_str(),
-        ProjectionBinding {
-            snapshot_sha256: snapshot.identity(),
-            ir_sha256: ir_sha,
-        },
+        binding,
         binary,
         soundcraft_path,
         voice_timeline_sha256,
@@ -103,10 +104,9 @@ pub fn project_speaker_effects(
     ir: &TimelineIr,
     project: &mut SessionProjection,
     media_dir: &Path,
-    snapshot: ContentHash,
-    hash: ContentHash,
+    binding: ProjectionBinding,
 ) -> io::Result<SeRenderReport> {
-    let mut report = SeRenderReport::new(snapshot, hash);
+    let mut report = SeRenderReport::new(binding);
     add_effects(track, ir, project, &mut report, media_dir)?;
     Ok(report)
 }

@@ -160,7 +160,7 @@ fn check_prepared_work(processed: bool) {
     }
     let artifact_hash = ContentHash::of(fs::read(output.join("timeline.json")).unwrap());
     assert_eq!(evidence.timeline_sha256, artifact_hash);
-    assert_eq!(evidence.soundcraft.ir_sha256, artifact_hash.to_hex());
+    assert_eq!(evidence.soundcraft.ir_sha256, artifact_hash);
     assert_eq!(ir.length(), 168_000);
     let mix = output.join("soundcraft/mix.wav");
     let voice = output.join("soundcraft/voice.wav");

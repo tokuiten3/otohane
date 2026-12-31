@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
+use super::ProjectionBinding;
 use crate::projection::session::SeRegionProjection;
-use otohane_plan::{se::SePlacement, snapshot::ContentHash};
+use otohane_plan::se::SePlacement;
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -37,11 +38,11 @@ pub struct SrcClipping {
 }
 
 impl SeRenderReport {
-    pub(super) fn new(snapshot_sha256: ContentHash, ir_sha256: ContentHash) -> Self {
+    pub(super) fn new(binding: ProjectionBinding) -> Self {
         Self {
             schema: "otohane.se-render-report.v1".into(),
-            snapshot_sha256: snapshot_sha256.to_hex(),
-            ir_sha256: ir_sha256.to_hex(),
+            snapshot_sha256: binding.snapshot_sha256.to_hex(),
+            ir_sha256: binding.ir_sha256.to_hex(),
             pan_mapping: json!({
                 "version": "soundcraft-dual-panner-v1",
                 "mono_center": {

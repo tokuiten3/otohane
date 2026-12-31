@@ -304,8 +304,10 @@ fn single_speaker_se_pan_override_changes_baked_stereo_lr_balance() {
             &planned.ir,
             &mut project,
             &media_dir,
-            prepared.snapshot.identity(),
-            prepared.snapshot.identity(),
+            otohane_render::soundcraft::render::ProjectionBinding {
+                snapshot_sha256: prepared.snapshot.identity(),
+                ir_sha256: prepared.snapshot.identity(),
+            },
         )
         .expect("project effects");
         assert_eq!(project.se_media.len(), 1);
