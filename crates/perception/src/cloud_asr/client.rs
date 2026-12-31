@@ -209,7 +209,7 @@ impl Client {
             json!({"blob_sha256":input.blob_sha256,"prepared_blob_sha256":input.prepared_blob_sha256,"prepared_pcm_sha256":prep.prepared_pcm_sha256,
             "document":{"schema":super::TRANSCRIPT_SCHEMA,"cloud_asr":self.descriptor,
             "source_frames":prep.source_frames,"source_sample_rate":prep.source_sample_rate,"preparation":prep,
-            "audio_prep":{"input16k_sha256":input.prepared_blob_sha256,"filter":prep.filter,"ffmpeg_sha256":prep.ffmpeg_sha256,"prepared_pcm_sha256":prep.prepared_pcm_sha256,"samples_16k":prep.samples_16k,"window_policy":prep.window_policy},"windows":windows}}),
+            "audio_prep":input.audio_prep(),"windows":windows}}),
         )
     }
 

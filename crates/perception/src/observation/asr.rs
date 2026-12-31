@@ -92,15 +92,7 @@ fn check_identity(
             return Err(Error::value(format!("{label} identity mismatch")));
         }
     }
-    if audio_prep["ffmpeg_sha256"] != preparation.ffmpeg_sha256
-        || audio_prep["filter"] != preparation.filter
-        || audio_prep["samples_16k"].as_u64() != Some(preparation.samples_16k)
-        || audio_prep["window_policy"] != serde_json::to_value(&preparation.window_policy)?
-        || audio_prep["prepared_pcm_sha256"] != preparation.prepared_pcm_sha256
-        || !audio_prep["input16k_sha256"]
-            .as_str()
-            .is_some_and(otohane_foundation::digest::is_sha256_hex)
-    {
+    if !preparation.matches_audio_prep(audio_prep)? {
         return Err(Error::value("worker preparation identity mismatch"));
     }
     if expected["conditions"] != conditions::conditions_from_worker(identity)? {

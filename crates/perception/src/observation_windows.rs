@@ -60,6 +60,15 @@ pub struct ObservationPreparation {
 }
 
 impl ObservationPreparation {
+    pub(crate) fn matches_audio_prep(&self, prep: &Value) -> Result<bool> {
+        Ok(prep["ffmpeg_sha256"] == self.ffmpeg_sha256
+            && prep["filter"] == self.filter
+            && prep["samples_16k"].as_u64() == Some(self.samples_16k)
+            && prep["window_policy"] == serde_json::to_value(&self.window_policy)?
+            && prep["prepared_pcm_sha256"] == self.prepared_pcm_sha256
+            && prep["input16k_sha256"].as_str().is_some_and(is_sha256_hex))
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.schema != PREPARATION_SCHEMA
             || self.source_frames == 0
@@ -123,6 +132,18 @@ pub struct ObservationInput {
 }
 
 impl ObservationInput {
+    pub fn audio_prep(&self) -> Value {
+        let prep = &self.preparation;
+        serde_json::json!({
+            "input16k_sha256":self.prepared_blob_sha256,
+            "filter":prep.filter,
+            "ffmpeg_sha256":prep.ffmpeg_sha256,
+            "prepared_pcm_sha256":prep.prepared_pcm_sha256,
+            "samples_16k":prep.samples_16k,
+            "window_policy":prep.window_policy
+        })
+    }
+
     pub fn validate(&self) -> Result<()> {
         if !is_sha256_hex(&self.blob_sha256) || !is_sha256_hex(&self.prepared_blob_sha256) {
             return Err(Error::value("invalid observation input digests"));

@@ -3,7 +3,7 @@ use crate::whitespace::is_python_whitespace;
 use otohane_foundation::config::ProjectConfig;
 
 use fancy_regex::Regex;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -23,18 +23,27 @@ fn project_sound(token: &str, project_config: &ProjectConfig) -> bool {
         .any(|p| p.is_match(token).unwrap_or(false))
 }
 
-fn patterns() -> &'static Vec<Regex> {
-    static P: OnceLock<Vec<Regex>> = OnceLock::new();
-    P.get_or_init(|| [
+fn whole(pattern: &str) -> Regex {
+    Regex::new(&format!(r"\A(?:{pattern})\z")).expect("static performed sound regex")
+}
+
+static VOCALIZATION: LazyLock<Regex> = LazyLock::new(|| {
+    whole(
         r"(?:(?:^[くぐ](?=[ひふぅっーゅ])|ん[くぐ]|[んあいうえおはひふへほっぁぃぅぇぉゃゅょー])+|(?:くす[っー]?)+)",
-        r"(?:す[ーぅぁ]*|すん)+(?:は[ーぁ]*)?[っー]*",
-        r"(?:[けげこご]ほ[っんー]?)+|.*咳.*",
-        r"(?:ご[っ]?(?:く|きゅ)[っんー]*)+",
-    ].iter().map(|p| Regex::new(&format!(r"\A(?:{})\z", p)).expect("static performed sound regex")).collect())
+    )
+});
+static BREATH: LazyLock<Regex> =
+    LazyLock::new(|| whole(r"(?:す[ーぅぁ]*|すん)+(?:は[ーぁ]*)?[っー]*"));
+static COUGH: LazyLock<Regex> = LazyLock::new(|| whole(r"(?:[けげこご]ほ[っんー]?)+|.*咳.*"));
+static SWALLOW: LazyLock<Regex> = LazyLock::new(|| whole(r"(?:ご[っ]?(?:く|きゅ)[っんー]*)+"));
+static SOB: LazyLock<Regex> =
+    LazyLock::new(|| whole(r"(?:ひっく|ぐす[っん]?|すん|はむ[っぅー]*)+"));
+static LAUGHTER: LazyLock<Regex> = LazyLock::new(|| whole(r"ふふ+|あはは+|えへへ+|はは+"));
+
+fn is(pattern: &Regex, text: &str) -> bool {
+    pattern.is_match(text).unwrap_or(false)
 }
-fn matches(i: usize, s: &str) -> bool {
-    patterns()[i].is_match(s).unwrap_or(false)
-}
+
 fn held(c: char) -> bool {
     "ぁぃぅぇぉー〜っ".contains(c)
 }
@@ -70,11 +79,11 @@ fn tokens(text: &str) -> Vec<String> {
 fn token_kind(s: &str, project_config: &ProjectConfig) -> SoundKind {
     if response(&unheld(s)) {
         SoundKind::Response
-    } else if matches(2, s) {
+    } else if is(&COUGH, s) {
         SoundKind::Cough
-    } else if matches(3, s) {
+    } else if is(&SWALLOW, s) {
         SoundKind::Swallow
-    } else if (0..2).any(|i| matches(i, s)) || project_sound(s, project_config) {
+    } else if is(&VOCALIZATION, s) || is(&BREATH, s) || project_sound(s, project_config) {
         SoundKind::Performed
     } else {
         SoundKind::Words
@@ -99,18 +108,14 @@ pub fn classify_sound(text: &str, project_config: &ProjectConfig) -> SoundKind {
         SoundKind::Response
     }
 }
-pub fn is_performed_sound(text: &str, project_config: &ProjectConfig) -> bool {
+fn is_performed_sound(text: &str, project_config: &ProjectConfig) -> bool {
     classify_sound(text, project_config) == SoundKind::Performed
 }
 
 fn performance_tokens<'a>(
     text: &'a str,
     project_config: &'a otohane_foundation::config::ProjectConfig,
-) -> impl DoubleEndedIterator<Item = bool> + 'a {
-    static SOB: OnceLock<Regex> = OnceLock::new();
-    let sob = SOB.get_or_init(|| {
-        Regex::new(r"\A(?:ひっく|ぐす[っん]?|すん|はむ[っぅー]*)+\z").expect("static sob regex")
-    });
+) -> impl Iterator<Item = bool> + 'a {
     text.split(|c: char| {
         is_python_whitespace(c) || "、。,.!?！？…‥・♡♥♪～〜「」『』（）()【】[]".contains(c)
     })
@@ -119,8 +124,8 @@ fn performance_tokens<'a>(
         matches!(
             token_kind(token, project_config),
             SoundKind::Performed | SoundKind::Swallow
-        ) || sob.is_match(token).unwrap_or(false)
-            || (matches(2, token) && !token.contains('咳'))
+        ) || is(&SOB, token)
+            || (is(&COUGH, token) && !token.contains('咳'))
             || project_config
                 .analysis
                 .nonverbal
@@ -139,38 +144,22 @@ pub fn allows_se_overlap(text: &str, project_config: &ProjectConfig) -> bool {
 
 pub fn has_non_lexical_performance(text: &str, project_config: &ProjectConfig) -> bool {
     let text = sound_form(text);
-    let mut performed = performance_tokens(&text, project_config);
-    let Some(first) = performed.next() else {
-        return false;
-    };
-    let (last, sounds, words) = performed.fold(
-        (first, usize::from(first), usize::from(!first)),
-        |(_, sounds, words), sound| {
-            (
-                sound,
-                sounds + usize::from(sound),
-                words + usize::from(!sound),
-            )
-        },
-    );
-    first || last || sounds > words
+    let marks: Vec<_> = performance_tokens(&text, project_config).collect();
+    let sounds = marks.iter().filter(|mark| **mark).count();
+    marks.first() == Some(&true) || marks.last() == Some(&true) || sounds * 2 > marks.len()
 }
 pub fn is_laughter(text: &str) -> bool {
-    static LAUGHTER: OnceLock<Regex> = OnceLock::new();
-    let pattern = LAUGHTER.get_or_init(|| {
-        Regex::new(r"\A(?:ふふ+|あはは+|えへへ+|はは+)\z").expect("static laughter regex")
-    });
     let t = unheld(&sound_form(text));
-    !t.is_empty() && pattern.is_match(&t).unwrap_or(false)
+    !t.is_empty() && is(&LAUGHTER, &t)
 }
-pub fn is_voice_without_words(token: &str) -> bool {
-    matches(0, token) || response(&unheld(token))
+fn is_voice_without_words(token: &str) -> bool {
+    is(&VOCALIZATION, token) || response(&unheld(token))
 }
 pub fn is_nonlexical(text: &str) -> bool {
     let t = tokens(text);
     !t.is_empty() && t.iter().all(|s| is_voice_without_words(s))
 }
-pub fn is_short_assent(text: &str) -> bool {
+fn is_short_assent(text: &str) -> bool {
     let t = tokens(text);
     !t.is_empty()
         && t.iter()
@@ -237,6 +226,25 @@ pub fn looks_nonverbal(
 #[cfg(test)]
 mod tests {
     use super::has_non_lexical_performance;
+
+    #[test]
+    fn classifies_sound_tokens_and_mixed_phrases() {
+        use super::{classify_sound, SoundKind};
+        let config = Default::default();
+        for (text, kind) in [
+            ("……", SoundKind::None),
+            ("窓を開けよう", SoundKind::Words),
+            ("すぅ", SoundKind::Performed),
+            ("ふふ", SoundKind::Performed),
+            ("けほっ", SoundKind::Cough),
+            ("ごくん", SoundKind::Swallow),
+            ("はい", SoundKind::Response),
+            ("ごくん、けほっ、ふぅ", SoundKind::Cough),
+            ("窓を開けよう、けほっ", SoundKind::Words),
+        ] {
+            assert_eq!(classify_sound(text, &config), kind, "{text}");
+        }
+    }
 
     #[test]
     fn se_overlap_requires_only_nonverbal_tokens() {

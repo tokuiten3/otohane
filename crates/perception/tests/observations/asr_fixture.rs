@@ -1,8 +1,9 @@
 use super::scene;
 use super::scene::hash;
 use otohane_perception::asr_alignment::{
-    align_asr_windows, split_transcript_windows, AlignedAsrDocument, Morpheme, RawTranscript,
+    align_asr_windows, split_transcript_windows, AlignedAsrDocument, RawTranscript,
 };
+use otohane_perception::g2p::Morpheme;
 use otohane_perception::observation;
 use otohane_perception::observation::Binding;
 use otohane_perception::replay::ReplayStore;

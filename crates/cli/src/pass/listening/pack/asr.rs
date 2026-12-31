@@ -3,12 +3,11 @@ use otohane_audio::media::audio_io::sound_info;
 use otohane_foundation::tempspace::resolve_temp_root;
 use otohane_perception::{
     asr_alignment::RawTranscript,
-    cloud_asr::TRANSCRIPT_SCHEMA,
+    cloud_asr::{EXTERNAL_RESPONSE_SCHEMA, TRANSCRIPT_SCHEMA},
     observation_windows::{prepare_observation_input, ObservationInput},
 };
 
 const AUDIO: &str = "audio_16k.wav";
-const RESPONSE: &str = "otohane.asr-response.v1";
 
 struct Lane(Value);
 
@@ -50,7 +49,7 @@ impl Lane {
         pack["windows"] = json!(windows);
         pack["audio_16k"] = json!(AUDIO);
         pack["pack_sha256"] = json!(sha256_hex(serde_json::to_vec(&pack)?));
-        let mut template = json!({"schema":RESPONSE,"pack_sha256":pack["pack_sha256"],
+        let mut template = json!({"schema":EXTERNAL_RESPONSE_SCHEMA,"pack_sha256":pack["pack_sha256"],
             "source_sha256":input.blob_sha256,"prepared_pcm_sha256":prep.prepared_pcm_sha256,
             "windows":windows});
         for row in template["windows"].as_array_mut().expect("window array") {
@@ -81,15 +80,13 @@ impl Lane {
                 "ASR response does not match source, preparation or windows",
             ));
         }
-        let descriptor = json!({"provider":"external","model":RESPONSE,"language":"ja",
+        let descriptor = json!({"provider":"external","model":EXTERNAL_RESPONSE_SCHEMA,"language":"ja",
             "transcript_sha256":sha256_hex(serde_json::to_vec(&windows)?)});
         let prep = &input.preparation;
         let raw = RawTranscript::from_document(json!({
             "schema":TRANSCRIPT_SCHEMA,"cloud_asr":descriptor,"preparation":prep,
             "source_sample_rate":prep.source_sample_rate,"source_frames":prep.source_frames,
-            "audio_prep":{"input16k_sha256":input.prepared_blob_sha256,"filter":prep.filter,
-                "ffmpeg_sha256":prep.ffmpeg_sha256,"prepared_pcm_sha256":prep.prepared_pcm_sha256,
-                "samples_16k":prep.samples_16k,"window_policy":prep.window_policy},
+            "audio_prep":input.audio_prep(),
             "windows":windows
         }))
         .map_err(invalid)?;

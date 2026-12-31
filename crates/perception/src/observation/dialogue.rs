@@ -291,26 +291,10 @@ pub(super) fn envelope_coverage(envelope: &Observation) -> Result<DisjointSpans<
     let Some(value) = envelope.envelope() else {
         return Ok(DisjointSpans::empty(extent.clock()));
     };
-    merged(extent, value.windows.iter().map(|w| w.range).collect())
-}
-
-pub(super) fn merged(
-    extent: SourceRange,
-    mut ranges: Vec<SourceRange>,
-) -> Result<DisjointSpans<Source>> {
-    ranges.sort_by_key(|r| r.start().value());
-    let mut spans: Vec<SourceRange> = Vec::new();
-    for range in ranges {
-        if let Some(last) = spans
-            .last_mut()
-            .filter(|last| last.end().value() >= range.start().value())
-        {
-            *last = cover(*last, range)?;
-        } else {
-            spans.push(range);
-        }
-    }
-    DisjointSpans::new(extent.clock(), spans).map_err(Into::into)
+    Ok(DisjointSpans::covering(
+        extent.clock(),
+        value.windows.iter().map(|w| w.range).collect(),
+    )?)
 }
 
 #[cfg(test)]

@@ -15,7 +15,7 @@ use otohane_plan::{
 use sha2::{Digest, Sha256};
 
 use super::dialogue::{
-    analyze_dialogue, merged, DialogueAnalysis, DialogueInput, DialogueMarkers, MarkerRelation,
+    analyze_dialogue, DialogueAnalysis, DialogueInput, DialogueMarkers, MarkerRelation,
 };
 use crate::{Error, Result};
 
@@ -147,7 +147,7 @@ fn gap_only_protection(
     }
     dialogue
         .protected
-        .union(&merged(extent, exclusions)?)
+        .union(&DisjointSpans::covering(extent.clock(), exclusions)?)
         .map_err(Error::from)
 }
 
@@ -318,15 +318,10 @@ fn detect_ctc_conflicts(
     let (Some(asr), Some(envelope)) = (input.asr.asr(), input.envelope.envelope()) else {
         return Ok(Vec::new());
     };
-    let eligible = eligible_audio(
-        input.snapshot.bundle().extent(),
-        asr,
-        input.audible,
-        protected,
-    )?;
+    let eligible = eligible_audio(asr, input.audible, protected)?;
     let ranges = conflicting_windows(envelope, emissions, &eligible)?;
     let method = detector_identity(observation)?;
-    ranges.into_iter().map(|range| {
+    ranges.spans().iter().map(|&range| {
         let id = format!(
             "ctc-gap-{}-{}-{}",
             observation.id().as_str(),
@@ -347,13 +342,12 @@ fn detect_ctc_conflicts(
 }
 
 fn eligible_audio(
-    extent: SourceRange,
     asr: &AsrTranscript,
     audible: &DisjointSpans<Source>,
     protected: &DisjointSpans<Source>,
 ) -> Result<DisjointSpans<Source>> {
-    let verified = merged(
-        extent,
+    let verified = DisjointSpans::covering(
+        audible.clock(),
         asr.segments
             .iter()
             .filter(|segment| segment.position == AsrPositionEvidence::ProviderVerified)
@@ -374,8 +368,8 @@ fn conflicting_windows(
     envelope: &AcousticEnvelope,
     emissions: &CtcEmissions,
     eligible: &DisjointSpans<Source>,
-) -> Result<Vec<SourceRange>> {
-    let mut ranges: Vec<SourceRange> = Vec::new();
+) -> Result<DisjointSpans<Source>> {
+    let mut ranges = Vec::new();
     let mut sound = eligible.spans().iter().peekable();
     for window in &envelope.windows {
         while sound
@@ -400,21 +394,11 @@ fn conflicting_windows(
                 winner(&frame.log_probs)
                     .is_some_and(|i| i != emissions.blank_index && emissions.labels[i] != "*")
             });
-        if !phonetic {
-            continue;
-        }
-        if let Some(previous) = ranges
-            .last_mut()
-            .filter(|r| r.end().value() >= window.range.start().value())
-        {
-            if window.range.end().value() > previous.end().value() {
-                *previous = SourceRange::new(previous.start(), window.range.end())?;
-            }
-        } else {
+        if phonetic {
             ranges.push(window.range);
         }
     }
-    Ok(ranges)
+    Ok(DisjointSpans::covering(eligible.clock(), ranges)?)
 }
 
 fn winner(probabilities: &[f64]) -> Option<usize> {
@@ -586,13 +570,17 @@ mod tests {
         let protected = DisjointSpans::new(clock, vec![range(40, 50)]).unwrap();
         let previous_mask = audible.difference(&protected).unwrap();
         assert_eq!(
-            conflicting_windows(&envelope, &emissions, &previous_mask).unwrap(),
+            conflicting_windows(&envelope, &emissions, &previous_mask)
+                .unwrap()
+                .spans(),
             [range(0, 40)]
         );
 
-        let eligible = eligible_audio(extent, &asr, &audible, &protected).unwrap();
+        let eligible = eligible_audio(&asr, &audible, &protected).unwrap();
         assert_eq!(
-            conflicting_windows(&envelope, &emissions, &eligible).unwrap(),
+            conflicting_windows(&envelope, &emissions, &eligible)
+                .unwrap()
+                .spans(),
             [range(0, 10), range(20, 40)]
         );
         println!("CTC adjacent windows 0..40 -> 0..10 and 20..40; verified ASR 10..20 and protection 40..50 excluded");

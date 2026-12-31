@@ -1,4 +1,4 @@
-use crate::{asr_alignment::Morpheme, Error, Result};
+use crate::{Error, Result};
 use jpreprocess::{
     kind::JPreprocessDictionaryKind, DefaultTokenizer, JPreprocess, SystemDictionaryConfig, NJD,
 };
@@ -6,6 +6,19 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
 use unicode_normalization::{char::canonical_combining_class, UnicodeNormalization};
+
+pub(crate) const TEXT_LIMIT: usize = 5000;
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Morpheme {
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+    pub pronunciation: String,
+    pub romanization: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phones: Vec<String>,
+}
 
 pub const VERSION: &str = "jpreprocess-read.v1/naist-jdic-0.17.0";
 static ENGINE: LazyLock<(JPreprocess<DefaultTokenizer>, String)> = LazyLock::new(|| {
@@ -182,7 +195,7 @@ fn coordinates(source: &[char], dest: &[char]) -> Result<Vec<Span>> {
 
 pub fn morphemes(text: &str) -> Result<Vec<Morpheme>> {
     let chars: Vec<_> = text.chars().collect();
-    if chars.len() > 5000 {
+    if chars.len() > TEXT_LIMIT {
         return Err(Error::value("invalid G2P text length"));
     }
     let (normalized, spans) = normalize(&chars);

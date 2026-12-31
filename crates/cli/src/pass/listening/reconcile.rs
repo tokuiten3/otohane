@@ -247,84 +247,85 @@ fn evaluate_post_mix_asr(
         i64::try_from(info.frames).map_err(|_| invalid("mix frame count overflow"))?;
     let rate = info.sample_rate;
     let mix_sha256 = mix.mix_sha.to_hex();
-    let (covered, segment_count) =
-        if doc.get("schema").and_then(Value::as_str) == Some("otohane.asr-response.v1") {
-            let response: PackAsrResponse = serde_json::from_value(doc).map_err(invalid)?;
-            if response.schema != "otohane.asr-response.v1"
-                || normalized_hash(&response.source_sha256)? != mix_sha256
+    let (covered, segment_count) = if doc.get("schema").and_then(Value::as_str)
+        == Some(otohane_perception::cloud_asr::EXTERNAL_RESPONSE_SCHEMA)
+    {
+        let response: PackAsrResponse = serde_json::from_value(doc).map_err(invalid)?;
+        if response.schema != otohane_perception::cloud_asr::EXTERNAL_RESPONSE_SCHEMA
+            || normalized_hash(&response.source_sha256)? != mix_sha256
+        {
+            return Err(invalid(
+                "完成音 ASR が指定の build / mix.wav に束縛されていません",
+            ));
+        }
+        normalized_hash(&response.pack_sha256)?;
+        normalized_hash(&response.prepared_pcm_sha256)?;
+        let expected_floor = (u128::from(info.frames) * 16_000) / u128::from(rate);
+        let expected_ceil = (u128::from(info.frames) * 16_000).div_ceil(u128::from(rate));
+        let mut covered = Vec::new();
+        let mut segments = 0usize;
+        for window in &response.windows {
+            if window.start_sample >= window.end_sample {
+                return Err(invalid("完成音 ASR の窓範囲が不正です"));
+            }
+            let start = sample_16k_to_frame(window.start_sample, rate)?;
+            let end = if u128::from(window.end_sample) == expected_floor
+                || u128::from(window.end_sample) == expected_ceil
             {
-                return Err(invalid(
-                    "完成音 ASR が指定の build / mix.wav に束縛されていません",
-                ));
+                total_frames
+            } else {
+                sample_16k_to_frame(window.end_sample, rate)?
+            };
+            check_asr_range([start, end], total_frames)?;
+            if window.text.is_some() {
+                covered.push([start, end]);
+                segments += 1;
             }
-            normalized_hash(&response.pack_sha256)?;
-            normalized_hash(&response.prepared_pcm_sha256)?;
-            let expected_floor = (u128::from(info.frames) * 16_000) / u128::from(rate);
-            let expected_ceil = (u128::from(info.frames) * 16_000).div_ceil(u128::from(rate));
-            let mut covered = Vec::new();
-            let mut segments = 0usize;
-            for window in &response.windows {
-                if window.start_sample >= window.end_sample {
-                    return Err(invalid("完成音 ASR の窓範囲が不正です"));
-                }
-                let start = sample_16k_to_frame(window.start_sample, rate)?;
-                let end = if u128::from(window.end_sample) == expected_floor
-                    || u128::from(window.end_sample) == expected_ceil
-                {
-                    total_frames
-                } else {
-                    sample_16k_to_frame(window.end_sample, rate)?
-                };
-                check_asr_range([start, end], total_frames)?;
-                if window.text.is_some() {
-                    covered.push([start, end]);
-                    segments += 1;
-                }
+        }
+        (covered, segments)
+    } else {
+        let transcript: PostMixTranscript = serde_json::from_value(doc).map_err(invalid)?;
+        if let Some(schema) = transcript.schema.as_deref() {
+            if !matches!(
+                schema,
+                "otohane.verify.post-mix-asr.v1"
+                    | "otohane.v2-recorded-asr.v1"
+                    | "otohane.post-mix-asr.v1"
+            ) {
+                return Err(invalid("完成音 ASR の schema が不正です"));
             }
-            (covered, segments)
-        } else {
-            let transcript: PostMixTranscript = serde_json::from_value(doc).map_err(invalid)?;
-            if let Some(schema) = transcript.schema.as_deref() {
-                if !matches!(
-                    schema,
-                    "otohane.verify.post-mix-asr.v1"
-                        | "otohane.v2-recorded-asr.v1"
-                        | "otohane.post-mix-asr.v1"
-                ) {
-                    return Err(invalid("完成音 ASR の schema が不正です"));
-                }
-            }
-            if normalized_hash(&transcript.mix_sha256)? != mix_sha256
-                || transcript
-                    .build_id
-                    .as_deref()
-                    .is_some_and(|id| id != mix.build_id)
-                || transcript
-                    .timeline_sha256
-                    .as_deref()
-                    .is_some_and(|sha| *sha != mix.receipt.timeline_sha256)
-                || transcript.sample_rate.is_some_and(|sr| sr != rate)
-            {
-                return Err(invalid(
-                    "完成音 ASR が指定の build / mix.wav に束縛されていません",
-                ));
-            }
-            for &range in transcript
-                .coverage
-                .iter()
-                .chain(&transcript.unplaced_ranges)
-                .flatten()
-            {
-                check_asr_range(range, total_frames)?;
-            }
-            for segment in &transcript.segments {
-                segment.validate(rate, total_frames)?;
-            }
-            (
-                transcript.coverage.unwrap_or_default(),
-                transcript.segments.len(),
-            )
-        };
+        }
+        if normalized_hash(&transcript.mix_sha256)? != mix_sha256
+            || transcript
+                .build_id
+                .as_deref()
+                .is_some_and(|id| id != mix.build_id)
+            || transcript
+                .timeline_sha256
+                .as_deref()
+                .is_some_and(|sha| *sha != mix.receipt.timeline_sha256)
+            || transcript.sample_rate.is_some_and(|sr| sr != rate)
+        {
+            return Err(invalid(
+                "完成音 ASR が指定の build / mix.wav に束縛されていません",
+            ));
+        }
+        for &range in transcript
+            .coverage
+            .iter()
+            .chain(&transcript.unplaced_ranges)
+            .flatten()
+        {
+            check_asr_range(range, total_frames)?;
+        }
+        for segment in &transcript.segments {
+            segment.validate(rate, total_frames)?;
+        }
+        (
+            transcript.coverage.unwrap_or_default(),
+            transcript.segments.len(),
+        )
+    };
     let uncovered_ranges = subtract(vec![[0, total_frames]], covered);
     let complete = uncovered_ranges.is_empty();
     let state = if complete {
@@ -1309,7 +1310,7 @@ mod tests {
         let pcm_sha = "ee".repeat(32);
 
         let full_pack_asr = serde_json::to_vec(&serde_json::json!({
-            "schema": "otohane.asr-response.v1",
+            "schema": otohane_perception::cloud_asr::EXTERNAL_RESPONSE_SCHEMA,
             "pack_sha256": pack_sha,
             "source_sha256": mix_sha,
             "prepared_pcm_sha256": pcm_sha,
@@ -1327,7 +1328,7 @@ mod tests {
         assert_eq!(full.segment_count, 2);
 
         let partial_pack_asr = serde_json::to_vec(&serde_json::json!({
-            "schema": "otohane.asr-response.v1",
+            "schema": otohane_perception::cloud_asr::EXTERNAL_RESPONSE_SCHEMA,
             "pack_sha256": pack_sha,
             "source_sha256": mix_sha,
             "prepared_pcm_sha256": pcm_sha,

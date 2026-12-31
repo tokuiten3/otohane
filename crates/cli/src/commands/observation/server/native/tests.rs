@@ -176,6 +176,19 @@ fn explicit_next_falls_back_on_transient_error_and_reuses_only_matching_evidence
     let mut envelope = (runtime.transcribe)(&wav, hash, 48000, 4800, None).unwrap();
     assert!(first.hits() >= 1);
     assert_eq!(second.hits(), 1);
+    let prep = &envelope["document"]["preparation"];
+    let expected = json!({
+        "input16k_sha256":envelope["prepared_blob_sha256"],
+        "filter":prep["filter"],
+        "ffmpeg_sha256":prep["ffmpeg_sha256"],
+        "prepared_pcm_sha256":prep["prepared_pcm_sha256"],
+        "samples_16k":prep["samples_16k"],
+        "window_policy":prep["window_policy"]
+    });
+    assert_eq!(
+        serde_json::to_vec(&envelope["document"]["audio_prep"]).unwrap(),
+        serde_json::to_vec(&expected).unwrap()
+    );
     assert_eq!(envelope["document"]["cloud_asr"]["model"], "second");
     assert_eq!(
         (runtime.transcribe)(&wav, hash, 48000, 4800, Some(&envelope)).unwrap(),

@@ -3,9 +3,10 @@ use super::asr_fixture::{
 };
 use super::scene::hash;
 use otohane_perception::asr_alignment::{
-    align_asr_windows, split_transcript_windows, Morpheme, RawTranscript,
+    align_asr_windows, split_transcript_windows, RawTranscript,
 };
 use otohane_perception::cloud_asr::CONDITION_PARAMETER;
+use otohane_perception::g2p::Morpheme;
 use otohane_perception::observation::{self, live_asr};
 use otohane_plan::interval::SourceRange;
 use otohane_plan::observation::{

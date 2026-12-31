@@ -8,8 +8,7 @@ use otohane_plan::{
 use super::super::{
     check_line_reading,
     dialogue::{
-        ctc_labels_supported, envelope_coverage, merged, DialogueAnalysis, DialogueInput,
-        DialogueRead,
+        ctc_labels_supported, envelope_coverage, DialogueAnalysis, DialogueInput, DialogueRead,
     },
 };
 use crate::Result;
@@ -188,7 +187,7 @@ pub(super) fn ask_hidden_retake(
     if tails.is_empty() {
         return Ok(());
     }
-    let tails = merged(extent, tails)?;
+    let tails = DisjointSpans::covering(clock, tails)?;
     dialogue.protected = dialogue.protected.difference(&tails)?;
     Ok(())
 }

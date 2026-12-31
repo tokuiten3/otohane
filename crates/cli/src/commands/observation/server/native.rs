@@ -100,16 +100,13 @@ fn send(
     prepared: &PreparedObservationInput,
     end: Instant,
 ) -> io::Result<Value> {
-    let request = serde_json::to_vec(
-        &json!({"prepared_blob_sha256":prepared.input.prepared_blob_sha256,"preparation":prepared.input.preparation}),
-    )?;
     let mut windows = tempfile::tempfile_in(
         prepared
             .wav_path
             .parent()
             .ok_or_else(|| invalid("missing ASR workspace"))?,
     )?;
-    cloud_asr::windows::write_windows(&prepared.wav_path, &request[..], &mut windows)
+    cloud_asr::windows::write_windows(&prepared.wav_path, &prepared.input, &mut windows)
         .or_invalid()?;
     windows.rewind()?;
     client

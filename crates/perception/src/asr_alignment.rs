@@ -1,4 +1,4 @@
-use otohane_foundation::digest::is_sha256_hex;
+use crate::g2p::{Morpheme, TEXT_LIMIT};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
@@ -76,15 +76,7 @@ impl RawTranscript {
                 .any(|(i, (window, &(start, end)))| {
                     (window.window, window.start_sample, window.end_sample) != (i, start, end)
                 })
-            || raw.audio_prep["ffmpeg_sha256"] != raw.preparation.ffmpeg_sha256
-            || raw.audio_prep["filter"] != raw.preparation.filter
-            || raw.audio_prep["samples_16k"] != raw.preparation.samples_16k
-            || raw.audio_prep["window_policy"]
-                != serde_json::to_value(&raw.preparation.window_policy)?
-            || raw.audio_prep["prepared_pcm_sha256"] != raw.preparation.prepared_pcm_sha256
-            || !raw.audio_prep["input16k_sha256"]
-                .as_str()
-                .is_some_and(is_sha256_hex)
+            || !raw.preparation.matches_audio_prep(&raw.audio_prep)?
         {
             return Err(Error::value(
                 "raw transcript geometry, schema or preparation mismatch",
@@ -105,21 +97,6 @@ impl AsrUnit {
     pub fn text(&self) -> &str {
         &self.text
     }
-
-    pub fn src(&self) -> &str {
-        &self.src
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Morpheme {
-    pub start: usize,
-    pub end: usize,
-    pub text: String,
-    pub pronunciation: String,
-    pub romanization: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub phones: Vec<String>,
 }
 
 pub fn split_transcript_windows(raw: &RawTranscript) -> Result<Vec<AsrUnit>> {
@@ -137,7 +114,7 @@ pub fn split_transcript_windows(raw: &RawTranscript) -> Result<Vec<AsrUnit>> {
         let total = pieces.iter().map(|(_, count)| count).sum::<usize>();
         let mut cursor = a;
         for (index, (text, count)) in pieces.into_iter().enumerate() {
-            if count > 5000 {
+            if count > TEXT_LIMIT {
                 return Err(Error::value("ASR unit exceeds the G2P text limit"));
             }
             let end = cursor + (b - a) * count as f64 / total as f64;

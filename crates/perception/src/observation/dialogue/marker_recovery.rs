@@ -204,10 +204,9 @@ pub(super) fn recover(
                 lines.extend(low..=high);
             }
         }
-        let free = DisjointSpans::new(clock, vec![search_window])?.difference(&super::merged(
-            extent,
-            barriers(input, transcript, baseline, &[], None),
-        )?)?;
+        let free = DisjointSpans::new(clock, vec![search_window])?.difference(
+            &DisjointSpans::covering(clock, barriers(input, transcript, baseline, &[], None))?,
+        )?;
         for &position in &lines {
             let (line_id, labels) = input.script_readings[position];
             let Some(kana_count) = input.script_kana_counts.get(position).copied().flatten() else {

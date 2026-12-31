@@ -5,9 +5,10 @@ use super::{
     alignment::refine_restart, markers::compare_marker, occurrences::ReadDiscovery,
     recovered_reads::apply_recoveries,
 };
-use super::{envelope_coverage, marker_recovery, merged, DialogueAnalysis, DialogueInput};
+use super::{envelope_coverage, marker_recovery, DialogueAnalysis, DialogueInput};
 use crate::{Error, Result};
 use otohane_foundation::config::ProjectConfig;
+use otohane_plan::interval::DisjointSpans;
 use otohane_plan::observation::ObservationKind;
 use otohane_plan::snapshot::AudioRole;
 
@@ -74,9 +75,9 @@ pub fn analyze_dialogue(
             }
         }
     }
-    let mut dialogue_protected = merged(extent, reads.protections)?;
+    let mut dialogue_protected = DisjointSpans::covering(extent.clock(), reads.protections)?;
     if !reads.unbound_ranges.is_empty() {
-        let unbound_merged = merged(extent, reads.unbound_ranges)?;
+        let unbound_merged = DisjointSpans::covering(extent.clock(), reads.unbound_ranges)?;
         dialogue_protected = dialogue_protected.difference(&unbound_merged)?;
     }
     output.protected = input.protected.union(&dialogue_protected)?;

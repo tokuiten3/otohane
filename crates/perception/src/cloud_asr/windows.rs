@@ -1,17 +1,9 @@
-use crate::observation_windows::{prepared_pcm_range, ObservationPreparation, PREPARED_PCM_FMT};
+use crate::observation_windows::{prepared_pcm_range, ObservationInput, PREPARED_PCM_FMT};
 use crate::{Error, Result};
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, Write};
 use std::path::Path;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Request {
-    prepared_blob_sha256: String,
-    preparation: ObservationPreparation,
-}
 
 fn window_header(bytes: u64, output: &mut impl Write) -> Result<()> {
     let payload = u32::try_from(bytes).map_err(|_| Error::value("window exceeds RIFF limit"))?;
@@ -29,9 +21,8 @@ fn window_header(bytes: u64, output: &mut impl Write) -> Result<()> {
 }
 
 /// The caller keeps the output private until the complete blob and PCM hashes verify.
-pub fn write_windows(path: &Path, request: impl Read, mut output: impl Write) -> Result<()> {
-    let request: Request = serde_json::from_reader(request)?;
-    let prep = request.preparation;
+pub fn write_windows(path: &Path, input: &ObservationInput, mut output: impl Write) -> Result<()> {
+    let prep = &input.preparation;
     prep.validate()?;
     let mut file = BufReader::new(File::open(path)?);
     let (offset, size) = prepared_pcm_range(&mut file)?;
@@ -44,7 +35,7 @@ pub fn write_windows(path: &Path, request: impl Read, mut output: impl Write) ->
     let mut pcm = Sha256::new();
     let mut buffer = [0; 32 * 1024];
     io::copy(&mut (&mut file).take(offset), &mut blob)?;
-    for (start, end) in prep.windows_16k {
+    for (start, end) in &prep.windows_16k {
         let mut bytes = (end - start) * 2;
         window_header(bytes, &mut output)?;
         while bytes > 0 {
@@ -58,7 +49,7 @@ pub fn write_windows(path: &Path, request: impl Read, mut output: impl Write) ->
         }
     }
     io::copy(&mut file, &mut blob)?;
-    if format!("{:x}", blob.finalize()) != request.prepared_blob_sha256
+    if format!("{:x}", blob.finalize()) != input.prepared_blob_sha256
         || format!("{:x}", pcm.finalize()) != prep.prepared_pcm_sha256
     {
         return Err(Error::value("prepared audio digest mismatch"));

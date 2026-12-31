@@ -13,6 +13,7 @@ pub mod windows;
 pub use client::Client;
 pub(crate) use key::read_key;
 
+pub const EXTERNAL_RESPONSE_SCHEMA: &str = "otohane.asr-response.v1";
 pub const TRANSCRIPT_SCHEMA: &str = "otohane.cloud-asr-transcript.v1";
 pub const ALIGNED_SCHEMA: &str = "otohane.cloud-asr-ctc.v1";
 pub const EXECUTION_CONTRACT: &str = "otohane.perception-cloud-asr.v1";
@@ -43,7 +44,7 @@ fn valid_base_url(value: &str) -> bool {
 
 pub(crate) fn validate_descriptor(value: &Value) -> Result<()> {
     if value["provider"] == "external"
-        && value["model"] == "otohane.asr-response.v1"
+        && value["model"] == EXTERNAL_RESPONSE_SCHEMA
         && value["language"] == "ja"
         && value["transcript_sha256"]
             .as_str()
