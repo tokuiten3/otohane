@@ -70,10 +70,10 @@ pub struct SnapshotInput {
     pub config: PathBuf,
     pub script: PathBuf,
     pub profile: ProfileInput,
-    pub se_labels: Option<PathBuf>,
+    pub se_labels: Option<ContentHash>,
     pub se_assets: Vec<AudioInput>,
     pub se_asset_categories: BTreeMap<String, String>,
-    pub se_catalog: Option<PathBuf>,
+    pub se_catalog: Option<ContentHash>,
 }
 static PREPARATION_HASH_CALLS: AtomicU64 = AtomicU64::new(0);
 static PREPARATION_HASH_BYTES: AtomicU64 = AtomicU64::new(0);
@@ -101,18 +101,7 @@ pub fn reset_preparation_io_stats() {
 }
 
 pub(crate) fn hash_file(file: &mut File) -> io::Result<ContentHash> {
-    hash_file_inner(file, false)
-}
-
-fn hash_preparation_file(file: &mut File) -> io::Result<ContentHash> {
-    hash_file_inner(file, true)
-}
-
-fn hash_file_inner(file: &mut File, preparation: bool) -> io::Result<ContentHash> {
     file.seek(SeekFrom::Start(0))?;
-    if preparation {
-        PREPARATION_HASH_CALLS.fetch_add(1, Ordering::Relaxed);
-    }
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 65536];
     loop {
@@ -120,12 +109,16 @@ fn hash_file_inner(file: &mut File, preparation: bool) -> io::Result<ContentHash
         if n == 0 {
             break;
         }
-        if preparation {
-            PREPARATION_HASH_BYTES.fetch_add(n as u64, Ordering::Relaxed);
-        }
         hash.update(&buffer[..n]);
     }
     Ok(ContentHash::from(hash))
+}
+
+fn hash_preparation_file(file: &mut File) -> io::Result<ContentHash> {
+    PREPARATION_HASH_CALLS.fetch_add(1, Ordering::Relaxed);
+    let hash = hash_file(file)?;
+    PREPARATION_HASH_BYTES.fetch_add(file.stream_position()?, Ordering::Relaxed);
+    Ok(hash)
 }
 pub fn hash_path(path: &std::path::Path) -> io::Result<ContentHash> {
     let mut source = StableSource::open(path)?;
@@ -133,7 +126,10 @@ pub fn hash_path(path: &std::path::Path) -> io::Result<ContentHash> {
     source.verify()?;
     Ok(hash)
 }
-type HashedAudio = (MediaAsset, ContentHash);
+struct HashedAudio {
+    media: MediaAsset,
+    hash: ContentHash,
+}
 
 pub trait VerifiedSources {
     fn verify(&self, path: &Path, expected: ContentHash) -> io::Result<()>;
@@ -193,10 +189,6 @@ impl VerifiedAudioRegistry {
         let state = self.path_state(&resolve_input(path)?);
         let mut entry = state.proof.lock().unwrap_or_else(|e| e.into_inner());
         Self::check_proof(&mut entry)
-    }
-
-    pub fn get(&self, path: &Path) -> io::Result<Option<VerifiedAudioFile>> {
-        Ok(self.proof(path)?.map(|entry| entry.file))
     }
 
     pub(crate) fn preparation_lock(&self, path: &Path) -> Arc<Mutex<()>> {
@@ -355,7 +347,10 @@ impl OpenedAudio {
             return Err(invalid("audio changed during read"));
         }
         registry.register_known(info, self.hash, &self.source.stamp()?)?;
-        Ok((self.media, self.hash))
+        Ok(HashedAudio {
+            media: self.media,
+            hash: self.hash,
+        })
     }
 }
 
@@ -368,7 +363,10 @@ fn read_audio(input: &AudioInput, registry: &VerifiedAudioRegistry) -> io::Resul
         validated_pcm: true,
     }) = &proof
     {
-        return Ok((media_asset(&input.id, entry.info)?, entry.sha256));
+        return Ok(HashedAudio {
+            media: media_asset(&input.id, entry.info)?,
+            hash: entry.sha256,
+        });
     }
     OpenedAudio::open(input, proof)?.finish(registry)
 }
@@ -480,8 +478,8 @@ fn read_processed_pair(
     let edit = edit.finish(registry)?;
     let processed = processed.finish(registry)?;
     let evidence = ProcessedSyncEvidence {
-        edit_sha256: edit.1,
-        processed_sha256: processed.1,
+        edit_sha256: edit.hash,
+        processed_sha256: processed.hash,
         sample_rate: info.sample_rate,
         channels: info.channels,
         report,
@@ -513,26 +511,16 @@ fn plan_lags(clock: Clock<Source>, evidence: &ProcessedSyncEvidence) -> io::Resu
         })
         .collect()
 }
-fn add_audio(
-    role: AudioRole,
-    media: &MediaAsset,
-    hash: ContentHash,
-    clock: Clock<Source>,
-    audio: &mut Vec<AudioIdentity>,
-) -> io::Result<()> {
-    audio.push(AudioIdentity::new(role, media.clone(), hash, clock).map_err(invalid)?);
-    Ok(())
-}
 fn field(hash: &mut Sha256, value: impl AsRef<[u8]>) {
     let bytes = value.as_ref();
     hash.update((bytes.len() as u64).to_be_bytes());
     hash.update(bytes);
 }
-fn media_fields(fields: &mut Sha256, role: &str, value: Option<&(MediaAsset, ContentHash)>) {
+fn media_fields(fields: &mut Sha256, role: &str, value: Option<&HashedAudio>) {
     field(fields, role);
     match value {
         None => field(fields, "absent"),
-        Some((m, h)) => {
+        Some(HashedAudio { media: m, hash: h }) => {
             field(fields, "present");
             field(fields, m.id().as_str());
             field(fields, m.rate().hz().to_be_bytes());
@@ -549,26 +537,18 @@ fn media_fields(fields: &mut Sha256, role: &str, value: Option<&(MediaAsset, Con
     }
 }
 
-pub fn load_with_observation_cache(
+pub fn load_snapshot(
     input: &SnapshotInput,
     registry: &VerifiedAudioRegistry,
     cache: &ObservationCache,
 ) -> io::Result<LoadedSnapshot> {
-    load_snapshot(input, registry, cache, None, None)
-}
-
-pub(crate) fn load_snapshot(
-    input: &SnapshotInput,
-    registry: &VerifiedAudioRegistry,
-    cache: &ObservationCache,
-    labels_hash: Option<ContentHash>,
-    catalog_hash: Option<ContentHash>,
-) -> io::Result<LoadedSnapshot> {
-    let (edit, processed, processed_sync) = if let Some(spec) = &input.processed {
-        let (edit, processed, evidence) = read_processed_pair(&input.edit, spec, registry, cache)?;
-        (edit, Some(processed), Some(evidence))
-    } else {
-        (read_audio(&input.edit, registry)?, None, None)
+    let (edit, processed) = match &input.processed {
+        Some(spec) => {
+            let (edit, processed, evidence) =
+                read_processed_pair(&input.edit, spec, registry, cache)?;
+            (edit, Some((processed, evidence)))
+        }
+        None => (read_audio(&input.edit, registry)?, None),
     };
     let delivery = input
         .delivery
@@ -580,33 +560,33 @@ pub(crate) fn load_snapshot(
         .as_ref()
         .map(|audio| read_audio(audio, registry))
         .transpose()?;
-    let clock = Clock::<Source>::new(input.clock_id, edit.0.rate()).map_err(invalid)?;
-    let synchronized = match (&processed, &processed_sync) {
-        (Some((media, _)), Some(evidence)) => Some(
+    let clock = Clock::<Source>::new(input.clock_id, edit.media.rate()).map_err(invalid)?;
+    let synchronized = match &processed {
+        Some((audio, evidence)) => Some(
             SynchronizedProcessed::new(
                 clock,
-                edit.0.clone(),
-                media.clone(),
+                edit.media.clone(),
+                audio.media.clone(),
                 plan_lags(clock, evidence)?,
             )
             .map_err(invalid)?,
         ),
-        _ => None,
+        None => None,
     };
     let bundle = ChannelBundle::new(
         clock,
-        edit.0.clone(),
-        delivery.as_ref().map(|x| x.0.clone()),
+        edit.media.clone(),
+        delivery.as_ref().map(|audio| audio.media.clone()),
         synchronized,
     )
     .map_err(invalid)?;
     let source = SourceBinding::parse(BindingInput {
         work_id: input.work_id.clone(),
         track_id: input.track_id.clone(),
-        source_id: edit.0.id().as_str().into(),
-        sha256: edit.1.to_hex(),
+        source_id: edit.media.id().as_str().into(),
+        sha256: edit.hash.to_hex(),
         clock,
-        frame_count: edit.0.frames(),
+        frame_count: edit.media.frames(),
     })
     .map_err(invalid)?;
     let config = crate::work::hash_analysis_config_for_track(&input.config, &input.track_id)?;
@@ -618,23 +598,14 @@ pub(crate) fn load_snapshot(
         profile_hash,
     )
     .map_err(invalid)?;
-    let se_labels = match labels_hash {
-        Some(hash) => Some(hash),
-        None => input
-            .se_labels
-            .as_deref()
-            .map(crate::se::hash_analysis_labels)
-            .transpose()?,
-    };
-    let mut se_assets = std::collections::BTreeMap::new();
+    let mut se_assets = BTreeMap::new();
     for asset in &input.se_assets {
         if asset.id.trim().is_empty() {
             return Err(invalid("empty SE asset id"));
         }
-        let hash = if let Some(entry) = registry.get(&asset.path)? {
-            entry.sha256
-        } else {
-            hash_path(&asset.path)?
+        let hash = match registry.proof(&asset.path)? {
+            Some(proof) => proof.file.sha256,
+            None => hash_path(&asset.path)?,
         };
         if se_assets.insert(asset.id.clone(), hash).is_some() {
             return Err(invalid("duplicate SE asset id"));
@@ -649,19 +620,20 @@ pub(crate) fn load_snapshot(
     }) {
         return Err(invalid("invalid SE catalog category binding"));
     }
-    let se_catalog = match catalog_hash {
-        Some(hash) => Some(hash),
-        None => input.se_catalog.as_deref().map(hash_path).transpose()?,
-    };
+    let roles = [
+        (AudioRole::Edit, "edit", Some(&edit)),
+        (AudioRole::Delivery, "delivery", delivery.as_ref()),
+        (
+            AudioRole::Processed,
+            "processed",
+            processed.as_ref().map(|(audio, _)| audio),
+        ),
+        (AudioRole::Marker, "marker", marker.as_ref()),
+    ];
     let mut audio = Vec::new();
-    for (role, value) in [
-        (AudioRole::Edit, Some(&edit)),
-        (AudioRole::Delivery, delivery.as_ref()),
-        (AudioRole::Processed, processed.as_ref()),
-        (AudioRole::Marker, marker.as_ref()),
-    ] {
-        if let Some((media, hash)) = value {
-            add_audio(role, media, *hash, clock, &mut audio)?;
+    for (role, _, value) in roles {
+        if let Some(HashedAudio { media, hash }) = value {
+            audio.push(AudioIdentity::new(role, media.clone(), *hash, clock).map_err(invalid)?);
         }
     }
     let mut fields = Sha256::new();
@@ -669,22 +641,14 @@ pub(crate) fn load_snapshot(
     field(&mut fields, &input.work_id);
     field(&mut fields, &input.track_id);
     field(&mut fields, input.clock_id.to_be_bytes());
-    for (role, value) in [
-        ("edit", Some(&edit)),
-        ("delivery", delivery.as_ref()),
-        ("processed", processed.as_ref()),
-        ("marker", marker.as_ref()),
-    ] {
-        media_fields(&mut fields, role, value);
+    for (_, name, value) in roles {
+        media_fields(&mut fields, name, value);
     }
-    field(
-        &mut fields,
-        bundle
-            .processed()
-            .map_or(0, |processed| processed.windows().len())
-            .to_be_bytes(),
-    );
-    if let (Some(evidence), Some(processed)) = (&processed_sync, bundle.processed()) {
+    let windows = bundle
+        .processed()
+        .map_or(&[][..], SynchronizedProcessed::windows);
+    field(&mut fields, windows.len().to_be_bytes());
+    if let Some((_, evidence)) = &processed {
         field(&mut fields, evidence.report.detector_version.as_str());
         let profile = evidence.report.profile;
         field(&mut fields, (profile.window_frames as u64).to_be_bytes());
@@ -700,12 +664,12 @@ pub(crate) fn load_snapshot(
         ] {
             field(&mut fields, value.to_bits().to_be_bytes());
         }
-        for lag in processed.windows() {
-            field(&mut fields, lag.range().start().value().to_be_bytes());
-            field(&mut fields, lag.range().end().value().to_be_bytes());
-            let (l, r) = lag.lags();
-            field(&mut fields, format!("{l:?}/{r:?}"));
-        }
+    }
+    for lag in windows {
+        field(&mut fields, lag.range().start().value().to_be_bytes());
+        field(&mut fields, lag.range().end().value().to_be_bytes());
+        let (l, r) = lag.lags();
+        field(&mut fields, format!("{l:?}/{r:?}"));
     }
     field(&mut fields, config.as_bytes());
     field(&mut fields, script.as_bytes());
@@ -728,7 +692,7 @@ pub(crate) fn load_snapshot(
             field(&mut fields, category);
         }
     }
-    for value in [se_labels, se_catalog, None] {
+    for value in [input.se_labels, input.se_catalog, None] {
         match value {
             Some(h) => {
                 field(&mut fields, "present");
@@ -745,13 +709,13 @@ pub(crate) fn load_snapshot(
         config,
         script,
         profile,
-        se_labels,
-        se_catalog,
+        se_labels: input.se_labels,
+        se_catalog: input.se_catalog,
     })
     .map_err(invalid)?;
     Ok(LoadedSnapshot {
         snapshot,
-        processed_sync,
+        processed_sync: processed.map(|(_, evidence)| evidence),
         se_asset_hashes: se_assets,
     })
 }

@@ -638,10 +638,6 @@ impl Work {
         if let Some(labels) = &mut labels {
             labels.apply_library_gain_references(&loaded_libraries)?;
         }
-        let effective_catalog_path = options
-            .catalog_path
-            .clone()
-            .or_else(|| self.se_libraries.first().cloned());
         let catalog_hash = hash_se_catalog(options.catalog_path.as_deref(), &loaded_libraries)?;
         let mut checked_loops = std::collections::BTreeSet::new();
         let mut used_labels = BTreeSet::new();
@@ -731,18 +727,16 @@ impl Work {
                 config: self.config.clone(),
                 script: track.script.clone(),
                 profile: ProfileInput::from_work(self)?,
-                se_labels: self.se_labels.clone(),
+                se_labels: labels.as_ref().map(|labels| labels.sha256),
                 se_assets,
                 se_asset_categories: bound_assets
                     .iter()
                     .filter_map(|(id, asset)| Some((id.clone(), asset.category_id.clone()?)))
                     .collect(),
-                se_catalog: effective_catalog_path,
+                se_catalog: catalog_hash,
             },
             &context.audio_files,
             &context.observation_cache,
-            labels.as_ref().map(|labels| labels.sha256),
-            catalog_hash,
         )?;
         let rate = snapshot.bundle().clock().rate();
         for (cue_id, &gain) in &decision_overrides.cue_gains {
@@ -758,9 +752,7 @@ impl Work {
             }
         }
         let expected_track_config = self.analysis_config_for_track(&track.name)?;
-        if snapshot.config() != expected_track_config
-            || snapshot.script().to_hex() != script.sha256
-            || snapshot.se_labels() != labels.as_ref().map(|l| l.sha256)
+        if snapshot.config() != expected_track_config || snapshot.script().to_hex() != script.sha256
         {
             return Err(invalid("work input changed during loading"));
         }

@@ -423,10 +423,8 @@ fn processed_sync_cold_warm_and_disabled_cache_preserve_snapshot_identity() {
     };
     reset_sync_stats();
     let root = temp.path().join("cache");
-    let load = |cache| {
-        otohane_io::snapshot::load_with_observation_cache(&input, &Default::default(), &cache)
-            .unwrap()
-    };
+    let load =
+        |cache| otohane_io::snapshot::load_snapshot(&input, &Default::default(), &cache).unwrap();
     let cold = load(ObservationCache::with_root_for_testing(root.clone()));
     assert_eq!(sync_stats().measurements, 1);
     assert_eq!(sync_stats().cache_hits, 0);
