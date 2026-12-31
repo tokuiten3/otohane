@@ -251,7 +251,6 @@ fn build_referral_is_bound_to_a_real_review_and_survives_in_the_report() {
         .reasons
         .iter()
         .any(|reason| matches!(reason, OutcomeReason::Referred(_))));
-    println!("real CAL-19 review and its explicit referral both survive in the build report");
 }
 
 #[test]
@@ -282,7 +281,6 @@ fn missing_renderer_is_not_run_while_a_renderer_failure_stops_the_build() {
         })
     ));
     assert_eq!(fs::read_dir(&fixture.output).unwrap().count(), 0);
-    println!("missing renderer dependency → 4; SoundCraft failure → 2; no partial publication");
 }
 
 #[test]
@@ -391,9 +389,6 @@ fn synthetic_recorded_work_completes_one_workflow_pass() {
             .status,
         Status::Complete
     );
-    println!(
-        "one recorded pass without Marker: all required checks measured, published mix, status 0"
-    );
     fs::rename(&fixture.output, root.join("library-proof")).unwrap();
     let home = root.join("temporary-home");
     fs::create_dir(&home).unwrap();
@@ -498,7 +493,6 @@ fn synthetic_recorded_work_completes_one_workflow_pass() {
     assert_eq!(repeated["artifacts"], built["artifacts"]);
     let calls_after = fs::read_to_string(&calls).unwrap().lines().count();
     assert_eq!(calls_after == calls_before, attested.is_some());
-    println!("same executable and build: source commit {}; renderer calls {calls_before} -> {calls_after}", identity["source_commit"]);
 
     setup["soundcraft"] = json!(interrupted);
     save_setup(&setup);
@@ -513,7 +507,6 @@ fn synthetic_recorded_work_completes_one_workflow_pass() {
         status["last_attempt"]["reasons"],
         json!([{"kind":"build_unfinished"}])
     );
-    println!("interrupted render leaves the verified build and last_attempt.build_unfinished");
     run(
         "check",
         &os_args!["--build-report", report, "--edit", ledger],
@@ -587,7 +580,6 @@ fn synthetic_recorded_work_completes_one_workflow_pass() {
         assert_eq!(clips[2]["start"]["method"], "file_edge");
         assert_eq!(clips[2]["start"]["fade"]["frames"], 0);
         assert_eq!(clips[2]["end"]["frame"], report["audio"]["frames"]);
-        println!("excerpt --from {from}: 3 clips, cuts {first_end}/{second_start}, samples outside fades equal the cut audio");
     }
     let crowded = root.join("excerpt-build");
     fs::write(crowded.join("notes.txt"), "x").unwrap();
@@ -602,9 +594,6 @@ fn synthetic_recorded_work_completes_one_workflow_pass() {
         &root.join("excerpt-stale"),
         4,
     );
-    println!(
-        "excerpt: a foreign file in --out and a selection bound to another script are rejected (4)"
-    );
     let public_state = fixture.output.join(".otohane/synthetic_Tr1.json");
     let state_bytes = fs::read(&public_state).unwrap();
     fs::remove_file(&public_state).unwrap();
@@ -614,7 +603,6 @@ fn synthetic_recorded_work_completes_one_workflow_pass() {
     let rejected = run("status", &[], 4);
     assert_eq!(rejected["reasons"][0]["kind"], "invalid_report");
     fs::write(&report, report_bytes).unwrap();
-    println!("status with no state pointer and a tampered report: 4 invalid_report");
     fs::write(&public_state, state_bytes).unwrap();
     let missing_ledger = root.join("missing-edit.json");
     let mut missing_args = build_args;
@@ -628,7 +616,6 @@ fn synthetic_recorded_work_completes_one_workflow_pass() {
         "invalid_input"
     );
     assert_eq!(after_failure["artifacts"], built["artifacts"]);
-    println!("status 0 after removing the state pointer; status 0 after failed build 4, same artifact and last_attempt.not_run");
 
     let stray: Vec<_> = fs::read_dir(&home)
         .unwrap()
@@ -676,7 +663,6 @@ fn synthetic_recorded_work_completes_one_workflow_pass() {
     let retained = run_at(&moved, "status", &[], 0);
     assert_eq!(retained["last_attempt"]["status"], "incomplete");
     assert!(retained["artifacts"][0].as_str().is_some());
-    println!("moving the work preserves complete; editing the moved choice is stale; a later renderer stop appears beside the last verified build");
 
     let other_ledger = moved.join("newer-edit.json");
     write_json(&other_ledger, &changed);
@@ -704,10 +690,6 @@ fn synthetic_recorded_work_completes_one_workflow_pass() {
     let discovered = run_at(&moved, "status", &[], 4);
     assert_eq!(discovered["reasons"][0]["kind"], "invalid_report");
     assert_eq!(discovered["artifacts"], json!([]));
-    println!(
-        "two matching builds with newer report tampered: status with/without pointer = 4/4, {}",
-        discovered["reasons"][0]
-    );
     fs::write(&newer_report, newer_bytes).unwrap();
     let ambiguous = run_at(&moved, "status", &[], 2);
     assert_eq!(ambiguous["reasons"][0]["kind"], "ambiguous_published_build");
@@ -715,9 +697,7 @@ fn synthetic_recorded_work_completes_one_workflow_pass() {
         assert!(ambiguous["error"].text().contains(instruction));
     }
     fs::write(&state_pointer, state_bytes).unwrap();
-    println!("two verified builds without a pointer: {}", ambiguous);
     mutate_json(&older_report, |v| v["status"] = json!("incomplete"));
     let rejected = run_at(&moved, "check", &historical_check, 4);
     assert_eq!(rejected["reasons"][0]["kind"], "invalid_report");
-    println!("explicit older build report: 0 for the matching edit even after a newer build; tampered report: 4 invalid_report");
 }

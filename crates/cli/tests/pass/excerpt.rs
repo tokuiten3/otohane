@@ -305,10 +305,6 @@ fn excerpt_build_report_does_not_accept_review() {
         .filter(|finding| finding["severity"] == "review")
         .collect();
     assert_eq!(review_findings.len(), reasons.len());
-    println!(
-        "public build: exit 2 with {} review findings, all required checks measured",
-        findings.len()
-    );
 
     let report_bytes = fs::read(&report_file).unwrap();
     let seal = fs::read(&seal_file).unwrap();
@@ -427,9 +423,6 @@ fn excerpt_build_report_does_not_accept_review() {
         fs::canonicalize(&artifact).unwrap()
     );
     assert_eq!(fs::read(&report_file).unwrap(), checked_bytes);
-    println!(
-        "excerpt --build-report: 4 before check, 0 after check, 4 after withdrawal, and 0 for the explicit build after latest advances"
-    );
 }
 
 fn excerpt_final_lines(

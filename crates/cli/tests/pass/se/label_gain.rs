@@ -112,9 +112,6 @@ accent:
         verified_pcm(&individual_artifact.join("mix.wav")).samples,
         verified_pcm(&labeled_artifact.join("mix.wav")).samples
     );
-    println!(
-        "label gain and equivalent individual adjustments produced identical placements and PCM"
-    );
 }
 
 #[test]
@@ -384,7 +381,6 @@ accent:
     let second_gain = expected.get_mut(&pattern_ids[1]).unwrap();
     *second_gain = ((*second_gain + 4.0) * 10.0).round() / 10.0;
     assert_eq!(placement_gains(&read(&c, "se-placements.json")), expected);
-    println!("median {median} LUFS, common gain {common} dB, manual and vocabulary mixes match");
 }
 
 fn compare_audio(first: &Path, second: &Path, expected: &[(&str, bool)]) {

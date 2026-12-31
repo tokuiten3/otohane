@@ -465,11 +465,6 @@ fn cutcheck_m1_binds_recorded_transcripts_to_the_rendered_pcm() {
     assert_eq!(fs::read(&report_file).unwrap(), initial_report);
     assert_eq!(check().unwrap().reasons, updated.reasons);
     assert_eq!(fs::read(&report_file).unwrap(), published);
-    println!(
-        "accept-only {finding_id}: exit {}, remaining {:?}, modified mix and wrong fingerprint rejected",
-        updated.status.exit_code(),
-        updated.reasons
-    );
 
     let bound_gate = OutcomeReason::RequiredUnmeasured("voice.cutcheck.script-match".into());
     for field in [
@@ -516,7 +511,6 @@ fn cutcheck_m1_binds_recorded_transcripts_to_the_rendered_pcm() {
             .unwrap()
             .contains("differs from the pinned"));
     }
-    println!("real voice PCM binds CAL-14: L2 scores 1.000 / {final_score:.3} and is review; missing and wrong CAL-18 identities or foreign PCM yield unmeasured / 2");
 }
 
 #[test]
@@ -573,11 +567,4 @@ fn published_true_peak_stop_rejects_acceptance() {
         .to_string()
         .contains("accept requires exact review finding"));
     assert_eq!(fs::read(&report_file).unwrap(), report);
-    let peak = published["checks"]["mix.true_peak"]["value"]["linear_by_channel"][0]
-        .as_f64()
-        .unwrap();
-    println!(
-        "measured true peak {:+.2} dBTP; exact stop fingerprint rejected with exit 4",
-        20.0 * peak.log10()
-    );
 }

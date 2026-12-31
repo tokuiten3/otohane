@@ -329,9 +329,6 @@ fn sealed_clean_observations_select_the_real_cal10_crossfade() {
         build(),
         Err(VoicePassError::Workflow(WorkflowError::StaleSnapshot))
     ));
-    println!(
-        "both verified 2304-frame handles produced the 4608-frame CAL-10 fade; modified evidence rejected"
-    );
 }
 
 #[test]
@@ -381,5 +378,4 @@ fn generated_clean_handles_reach_cal10_and_render() {
     let retained_ir = report["gain"]["tracks"]["Tr1"]["retained_ir_sha256"].clone();
     assert!(retained_ir.is_string());
     assert_ne!(retained_ir, borrowed_ir);
-    println!("borrowable deletion produced the same 4608-frame CAL-10 fade without handwritten clean; a noise drop kept the cut unborrowed");
 }

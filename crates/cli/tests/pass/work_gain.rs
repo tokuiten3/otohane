@@ -150,7 +150,6 @@ fn selected_track_build_uses_all_tracks_and_binds_their_edits() {
     );
     let selected_report = load_json(selected_path.join("build-report.json"));
     assert_eq!(selected_report["gain"], report["gain"]);
-    println!("both tracks rendered, then Tr1 alone in a fresh output: shared +20.3 dB, Tr1 +23.3 dB, identical gain receipt, build ID, voice and mix");
 
     let cache = selected_output.join(".otohane").join("retained-gain");
     let cache_file = fs::read_dir(&cache)
@@ -203,7 +202,6 @@ fn selected_track_build_uses_all_tracks_and_binds_their_edits() {
             .unwrap(),
         analysis_mtime
     );
-    println!("unchanged Tr2 reused its archived rough input and one sealed summary through status and repeat build");
 
     let mut altered: serde_json::Value = serde_json::from_slice(&cache_bytes).unwrap();
     altered["summary"]["integrated_lufs_bits"] = json!(0);
@@ -214,9 +212,6 @@ fn selected_track_build_uses_all_tracks_and_binds_their_edits() {
     assert!(!cache_file.exists());
     assert_eq!(finish(selected()).unwrap().build_id, Some(build_id));
     assert_eq!(fs::read(&cache_file).unwrap(), cache_bytes);
-    println!(
-        "status remeasured corrupt and absent summaries; repeat build regenerated the same sealed entry"
-    );
 
     let noise = companion_edit(DropReasonV3::Noise);
     assert_eq!(

@@ -135,10 +135,6 @@ fn public_replay_links_local_ctc_marker_protection_and_take_groups() {
         .iter()
         .filter(|item| item["kind"] == "take")
         .all(|item| item["dialogue_id"] == *line));
-    println!(
-        "two single dialogue readings joined without silence: {:?} and {:?}, take-boundary holds 0",
-        reads[0]["coarse"], reads[1]["coarse"]
-    );
     fs::write(root.join("asr.json"), asr).unwrap();
 
     let mut missing_reading = local.clone();
@@ -183,10 +179,8 @@ fn public_replay_links_local_ctc_marker_protection_and_take_groups() {
             bounded >= 2,
             "{evidence}"
         );
-        println!("{occurrence_count} reads including one unverified position: {bounded} bounded");
     }
     assert_eq!(fs::read_dir(root.join("home")).unwrap().count(), 0);
-    println!("public archived CTC emits a complete-take question and independent measured sound 144000..144960; Marker distinguishes slate, wrong tap, and restart; CAL-09 splits at 275520 and 292800 and is vetoed by protection; reads without usable boundaries stay outside the take choices");
 }
 
 #[test]

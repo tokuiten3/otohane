@@ -69,7 +69,6 @@ fn selected_se_anchors_reach_both_outputs_and_review_check() {
     assert!(!fixture.output.exists());
     fs::rename(parked, asset).unwrap();
     let built = build().unwrap();
-    println!("required SE disappeared after analysis: {missing}; exit 4, no build; restored input renders");
     let build_id = built.build_id.unwrap();
     let path = built.artifact.unwrap();
     let read = |name| read_json(path.join(name));
@@ -164,7 +163,6 @@ fn selected_se_anchors_reach_both_outputs_and_review_check() {
     assert!(invalid
         .to_string()
         .contains("継続SE「loop」の停止（行 5）が開始（行 2）以前"));
-    println!("SE build put the loop at 10000..42000 and the accent at 12000..31200; real isolated PCM was checked again, and the accepted overlap cleared with mandatory voice evidence still pending");
 }
 
 #[test]

@@ -366,10 +366,6 @@ fn check_track_gain_reuse(label_gain: bool) {
             reused(previous, &build(name));
         }
     }
-    println!(
-        "attested={attested}: {} changed by {delta} dB, renderer calls {} -> {}",
-        names[changed], before.renders, after.renders
-    );
 }
 
 #[test]

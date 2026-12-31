@@ -137,5 +137,4 @@ fn build_only_settings_reuse_analysis_but_rebuild_and_stale_the_previous_build()
         pass::VoicePassError::Workflow(WorkflowError::StaleSnapshot)
     ));
     assert_eq!(error.status().exit_code(), 4);
-    println!("label gain/timing and track gain kept the archive, rebuilt with new IDs and stale old ID; delivery mute changed the ID with the same IR; output moved under the same archive; allow_nonverbal_overlap invalidated the snapshot");
 }

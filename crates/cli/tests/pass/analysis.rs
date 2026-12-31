@@ -217,7 +217,6 @@ fn retained_dialogue_gap_uses_nonlexical_observations() {
             json!({"source_gap": [48_000, 336_000], "longest_without_vocal": [146_400, 336_000]}),
         );
         assert!(array(&gap["findings"]).is_empty());
-        println!("retained dialogue gap with {position:?} breath: {gap}");
     }
 }
 
@@ -308,7 +307,6 @@ fn ordinary_dialogue_bindings_are_archived_from_the_same_observations() {
         assert_eq!(fixture.archived(id).dialogue_positions, positions);
     }
     assert!(evidence_ids.windows(2).all(|pair| pair[0] != pair[1]));
-    println!("server/local/replay source ranges 0..48000 and 336000..384000 agree, with separate provenance and no automatic edit");
 }
 
 #[test]
@@ -356,7 +354,6 @@ fn gap_evidence_reaches_the_analysis_report_with_one_protected_edge() {
         document["independent_gap_evidence"][0]["candidate_ids"],
         document["candidate_groups"][0]["candidate_ids"],
     );
-    println!("independent evidence binds short source 144000..145920; missing right protection at 48000..336000 is reported and exits 2 before rendering");
 }
 
 #[test]
@@ -464,7 +461,6 @@ fn verified_wav_analysis_derives_envelope_and_stereo_marker_pulses() {
     for detail in ["Tr1", "audio.marker", "marker_detection", "otohane.yaml"] {
         assert!(error.contains(detail), "missing {detail} in {error}");
     }
-    println!("960-frame RMS envelope; nonzero gap silent below {cutoff:.3} dBFS; two per-channel Marker pulses at frame 16382; changed WAV and missing settings rejected");
 }
 
 #[test]
