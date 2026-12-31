@@ -970,20 +970,13 @@ fn split_with_overlap(
     section_frames: i64,
     overlap_frames: i64,
 ) -> Vec<Frames> {
-    if end <= start {
-        return Vec::new();
-    }
-    let len = end - start;
-    if len <= section_frames {
-        return vec![[start, end]];
-    }
     let step = (section_frames - overlap_frames).max(1);
     let mut out = Vec::new();
     let mut cursor = start;
     while cursor < end {
-        let seg_end = (cursor + section_frames).min(end);
+        let seg_end = cursor + section_frames.min(end - cursor);
         out.push([cursor, seg_end]);
-        if seg_end >= end {
+        if seg_end == end {
             break;
         }
         cursor += step;
@@ -998,9 +991,6 @@ fn pcm_equal_range(
     right_start: i64,
     frames: i64,
 ) -> io::Result<bool> {
-    if frames <= 0 {
-        return Ok(true);
-    }
     left.seek_frame(left_start as u64)?;
     right.seek_frame(right_start as u64)?;
     let channels = left.info().channels as usize;
@@ -1166,17 +1156,11 @@ fn script_excerpt_for_range(
     if !matched.is_empty() {
         return Some(matched.join("\n"));
     }
-    if total_frames <= 0 {
-        return Some(text.to_owned());
-    }
-    let start_ratio = (range[0] as f64 / total_frames as f64).clamp(0.0, 1.0);
-    let end_ratio = (range[1] as f64 / total_frames as f64).clamp(0.0, 1.0);
+    let start_ratio = range[0] as f64 / total_frames as f64;
+    let end_ratio = range[1] as f64 / total_frames as f64;
     let n = lines.len();
     let first = ((start_ratio * n as f64).floor() as usize).saturating_sub(2);
     let last = (((end_ratio * n as f64).ceil() as usize) + 2).min(n);
-    if first >= last {
-        return Some(text.to_owned());
-    }
     Some(lines[first..last].join("\n"))
 }
 
@@ -1469,6 +1453,30 @@ mod tests {
         for [a, b] in &sections {
             assert!(b - a <= 12 * 60 * rate);
         }
+    }
+
+    #[test]
+    fn a_range_no_longer_than_a_section_stays_whole() {
+        assert!(split_with_overlap(5, 5, 10, 2).is_empty());
+        for section_frames in [10, 11, i64::MAX] {
+            assert_eq!(split_with_overlap(5, 15, section_frames, 2), [[5, 15]]);
+        }
+        assert_eq!(split_with_overlap(5, 16, 10, 2), [[5, 15], [13, 16]]);
+    }
+
+    #[test]
+    fn excerpts_without_utterance_ids_follow_the_position_in_the_mix() {
+        let excerpt = |text: &str, range: Frames| script_excerpt_for_range(text, &[], range, 60);
+        let text = "1\n2\n3\n4\n5\n6\n";
+        for (range, expected) in [
+            ([0, 20], "1\n2\n3\n4"),
+            ([20, 41], "1\n2\n3\n4\n5\n6"),
+            ([59, 60], "4\n5\n6"),
+        ] {
+            assert_eq!(excerpt(text, range).as_deref(), Some(expected));
+        }
+        assert_eq!(excerpt("only", [59, 60]).as_deref(), Some("only"));
+        assert_eq!(excerpt("", [0, 60]), None);
     }
 
     #[test]
