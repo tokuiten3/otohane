@@ -245,7 +245,7 @@ enum ParseOutcome {
 
 fn parse_install_args(args: &[String]) -> Option<ParseOutcome> {
     let json_output = args.iter().any(|arg| arg == "--json");
-    let mut words = super::util::ArgCursor::new(args);
+    let mut words = super::cli_args::ArgCursor::new(args);
     let mut seen_json = false;
     if words.peek() == Some("--json") {
         words.next();

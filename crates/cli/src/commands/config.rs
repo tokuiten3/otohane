@@ -1,8 +1,5 @@
-use super::{
-    cli_args::{validate_identifier, ConfigCommand, SchemaKind},
-    invalid,
-    util::{sha256_hex, InvalidResultExt},
-};
+use super::cli_args::{validate_identifier, ConfigCommand, SchemaKind};
+use crate::util::{invalid, sha256_hex, InvalidResultExt};
 use otohane_foundation::config::{
     params::{PartialAnalysisParams, PartialEditingParams, PartialQcParams, ResolvedSettings},
     schema::{machine_schema, profile_schema, se_labels_schema, se_library_schema, work_schema},

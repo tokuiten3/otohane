@@ -17,7 +17,8 @@ use super::{
     hash_audio_range,
     receipt::{self, verified_drop_facts},
 };
-use crate::pass::{invalid, read};
+use crate::pass::read;
+use crate::util::invalid;
 
 pub(crate) const FACTS_SCHEMA: &str = "otohane.drop-facts.v1";
 

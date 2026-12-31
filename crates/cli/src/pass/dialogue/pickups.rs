@@ -17,7 +17,8 @@ use otohane_plan::observation::{
 };
 use serde::Serialize;
 
-use super::{invalid, CoarseAlignment};
+use super::CoarseAlignment;
+use crate::util::invalid;
 
 fn segment_start(transcript: &AsrTranscript, index: usize) -> i64 {
     transcript.segments[index].range.start().value()

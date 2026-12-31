@@ -28,15 +28,14 @@ use super::{
     log_check::MediaSpec,
     merge_ranges, write_audio_ranges, Frames,
 };
+use crate::commands::cli_args::ArgCursor;
+use crate::util::{invalid, sha256_hex, write_json};
 use crate::{
-    commands::{
-        cli_args::extract_json_flag,
-        util::{sha256_hex, write_json, ArgCursor},
-    },
+    commands::cli_args::extract_json_flag,
     pass::{
         build_report,
         destinations::{pack_destination, pack_destination_outside, WorkPaths},
-        digest, invalid, read,
+        digest, read,
     },
 };
 

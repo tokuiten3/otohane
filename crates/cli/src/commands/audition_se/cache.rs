@@ -8,7 +8,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::commands::{invalid, state};
+use crate::commands::state;
+use crate::util::invalid;
 
 const CACHE_SCHEMA: &str = "otohane.se-audition-cache.v1";
 const VERDICTS_SCHEMA: &str = "otohane.se-audition-verdicts.v1";
@@ -52,7 +53,7 @@ struct Submission {
 }
 
 pub(super) fn read_verdicts(path: &Path, keys: &BTreeSet<&str>) -> io::Result<Vec<Submitted>> {
-    let input: Submission = state::read_json(path)?;
+    let input: Submission = crate::util::read_json(path)?;
     if input.schema != VERDICTS_SCHEMA || input.verdicts.is_empty() {
         return Err(invalid(format!(
             "判定 JSON は {VERDICTS_SCHEMA} と 1 件以上の verdicts が必要です"
@@ -102,7 +103,7 @@ impl Cache {
     }
 
     pub(super) fn save(&self, path: &Path) -> io::Result<()> {
-        state::write_json(path, self)
+        crate::util::write_json(path, self)
     }
 
     pub(super) fn record(&mut self, submitted: Vec<Submitted>) {

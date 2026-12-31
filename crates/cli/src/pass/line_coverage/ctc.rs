@@ -11,9 +11,9 @@ use otohane_plan::snapshot::InputSnapshot;
 
 use super::reading::{clause_spans, clause_text, ctc_reading_kana_count};
 use super::{CtcEvidence, Row, Status};
-use crate::commands::util::InvalidResultExt;
 use crate::pass::dialogue::RecordedDialogue;
 use crate::pass::source_frames;
+use crate::util::InvalidResultExt;
 
 const CTC_MIN_KANA_PER_SECOND: f64 = 1.9;
 const CTC_READING_PAUSE_ALLOWANCE_SECONDS: f64 = 1.0;
@@ -250,9 +250,8 @@ fn asr_window_inconclusive(
     window: SourceRange,
     project_config: &ProjectConfig,
 ) -> bool {
-    let overlaps = |range: SourceRange| {
-        crate::commands::util::overlaps(source_frames(range), source_frames(window))
-    };
+    let overlaps =
+        |range: SourceRange| crate::util::overlaps(source_frames(range), source_frames(window));
     transcript
         .segments
         .iter()

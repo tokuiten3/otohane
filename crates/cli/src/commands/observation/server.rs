@@ -1,9 +1,9 @@
 use super::{
-    dialogue, invalid, isolate_source, observation_binding, restore_ctc, unavailable, G2pInput,
+    dialogue, isolate_source, observation_binding, restore_ctc, unavailable, G2pInput,
     LiveEmission, ObservationInputs, RawG2p,
 };
+use crate::util::{invalid, InvalidResultExt};
 use crate::{
-    commands::util::InvalidResultExt,
     pass::{dialogue::RecordedDialogue, digest},
     workflow::observation_unavailable,
 };

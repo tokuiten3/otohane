@@ -1,4 +1,4 @@
-use crate::commands::util::InvalidResultExt;
+use crate::util::{invalid, InvalidResultExt};
 use std::io;
 
 use otohane_dsp::silence::{levels_db, quiet_cutoff_db};
@@ -10,7 +10,7 @@ use otohane_plan::{
     time::Source,
 };
 
-use super::{acoustics::LoadedAcoustics, invalid};
+use super::acoustics::LoadedAcoustics;
 
 const MAX_IGNORED_SPIKE_WINDOWS: usize = 2;
 const MIN_QUIET_SHOULDER_WINDOWS: usize = 5;

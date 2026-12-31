@@ -12,7 +12,8 @@ use super::ctc::ctc_reading_usable;
 use super::reading::{clause_spans, spoken_clause};
 use super::{MarkerRecoveryCoverage, Row, Status, Take};
 use crate::pass::dialogue::{RecordedDialogue, RecordedWord};
-use crate::pass::{invalid, source_frames};
+use crate::pass::source_frames;
+use crate::util::invalid;
 
 fn kana_token_boundary(text: &str, word: &RecordedWord, offset: usize) -> Option<usize> {
     let surface: String = text

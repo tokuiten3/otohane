@@ -1,4 +1,4 @@
-use crate::commands::util::InvalidResultExt;
+use crate::util::{dbfs, invalid, InvalidResultExt};
 use otohane_audio::output::wav::{append_pcm24, pcm24_wave_header, riff_padding};
 use std::{
     collections::BTreeMap,
@@ -16,8 +16,9 @@ use otohane_plan::snapshot::ContentHash;
 use serde_json::{json, Value};
 use tempfile::NamedTempFile;
 
-use super::{arguments::Arguments, excerpt, invalid, map::audio::Envelope, wav};
+use super::{arguments::Arguments, excerpt, map::audio::Envelope};
 use crate::pass::{read, ProbeBuild};
+use crate::wav;
 
 pub(crate) mod timeline;
 
@@ -372,7 +373,7 @@ fn source_target(
     project: &str,
     audio: PathBuf,
 ) -> io::Result<SourceTarget> {
-    let (revision, expected) = super::util::analysis_revision(analysis, project)?;
+    let (revision, expected) = crate::util::analysis_revision(analysis, project)?;
     let sealed = crate::pass::SealedRevision::read(&revision, expected)?;
     let (source_id, sha256, sample_rate, frames) =
         analysis::archived_source(&sealed.bytes, work, track)?;
@@ -433,8 +434,6 @@ fn measure(
     let edges = json!({"first_sample": first, "last_sample": last});
     Ok((windows, edges))
 }
-
-use crate::commands::util::dbfs;
 
 fn rms(mean_square: [f64; 2], channels: usize) -> (f64, Option<f64>, Option<f64>) {
     let left = dbfs(mean_square[0]);

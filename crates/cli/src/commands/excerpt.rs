@@ -1,4 +1,4 @@
-use crate::commands::util::InvalidResultExt;
+use crate::util::{invalid, read_json, InvalidResultExt};
 use std::{
     collections::BTreeMap,
     fs,
@@ -21,13 +21,9 @@ use otohane_plan::snapshot::ContentHash;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::wav::{read_exact_frames, seek_range};
-use super::{
-    file_set::{existing_hash, FileSet, Inventory, Layout},
-    invalid,
-    util::read_json,
-};
+use super::file_set::{existing_hash, FileSet, Inventory, Layout};
 use crate::pass::{GapInputs, Reading};
+use crate::wav::{read_exact_frames, seek_range};
 use crate::workflow::{OutcomeReason, Status};
 use otohane_audio::output::wav::{append_pcm24, pcm24_wave_header, riff_padding};
 use serde::Deserialize;
@@ -129,7 +125,7 @@ fn positions(
             .or_default()
             .extend(pieces.into_iter().filter(|p| p.0 < p.1));
     }
-    let index = super::util::IntervalIndex::new(
+    let index = crate::util::IntervalIndex::new(
         mapped
             .iter()
             .flat_map(|(&line, pieces)| pieces.iter().map(move |&(lo, hi)| ([lo, hi], line))),

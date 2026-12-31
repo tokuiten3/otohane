@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::invalid;
+use crate::util::invalid;
 
 mod antigravity;
 mod astra;

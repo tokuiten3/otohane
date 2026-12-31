@@ -2,7 +2,7 @@ use std::io;
 
 use otohane_io::audio::AudioReader;
 
-use crate::commands::wav::{read_exact_frames, seek_range};
+use crate::wav::{read_exact_frames, seek_range};
 
 const NON_QUIET_PEAK_DBFS: f64 = -38.0;
 const NON_QUIET_FLOOR_EXCESS_DB: f64 = 12.0;

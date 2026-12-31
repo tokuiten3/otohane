@@ -13,8 +13,7 @@ use otohane_plan::decisions::{
 use otohane_plan::interval::SourceRange;
 
 use super::Span;
-use crate::commands::invalid;
-use crate::commands::util::InvalidResultExt;
+use crate::util::{invalid, InvalidResultExt};
 
 pub(crate) fn v3_dialogue_ranges(
     script: &Script,

@@ -1,4 +1,4 @@
-use crate::commands::util::InvalidResultExt;
+use crate::util::{invalid, InvalidResultExt};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -30,7 +30,7 @@ use super::{
     checks::{check_receipts, required_names, SCRIPT_MATCH_CHECK},
     edit::{self, CheckedEdit, EDIT_FILE},
     identity::{build_decisions_binding, drop_proof_contract, script_match_contract},
-    invalid, post_build, publication, read,
+    post_build, publication, read,
     script_match::{script_match_inputs, script_match_takes},
     se_program::PlannedSe,
     work_gain::{self, GainReceipt, PassCache},

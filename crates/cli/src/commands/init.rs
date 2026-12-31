@@ -1,7 +1,5 @@
-use super::{
-    cli_args::{validate_identifier, yaml::quote_yaml_scalar, InitArgs},
-    invalid,
-};
+use super::cli_args::{validate_identifier, yaml::quote_yaml_scalar, InitArgs};
+use crate::util::invalid;
 use otohane_audio::media::wave::write_pcm24;
 use otohane_foundation::config::WORK_SCHEMA_VERSION;
 use otohane_io::se::library::SE_LABELS_SCHEMA_VERSION;

@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::commands::{invalid, util::sha256_hex};
+use crate::util::{invalid, sha256_hex};
 use otohane_io::{build_artifacts::BuildId, filesystem::open_source};
 use otohane_plan::{edit_v3::VoicePlanInput, snapshot::ContentHash};
 use otohane_render::{
@@ -259,7 +259,7 @@ fn bound_range(
     [start, end]: [i64; 2],
     error: &str,
 ) -> io::Result<otohane_plan::interval::SourceRange> {
-    use crate::commands::util::{ensure, InvalidResultExt};
+    use crate::util::{ensure, InvalidResultExt};
     let span = otohane_plan::interval::SourceRange::from_values(extent.clock(), start, end)
         .or_invalid()?;
     ensure!(extent.contains(span).or_invalid()?, error);
@@ -271,7 +271,7 @@ fn bound_spans(
     rows: Vec<[i64; 2]>,
     error: &str,
 ) -> io::Result<otohane_plan::interval::DisjointSpans<otohane_plan::time::Source>> {
-    use crate::commands::util::InvalidResultExt;
+    use crate::util::InvalidResultExt;
     let spans = rows
         .into_iter()
         .map(|row| bound_range(extent, row, error))

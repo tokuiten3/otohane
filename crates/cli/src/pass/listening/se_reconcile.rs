@@ -4,9 +4,10 @@ use otohane_render::program::LoudnessRatio;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::super::{build_report, checks::CheckReceipt, digest, invalid, read};
+use super::super::{build_report, checks::CheckReceipt, digest, read};
 pub(super) use super::evidence::FrameRange;
 use super::evidence::{normalized_hash, ReviewSubject};
+use crate::util::invalid;
 
 pub(super) const PLACEMENTS_FILE: &str = "se-placements.json";
 pub(super) const PLACEMENTS_SCHEMA: &str = "otohane.se-placements.v2";

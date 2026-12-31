@@ -21,10 +21,8 @@ use otohane_perception::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{
-    invalid,
-    util::{sha256_hex, ArgCursor, InvalidResultExt},
-};
+use super::cli_args::ArgCursor;
+use crate::util::{invalid, sha256_hex, InvalidResultExt};
 
 pub(super) const SCHEMA: &str = "otohane.align.v1";
 pub(super) const FILE: &str = "alignment.json";

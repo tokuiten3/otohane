@@ -1,4 +1,5 @@
-use super::{cli_args::DoctorArgs, invalid};
+use super::cli_args::DoctorArgs;
+use crate::util::invalid;
 use otohane_perception::setup_machine::{diagnose_machine, machine_home_candidate};
 use serde_json::Value;
 use std::io;

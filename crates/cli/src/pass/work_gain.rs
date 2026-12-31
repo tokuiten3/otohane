@@ -18,11 +18,12 @@ mod voice;
 
 use crate::pass::{
     analysis::{load_analysis, LoadedAnalysis},
-    edit, invalid,
+    edit,
     se_program::{self, PlannedSe},
     se_spacing_activity::SpacingActivity,
     VoicePassOptions,
 };
+use crate::util::invalid;
 use cache::retained_plan;
 pub(crate) use cache::PassCache;
 use otohane_io::work::{PreparationContext, PreparedTrack, Work};

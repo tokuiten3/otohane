@@ -13,7 +13,8 @@ use otohane_io::{audio::AudioReader, snapshot::hash_path};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::{digest, invalid, read};
+use super::{digest, read};
+use crate::util::invalid;
 
 pub(crate) mod attest;
 pub(crate) mod evidence;
@@ -296,7 +297,7 @@ fn resolve_path(path: &Path) -> io::Result<PathBuf> {
         }
     }
     if let Some((ancestor, canonical)) =
-        crate::commands::util::canonicalize_existing_ancestor(&cleaned, |candidate| {
+        crate::util::canonicalize_existing_ancestor(&cleaned, |candidate| {
             match fs::canonicalize(candidate) {
                 Ok(real) => Ok(Some(real)),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),

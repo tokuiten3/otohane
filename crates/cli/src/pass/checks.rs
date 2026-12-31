@@ -1,4 +1,4 @@
-use crate::commands::util::InvalidResultExt;
+use crate::util::{invalid, InvalidResultExt};
 use std::{collections::BTreeMap, io};
 
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,6 @@ use otohane_render::{
     voice_build::VoiceMeasurements,
 };
 
-use super::invalid;
 use serde_json::{json, Value};
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]

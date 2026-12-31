@@ -1,4 +1,4 @@
-use crate::commands::util::InvalidResultExt;
+use crate::util::{invalid, read_json, sha256_hex, InvalidResultExt};
 use std::{
     collections::BTreeMap,
     env,
@@ -7,7 +7,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::util::sha256_hex;
 use otohane_dsp::synchronization::SyncProfile;
 use otohane_io::{
     se::CatalogEntry,
@@ -31,7 +30,7 @@ use otohane_plan::{
 };
 use serde::Deserialize;
 
-use super::{invalid, observation::Acquisition, state::read_json};
+use super::observation::Acquisition;
 use crate::pass::{
     self,
     dialogue::{RecordedDialogue, RecordedWord},

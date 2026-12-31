@@ -6,11 +6,11 @@ use super::{Finding, InspectionRow, ProjectedSpan, Recommendation, RowVoice, Tak
 use crate::pass::line_coverage;
 use crate::pass::line_coverage::{Row as CoverageRow, Status as CoverageStatus};
 
-struct VoiceClips(crate::commands::util::IntervalIndex<(usize, i64)>);
+struct VoiceClips(crate::util::IntervalIndex<(usize, i64)>);
 
 impl VoiceClips {
     fn new(ir: &TimelineIr) -> Self {
-        Self(crate::commands::util::IntervalIndex::new(
+        Self(crate::util::IntervalIndex::new(
             ir.items().iter().enumerate().filter_map(|(item, request)| {
                 let clip = request.voice()?;
                 Some((

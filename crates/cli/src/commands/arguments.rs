@@ -1,5 +1,6 @@
-use super::{cli_args::extract_json_flag, invalid, util::ArgCursor};
-use crate::commands::util::InvalidResultExt;
+use super::cli_args::extract_json_flag;
+use super::cli_args::ArgCursor;
+use crate::util::{invalid, InvalidResultExt};
 use std::{
     io,
     num::NonZeroUsize,

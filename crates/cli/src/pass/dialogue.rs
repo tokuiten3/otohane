@@ -1,4 +1,4 @@
-use crate::commands::util::InvalidResultExt;
+use crate::util::{invalid, InvalidResultExt};
 use otohane_foundation::config::ProjectConfig;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -29,8 +29,6 @@ use otohane_plan::{
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-
-use super::invalid;
 
 mod coarse;
 mod pickups;

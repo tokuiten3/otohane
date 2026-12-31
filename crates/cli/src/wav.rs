@@ -2,7 +2,7 @@ use std::io;
 
 use otohane_io::audio::{AudioInfo, AudioReader};
 
-use super::invalid;
+use crate::util::invalid;
 
 pub(crate) fn seek_range(reader: &mut AudioReader, range: [i64; 2]) -> io::Result<i64> {
     let [start, end] = range;

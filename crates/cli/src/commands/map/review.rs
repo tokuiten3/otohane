@@ -6,7 +6,7 @@ use otohane_plan::edit_v3::{EditLedgerV3, SegmentKindV3};
 use serde::{Deserialize, Serialize};
 
 use super::{archive::Archive, planning::ShortRequest, Span};
-use crate::commands::util::intersects;
+use crate::util::intersects;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

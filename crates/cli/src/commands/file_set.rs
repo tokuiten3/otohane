@@ -1,4 +1,4 @@
-use super::invalid;
+use crate::util::invalid;
 use otohane_persistence::{durable_mkdirs, lock_directory, open_source, sha256_stable_file};
 use otohane_plan::snapshot::ContentHash;
 use serde::{Deserialize, Serialize};

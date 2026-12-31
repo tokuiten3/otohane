@@ -3,9 +3,9 @@ use super::{prepare_track_timing, PassCache};
 use crate::pass::{
     analysis::{load_analysis, LoadedAnalysis},
     dialogue_gaps::merge_source_spans,
-    invalid,
     se_program::{self},
 };
+use crate::util::invalid;
 use otohane_io::work::{PreparationContext, PreparedTrack, Work};
 use otohane_plan::{
     clean_handles::derive_clean_handles_from_ranges_with_fade,

@@ -1,5 +1,6 @@
 use super::super::attest::answer_json;
-use super::{invalid, Rollout};
+use super::Rollout;
+use crate::util::invalid;
 use serde_json::Value;
 use std::{collections::VecDeque, io};
 

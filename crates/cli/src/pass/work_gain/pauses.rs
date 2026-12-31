@@ -2,9 +2,9 @@ use crate::pass::{
     analysis::LoadedAnalysis,
     dialogue_gaps::merge_source_spans,
     edit::{adopted_dialogue, adopted_dialogue_ranges},
-    invalid,
     se_program::{self},
 };
+use crate::util::invalid;
 use otohane_io::{
     script::{CueMode, LineKind},
     work::{PauseBoundsConfig, PreparedTrack, Work},

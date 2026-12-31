@@ -1,4 +1,4 @@
-use crate::commands::util::InvalidResultExt;
+use crate::util::{invalid, InvalidResultExt};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -17,7 +17,7 @@ use otohane_render::voice_build::VoiceBuildEvidence;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::{build_report::BuildReceipt, digest, invalid, read};
+use super::{build_report::BuildReceipt, digest, read};
 use crate::workflow::Status;
 
 pub(super) fn track_in_work<'a>(work: &'a Work, snapshot: &InputSnapshot) -> io::Result<&'a Track> {

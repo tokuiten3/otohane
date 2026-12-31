@@ -3,13 +3,12 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-pub(super) use super::util::{read_json, write_json};
 use otohane_plan::snapshot::ContentHash;
 use serde::{Deserialize, Serialize};
 
 use crate::workflow::{OutcomeReason, Status};
 
-use super::invalid;
+use crate::util::{invalid, read_json, write_json};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -122,7 +121,7 @@ pub(super) fn build_references(root: &Path) -> io::Result<Vec<Published>> {
 }
 
 pub(super) fn maybe_read<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
-    super::util::if_present(read_json(path))
+    crate::util::if_present(read_json(path))
 }
 
 pub(super) fn store_path(work: &Path, path: &Path) -> io::Result<PathBuf> {
@@ -190,7 +189,7 @@ pub(super) fn register(
     };
     let path = state
         .join("analyses")
-        .join(super::util::project_component(project).as_ref())
+        .join(crate::util::project_component(project).as_ref())
         .join(format!("{}.json", member.analysis_id));
     write_json(&path, &member)
 }
@@ -203,7 +202,7 @@ pub(super) fn lookup_analysis_id(
 ) -> io::Result<Archive> {
     let reference = state
         .join("analyses")
-        .join(super::util::project_component(project).as_ref())
+        .join(crate::util::project_component(project).as_ref())
         .join(format!("{}.json", id.to_hex()));
     if let Some(entry) = maybe_read::<ArchiveLocation>(&reference)? {
         let root = locate_analysis(work, &entry.root, &id.to_hex())?;
@@ -228,8 +227,8 @@ pub(super) fn normalize_output_path(output: &Path) -> io::Result<PathBuf> {
         std::env::current_dir()?.join(output)
     };
     let (ancestor, mut normalized) =
-        super::util::canonicalize_existing_ancestor(&absolute, |path| {
-            let resolved = super::util::if_present(path.canonicalize())?;
+        crate::util::canonicalize_existing_ancestor(&absolute, |path| {
+            let resolved = crate::util::if_present(path.canonicalize())?;
             if resolved.is_none() {
                 path.file_name()
                     .ok_or_else(|| io::Error::other("work output has no basename"))?;

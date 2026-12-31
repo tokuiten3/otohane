@@ -1,4 +1,4 @@
-use crate::commands::util::InvalidResultExt;
+use crate::util::{invalid, InvalidResultExt};
 use std::{
     collections::BTreeMap,
     fs, io,
@@ -16,7 +16,7 @@ use otohane_plan::{decisions::Id, snapshot::ContentHash};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{arguments::MapArguments, excerpt, invalid};
+use super::{arguments::MapArguments, excerpt};
 use archive::Archive;
 pub(crate) use archive::VoicePositions;
 use planning::{Boundary, Plan, ShortReason};
@@ -176,7 +176,7 @@ pub(crate) fn propose_lane(
         } else {
             path.to_path_buf()
         };
-        let loaded: Map = crate::commands::state::read_json(&resolved)?;
+        let loaded: Map = crate::util::read_json(&resolved)?;
         if loaded.schema != SCHEMA
             || loaded.source.sha256 != sha256.to_hex()
             || loaded.analysis_id != archive.analysis_id.to_hex()
@@ -463,10 +463,10 @@ fn output_path(out: &Path, inputs: &[&Path]) -> io::Result<PathBuf> {
     let name = out
         .file_name()
         .ok_or_else(|| invalid("--out は新規ディレクトリを指定します"))?;
-    let (parent, existing) = super::util::canonicalize_existing_ancestor(
+    let (parent, existing) = crate::util::canonicalize_existing_ancestor(
         out.parent()
             .ok_or_else(|| invalid("--out は新規ディレクトリを指定します"))?,
-        |path| super::util::if_present(path.canonicalize()),
+        |path| crate::util::if_present(path.canonicalize()),
     )?
     .ok_or_else(|| invalid(format!("--out の親ディレクトリを解決できません: {name:?}")))?;
     let suffix = out.strip_prefix(parent).or_invalid()?;
@@ -611,8 +611,8 @@ pub(crate) mod regression_tests {
             )?;
             let asr = synthetic_asr(&prepared.snapshot, &[([48_000, 96_000], text)])?;
             let clock = prepared.snapshot.bundle().clock();
-            let lane_dir = analysis_dir
-                .join(crate::commands::util::project_component(&lane.project_id).as_ref());
+            let lane_dir =
+                analysis_dir.join(crate::util::project_component(&lane.project_id).as_ref());
             let id = crate::pass::analyze_measured_pcm(
                 &prepared,
                 dir,
@@ -625,7 +625,7 @@ pub(crate) mod regression_tests {
                 },
                 &lane_dir,
             )?;
-            crate::commands::util::write_json(&lane_dir.join("latest.json"), &id.to_hex())?;
+            crate::util::write_json(&lane_dir.join("latest.json"), &id.to_hex())?;
         }
         Ok((fixture.root, analysis_dir))
     }

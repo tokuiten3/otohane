@@ -1,4 +1,4 @@
-use crate::commands::util::{ensure, InvalidResultExt};
+use crate::util::{ensure, invalid, InvalidResultExt};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -19,7 +19,7 @@ use super::{
     analysis::finished_dialogue_evidence,
     dialogue::RecordedDialogue,
     dialogue_gaps::{collect_readings, frame_list, ReadingBasis},
-    invalid, source_frames as frames,
+    source_frames as frames,
 };
 
 pub(crate) const SCHEMA: &str = "otohane.transcript.v1";

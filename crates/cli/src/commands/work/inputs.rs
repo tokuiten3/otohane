@@ -1,5 +1,5 @@
 use super::*;
-use crate::commands::util::project_component;
+use crate::util::project_component;
 
 impl Runner<'_> {
     pub(super) fn analysis_root(&self, track: &Track) -> PathBuf {

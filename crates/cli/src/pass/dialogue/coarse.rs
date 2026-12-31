@@ -1,4 +1,4 @@
-use crate::commands::util::InvalidResultExt;
+use crate::util::{invalid, InvalidResultExt};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -14,7 +14,7 @@ use otohane_plan::observation::{
     AsrPositionEvidence, Observation, ObservationState, ObservationValue,
 };
 
-use super::{invalid, CoarseAlignment, RecordedDialogue};
+use super::{CoarseAlignment, RecordedDialogue};
 
 pub(in crate::pass) fn aligned_positions(
     track: &PreparedTrack,

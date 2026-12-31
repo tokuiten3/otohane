@@ -1,4 +1,4 @@
-use crate::commands::util::{intersects, InvalidResultExt};
+use crate::util::{dbfs, intersects, invalid, InvalidResultExt};
 use otohane_audio::output::wav::{append_pcm24, pcm24_wave_header};
 use std::{fs::File, io, io::Write, path::Path};
 
@@ -21,8 +21,8 @@ use otohane_plan::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{invalid, Span};
-use crate::commands::wav;
+use super::Span;
+use crate::wav;
 
 const LISTEN_PEAK_DBFS: f64 = -1.0;
 pub(crate) const SPLICE_ABSOLUTE_DBFS: f32 = -48.0;
@@ -374,8 +374,6 @@ fn contains(ranges: &[Span], with: Span) -> bool {
         .get(ranges.partition_point(|&[_, end]| end <= with[0]))
         .is_some_and(|&range| range[0] <= with[0] && with[1] <= range[1])
 }
-
-use crate::commands::util::dbfs;
 
 fn blocks(
     reader: &mut AudioReader,

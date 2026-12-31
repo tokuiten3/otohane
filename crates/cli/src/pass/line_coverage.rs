@@ -1,4 +1,4 @@
-use crate::commands::util::InvalidResultExt;
+use crate::util::{invalid, InvalidResultExt};
 use otohane_foundation::config::ProjectConfig;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     dialogue::{CoarseAlignment, RecordedDialogue},
-    invalid, source_frames,
+    source_frames,
 };
 
 mod ctc;
@@ -291,7 +291,7 @@ fn evaluate_take(
         contested = segments.iter().enumerate().any(|(i, segment)| {
             segment.position == AsrPositionEvidence::ProviderVerified
                 && indices.binary_search(&i).is_err()
-                && crate::commands::util::overlaps(source_frames(segment.range), range)
+                && crate::util::overlaps(source_frames(segment.range), range)
         });
     }
     if contested {

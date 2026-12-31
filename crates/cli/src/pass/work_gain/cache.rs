@@ -2,7 +2,8 @@ use super::{
     apply_voice_fades, pauses::pause_bounds_from_work, plan_track, timing::PauseQuietKey,
     ObservedEditTiming,
 };
-use crate::pass::{analysis::LoadedAnalysis, edit, invalid};
+use crate::pass::{analysis::LoadedAnalysis, edit};
+use crate::util::invalid;
 use otohane_foundation::single_flight::SingleFlight;
 use otohane_io::work::{PreparationContext, PreparedTrack, Work};
 use otohane_plan::{

@@ -9,8 +9,7 @@ use otohane_dsp::{
 };
 use otohane_io::audio::AudioReader;
 
-use super::invalid;
-use crate::commands::util::dbfs;
+use crate::util::{dbfs, invalid};
 
 pub(super) const LOG_VERIFIED_NCC_MIN: f64 = 0.99;
 const LAG_SEARCH_SEC: f64 = 0.05;

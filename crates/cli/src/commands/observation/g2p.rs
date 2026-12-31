@@ -1,6 +1,5 @@
-use super::invalid;
+use crate::util::{invalid, InvalidResultExt};
 use crate::{
-    commands::util::InvalidResultExt,
     pass::{
         dialogue::{RecordedDialogue, RecordedWord},
         digest,

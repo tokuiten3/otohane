@@ -1,4 +1,4 @@
-use crate::commands::util::{ensure, InvalidResultExt};
+use crate::util::{ensure, invalid, InvalidResultExt};
 use std::io;
 
 use otohane_plan::{
@@ -11,7 +11,7 @@ use otohane_plan::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{dialogue_gaps::frame_list as rows, invalid, VoicePassError};
+use super::{dialogue_gaps::frame_list as rows, VoicePassError};
 
 pub(crate) const FILE: &str = "acoustic-evidence.json";
 

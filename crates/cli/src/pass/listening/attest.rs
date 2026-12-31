@@ -19,10 +19,9 @@ use super::{
     reject_input_output_collision,
     waveform::LOG_VERIFIED_NCC_MIN,
 };
-use crate::{
-    commands::util::{sha256_hex, ArgCursor},
-    pass::{destinations::resolve_path_lexically, invalid, read},
-};
+use crate::commands::cli_args::ArgCursor;
+use crate::pass::{destinations::resolve_path_lexically, read};
+use crate::util::{invalid, sha256_hex};
 
 pub(crate) const MIX_ATTESTATION_SCHEMA: &str = "otohane.mix-attestation.v1";
 

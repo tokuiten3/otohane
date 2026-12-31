@@ -1,4 +1,4 @@
-use crate::commands::util::InvalidResultExt;
+use crate::util::{invalid, InvalidResultExt};
 use otohane_foundation::config::ProjectConfig;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -32,7 +32,7 @@ use super::{
     analysis::load_analysis,
     digest, drop_levels,
     finding::FindingFormat,
-    invalid, publication, read, se_program,
+    publication, read, se_program,
     work_gain::{self, GainReceipt, PassCache},
     Reading, VoicePassError, VoicePassOutcome,
 };

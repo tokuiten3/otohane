@@ -1,7 +1,4 @@
-use crate::commands::{
-    invalid,
-    util::{canonicalize_existing_ancestor, if_present},
-};
+use crate::util::{canonicalize_existing_ancestor, if_present, invalid};
 use otohane_io::work::Work;
 use std::{
     fs, io,

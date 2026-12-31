@@ -23,7 +23,7 @@ use otohane_plan::{
 };
 use otohane_render::cutcheck::script::RecordedScriptMatch;
 
-use super::util::InvalidResultExt;
+use crate::util::{invalid, read_json, write_json, InvalidResultExt};
 use crate::{
     pass::{
         self, edit, PassCache, VoicePassError, VoicePassOptions, VoicePassOutcome, WorkGainTrack,
@@ -48,14 +48,11 @@ use publication::{PendingBuild, PublicationStaging};
 
 use super::{
     arguments::{Arguments, Command, HELP},
-    audition_se, invalid,
+    audition_se,
     recording::{program_clock, PreparationPolicy, Settings},
     report::{Report, TrackResult},
     se_divergence,
-    state::{
-        self, maybe_read, read_json, store_path, write_json, AnalysisReference, Attempt,
-        EditReference, Published,
-    },
+    state::{self, maybe_read, store_path, AnalysisReference, Attempt, EditReference, Published},
 };
 
 const DEFAULT_JOBS: usize = 2;

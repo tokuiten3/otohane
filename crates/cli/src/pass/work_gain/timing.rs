@@ -2,10 +2,10 @@ use super::{PassCache, TrackTimingActivity};
 use crate::pass::{
     analysis::LoadedAnalysis,
     dialogue_gaps::merge_source_spans,
-    invalid,
     se_program::{self, SeTimingEvidence},
     se_spacing_activity::{channel_active_from_levels, derive_spacing_activity},
 };
+use crate::util::invalid;
 use otohane_io::{
     envelope_levels::{read_verified_levels_with_registry, read_verified_levels_with_window},
     observation_cache::ObservationCache,

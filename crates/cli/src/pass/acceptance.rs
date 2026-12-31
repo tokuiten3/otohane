@@ -1,4 +1,4 @@
-use crate::commands::util::InvalidResultExt;
+use crate::util::{invalid, InvalidResultExt};
 use std::{
     collections::BTreeSet,
     io::{self, Read, Write},
@@ -16,7 +16,7 @@ use super::{
     build_report::{
         report_digest, report_integrity, verify_report, BuildReceipt, REPORT_DIGEST, REPORT_FILE,
     },
-    invalid, read, OutcomeReason, Status,
+    read, OutcomeReason, Status,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

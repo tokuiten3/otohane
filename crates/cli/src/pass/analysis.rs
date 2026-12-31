@@ -1,4 +1,4 @@
-use crate::commands::util::{ensure, InvalidResultExt};
+use crate::util::{ensure, invalid, InvalidResultExt};
 use std::collections::BTreeMap;
 use std::{
     fs,
@@ -24,8 +24,8 @@ use otohane_plan::{
 };
 
 use super::{
-    acoustics, dialogue, dialogue_gaps, digest, invalid, line_coverage, read, se_boundaries,
-    GapInputs, VoicePassError,
+    acoustics, dialogue, dialogue_gaps, digest, line_coverage, read, se_boundaries, GapInputs,
+    VoicePassError,
 };
 use crate::workflow::WorkflowError;
 

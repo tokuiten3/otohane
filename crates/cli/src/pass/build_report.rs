@@ -1,4 +1,4 @@
-use crate::commands::util::InvalidResultExt;
+use crate::util::{invalid, InvalidResultExt};
 use std::{
     collections::BTreeMap,
     io::{self, Write},
@@ -16,7 +16,7 @@ use otohane_plan::{edit_v3::DropProof, snapshot::ContentHash};
 use otohane_render::program::LoudnessRatio;
 
 use super::{
-    acceptance, checks::CheckReceipt, digest, invalid, post_build::Inspection, read, se_program,
+    acceptance, checks::CheckReceipt, digest, post_build::Inspection, read, se_program,
     work_gain::GainReceipt, ExecutableIdentity,
 };
 use crate::{

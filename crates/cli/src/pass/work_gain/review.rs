@@ -1,5 +1,5 @@
 use super::{GainReceipt, MAX_OFFSET_BOOST_DB};
-use crate::pass::invalid;
+use crate::util::invalid;
 use otohane_plan::snapshot::ContentHash;
 use std::{collections::BTreeMap, io};
 

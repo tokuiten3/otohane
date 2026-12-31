@@ -15,8 +15,7 @@ use super::archive::Archive;
 use super::clips::planned_clip_ranges;
 use super::planning::{Boundary, Plan};
 use super::{audio, bind_clip_ranges, review, Map, ReviewQuestion, VoicePositions, SCHEMA};
-use crate::commands::invalid;
-use crate::commands::util::InvalidResultExt;
+use crate::util::{invalid, InvalidResultExt};
 
 const SPLICE_HINTS_SCHEMA: &str = "otohane.splice-edge-hints.v1";
 
@@ -53,7 +52,7 @@ struct SpliceValleyHint {
 }
 
 fn load_map(path: &Path) -> io::Result<Map> {
-    let map: Map = crate::commands::state::read_json(path)?;
+    let map: Map = crate::util::read_json(path)?;
     if map.schema != SCHEMA {
         return Err(invalid("--map requires an otohane.map.v1 catalog"));
     }

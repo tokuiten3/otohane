@@ -1,7 +1,7 @@
 use super::bindings::pan_voice_mismatch;
 use super::continuous::continuous_fade_limit;
 use super::layers::{frames, override_frames, select_layers, validated_binding, GainAdjustments};
-use crate::pass::invalid;
+use crate::util::invalid;
 use otohane_io::{
     script::{CueMode, Line, LineKind},
     work::{ContinuousSeOnset, PreparedTrack},

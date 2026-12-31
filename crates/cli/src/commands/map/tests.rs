@@ -426,8 +426,7 @@ pub(in crate::commands) fn multi_speaker_fixture(
         )?;
         let asr = synthetic_asr_observation(&prepared.snapshot, asr_rows)?;
         let clock = prepared.snapshot.bundle().clock();
-        let lane_dir =
-            analysis_dir.join(crate::commands::util::project_component(&lane.project_id).as_ref());
+        let lane_dir = analysis_dir.join(crate::util::project_component(&lane.project_id).as_ref());
         let id = crate::pass::analyze_measured_pcm(
             &prepared,
             dir,
@@ -440,7 +439,7 @@ pub(in crate::commands) fn multi_speaker_fixture(
             },
             &lane_dir,
         )?;
-        crate::commands::util::write_json(&lane_dir.join("latest.json"), &id.to_hex())?;
+        crate::util::write_json(&lane_dir.join("latest.json"), &id.to_hex())?;
     }
     Ok(MultiSpeakerFixture { root, analysis_dir })
 }

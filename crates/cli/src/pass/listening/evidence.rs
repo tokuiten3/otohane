@@ -3,7 +3,7 @@ use std::io;
 use otohane_plan::snapshot::ContentHash;
 use serde::{Deserialize, Serialize};
 
-use super::super::invalid;
+use crate::util::invalid;
 
 pub(super) fn normalized_hash(value: &str) -> io::Result<String> {
     ContentHash::parse_hex(value)

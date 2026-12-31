@@ -8,12 +8,13 @@ use otohane_io::{script::Script, work::Work};
 use otohane_plan::edit_v4::VoiceLedger;
 use serde_json::{json, Value};
 
+use super::cli_args::ArgCursor;
 use super::{
     cli_args::{extract_json_flag, validate_identifier},
-    invalid, map,
-    util::ArgCursor,
+    map,
 };
 use crate::pass::destinations::{speaker_map_manifest, WorkPaths};
+use crate::util::invalid;
 
 pub(super) const HELP: &str = "\
 otohane propose <work> --track ID [--analysis DIR] [--map [SPEAKER=]PATH ...] [--cache drop-facts.json]

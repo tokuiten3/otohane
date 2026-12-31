@@ -1,4 +1,4 @@
-use crate::commands::util::InvalidResultExt;
+use crate::util::{invalid, merge_intervals, InvalidResultExt};
 use std::{collections::BTreeSet, io};
 
 use otohane_dsp::fade::{envelope, FadeLaw};
@@ -7,7 +7,7 @@ use otohane_plan::{se::resampled_length, snapshot::ContentHash, time::SampleRate
 use serde::Deserialize;
 use serde_json::{json, Number, Value};
 
-use super::{invalid, ProbeBuild};
+use super::ProbeBuild;
 use crate::pass::digest;
 
 type Span = [i64; 2];
@@ -430,8 +430,6 @@ impl Timeline {
 fn matches_read(read: Span, program: Span, voice: &Voice) -> bool {
     len(read) == len(program) && read[0] - program[0] == voice.source[0] - voice.program[0]
 }
-
-use crate::commands::util::merge_intervals;
 
 impl Fade {
     fn contribution(

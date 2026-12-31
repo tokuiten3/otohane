@@ -1,4 +1,4 @@
-use crate::commands::util::InvalidResultExt;
+use crate::util::{invalid, InvalidResultExt};
 use otohane_foundation::config::ProjectConfig;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -20,7 +20,7 @@ use otohane_plan::{
 };
 use serde::Deserialize;
 
-use super::{invalid, Span};
+use super::Span;
 use crate::pass::{AnalysisSidecar, GapInputs, LineCoverageEvidence, SealedRevision};
 
 const SOURCE_CLOCK: u64 = 7;
@@ -150,8 +150,7 @@ impl Archive {
         track: &Track,
         script: &Script,
     ) -> io::Result<Self> {
-        let (revision, latest) =
-            crate::commands::util::analysis_revision(analysis, &track.project_id)?;
+        let (revision, latest) = crate::util::analysis_revision(analysis, &track.project_id)?;
         let sealed = SealedRevision::read(&revision, latest)?;
         let analysis_id = sealed.id;
         let snapshot = sealed.snapshot;
@@ -345,7 +344,7 @@ impl Archive {
             );
         }
         for ranges in speech.values_mut() {
-            *ranges = crate::commands::util::merge_intervals(std::mem::take(ranges));
+            *ranges = crate::util::merge_intervals(std::mem::take(ranges));
         }
         takes.retain(|_, ranges| {
             ranges.sort_unstable();

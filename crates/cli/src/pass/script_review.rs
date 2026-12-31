@@ -1,4 +1,4 @@
-use crate::commands::util::InvalidResultExt;
+use crate::util::InvalidResultExt;
 use otohane_foundation::config::ProjectConfig;
 use std::{collections::BTreeMap, io};
 

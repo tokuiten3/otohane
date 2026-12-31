@@ -1,4 +1,4 @@
-use crate::commands::util::InvalidResultExt;
+use crate::util::{invalid, InvalidResultExt};
 use std::{
     collections::BTreeMap,
     fs, io,
@@ -36,7 +36,7 @@ use super::{
     digest,
     edit::{self, DropEnergyCheck, EDIT_FILE},
     identity::{build_decisions_binding, drop_proof_contract, script_match_contract},
-    invalid, post_build, publication,
+    post_build, publication,
     script_match::{script_match_inputs, script_match_takes},
     se_program::{self, PlannedSe},
     verification::{PreparedPublication, PublicationContext, PublicationInputs},

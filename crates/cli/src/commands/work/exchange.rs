@@ -1,8 +1,9 @@
 use super::{
-    edit, hash_path, invalid, latest_analysis, pass, ContentHash, OutcomeReason, PreparedTrack,
-    Runner, Status, Track, TrackResult, VoicePassError, HELP,
+    edit, hash_path, latest_analysis, pass, ContentHash, OutcomeReason, PreparedTrack, Runner,
+    Status, Track, TrackResult, VoicePassError, HELP,
 };
-use crate::commands::{excerpt, transcript, util::InvalidResultExt};
+use crate::commands::{excerpt, transcript};
+use crate::util::{invalid, InvalidResultExt};
 use otohane_io::excerpt::Endpoint;
 use std::{
     io,
@@ -36,7 +37,7 @@ impl Runner<'_> {
         let source_sha = hash_path(audio)?;
         let script_sha = hash_path(&track.script)?;
         let binding = prepared.snapshot.source_binding();
-        crate::commands::util::ensure!(
+        crate::util::ensure!(
             source_sha.to_hex() == binding.sha256()
                 && script_sha.to_hex() == prepared.script.sha256
                 && prepared.script.sha256 == prepared.snapshot.script().to_hex(),

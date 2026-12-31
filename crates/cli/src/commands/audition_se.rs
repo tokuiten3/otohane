@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::util::sha256_hex;
+use crate::util::{invalid, sha256_hex};
 use otohane_foundation::config::STATE_DIR;
 use otohane_io::{
     build_artifacts::BuildId,
@@ -14,7 +14,7 @@ use otohane_plan::gain_plan::{quantize, se_mix_gain};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::{config::extract_work_se_info, invalid, state};
+use super::{config::extract_work_se_info, state};
 
 mod cache;
 mod levels;
@@ -169,7 +169,7 @@ impl MixReference {
     }
 
     fn from_published_pointer(output: &Path, project: &str, pointer: &Path) -> io::Result<Self> {
-        let publication: state::Published = state::read_json(pointer)?;
+        let publication: state::Published = crate::util::read_json(pointer)?;
         let build = BuildId::parse_hex(&publication.build_id)?;
         let dir = output.join(project).join(build.to_hex());
         let mix_path = dir.join("mix.wav");
@@ -447,8 +447,8 @@ fn digest(value: &Value) -> String {
 
 fn destination(path: &Path) -> io::Result<PathBuf> {
     let path = otohane_foundation::tempspace::machine_temp::absolute(path).map_err(invalid)?;
-    let (ancestor, resolved) = super::util::canonicalize_existing_ancestor(&path, |path| {
-        super::util::if_present(fs::symlink_metadata(path))?
+    let (ancestor, resolved) = crate::util::canonicalize_existing_ancestor(&path, |path| {
+        crate::util::if_present(fs::symlink_metadata(path))?
             .map(|_| fs::canonicalize(path))
             .transpose()
     })?
@@ -757,7 +757,7 @@ fn execute_audition(
     if let Some(update) = update {
         update.save()?;
     }
-    state::write_json(&manifest, &result)?;
+    crate::util::write_json(&manifest, &result)?;
     Ok(result)
 }
 

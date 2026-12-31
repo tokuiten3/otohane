@@ -1,6 +1,6 @@
 use super::resolve_program_point;
 use super::spacing::SeTimingEvidence;
-use crate::pass::invalid;
+use crate::util::invalid;
 use otohane_io::{
     script::{CueMode, Line, LineKind},
     work::PreparedTrack,

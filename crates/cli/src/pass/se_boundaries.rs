@@ -1,4 +1,4 @@
-use crate::commands::util::InvalidResultExt;
+use crate::util::InvalidResultExt;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,

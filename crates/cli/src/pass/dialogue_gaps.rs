@@ -1,5 +1,5 @@
 use super::source_frames as frames;
-use crate::commands::util::InvalidResultExt;
+use crate::util::{invalid, InvalidResultExt};
 use otohane_foundation::config::ProjectConfig;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,7 +18,7 @@ use otohane_plan::{
 use otohane_render::dialogue_qc::{DialogueEvidence, DialoguePair};
 use serde::{Deserialize, Serialize};
 
-use super::{dialogue::looks_nonverbal, invalid};
+use super::dialogue::looks_nonverbal;
 
 pub(crate) const FILE: &str = "dialogue-gap-inputs.json";
 const SCHEMA: &str = "otohane.dialogue-gap-inputs.v1";

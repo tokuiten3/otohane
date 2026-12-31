@@ -1,9 +1,8 @@
 use super::{
     cli_args::ScriptInspectArgs,
     config::{extract_work_cast, parse_cast_value},
-    invalid,
-    util::InvalidResultExt,
 };
+use crate::util::{invalid, InvalidResultExt};
 use otohane_foundation::config::CastMember;
 use otohane_io::script::Script;
 use serde_json::Value;

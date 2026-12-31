@@ -5,8 +5,7 @@ mod spacing;
 mod speaker;
 #[cfg(test)]
 mod tests;
-use crate::commands::util::{ensure, InvalidResultExt};
-use crate::pass::invalid;
+use crate::util::{ensure, invalid, InvalidResultExt};
 pub(super) use bindings::bind_ledger_anchors;
 use bindings::{active_cues, bind_se_anchors, pan_voice_mismatch};
 use layers::{select_layers, validated_binding, GainAdjustments};

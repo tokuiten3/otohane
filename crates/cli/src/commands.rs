@@ -28,9 +28,8 @@ pub mod se;
 mod se_divergence;
 mod state;
 mod transcript;
-pub(crate) mod util;
-pub(crate) mod wav;
 mod work;
+use crate::util::invalid;
 use arguments::{
     command_usage, Arguments, Command, ANALYZE_HELP, BUILD_HELP, CHECK_HELP, EXCERPT_HELP,
     EXIT_STATUS_HELP, HELP, INPUT_HELP, JOBS_HELP, MAP_HELP, OUTPUT_HELP, PROBE_HELP, RUNTIME_HELP,
@@ -317,10 +316,6 @@ fn print_artifacts(report: serde_json::Value, json: bool) {
     } else {
         write_stdout(&format!("{report:#}"));
     }
-}
-
-pub(crate) fn invalid(reason: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, reason.to_string())
 }
 
 #[cfg(test)]

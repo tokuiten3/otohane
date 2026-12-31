@@ -1,4 +1,4 @@
-use crate::commands::util::InvalidResultExt;
+use crate::util::{invalid, InvalidResultExt};
 use otohane_foundation::config::ProjectConfig;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,7 +24,7 @@ use crate::pass::facts::FactClass;
 use super::{
     archive::{Archive, ArchivedCandidate, CandidateKind},
     audio::{Envelope, ValleyContext, ValleyMethod},
-    invalid, Span,
+    Span,
 };
 
 const LONG_UNVERIFIED_SECONDS: i64 = 5;
@@ -1178,7 +1178,7 @@ impl Plan {
         let unresolved = cover(unresolved)?;
 
         let reads_index =
-            crate::commands::util::IntervalIndex::new(reads.iter().flat_map(|(line, reads)| {
+            crate::util::IntervalIndex::new(reads.iter().flat_map(|(line, reads)| {
                 reads.iter().map(move |read| (frames(read.range), *line))
             }));
         let read_by_other = |line: &str, range| {

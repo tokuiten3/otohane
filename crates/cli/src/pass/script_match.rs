@@ -1,4 +1,4 @@
-use crate::commands::util::InvalidResultExt;
+use crate::util::{invalid, InvalidResultExt};
 use std::{collections::BTreeMap, io};
 
 use otohane_io::{
@@ -12,7 +12,7 @@ use otohane_render::{
     TakeBaseline,
 };
 
-use super::{edit::dialogue_lines, invalid, VoicePassOptions};
+use super::{edit::dialogue_lines, VoicePassOptions};
 use crate::commands::map::v3_dialogue_positions;
 
 pub(crate) fn input_hash(
