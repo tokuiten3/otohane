@@ -647,3 +647,81 @@ fn load_build_work_detects_extends_profile_changes() {
     .unwrap();
     assert!(prepared.load_build_work(&work_dir).is_err());
 }
+
+#[test]
+fn track_settings_keep_audio_shape_and_decisions_in_their_hashes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let raw = parse_work_document(
+        r#"schema: otohane.work.v1
+work_id: voices
+cast: {a: {name: 葵}, b: {name: 凛}}
+script: '{track}.txt'
+audio: {edit: '{track}.wav', processed: processed.wav, reference_lufs: -0.0}
+recording: {mute: [edit], marker_detection: {threshold: 0.25, min_gap_frames: 1}}
+tracks:
+  - Plain
+  - {id: Override, audio: {processed: null, marker: marker.wav}, overlay_gain_db: -0.0}
+  - {id: Explicit, voices: {a: {edit: a.wav}, b: {edit: b.wav, delivery: b-delivery.wav}}}
+  - {id: Template, voices_template: {edit: '{speaker}.wav', processed: null}}
+  - {id: Cast, audio: {edit: '{track}-{speaker}.wav'}}
+"#,
+    )
+    .unwrap();
+    let (settings, _, _) = resolve_v1_settings(root, &raw).unwrap();
+    let mut decisions = TrackDecisions::default();
+    decisions.script_bindings.recording_dialogue_sha256 = Some("ab".repeat(32));
+    decisions.se_overrides.insert(
+        "door".into(),
+        otohane_plan::edit::SeOverride {
+            label: "tap".into(),
+            anchor_id: Some("door".into()),
+            context_fingerprint: "fp".into(),
+            gain_db: Some(-3.0),
+            pan: None,
+        },
+    );
+    write_track_decisions(root, "Override", &decisions);
+    let all = BTreeMap::from([("Override".to_owned(), decisions)]);
+    let stages = v1_stage_hashes(&raw, &settings, None, &[], &all, None).unwrap();
+    let mut hashes = vec![stages.analysis, stages.edit, stages.build, stages.qc];
+    for track in &raw.tracks {
+        hashes.push(
+            v1_analysis_config_for_track(&raw, &settings, &track.id, &all)
+                .unwrap()
+                .to_hex(),
+        );
+        hashes.push(
+            v1_build_settings_for_track(
+                root,
+                &raw,
+                &settings,
+                &track.id,
+                ContentHash::of(b"se"),
+                None,
+                &BTreeSet::new(),
+            )
+            .unwrap()
+            .to_hex(),
+        );
+    }
+    assert_eq!(
+        hashes,
+        [
+            "5ac335603fa4764fa415094f1024ef9825c459854fdc13252fbe70eb6e6af351",
+            "4ea7afa1c6d85378fd2ace44ca6621c83b4bb02b360fe6f6008a536f5672cdd2",
+            "bdd2e4b94179e765cbec59152b6b907e7a14fbec71053e3b184febb87faf187d",
+            "a0906ec61c8cb013e840cb7fff13a6344568b9d05fe2f2fff657f70364dce5e1",
+            "2d3e3d646ea4b9c757fd67a180cd26ba90c4848ac7b8b3f1c80b18b404b0aa17",
+            "82f22f0742cf058bf9e37f22b116bf40d42d963eb25f72dc73012b80424af51b",
+            "b2386d7a6066eabd29f91b0023b887c13814e242aca0d831aaacceab9eaf9ebb",
+            "693bcd4406147e639dd34defea65db94beefa90376f8e8c3b050fd20ad912e11",
+            "d56bab00c4dac65d5088294e20387ccff224031dcfe0296480dc2dd5a55b98d8",
+            "77f7c79f9a0550f2eb0da62d13a856ab325be3d3d7a76f3cfdbf03bc49bdff5d",
+            "3c535137e5d0dc9a47137994393aface845b7838543db77bf3cefb9bd30bcaa5",
+            "82b8af45ab15b6fad564d3256d514286b66d0bb37fd4f0c0d6e97124c079f809",
+            "15acd1056fccb0968c9af2e9ec78714ef7abc523ecbfc06be407926615efb402",
+            "de4e345b8bf4af8eea84ca025b5f8f8169351beb503f4f59cbe2ca3c4e82780a"
+        ]
+    );
+}
