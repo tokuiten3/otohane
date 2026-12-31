@@ -93,56 +93,6 @@ fn hash_se_catalog(
     .map(Some)
 }
 
-fn cue_layer_count(
-    cue_id: &str,
-    binding: &crate::se::Binding,
-    rate: otohane_plan::time::SampleRate,
-) -> io::Result<usize> {
-    match &binding.material {
-        crate::se::Material::Asset(_) => Ok(1),
-        crate::se::Material::Patterns(patterns) => {
-            let candidates = patterns
-                .iter()
-                .map(|pattern| {
-                    pattern
-                        .iter()
-                        .enumerate()
-                        .map(|(index, input)| {
-                            let source_rate = otohane_plan::time::SampleRate::new(input.asset.rate)
-                                .map_err(invalid)?;
-                            let frames = input
-                                .end
-                                .checked_sub(input.start)
-                                .ok_or_else(|| invalid("inverted SE layer source range"))?;
-                            let length = otohane_plan::se::resampled_length(
-                                i64::try_from(frames).map_err(invalid)?,
-                                source_rate,
-                                rate,
-                            )
-                            .map_err(invalid)?;
-                            Ok(crate::se_recipe_length::LayerFrames::new(
-                                input.at_s.to_frame(rate.hz())?,
-                                length,
-                                index,
-                            ))
-                        })
-                        .collect::<io::Result<Vec<_>>>()
-                })
-                .collect::<io::Result<Vec<_>>>()?;
-            let to_frames = |seconds: Option<&crate::se::Seconds>| -> io::Result<Option<i64>> {
-                seconds
-                    .map(|s| i64::try_from(s.to_frame(rate.hz())?).map_err(invalid))
-                    .transpose()
-            };
-            let target = to_frames(binding.default_length_s.as_ref())?;
-            let gap = to_frames(binding.repeat_gap_s.as_ref())?;
-            let (_, fitted) =
-                crate::se_recipe_length::fit_recipe(&candidates, target, gap, rate.hz(), cue_id)?;
-            Ok(fitted.len())
-        }
-    }
-}
-
 fn array_items<'a>(node: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
     node[key].as_array().into_iter().flatten()
 }
@@ -840,7 +790,7 @@ impl Work {
         for (cue_id, &gain) in &decision_overrides.cue_gains {
             let count = match (cue_labels.get(cue_id), labels.as_ref()) {
                 (Some(label_name), Some(labels)) => match labels.bindings.get(label_name) {
-                    Some(binding) => cue_layer_count(cue_id, binding, rate)?,
+                    Some(binding) => binding.fitted_layers(rate, cue_id)?.len(),
                     None => 1,
                 },
                 _ => 1,

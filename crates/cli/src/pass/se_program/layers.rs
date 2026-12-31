@@ -1,5 +1,4 @@
 use crate::util::{invalid, InvalidResultExt};
-use otohane_io::se_recipe_length as recipes;
 use otohane_io::{
     script::{CueMode, Line},
     se::{Asset, Binding, Layer as InputLayer, Material, Seconds},
@@ -8,7 +7,7 @@ use otohane_io::{
 use otohane_plan::{
     bundle::{Channels, MediaAsset, MediaId},
     interval::AssetRange,
-    se::{resampled_length, GainDb, Pan, SeAsset, SePlacementId},
+    se::{GainDb, Pan, SeAsset, SePlacementId},
     se_plan::Layer,
     time::{Clock, SampleRate},
 };
@@ -145,34 +144,12 @@ pub(super) fn select_layers(
     assets: &mut BTreeMap<String, SeAsset>,
     adjustments: &mut GainAdjustments<'_>,
 ) -> io::Result<Vec<Layer>> {
-    let mut layers = match &binding.material {
-        Material::Asset(input) => Ok(vec![layer(line, 0, input, 0, assets)?]),
-        Material::Patterns(patterns) => {
-            let candidates = patterns
-                .iter()
-                .map(|pattern| program_layers(pattern, rate))
-                .collect::<io::Result<Vec<_>>>()?;
-            let duration =
-                |seconds: Option<&Seconds>| seconds.map(|s| frames(Some(s), rate)).transpose();
-            let target = duration(binding.default_length_s.as_ref())?;
-            let gap = duration(binding.repeat_gap_s.as_ref())?;
-            let (chosen, fitted) =
-                recipes::fit_recipe(&candidates, target, gap, rate.hz(), &line.id)?;
-            let pattern = patterns
-                .get(chosen)
-                .ok_or_else(|| invalid("selected SE pattern is missing"))?;
-            fitted
-                .iter()
-                .enumerate()
-                .map(|(index, &(source, offset))| {
-                    let source = pattern
-                        .get(source)
-                        .ok_or_else(|| invalid("SE pattern layer is missing"))?;
-                    layer(line, index, source, offset, assets)
-                })
-                .collect::<io::Result<Vec<_>>>()
-        }
-    }?;
+    let mut layers = binding
+        .fitted_layers(rate, &line.id)?
+        .into_iter()
+        .enumerate()
+        .map(|(index, (input, offset))| layer(line, index, input, offset, assets))
+        .collect::<io::Result<Vec<_>>>()?;
     adjustments.apply_to_layers(label, &mut layers)?;
     Ok(layers)
 }
@@ -185,24 +162,6 @@ fn validate_gain_adjustments(adjustments: &BTreeMap<SePlacementId, GainDb>) -> i
         )));
     }
     Ok(())
-}
-
-fn program_layers(
-    layers: &[InputLayer],
-    rate: SampleRate,
-) -> io::Result<Vec<recipes::LayerFrames>> {
-    layers
-        .iter()
-        .enumerate()
-        .map(|(index, input)| {
-            let length = asset_program_frames(input, rate)?;
-            Ok(recipes::LayerFrames::new(
-                input.at_s.to_frame(rate.hz())?,
-                length,
-                index,
-            ))
-        })
-        .collect()
 }
 
 fn layer(
@@ -258,13 +217,4 @@ pub(super) fn override_frames(seconds: f64, rate: SampleRate) -> io::Result<i64>
         return Err(invalid("gap_override_s exceeds the timeline frame range"));
     }
     Ok(count as i64)
-}
-
-pub(super) fn asset_program_frames(input: &InputLayer, rate: SampleRate) -> io::Result<i64> {
-    let source_rate = SampleRate::new(input.asset.rate).or_invalid()?;
-    let frames = input
-        .end
-        .checked_sub(input.start)
-        .ok_or_else(|| invalid("inverted SE layer source range"))?;
-    resampled_length(i64::try_from(frames).or_invalid()?, source_rate, rate).or_invalid()
 }

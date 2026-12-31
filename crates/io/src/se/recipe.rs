@@ -1,3 +1,6 @@
+use super::Layer;
+use crate::invalid;
+use otohane_plan::time::SampleRate;
 use sha2::{Digest, Sha256};
 use std::io;
 
@@ -6,19 +9,19 @@ const MAX_EXTENSIONS: usize = 64;
 const DEFAULT_REPEAT_GAP_S: f64 = 1.5;
 
 #[derive(Clone, Copy)]
-pub struct LayerFrames {
+pub(super) struct LayerFrames<'a> {
     start: i128,
     length: i64,
-    source: usize,
+    layer: &'a Layer,
 }
 
-impl LayerFrames {
-    pub fn new(start: u64, length: i64, source: usize) -> Self {
-        Self {
-            start: i128::from(start),
-            length,
-            source,
-        }
+impl<'a> LayerFrames<'a> {
+    pub(super) fn new(layer: &'a Layer, rate: SampleRate) -> io::Result<Self> {
+        Ok(Self {
+            length: layer.program_frames(rate)?,
+            start: layer.at_s.to_frame(rate.hz())?.into(),
+            layer,
+        })
     }
 
     fn end(self) -> i128 {
@@ -26,7 +29,7 @@ impl LayerFrames {
     }
 }
 
-fn pattern_length(layers: &[LayerFrames]) -> i128 {
+fn pattern_length(layers: &[LayerFrames<'_>]) -> i128 {
     layers.iter().map(|layer| layer.end()).max().unwrap_or(0)
 }
 
@@ -60,7 +63,9 @@ fn rank(length: i128, target: i128, index: usize) -> (u128, i128, usize) {
     (length.abs_diff(target), length, index)
 }
 
-fn split(layers: &[LayerFrames]) -> Option<(LayerFrames, Vec<LayerFrames>, LayerFrames)> {
+fn split<'a>(
+    layers: &[LayerFrames<'a>],
+) -> Option<(LayerFrames<'a>, Vec<LayerFrames<'a>>, LayerFrames<'a>)> {
     if layers.len() < 3 {
         return None;
     }
@@ -75,7 +80,7 @@ fn split(layers: &[LayerFrames]) -> Option<(LayerFrames, Vec<LayerFrames>, Layer
     Some((first, ordered, tail))
 }
 
-fn shrink(layers: &[LayerFrames], target: i128) -> Vec<LayerFrames> {
+fn shrink<'a>(layers: &[LayerFrames<'a>], target: i128) -> Vec<LayerFrames<'a>> {
     let Some((first, middle, last)) = split(layers) else {
         return layers.to_vec();
     };
@@ -106,7 +111,7 @@ fn shrink(layers: &[LayerFrames], target: i128) -> Vec<LayerFrames> {
     result
 }
 
-fn extend(layers: &[LayerFrames], target: i128, seed: &str) -> Vec<LayerFrames> {
+fn extend<'a>(layers: &[LayerFrames<'a>], target: i128, seed: &str) -> Vec<LayerFrames<'a>> {
     let Some((first, middle, last)) = split(layers) else {
         return layers.to_vec();
     };
@@ -168,7 +173,12 @@ fn extend(layers: &[LayerFrames], target: i128, seed: &str) -> Vec<LayerFrames> 
     fitted
 }
 
-fn repeat(layers: &[LayerFrames], length: i128, target: i128, gap: i128) -> Vec<LayerFrames> {
+fn repeat<'a>(
+    layers: &[LayerFrames<'a>],
+    length: i128,
+    target: i128,
+    gap: i128,
+) -> Vec<LayerFrames<'a>> {
     let period = length + gap;
     let count = (1..=MAX_REPEATS)
         .min_by_key(|&count| {
@@ -189,29 +199,22 @@ fn repeat(layers: &[LayerFrames], length: i128, target: i128, gap: i128) -> Vec<
         .collect()
 }
 
-pub fn fit_recipe(
-    patterns: &[Vec<LayerFrames>],
+pub(super) fn fit_recipe<'a>(
+    patterns: &[Vec<LayerFrames<'a>>],
     target: Option<i64>,
     repeat_gap: Option<i64>,
-    sample_rate: u32,
+    rate: SampleRate,
     seed: &str,
-) -> io::Result<(usize, Vec<(usize, i64)>)> {
-    if patterns
-        .iter()
-        .any(|pattern| pattern.is_empty() || pattern.iter().any(|layer| layer.length <= 0))
-    {
-        return Err(crate::invalid(
-            "SE recipe layers must have a positive length",
-        ));
-    }
+) -> io::Result<Vec<(&'a Layer, i64)>> {
     let lengths: Vec<_> = patterns
         .iter()
         .map(|pattern| pattern_length(pattern))
         .collect();
-    let maximum =
-        lengths.iter().max().copied().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "SE recipe has no patterns")
-        })?;
+    let maximum = lengths
+        .iter()
+        .max()
+        .copied()
+        .ok_or_else(|| invalid("SE recipe has no patterns"))?;
     let target = target.map_or_else(
         || {
             let mut sorted = lengths.clone();
@@ -230,7 +233,7 @@ pub fn fit_recipe(
     let length = lengths[chosen];
     let fitted = if target > maximum {
         let gap = repeat_gap.map_or_else(
-            || ((DEFAULT_REPEAT_GAP_S * f64::from(sample_rate)).round_ties_even() as i128).max(1),
+            || ((DEFAULT_REPEAT_GAP_S * f64::from(rate.hz())).round_ties_even() as i128).max(1),
             i128::from,
         );
         repeat(layers, length, target, gap)
@@ -241,29 +244,12 @@ pub fn fit_recipe(
     } else {
         layers.clone()
     };
-    let fitted = fitted
+    fitted
         .into_iter()
-        .map(|layer| {
-            let offset = i64::try_from(layer.start).map_err(|_| {
-                io::Error::new(io::ErrorKind::InvalidData, "SE layer frame overflow")
-            })?;
-            Ok((layer.source, offset))
+        .map(|fitted| {
+            let offset =
+                i64::try_from(fitted.start).map_err(|_| invalid("SE layer frame overflow"))?;
+            Ok((fitted.layer, offset))
         })
-        .collect::<io::Result<_>>()?;
-    Ok((chosen, fitted))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::fit_recipe;
-    use std::io;
-
-    #[test]
-    fn empty_recipe_reports_missing_patterns() {
-        for target in [None, Some(48000)] {
-            let error = fit_recipe(&[], target, None, 48000, "seed").unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-            assert_eq!(error.to_string(), "SE recipe has no patterns");
-        }
-    }
+        .collect()
 }

@@ -1,6 +1,6 @@
 use super::bindings::{active_cues, bind_se_anchors, check_continuous_order, SeBindings};
 use super::continuous::{continuous_fade_limit, require_voice_overlap, switch_plans};
-use super::layers::{asset_program_frames, frames, override_frames};
+use super::layers::{frames, override_frames};
 use super::{anchor, resolve_program_point};
 use crate::pass::{acoustics::LoadedAcoustics, edit::dialogue_ranges};
 use crate::util::{ensure, invalid, InvalidResultExt};
@@ -520,7 +520,7 @@ fn cue_end(
         return Ok(None);
     };
     anchor
-        .checked_add(asset_program_frames(input, rate)?)
+        .checked_add(input.program_frames(rate)?)
         .map(Some)
         .ok_or_else(|| invalid("SE placement overflows program"))
 }

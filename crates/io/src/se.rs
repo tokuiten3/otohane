@@ -1,6 +1,7 @@
 mod cache;
 mod labels;
 pub mod library;
+mod recipe;
 mod time;
 pub use cache::SePreparationCache;
 pub(crate) use labels::referenced_asset_ids;
@@ -9,7 +10,8 @@ pub(crate) use labels::{build_settings_hash, hash_analysis_labels};
 pub use time::seconds_to_frame;
 
 use crate::invalid;
-use otohane_plan::snapshot::ContentHash;
+use otohane_plan::{se::resampled_length, snapshot::ContentHash, time::SampleRate};
+use recipe::{fit_recipe, LayerFrames};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io, path::PathBuf};
 use unicode_normalization::UnicodeNormalization;
@@ -31,6 +33,13 @@ pub struct Layer {
     pub end: u64,
     pub at_s: Seconds,
     pub gain_db: Option<f64>,
+}
+impl Layer {
+    pub fn program_frames(&self, rate: SampleRate) -> io::Result<i64> {
+        let source_rate = SampleRate::new(self.asset.rate).map_err(invalid)?;
+        let frames = i64::try_from(self.end - self.start).map_err(invalid)?;
+        resampled_length(frames, source_rate, rate).map_err(invalid)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +114,31 @@ impl Binding {
             return Err(invalid("non-finite SE gain_db"));
         }
         Ok(Some(resolved))
+    }
+
+    pub fn fitted_layers(&self, rate: SampleRate, cue_id: &str) -> io::Result<Vec<(&Layer, i64)>> {
+        let patterns = match &self.material {
+            Material::Asset(layer) => return Ok(vec![(layer, 0)]),
+            Material::Patterns(patterns) => patterns,
+        };
+        let candidates = patterns
+            .iter()
+            .map(|pattern| {
+                pattern
+                    .iter()
+                    .map(|layer| LayerFrames::new(layer, rate))
+                    .collect()
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let frames = |seconds: &Option<Seconds>| {
+            seconds
+                .as_ref()
+                .map(|seconds| i64::try_from(seconds.to_frame(rate.hz())?).map_err(invalid))
+                .transpose()
+        };
+        let target = frames(&self.default_length_s)?;
+        let repeat_gap = frames(&self.repeat_gap_s)?;
+        fit_recipe(&candidates, target, repeat_gap, rate, cue_id)
     }
 }
 #[derive(Debug, Clone)]
@@ -211,23 +245,36 @@ mod tests {
         );
     }
 
+    fn binding_without_patterns(gain_db: Option<f64>, gain_reference_lufs: Option<f64>) -> Binding {
+        Binding {
+            physical: BTreeMap::new(),
+            spatial_role: SpatialRole::default(),
+            material: Material::Patterns(Vec::new()),
+            gain_db,
+            gain_reference_lufs,
+            after_voice_gap_s: None,
+            after_se_gap_s: None,
+            end_post_roll_s: None,
+            default_length_s: None,
+            repeat_gap_s: None,
+            allow_nonverbal_overlap: false,
+        }
+    }
+
+    #[test]
+    fn fitting_reports_missing_patterns() {
+        let rate = SampleRate::new(48_000).unwrap();
+        let error = binding_without_patterns(None, None)
+            .fitted_layers(rate, "seed")
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "SE recipe has no patterns");
+    }
+
     #[test]
     fn word_gain_db_applies_reference_lufs_only_when_specified() {
         let word_gain_db = |gain_db, gain_reference_lufs, voice_median_lufs| {
-            Binding {
-                physical: BTreeMap::new(),
-                spatial_role: SpatialRole::default(),
-                material: Material::Patterns(Vec::new()),
-                gain_db,
-                gain_reference_lufs,
-                after_voice_gap_s: None,
-                after_se_gap_s: None,
-                end_post_roll_s: None,
-                default_length_s: None,
-                repeat_gap_s: None,
-                allow_nonverbal_overlap: false,
-            }
-            .word_gain_db(voice_median_lufs)
+            binding_without_patterns(gain_db, gain_reference_lufs).word_gain_db(voice_median_lufs)
         };
         assert_eq!(
             word_gain_db(Some(-6.0), None, -24.0).expect("unadjusted"),

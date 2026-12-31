@@ -1,4 +1,4 @@
-use super::{bindings::SeBindings, layers::asset_program_frames, resolve_program_point};
+use super::{bindings::SeBindings, resolve_program_point};
 use crate::util::{invalid, InvalidResultExt};
 use otohane_io::{
     script::{CueMode, Line, LineKind},
@@ -139,5 +139,5 @@ pub(super) fn continuous_fade_limit(
     let Material::Asset(asset) = &binding.material else {
         return Err(invalid("continuous SE requires a single source asset"));
     };
-    Ok((stop - start).min(asset_program_frames(asset, rate)?) / 2)
+    Ok((stop - start).min(asset.program_frames(rate)?) / 2)
 }

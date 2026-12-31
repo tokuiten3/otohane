@@ -13,7 +13,6 @@ pub mod observations;
 pub mod script;
 pub mod se;
 pub mod se_rate;
-pub mod se_recipe_length;
 pub mod snapshot;
 pub mod timeline;
 pub mod timeline_v3;
