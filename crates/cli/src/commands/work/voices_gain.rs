@@ -13,6 +13,22 @@ pub(super) struct SessionLevels {
     pub levels: BTreeMap<Session, f64>,
 }
 
+impl SessionLevels {
+    pub(super) fn gain(
+        &self,
+        speaker: &str,
+        audio: &otohane_io::work::AudioPaths,
+    ) -> io::Result<pass::speaker_qa::SpeakerGain> {
+        let normal_lufs = self.levels[&(speaker.to_owned(), audio.recording_session.clone())];
+        let offset_db =
+            otohane_plan::gain_plan::quantize(self.median - normal_lufs).map_err(invalid)?;
+        Ok(pass::speaker_qa::SpeakerGain {
+            recording_session: audio.recording_session.clone(),
+            normal_lufs,
+            offset_db,
+        })
+    }
+}
 pub(super) fn session_levels(
     tracks: &[(&Track, Timeline)],
     cast: Option<&BTreeMap<String, otohane_foundation::config::CastMember>>,

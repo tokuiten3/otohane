@@ -7,10 +7,15 @@ use otohane_render::soundcraft::render::{render_speaker_projection, ProjectionBi
 
 pub(super) struct CheckedVoiceTrack {
     pub(super) report: TrackResult,
-    timeline: Option<Timeline>,
+    ready: Option<ReadyVoiceTrack>,
+}
+struct ReadyVoiceTrack {
+    edit: PathBuf,
+    decisions: ContentHash,
+    timeline: Timeline,
     drops: BTreeMap<String, edit::DropEnergyCheck>,
     evidence: BTreeMap<String, pass::speaker_qa::LaneEvidence>,
-    ledgers: Option<BTreeMap<String, otohane_plan::edit_v4::VoiceLedger>>,
+    ledgers: BTreeMap<String, otohane_plan::edit_v4::VoiceLedger>,
 }
 
 pub(super) struct VoiceWork {
@@ -38,6 +43,17 @@ struct VoiceProjection {
     se_raw_gains: BTreeMap<String, pass::SeRawGain>,
 }
 
+struct RenderedVoices<'a> {
+    timeline: &'a Timeline,
+    bounce: &'a otohane_render::soundcraft::render::ProjectionRender,
+    rendered: &'a Path,
+    gains: BTreeMap<String, pass::speaker_qa::SpeakerGain>,
+}
+struct SpeakerMeasurements {
+    measurements: BTreeMap<String, pass::speaker_qa::LaneMeasurement>,
+    settings: BTreeMap<String, String>,
+    reasons: Vec<OutcomeReason>,
+}
 fn premix_peak(
     project: &SessionProjection,
     speakers: &BTreeMap<String, String>,
@@ -82,35 +98,21 @@ impl Runner<'_> {
         let mut report = TrackResult::new(track, Status::Complete, vec![], vec![]);
         let ledger = self.edit_path(track, true, EditFile::Ledger)?;
         let cast = self.work.cast();
-        let ledgers = ledger
-            .as_ref()
-            .map(|path| {
-                let slots = Script::load_with_cast(&track.script, cast)?.voice_slots()?;
-                let bytes = fs::read(path)?;
+        let Some(edit) = ledger else {
+            self.work.load_track_decisions(&track.name)?;
+            return self.check_voice_sources(track, report);
+        };
+        let slots = Script::load_with_cast(&track.script, cast)?.voice_slots()?;
+        let bytes = fs::read(&edit)?;
 
-                otohane_io::edit_v4::decode(&bytes, &slots)
-            })
-            .transpose()?;
-        let decisions = ledgers
-            .as_ref()
-            .map(otohane_io::edit_v4::encode_without_accepts)
-            .transpose()?
-            .map(ContentHash::of);
+        let ledgers = otohane_io::edit_v4::decode(&bytes, &slots)?;
+        let decisions = ContentHash::of(otohane_io::edit_v4::encode_without_accepts(&ledgers)?);
         let track_decisions = self.work.load_track_decisions(&track.name)?;
         let mut matched_heard_indices = BTreeSet::new();
         let mut inputs = BTreeMap::new();
         let mut drops = BTreeMap::new();
         let mut evidence = BTreeMap::new();
         for (speaker, lane) in track.voice_lanes() {
-            let Some(ledgers) = &ledgers else {
-                let result = self.check(&lane)?;
-                if result.status != Status::Complete {
-                    report.status = result.status;
-                }
-                report.questions.extend(result.questions);
-                report.reasons.extend(result.reasons);
-                continue;
-            };
             let prepared = self.prepared(&lane)?;
             let voice = &ledgers[speaker];
             let catalog = self
@@ -130,41 +132,21 @@ impl Runner<'_> {
                 self.analysis_root(&lane)
             };
             let heard = self.voice_drop_heard(&lane, true, None)?;
-            let heard_hash = heard
-                .as_deref()
-                .map(pass::facts::verified_hash)
-                .transpose()?
-                .map(ContentHash::to_hex);
+            let heard = heard
+                .map(|path| -> io::Result<_> {
+                    let sha256 = pass::facts::verified_hash(&path)?.to_hex();
+                    Ok(pass::speaker_qa::HeardFacts { path, sha256 })
+                })
+                .transpose()?;
             let mut lane_edit = if let Some(facts) = &heard {
                 let bytes = otohane_io::edit_v3::encode_edit_v3(voice.edit())?;
-                pass::facts::apply_to_ledger(bytes.as_bytes(), facts, &lane.audio.edit)?
+                pass::facts::apply_to_ledger(bytes.as_bytes(), &facts.path, &lane.audio.edit)?
             } else {
                 voice.edit().clone().into()
             };
             if let Some(td) = &track_decisions {
-                if !td.heard_lines.is_empty() {
-                    let mut speaker_decisions = otohane_plan::edit::TrackDecisions::default();
-                    for (idx, entry) in td.heard_lines.iter().enumerate() {
-                        let matches_lane = lane_edit.ledger.segments().iter().any(|segment| {
-                            segment.id.as_str() == entry.segment_id
-                                && matches!(
-                                    &segment.kind,
-                                    otohane_plan::edit_v3::SegmentKindV3::Use { lines, .. }
-                                        if lines.iter().any(|line| line.as_str() == entry.line_id)
-                                )
-                        });
-                        if matches_lane {
-                            matched_heard_indices.insert(idx);
-                            speaker_decisions.heard_lines.push(entry.clone());
-                        }
-                    }
-                    if !speaker_decisions.heard_lines.is_empty() {
-                        lane_edit.ledger = otohane_io::edit_v3::merge_track_decisions_heard_lines(
-                            lane_edit.ledger,
-                            Some(&speaker_decisions),
-                        )?;
-                    }
-                }
+                lane_edit.ledger =
+                    merge_lane_heard_lines(lane_edit.ledger, td, &mut matched_heard_indices)?;
             }
             let edit::CheckedVoiceEdit {
                 edit: checked,
@@ -230,9 +212,7 @@ impl Runner<'_> {
                         map: catalog.clone(),
                         map_hash,
                         script_hash: prepared.script.sha256.clone(),
-                        decisions: decisions.expect("decoded ledger"),
-                        heard: heard.filter(|_| heard_hash.is_some()),
-                        heard_hash,
+                        heard,
                     },
                 );
             }
@@ -263,20 +243,10 @@ impl Runner<'_> {
                 report.reasons.push(reason);
             }
         }
-        if ledgers.is_some() {
-            if let Some(td) = &track_decisions {
-                for (idx, entry) in td.heard_lines.iter().enumerate() {
-                    if !matched_heard_indices.contains(&idx) {
-                        return Err(invalid(format!(
-                            "track {}: heard_lines entry ({}, {}) does not reference a dialogue line in any speaker use segment",
-                            track.name, entry.line_id, entry.segment_id
-                        ))
-                        .into());
-                    }
-                }
-            }
+        if let Some(td) = &track_decisions {
+            reject_unmatched_heard_lines(&track.name, td, &matched_heard_indices)?;
         }
-        let timeline = if !inputs.is_empty() && report.status == Status::Complete {
+        let ready = if !inputs.is_empty() && report.status == Status::Complete {
             let script = Script::load_with_cast(&track.script, cast)?;
             let prepared = self.prepared(&track.lanes()[0])?;
             let rate = program_clock(&prepared)?.rate();
@@ -288,38 +258,36 @@ impl Runner<'_> {
                 &spacing,
                 &self.work.resolved_settings.editing.fade,
             )?;
-            for (speaker, lane) in &timeline.lanes {
-                for clips in lane.utterances() {
-                    let first = &clips[0];
-                    if first.block_id == first.utterance_id
-                        || clips.iter().any(|c| !c.speech.is_empty())
-                    {
-                        continue;
-                    }
-                    if let Some((clip, range)) = clips
-                        .iter()
-                        .find_map(|c| c.placement_ranges().first().map(|r| (c, r)))
-                    {
-                        report.reasons.push(OutcomeReason::EditFinding {
-                            track: track.name.clone(),
-                            blocking: false,
-                            finding: serde_json::json!({"kind":"acoustic_sync_onset","speaker":speaker,
-                                "block_id":clip.block_id,"utterance_id":clip.utterance_id,
-                                "source_frame":range[0],"program_frame":clip.program_frame(range[0])}),
-                        });
-                    }
-                }
-            }
-            Some(timeline)
+            acoustic_sync_findings(track, &timeline, &mut report);
+            Some(ReadyVoiceTrack {
+                edit,
+                decisions,
+                timeline,
+                drops,
+                evidence,
+                ledgers,
+            })
         } else {
             None
         };
+        Ok(CheckedVoiceTrack { report, ready })
+    }
+    fn check_voice_sources(
+        &self,
+        track: &Track,
+        mut report: TrackResult,
+    ) -> Result<CheckedVoiceTrack, VoicePassError> {
+        for (_, lane) in track.voice_lanes() {
+            let result = self.check(&lane)?;
+            if result.status != Status::Complete {
+                report.status = result.status;
+            }
+            report.questions.extend(result.questions);
+            report.reasons.extend(result.reasons);
+        }
         Ok(CheckedVoiceTrack {
             report,
-            timeline,
-            drops,
-            evidence,
-            ledgers,
+            ready: None,
         })
     }
 
@@ -354,22 +322,14 @@ impl Runner<'_> {
         let mut inputs = BTreeMap::new();
         for track in self.work.voice_gain_scope(selected) {
             let checked = self.checked_voices(track)?;
-            let timeline = checked.timeline.as_ref().ok_or_else(|| {
+            let ready = checked.ready.as_ref().ok_or_else(|| {
                 invalid(format!("missing voice edit for work gain: {}", track.name))
             })?;
-            let ledger = self
-                .edit_path(track, true, EditFile::Ledger)?
-                .ok_or_else(|| invalid("missing voice gain edit"))?;
-            let decisions = checked
-                .evidence
-                .values()
-                .next()
-                .ok_or_else(|| invalid("missing voice gain evidence"))?
-                .decisions;
+            let timeline = &ready.timeline;
             let mut lanes = BTreeMap::new();
             for (speaker, lane) in track.voice_lanes() {
                 let prepared = self.prepared(&lane)?;
-                let evidence = &checked.evidence[speaker];
+                let evidence = &ready.evidence[speaker];
                 let bound = &timeline.lanes[speaker];
                 let audio = &lane.audio;
                 lanes.insert(
@@ -383,10 +343,10 @@ impl Runner<'_> {
                         map_sha256: evidence.map_hash,
                         heard: evidence
                             .heard
-                            .as_deref()
-                            .map(|path| store_path(self.work.work_root(), path))
+                            .as_ref()
+                            .map(|heard| store_path(self.work.work_root(), &heard.path))
                             .transpose()?,
-                        heard_sha256: evidence.heard_hash.clone(),
+                        heard_sha256: evidence.heard.as_ref().map(|heard| heard.sha256.clone()),
                         session: audio.recording_session.clone(),
                         reference_lufs: audio.reference_lufs,
                     },
@@ -395,8 +355,8 @@ impl Runner<'_> {
             inputs.insert(
                 track.project_id.clone(),
                 pass::speaker_qa::GainTrack {
-                    ledger: store_path(self.work.work_root(), &ledger)?,
-                    decisions,
+                    ledger: store_path(self.work.work_root(), &ready.edit)?,
+                    decisions: ready.decisions,
                     lanes,
                 },
             );
@@ -417,35 +377,22 @@ impl Runner<'_> {
         let staging = tempfile::tempdir_in(&self.work.output)?;
         let mut projections = BTreeMap::new();
         let mut peak = 0_f64;
-        for (def, mut timeline) in tracks {
+        for (def, timeline) in tracks {
             let dir = staging.path().join(&def.project_id);
             fs::create_dir(&dir)?;
-            let mut reasons = Vec::new();
-            let (mut project, speakers, snapshot, hash, se_raw_gains) =
-                self.speaker_projection(def, &mut timeline, &levels, &dir, &mut reasons)?;
-            project.global_output_gain_db = -24.;
+            let mut projection = self.speaker_projection(def, timeline, &levels, &dir)?;
+            projection.project.global_output_gain_db = -24.;
             peak = peak.max(premix_peak(
-                &project,
-                &speakers,
+                &projection.project,
+                &projection.speakers,
                 ProjectionBinding {
-                    snapshot_sha256: snapshot,
-                    ir_sha256: hash,
+                    snapshot_sha256: projection.snapshot,
+                    ir_sha256: projection.hash,
                 },
                 &self.settings.soundcraft,
                 &dir.join("premix"),
             )?);
-            projections.insert(
-                def.project_id.clone(),
-                VoiceProjection {
-                    timeline,
-                    project,
-                    speakers,
-                    snapshot,
-                    hash,
-                    reasons,
-                    se_raw_gains,
-                },
-            );
+            projections.insert(def.project_id.clone(), projection);
         }
         let (common, gain_reference, pending_gain_reference) =
             if let Some(target_lufs) = target_lufs {
@@ -495,11 +442,9 @@ impl Runner<'_> {
     pub(super) fn build_voices(&self, track: &Track) -> Result<ComputedTrack, VoicePassError> {
         let checked = self.checked_voices(track)?;
         let mut report = checked.report.clone();
-        if checked.timeline.is_none() {
+        let Some(ready) = &checked.ready else {
             return Ok(ComputedTrack::from_result(report));
-        }
-        let independent_work;
-        let shared_work;
+        };
         let work = if self
             .work
             .resolved_settings
@@ -508,13 +453,10 @@ impl Runner<'_> {
             .target_lufs
             .is_some()
         {
-            independent_work = self.prepare_voice_work(track)?;
-            &independent_work
+            Arc::new(self.prepare_voice_work(track)?)
         } else {
-            shared_work = self
-                .voice_work
-                .get_or_try_init((), || self.prepare_voice_work(track))?;
-            shared_work.as_ref()
+            self.voice_work
+                .get_or_try_init((), || self.prepare_voice_work(track))?
         };
         let VoiceProjection {
             timeline,
@@ -529,19 +471,18 @@ impl Runner<'_> {
         report.reasons.extend(reasons.iter().cloned());
         let levels = &work.levels;
         let common = work.common;
-        let drops = &checked.drops;
-        let evidence = &checked.evidence;
+        let drops = &ready.drops;
+
         let temp = tempfile::tempdir_in(&self.work.output)?;
-        let assets = work.staging.path().join(&track.project_id);
+
         project.global_output_gain_db = 0.;
         distribute_voice_track_gains(&mut project, common).map_err(VoicePassError::gain_stop)?;
         apply_se_common_gain(&mut project, se_raw_gains, common)?;
         let mut gains = BTreeMap::new();
         for (speaker, audio) in &track.voices {
-            let reference = levels.levels[&(speaker.clone(), audio.recording_session.clone())];
-            let offset =
-                otohane_plan::gain_plan::quantize(levels.median - reference).map_err(invalid)?;
-            gains.insert(speaker.clone(),serde_json::json!({"recording_session":audio.recording_session,"normal_lufs":reference,"offset_db":offset}));
+            let gain = levels.gain(speaker, audio)?;
+            let offset = gain.offset_db;
+            gains.insert(speaker.clone(), gain);
             if let Some(energy) = drops.get(speaker) {
                 let mut findings = edit::drop_findings(energy, &track.name, offset + common);
                 for reason in &mut findings {
@@ -573,229 +514,256 @@ impl Runner<'_> {
             &rendered,
         )
         .map_err(invalid)?;
-        let edit = self
-            .edit_path(track, true, EditFile::Ledger)?
-            .ok_or_else(|| invalid("missing voice edit"))?;
-        let cast = self.work.cast();
-        if !self.args.draft {
-            let script = Script::load_with_cast(&track.script, cast)?;
-            let (projection, projection_sha256) = pass::speaker_qa::projection(&script, timeline)?;
-            let mut measurements = BTreeMap::new();
-            let mut settings = BTreeMap::new();
-            let mut lanes = Vec::new();
-            for (speaker, lane) in track.voice_lanes() {
-                let prepared = self.prepared(&lane)?;
-                if script.sha256 != evidence[speaker].script_hash
-                    || hash_path(&evidence[speaker].map)? != evidence[speaker].map_hash
-                {
-                    return Err(invalid("speaker inputs changed during render").into());
-                }
-                let transcripts = self.transcripts(&lane)?;
-                let gain = GainDb::new(
-                    ((gains[speaker]["offset_db"]
-                        .as_f64()
-                        .ok_or_else(|| invalid("missing speaker gain offset"))?
-                        + common)
-                        * 10.)
-                        .round()
-                        / 10.,
-                )
+        if self.args.draft {
+            let mix = pass::replace_draft_mix(
+                &self.work.output,
+                self.work,
+                track,
+                &rendered.join("mix.wav"),
+            )?;
+            report.artifacts.push(mix);
+            report.draft_mix_sha256 = Some(bounce.wavs["mix"].wav_sha256.clone());
+            return Ok(ComputedTrack::from_result(report));
+        }
+
+        self.publish_voices(
+            track,
+            ready,
+            &work,
+            RenderedVoices {
+                timeline,
+                bounce: &bounce,
+                rendered: &rendered,
+                gains,
+            },
+            report,
+        )
+    }
+    fn measure_speakers(
+        &self,
+        track: &Track,
+        ready: &ReadyVoiceTrack,
+        script: &Script,
+        render: &RenderedVoices<'_>,
+        common: f64,
+    ) -> Result<SpeakerMeasurements, VoicePassError> {
+        let RenderedVoices {
+            timeline,
+            bounce,
+            rendered,
+            ref gains,
+        } = *render;
+        let evidence = &ready.evidence;
+        let mut reasons = Vec::new();
+        let mut measurements = BTreeMap::new();
+        let mut settings = BTreeMap::new();
+        let mut lanes = Vec::new();
+        for (speaker, lane) in track.voice_lanes() {
+            let prepared = self.prepared(&lane)?;
+            if script.sha256 != evidence[speaker].script_hash
+                || hash_path(&evidence[speaker].map)? != evidence[speaker].map_hash
+            {
+                return Err(invalid("speaker inputs changed during render").into());
+            }
+            let transcripts = self.transcripts(&lane)?;
+            let gain = GainDb::new(((gains[speaker].offset_db + common) * 10.).round() / 10.)
                 .map_err(invalid)?;
-                lanes.push((speaker, prepared, transcripts, gain));
-            }
-            let mut inputs = Vec::new();
-            for (speaker, prepared, transcripts, gain) in &lanes {
-                let options = self.options(prepared, transcripts.as_ref(), &[])?;
-                inputs.push((*speaker, prepared, options, *gain));
-            }
-            let measured: Vec<_> = std::thread::scope(|scope| {
-                let handles: Vec<_> = inputs
-                    .into_iter()
-                    .map(|(speaker, prepared, options, gain)| {
-                        let (bounce, rendered, evidence) = (&bounce, &rendered, &evidence);
-                        scope.spawn(move || {
-                            pass::speaker_qa::measure(pass::speaker_qa::LaneQa {
-                                track: prepared,
-                                work: self.work,
-                                speaker,
-                                timeline,
-                                evidence: &evidence[speaker],
-                                gain,
-                                render: bounce,
-                                root: rendered,
-                                options: &options,
-                            })
+            lanes.push((speaker, prepared, transcripts, gain));
+        }
+        let mut inputs = Vec::new();
+        for (speaker, prepared, transcripts, gain) in &lanes {
+            let options = self.options(prepared, transcripts.as_ref(), &[])?;
+            inputs.push((*speaker, prepared, options, *gain));
+        }
+        let measured: Vec<_> = std::thread::scope(|scope| {
+            let handles: Vec<_> = inputs
+                .into_iter()
+                .map(|(speaker, prepared, options, gain)| {
+                    scope.spawn(move || {
+                        pass::speaker_qa::measure(pass::speaker_qa::LaneQa {
+                            track: prepared,
+                            work: self.work,
+                            speaker,
+                            timeline,
+                            evidence: &evidence[speaker],
+                            gain,
+                            render: bounce,
+                            root: rendered,
+                            options: &options,
                         })
                     })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|handle| {
-                        handle
-                            .join()
-                            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                    })
-                    .collect()
-            });
-            for ((speaker, prepared, _, _), measured) in lanes.iter().zip(measured) {
-                let (qa, issues) = measured?;
-                for issue in issues {
-                    report.status = Status::Incomplete;
-                    report.reasons.push(issue);
-                }
-                settings.insert(
-                    (*speaker).to_owned(),
-                    prepared.build_settings_sha256.to_hex(),
-                );
-                measurements.insert((*speaker).to_owned(), qa);
-            }
-            let track_decisions = self.work.load_track_decisions(&track.name)?;
-            let mut ears = Vec::new();
-            for finding in &bounce.ear_findings {
-                let bytes = serde_json::to_vec(finding).map_err(invalid)?;
-                let fingerprint = ContentHash::of(&bytes).to_hex();
-                let id = format!(
-                    "{}.{}.{}.{}.{}-{}",
-                    finding.check,
-                    finding.speaker,
-                    finding.block_id,
-                    finding.ear,
-                    finding.range[0],
-                    finding.range[1]
-                );
-                let detail = serde_json::json!({"finding":finding,"id":id,"fingerprint":fingerprint,"acceptance":serde_json::Value::Null});
-                report.reasons.push(OutcomeReason::Review(id));
-                ears.push(detail);
-            }
-            let staging_root = self.staging.as_ref().expect("production staging").path();
-            let stage = staging_root.join(&track.project_id);
-            let output_dir = self.work.output.join(&track.project_id);
-            let ledgers = checked
-                .ledgers
-                .as_ref()
-                .ok_or_else(|| invalid("missing decoded speaker ledgers"))?;
-            let published = pass::speaker_qa::publish(pass::speaker_qa::Publication {
-                out: &output_dir,
-                staging: Some(&stage),
-                track,
-                cast,
-                edit: &edit,
-                decisions: evidence
-                    .first_key_value()
-                    .ok_or_else(|| invalid("missing checked lanes"))?
-                    .1
-                    .decisions,
-                script: &script,
-                timeline,
-                rendered: &rendered,
-                render: &bounce,
-                projection: &projection,
-                speakers: pass::speaker_qa::SpeakerBuild {
-                    project: track.project_id.clone(),
-                    projection_sha256,
-                    settings,
-                    measurements,
-                    ears,
-                    gains,
-                },
-                median_lufs: levels.median,
-                common_gain_db: common,
-                local_voice_diff_lu: self.work.resolved_settings.qc.local_voice_diff_lu,
-                gain_reference: work.gain_reference,
-                track_decisions: track_decisions.as_ref(),
-                ledgers,
-                reasons: &report.reasons,
-                assets: assets.clone(),
-                work_gain: &work.inputs,
-            })?;
-            report.status = published.status;
-            report.reasons = published.reasons;
-            report.artifacts.push(published.artifact.clone());
-            let staged_artifact = (!published.reused).then_some(published.artifact);
-            let build = published.build_id;
-            if let Some(reference) = work.pending_gain_reference {
-                pass::gain_reference::stage(staging_root, &track.project_id, &reference)?;
-            }
-            let pending_build = PendingBuild {
-                staged_artifact,
-                published: Published {
-                    analysis_root: store_path(
-                        self.work.work_root(),
-                        &evidence
-                            .first_key_value()
-                            .expect("checked lanes")
-                            .1
-                            .archive_root,
-                    )?,
-                    analysis_id: timeline
-                        .lanes
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| {
+                    handle
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                })
+                .collect()
+        });
+        for ((speaker, prepared, _, _), measured) in lanes.iter().zip(measured) {
+            let (qa, issues) = measured?;
+            reasons.extend(issues);
+            settings.insert(
+                (*speaker).to_owned(),
+                prepared.build_settings_sha256.to_hex(),
+            );
+            measurements.insert((*speaker).to_owned(), qa);
+        }
+
+        Ok(SpeakerMeasurements {
+            measurements,
+            settings,
+            reasons,
+        })
+    }
+    fn publish_voices(
+        &self,
+        track: &Track,
+        ready: &ReadyVoiceTrack,
+        work: &VoiceWork,
+        render: RenderedVoices<'_>,
+        mut report: TrackResult,
+    ) -> Result<ComputedTrack, VoicePassError> {
+        let edit = &ready.edit;
+        let evidence = &ready.evidence;
+        let cast = self.work.cast();
+        let script = Script::load_with_cast(&track.script, cast)?;
+        let (projection, projection_sha256) =
+            pass::speaker_qa::projection(&script, render.timeline)?;
+        let SpeakerMeasurements {
+            measurements,
+            settings,
+            reasons,
+        } = self.measure_speakers(track, ready, &script, &render, work.common)?;
+        if !reasons.is_empty() {
+            report.status = Status::Incomplete;
+            report.reasons.extend(reasons);
+        }
+        let RenderedVoices {
+            timeline,
+            bounce,
+            rendered,
+            gains,
+        } = render;
+        let track_decisions = self.work.load_track_decisions(&track.name)?;
+        let mut ears = Vec::new();
+        for finding in &bounce.ear_findings {
+            let bytes = serde_json::to_vec(finding).map_err(invalid)?;
+            let fingerprint = ContentHash::of(&bytes).to_hex();
+            let id = format!(
+                "{}.{}.{}.{}.{}-{}",
+                finding.check,
+                finding.speaker,
+                finding.block_id,
+                finding.ear,
+                finding.range[0],
+                finding.range[1]
+            );
+            let detail = serde_json::json!({"finding":finding,"id":id,"fingerprint":fingerprint,"acceptance":serde_json::Value::Null});
+            report.reasons.push(OutcomeReason::Review(id));
+            ears.push(detail);
+        }
+        let staging_root = self.staging.as_ref().expect("production staging").path();
+        let stage = staging_root.join(&track.project_id);
+        let output_dir = self.work.output.join(&track.project_id);
+        let ledgers = &ready.ledgers;
+        let published = pass::speaker_qa::publish(pass::speaker_qa::Publication {
+            out: &output_dir,
+            staging: Some(&stage),
+            track,
+            cast,
+            edit,
+            decisions: ready.decisions,
+            script: &script,
+            timeline,
+            rendered,
+            render: bounce,
+            projection: &projection,
+            speakers: pass::speaker_qa::SpeakerBuild {
+                project: track.project_id.clone(),
+                projection_sha256,
+                settings,
+                measurements,
+                ears,
+                gains,
+            },
+            median_lufs: work.levels.median,
+            common_gain_db: work.common,
+            local_voice_diff_lu: self.work.resolved_settings.qc.local_voice_diff_lu,
+            gain_reference: work.gain_reference,
+            track_decisions: track_decisions.as_ref(),
+            ledgers,
+            reasons: &report.reasons,
+            assets: work.staging.path().join(&track.project_id),
+            work_gain: &work.inputs,
+        })?;
+        report.status = published.status;
+        report.reasons = published.reasons;
+        report.artifacts.push(published.artifact.clone());
+        let staged_artifact = (!published.reused).then_some(published.artifact);
+        let build = published.build_id;
+        if let Some(reference) = work.pending_gain_reference {
+            pass::gain_reference::stage(staging_root, &track.project_id, &reference)?;
+        }
+        let pending_build = PendingBuild {
+            staged_artifact,
+            published: Published {
+                analysis_root: store_path(
+                    self.work.work_root(),
+                    &evidence
                         .first_key_value()
                         .expect("checked lanes")
                         .1
-                        .analysis_id
-                        .clone(),
-                    edit_ledger: store_path(self.work.work_root(), &edit)?,
-                    edit: None,
-                    build_id: build.to_hex(),
-                    companions: evidence
-                        .iter()
-                        .map(|(speaker, lane)| {
-                            let mut paths = EditReference {
-                                catalog: Some(lane.map.clone()),
-                                drop_heard: lane.heard.clone(),
-                            };
-                            paths.store(self.work.work_root())?;
-                            Ok(AnalysisReference {
-                                track: speaker.clone(),
-                                root: store_path(self.work.work_root(), &lane.archive_root)?,
-                                id: timeline.lanes[speaker].analysis_id.clone(),
-                                edit_ledger: store_path(self.work.work_root(), &edit)?,
-                                edit: Some(paths),
-                            })
+                        .archive_root,
+                )?,
+                analysis_id: timeline
+                    .lanes
+                    .first_key_value()
+                    .expect("checked lanes")
+                    .1
+                    .analysis_id
+                    .clone(),
+                edit_ledger: store_path(self.work.work_root(), edit)?,
+                edit: None,
+                build_id: build.to_hex(),
+                companions: evidence
+                    .iter()
+                    .map(|(speaker, lane)| {
+                        let mut paths = EditReference {
+                            catalog: Some(lane.map.clone()),
+                            drop_heard: lane.heard.as_ref().map(|heard| heard.path.clone()),
+                        };
+                        paths.store(self.work.work_root())?;
+                        Ok(AnalysisReference {
+                            track: speaker.clone(),
+                            root: store_path(self.work.work_root(), &lane.archive_root)?,
+                            id: timeline.lanes[speaker].analysis_id.clone(),
+                            edit_ledger: store_path(self.work.work_root(), edit)?,
+                            edit: Some(paths),
                         })
-                        .collect::<io::Result<Vec<_>>>()?,
-                },
-            };
-            return Ok(ComputedTrack {
-                result: report,
-                pending_analysis: vec![],
-                pending_build: Some(pending_build),
-            });
-        }
-        let mix = pass::replace_draft_mix(
-            &self.work.output,
-            self.work,
-            track,
-            &rendered.join("mix.wav"),
-        )?;
-        report.artifacts.push(mix);
-        report.draft_mix_sha256 = Some(bounce.wavs["mix"].wav_sha256.clone());
-        Ok(ComputedTrack::from_result(report))
+                    })
+                    .collect::<io::Result<Vec<_>>>()?,
+            },
+        };
+        Ok(ComputedTrack {
+            result: report,
+            pending_analysis: vec![],
+            pending_build: Some(pending_build),
+        })
     }
-
-    #[expect(
-        clippy::type_complexity,
-        reason = "Projection output bundles session, speaker map, hashes, and raw SE gains"
-    )]
     fn speaker_projection(
         &self,
         track: &Track,
-        timeline: &mut Timeline,
+        mut timeline: Timeline,
         levels: &voices_gain::SessionLevels,
         temp: &Path,
-        reasons: &mut Vec<OutcomeReason>,
-    ) -> Result<
-        (
-            SessionProjection,
-            BTreeMap<String, String>,
-            ContentHash,
-            ContentHash,
-            BTreeMap<String, pass::SeRawGain>,
-        ),
-        VoicePassError,
-    > {
+    ) -> Result<VoiceProjection, VoicePassError> {
+        let mut reasons = Vec::new();
         let script = Script::load_with_cast(&track.script, self.work.cast())?;
-        let mut project = self.voice_projection(track, timeline)?;
+        let mut project = self.voice_projection(track, &timeline)?;
         apply_session_levels(&mut project, &track.voices, levels)?;
         let speakers = timeline
             .lanes
@@ -823,7 +791,7 @@ impl Runner<'_> {
                 &prepared,
                 track,
                 &script,
-                timeline,
+                &timeline,
                 program_clock(&prepared)?,
                 levels.median,
             )?;
@@ -845,7 +813,7 @@ impl Runner<'_> {
                 .collect();
             timeline.program_frames = effects.length();
             project.program_frame_count = effects.length().into();
-            let hash = ContentHash::of(serde_json::to_vec(timeline).map_err(invalid)?);
+            let hash = ContentHash::of(serde_json::to_vec(&timeline).map_err(invalid)?);
             let media = otohane_render::program::project_speaker_effects(
                 &prepared,
                 &effects,
@@ -866,8 +834,16 @@ impl Runner<'_> {
                 });
             }
         }
-        let hash = ContentHash::of(serde_json::to_vec(timeline).map_err(invalid)?);
-        Ok((project, speakers, snapshot, hash, se_raw_gains))
+        let hash = ContentHash::of(serde_json::to_vec(&timeline).map_err(invalid)?);
+        Ok(VoiceProjection {
+            timeline,
+            project,
+            speakers,
+            snapshot,
+            hash,
+            reasons,
+            se_raw_gains,
+        })
     }
 
     fn voice_projection(
@@ -949,6 +925,69 @@ impl Runner<'_> {
     }
 }
 
+fn merge_lane_heard_lines(
+    mut edit: otohane_plan::edit_v3::EditLedgerV3,
+    td: &otohane_plan::edit::TrackDecisions,
+    matched_heard_indices: &mut BTreeSet<usize>,
+) -> io::Result<otohane_plan::edit_v3::EditLedgerV3> {
+    let mut speaker_decisions = otohane_plan::edit::TrackDecisions::default();
+    for (idx, entry) in td.heard_lines.iter().enumerate() {
+        let matches_lane = edit.segments().iter().any(|segment| {
+            segment.id.as_str() == entry.segment_id
+                && matches!(
+                    &segment.kind,
+                    otohane_plan::edit_v3::SegmentKindV3::Use { lines, .. }
+                        if lines.iter().any(|line| line.as_str() == entry.line_id)
+                )
+        });
+        if matches_lane {
+            matched_heard_indices.insert(idx);
+            speaker_decisions.heard_lines.push(entry.clone());
+        }
+    }
+    if !speaker_decisions.heard_lines.is_empty() {
+        edit =
+            otohane_io::edit_v3::merge_track_decisions_heard_lines(edit, Some(&speaker_decisions))?;
+    }
+    Ok(edit)
+}
+fn reject_unmatched_heard_lines(
+    track: &str,
+    td: &otohane_plan::edit::TrackDecisions,
+    matched_heard_indices: &BTreeSet<usize>,
+) -> io::Result<()> {
+    for (idx, entry) in td.heard_lines.iter().enumerate() {
+        if !matched_heard_indices.contains(&idx) {
+            return Err(invalid(format!(
+                            "track {}: heard_lines entry ({}, {}) does not reference a dialogue line in any speaker use segment",
+                            track, entry.line_id, entry.segment_id
+                        )));
+        }
+    }
+    Ok(())
+}
+fn acoustic_sync_findings(track: &Track, timeline: &Timeline, report: &mut TrackResult) {
+    for (speaker, lane) in &timeline.lanes {
+        for clips in lane.utterances() {
+            let first = &clips[0];
+            if first.block_id == first.utterance_id || clips.iter().any(|c| !c.speech.is_empty()) {
+                continue;
+            }
+            if let Some((clip, range)) = clips
+                .iter()
+                .find_map(|c| c.placement_ranges().first().map(|r| (c, r)))
+            {
+                report.reasons.push(OutcomeReason::EditFinding {
+                            track: track.name.clone(),
+                            blocking: false,
+                            finding: serde_json::json!({"kind":"acoustic_sync_onset","speaker":speaker,
+                                "block_id":clip.block_id,"utterance_id":clip.utterance_id,
+                                "source_frame":range[0],"program_frame":clip.program_frame(range[0])}),
+                        });
+            }
+        }
+    }
+}
 fn apply_session_levels(
     project: &mut SessionProjection,
     voices: &BTreeMap<String, otohane_io::work::AudioPaths>,
@@ -962,10 +1001,7 @@ fn apply_session_levels(
             .and_then(|t| t.speaker.as_ref())
             .ok_or_else(|| invalid("unbound voice region"))?;
         let audio = &voices[speaker];
-        let reference = levels.levels[&(speaker.clone(), audio.recording_session.clone())];
-        let session_gain_db =
-            otohane_plan::gain_plan::quantize(levels.median - reference).map_err(invalid)?;
-        region.gain_db += session_gain_db;
+        region.gain_db += levels.gain(speaker, audio)?.offset_db;
     }
     distribute_voice_track_gains(project, 0.0)
 }
@@ -1078,87 +1114,20 @@ mod overlay_gain_tests {
     use std::path::PathBuf;
 
     #[test]
-    fn region_gain_applies_only_to_overlay_role() {
-        assert_eq!(region_gain_db(ClipRole::Overlay, -8.0), -8.0);
-        assert_eq!(region_gain_db(ClipRole::Lead, -8.0), 0.0);
-        assert_eq!(region_gain_db(ClipRole::Peer, -8.0), 0.0);
-        assert_eq!(region_gain_db(ClipRole::Overlay, 0.0), 0.0);
-    }
-
-    #[test]
     fn session_levels_preserve_overlay_attenuation() {
-        let audio = AudioPaths {
-            recording_session: "s1".into(),
-            reference_lufs: None,
-            edit: PathBuf::from("a.wav"),
-            delivery: None,
-            processed: None,
-            marker: None,
-        };
-        let mut voices = BTreeMap::new();
-        voices.insert("A".into(), audio.clone());
-        voices.insert("B".into(), audio);
-        let overlay_gain_db = -8.0;
-        let make_region = |id: &str, track_id: &str, role: ClipRole| VoiceRegionProjection {
-            utterance: Some(VoiceRegion {
-                block_id: "b1".into(),
-                utterance_id: id.into(),
-                role: role.as_str().into(),
-            }),
-            region_id: id.into(),
-            track_id: track_id.into(),
-            media_id: "m1".into(),
-            program_start_frame: 0,
-            source_start_frame: 0,
-            frame_count: 48000,
-            display_name: None,
-            gain_db: region_gain_db(role, overlay_gain_db),
-            muted: false,
-            fade_in_frames: 0,
-            fade_out_frames: 0,
-            fade_out_type: 0,
-        };
-        let mut project = SessionProjection {
-            sample_rate: 48000,
-            program_frame_count: 48000,
-            media: vec![],
-            tracks: vec![
-                VoiceTrackProjection {
-                    track_id: "A:edit".into(),
-                    speaker: Some("A".into()),
-                    source_id: "m1".into(),
-                    roles: vec!["edit".into()],
-                    display_name: None,
-                    muted: false,
-                    gain_db: 0.0,
-                },
-                VoiceTrackProjection {
-                    track_id: "B:edit".into(),
-                    speaker: Some("B".into()),
-                    source_id: "m1".into(),
-                    roles: vec!["edit".into()],
-                    display_name: None,
-                    muted: false,
-                    gain_db: 0.0,
-                },
-            ],
-            regions: vec![
-                make_region("r1", "A:edit", ClipRole::Lead),
-                make_region("r2", "B:edit", ClipRole::Overlay),
-                make_region("r3", "B:edit", ClipRole::Peer),
-            ],
-            se_media: vec![],
-            se_tracks: vec![],
-            se_regions: vec![],
-            global_output_gain_db: 0.0,
-        };
-        let mut levels_map = BTreeMap::new();
-        levels_map.insert(("A".into(), "s1".into()), -26.0);
-        levels_map.insert(("B".into(), "s1".into()), -22.5);
+        let (mut project, voices) = make_projection(-8.);
         let levels = voices_gain::SessionLevels {
-            median: -24.0,
-            levels: levels_map,
+            median: -24.,
+            levels: BTreeMap::from([
+                (("A".into(), "s1".into()), -26.),
+                (("B".into(), "s1".into()), -22.5),
+            ]),
         };
+        let gain = levels.gain("A", &voices["A"]).unwrap();
+        assert_eq!(
+            serde_json::to_string(&gain).unwrap(),
+            r#"{"recording_session":"s1","normal_lufs":-26.0,"offset_db":2.0}"#
+        );
         apply_session_levels(&mut project, &voices, &levels).unwrap();
         assert_eq!(project.regions[0].gain_db, 2.0);
         assert_eq!(project.regions[1].gain_db, -9.5);

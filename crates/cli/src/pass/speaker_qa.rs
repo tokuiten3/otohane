@@ -21,14 +21,17 @@ use otohane_render::{
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, io, path::Path, sync::Arc};
 
+pub(crate) struct HeardFacts {
+    pub path: PathBuf,
+    pub sha256: String,
+}
+
 pub(crate) struct LaneEvidence {
     pub archive_root: PathBuf,
     pub map: PathBuf,
     pub map_hash: ContentHash,
     pub script_hash: String,
-    pub decisions: ContentHash,
-    pub heard: Option<PathBuf>,
-    pub heard_hash: Option<String>,
+    pub heard: Option<HeardFacts>,
     pub ledger: ReadyEditLedgerV3,
     pub ir: TimelineIr,
 }
@@ -495,7 +498,7 @@ pub(crate) fn measure(input: LaneQa<'_>) -> io::Result<(LaneMeasurement, Vec<Out
         LaneMeasurement {
             speaker: speaker.into(),
             map_sha256: evidence.map_hash.to_hex(),
-            heard_sha256: evidence.heard_hash.clone(),
+            heard_sha256: evidence.heard.as_ref().map(|heard| heard.sha256.clone()),
             script_match_input_sha256: options
                 .script_match
                 .as_ref()
@@ -574,6 +577,12 @@ pub(crate) fn decision_hash(path: &Path, script: &Script) -> io::Result<ContentH
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SpeakerGain {
+    pub recording_session: String,
+    pub normal_lufs: f64,
+    pub offset_db: f64,
+}
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SpeakerBuild {
     pub project: String,
@@ -581,7 +590,7 @@ pub(crate) struct SpeakerBuild {
     pub settings: BTreeMap<String, String>,
     pub measurements: BTreeMap<String, LaneMeasurement>,
     pub ears: Vec<Value>,
-    pub gains: BTreeMap<String, Value>,
+    pub gains: BTreeMap<String, SpeakerGain>,
 }
 
 use super::build_report::{BuildReceipt, EXECUTABLE_FILE, REPORT_DIGEST, REPORT_FILE};
