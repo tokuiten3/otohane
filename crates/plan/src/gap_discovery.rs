@@ -15,9 +15,9 @@ use crate::{
     time::{Clock, Source},
     Error, Result,
 };
+use otohane_foundation::config::params::LONG_WAIT_SECONDS;
 
 const DEFAULT_LONG_WAIT_SECONDS: f64 = 5.0;
-const MIN_LONG_WAIT_SECONDS: f64 = 0.5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GapReasonKind {
@@ -160,7 +160,7 @@ pub fn build(
     } = options;
     let long_wait_seconds = match long_wait_s {
         Some(seconds) => {
-            if !seconds.is_finite() || seconds < MIN_LONG_WAIT_SECONDS {
+            if !seconds.is_finite() || seconds < *LONG_WAIT_SECONDS.start() {
                 return Err(Error::Invalid(
                     "long_wait_s must be finite and at least 0.5 seconds",
                 ));

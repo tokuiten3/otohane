@@ -1509,6 +1509,7 @@ name = "otohane-plan"
 version = "0.2.0"
 dependencies = [
  "bigdecimal",
+ "otohane-foundation",
  "proptest",
  "serde",
  "serde_json",

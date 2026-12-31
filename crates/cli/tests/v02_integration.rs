@@ -9,7 +9,8 @@ use otohane_foundation::config::{
         SettingsLayer,
     },
     schema::{SE_LABELS_SCHEMA_VERSION, SE_LIBRARY_SCHEMA_VERSION},
-    Preset, ValueOrigin, MACHINE_SCHEMA_VERSION, PROFILE_SCHEMA_VERSION, WORK_SCHEMA_VERSION,
+    FadeParams, Preset, ValueOrigin, MACHINE_SCHEMA_VERSION, PROFILE_SCHEMA_VERSION,
+    WORK_SCHEMA_VERSION,
 };
 use otohane_io::{
     script::{txt::SCRIPT_INSPECT_SCHEMA_VERSION, LineKind, Script},
@@ -31,10 +32,7 @@ use otohane_plan::{
         AudioIdentity, AudioRole, ContentHash, InputSnapshot, InputSnapshotInput, VersionedContent,
     },
     time::{Clock, Program, SampleRate, Source},
-    timeline::{
-        Cal10FadeConfig, ClipRequest, FadeBranch, ItemRequest, RequestedFade, SeamTransition,
-        TimelineIr,
-    },
+    timeline::{ClipRequest, FadeBranch, ItemRequest, RequestedFade, SeamTransition, TimelineIr},
 };
 use serde_json::{json, Value};
 use std::{
@@ -638,7 +636,7 @@ fn script_inspect_u2_binaural_u2m_cast_and_stream_anchor_separation() {
     );
 }
 
-fn preset_fade_config(preset: Preset) -> (Cal10FadeConfig, f64) {
+fn preset_fade_config(preset: Preset) -> (FadeParams, f64) {
     let (settings, _) = resolve_settings(
         preset,
         None,
@@ -650,17 +648,7 @@ fn preset_fade_config(preset: Preset) -> (Cal10FadeConfig, f64) {
         },
     )
     .unwrap();
-    let fade = &settings.editing.fade;
-    (
-        Cal10FadeConfig {
-            cut_in_ms: fade.cut_in_ms,
-            cut_out_ms: fade.cut_out_ms,
-            quiet_crossfade_ms: fade.quiet_crossfade_ms,
-            nondialogue_crossfade_ms: fade.nondialogue_crossfade_ms,
-            sounding_crossfade_ms: fade.sounding_crossfade_ms,
-        },
-        settings.analysis.long_wait_s,
-    )
+    (settings.editing.fade, settings.analysis.long_wait_s)
 }
 
 fn build_synthetic_two_clip_timeline() -> TwoClipFixture {

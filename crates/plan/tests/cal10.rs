@@ -3,14 +3,15 @@
 mod support;
 use std::{collections::BTreeSet, sync::Arc};
 
+use otohane_foundation::config::FadeParams;
 use otohane_plan::{
     bundle::{ChannelBundle, Channels, SourceMaterial},
     interval::{DisjointSpans, SourceRange},
     se::GainDb,
     time::{Clock, SampleRate},
     timeline::{
-        Cal10FadeConfig, ClipRequest, FadeBranch, FadeFallback, FadeLaw, ItemRequest,
-        RequestedFade, SeamTransition, TimelineIr,
+        ClipRequest, FadeBranch, FadeFallback, FadeLaw, ItemRequest, RequestedFade, SeamTransition,
+        TimelineIr,
     },
 };
 
@@ -62,7 +63,7 @@ fn confirmed_clean_and_protection_choose_exact_lengths_without_moving_the_bodies
                     protected,
                     &[],
                     &BTreeSet::new(),
-                    &Cal10FadeConfig::default(),
+                    &FadeParams::default(),
                 )
                 .unwrap()
         };
@@ -192,7 +193,7 @@ fn ramp_quantization_never_attributes_rounding_to_protected_audio() {
             &DisjointSpans::empty(source),
             &[],
             &BTreeSet::new(),
-            &Cal10FadeConfig::default(),
+            &FadeParams::default(),
         )
         .unwrap();
     let seam = planned.seams()[0];

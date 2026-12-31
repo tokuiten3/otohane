@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod support;
+use otohane_foundation::config::FadeParams;
 use otohane_plan::{
     bundle::Channels,
     decisions::{BindingInput, MarkerBinding, SourceBinding},
@@ -15,8 +16,8 @@ use otohane_plan::{
     snapshot::{ContentHash, InputSnapshot, InputSnapshotInput, VersionedContent},
     time::{Clock, SampleRate, Source},
     timeline::{
-        Cal10FadeConfig, FadeLaw, GapPurpose, SeamRequest, SeamTransition, SilenceInsertion,
-        SilentGap, TimelineIr, TransitionRequest,
+        FadeLaw, GapPurpose, SeamRequest, SeamTransition, SilenceInsertion, SilentGap, TimelineIr,
+        TransitionRequest,
     },
     Error, Result,
 };
@@ -401,7 +402,7 @@ fn declared_crossfades_reserve_program_frames_on_both_sides_of_automatic_fades()
             &empty,
             &[],
             &BTreeSet::new(),
-            &Cal10FadeConfig::default(),
+            &FadeParams::default(),
         )
         .unwrap();
     let apply = |fades| {
@@ -412,7 +413,7 @@ fn declared_crossfades_reserve_program_frames_on_both_sides_of_automatic_fades()
             &empty,
             edit.crossfade_overrides(),
             &BTreeSet::new(),
-            &Cal10FadeConfig::default(),
+            &FadeParams::default(),
         )
     };
     assert_eq!(apply(vec![]).unwrap(), automatic);
@@ -462,7 +463,7 @@ fn declared_crossfades_reserve_program_frames_on_both_sides_of_automatic_fades()
                 &empty,
                 edit.crossfade_overrides(),
                 &BTreeSet::new(),
-                &Cal10FadeConfig::default(),
+                &FadeParams::default(),
             )
             .unwrap_err();
         assert!(error.to_string().contains("adjacent voice-to-voice seam"));

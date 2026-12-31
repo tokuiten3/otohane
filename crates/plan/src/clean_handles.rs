@@ -1,9 +1,10 @@
 use crate::{
     interval::{DisjointSpans, SourceRange},
     time::Source,
-    timeline::{Cal10FadeConfig, TimelineIr},
+    timeline::TimelineIr,
     Error, Result,
 };
+use otohane_foundation::config::FadeParams;
 
 pub struct CleanHandleEvidence {
     coverage: DisjointSpans<Source>,
@@ -34,7 +35,7 @@ pub fn derive_clean_handles_from_ranges(
     evidence: &CleanHandleEvidence,
     borrowable: Vec<SourceRange>,
     base_ir: &TimelineIr,
-    fade_config: &Cal10FadeConfig,
+    fade_config: &FadeParams,
 ) -> Result<DisjointSpans<Source>> {
     let clock = evidence.coverage.clock();
     DisjointSpans::new(clock, borrowable)?
@@ -101,12 +102,12 @@ mod tests {
             &evidence,
             vec![span(20_000, 35_000)],
             &ir,
-            &Cal10FadeConfig::default(),
+            &FadeParams::default(),
         )
         .expect("default handles");
-        let asmr_fade = Cal10FadeConfig {
+        let asmr_fade = FadeParams {
             nondialogue_crossfade_ms: 200.0,
-            ..Cal10FadeConfig::default()
+            ..FadeParams::default()
         };
         let asmr_handles = derive_clean_handles_from_ranges(
             &evidence,

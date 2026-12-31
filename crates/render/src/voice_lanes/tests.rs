@@ -1,6 +1,7 @@
 use std::{collections::BTreeSet, fs, path::Path, sync::Arc};
 
 use super::*;
+use otohane_foundation::config::FadeParams;
 use otohane_plan::{
     bundle::{ChannelBundle, Channels, MediaAsset, MediaId, SourceMaterial},
     decisions::{BindingInput, SourceBinding},
@@ -11,8 +12,8 @@ use otohane_plan::{
     },
     time::{Clock, SampleRate, Source},
     timeline::{
-        Cal10FadeConfig, ClipRequest, FadeLaw, GapPurpose, ItemRequest, SeamRequest, SilentGap,
-        TimelineIr, TransitionRequest,
+        ClipRequest, FadeLaw, GapPurpose, ItemRequest, SeamRequest, SilentGap, TimelineIr,
+        TransitionRequest,
     },
 };
 
@@ -208,7 +209,7 @@ fn cal10_ramp_keeps_its_exact_length_at_44100_hz() {
             &DisjointSpans::empty(fixture.clock),
             &[],
             &BTreeSet::new(),
-            &Cal10FadeConfig::default(),
+            &FadeParams::default(),
         )
         .unwrap();
     assert_eq!(

@@ -10,7 +10,7 @@ pub use machine::{
 pub use params::{
     AnalysisParams, CastMember, ContinuousSeOnset, EditingParams, FadeParams, NonverbalParams,
     PauseParams, Preset, ProfileDocument, QcParams, ResolvedSettings, SeEditingParams, StageHashes,
-    VoiceParams, DECLICK_MS, PROFILE_SCHEMA_VERSION, SOLO_SPEAKER_ID, WORK_SCHEMA_VERSION,
+    VoiceParams, PROFILE_SCHEMA_VERSION, SOLO_SPEAKER_ID, WORK_SCHEMA_VERSION,
 };
 pub use project::ProjectConfig;
 pub use provenance::{ConfigProvenance, ValueOrigin};

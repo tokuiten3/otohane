@@ -3,6 +3,7 @@ use crate::{
     invalid,
     script::{BlockKind, Script},
 };
+use otohane_foundation::config::FadeParams;
 use otohane_plan::interval::SourceRange;
 use serde_json::Value;
 use std::{collections::BTreeMap, io};
@@ -116,7 +117,7 @@ impl Timeline {
         inputs: &BTreeMap<String, LaneInput<'_>>,
         rate: u32,
         spacing: &BTreeMap<String, [i64; 2]>,
-        fade: &otohane_plan::timeline::Cal10FadeConfig,
+        fade: &FadeParams,
     ) -> io::Result<Self> {
         let slots = script.voice_slots()?;
         if rate == 0 || inputs.is_empty() || slots.keys().ne(inputs.keys()) {
@@ -691,7 +692,6 @@ mod tests {
         interval::DisjointSpans,
         snapshot::ContentHash,
         time::{Clock, SampleRate},
-        timeline::Cal10FadeConfig,
     };
     use serde_json::json;
 
@@ -804,11 +804,11 @@ mod tests {
             &Default::default(),
         )
         .expect("default plan");
-        let custom_fade = Cal10FadeConfig {
+        let custom_fade = FadeParams {
             cut_in_ms: 20.0,
             cut_out_ms: 30.0,
             sounding_crossfade_ms: 15.0,
-            ..Cal10FadeConfig::default()
+            ..FadeParams::default()
         };
         let custom_tl = Timeline::plan(&script, &inputs, rate, &BTreeMap::new(), &custom_fade)
             .expect("custom plan");

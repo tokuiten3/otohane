@@ -1,5 +1,5 @@
 mod cal10;
-pub use cal10::{cal10_edge_frames, cal10_overlap_frames, Cal10FadeConfig};
+pub use cal10::{cal10_edge_frames, cal10_overlap_frames};
 
 use crate::{
     bundle::{MediaAsset, MediaId, SourceMaterial},
@@ -8,6 +8,7 @@ use crate::{
     time::{Clock, Program, ProgramFrame, Source, SourceFrame},
     Error, Result,
 };
+use otohane_foundation::config::FadeParams;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -702,7 +703,7 @@ impl TimelineIr {
     pub fn cal10_handle_windows(
         &self,
         clock: Clock<Source>,
-        config: &Cal10FadeConfig,
+        config: &FadeParams,
     ) -> Result<DisjointSpans<Source>> {
         cal10::handle_windows(self, clock, config)
     }
@@ -712,8 +713,8 @@ impl TimelineIr {
         quiet: &DisjointSpans<Source>,
         protected: &DisjointSpans<Source>,
         overrides: &[SeamCrossfadeOverride],
-        overlap: &std::collections::BTreeSet<String>,
-        config: &Cal10FadeConfig,
+        overlap: &BTreeSet<String>,
+        config: &FadeParams,
     ) -> Result<Self> {
         let overrides = self.crossfade_boundaries(overrides)?;
         let seams = cal10::choose_cal10_fades(

@@ -1,5 +1,6 @@
 use super::{add, frames, Clip, Crossfade, Lane, LaneInput, Span};
 use crate::invalid;
+use otohane_foundation::config::FadeParams;
 use std::io;
 
 impl Lane {
@@ -7,7 +8,7 @@ impl Lane {
         &mut self,
         input: &LaneInput<'_>,
         rate: u32,
-        fade: &otohane_plan::timeline::Cal10FadeConfig,
+        fade: &FadeParams,
     ) -> io::Result<()> {
         for request in input.ledger.edit().seam_crossfades() {
             let (index, pair) = self

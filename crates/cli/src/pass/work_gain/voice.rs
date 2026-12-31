@@ -20,7 +20,7 @@ use otohane_plan::{
     se::GainDb,
     snapshot::ContentHash,
     time::{Clock, Program, SourceFrame},
-    timeline::{Cal10FadeConfig, TimelineIr},
+    timeline::TimelineIr,
 };
 use otohane_render::voice_build::VoiceBuildError;
 use std::{collections::BTreeSet, io, path::Path};
@@ -244,7 +244,7 @@ impl VoicePlanner<'_> {
             evidence,
             wait_drops(self.ready).collect(),
             &base,
-            &self.fade_config(),
+            &self.work.resolved_settings.editing.fade,
         )
         .map_err(invalid)?;
         if clean.spans().is_empty() {
@@ -267,22 +267,11 @@ impl VoicePlanner<'_> {
                 &acoustics.protected,
                 overrides,
                 overlap,
-                &self.fade_config(),
+                &self.work.resolved_settings.editing.fade,
             ),
             None => ir.with_seam_crossfades(overrides),
         }
         .map_err(invalid)
-    }
-
-    fn fade_config(self) -> Cal10FadeConfig {
-        let fade = self.work.resolved_settings.editing.fade;
-        Cal10FadeConfig {
-            cut_in_ms: fade.cut_in_ms,
-            cut_out_ms: fade.cut_out_ms,
-            quiet_crossfade_ms: fade.quiet_crossfade_ms,
-            nondialogue_crossfade_ms: fade.nondialogue_crossfade_ms,
-            sounding_crossfade_ms: fade.sounding_crossfade_ms,
-        }
     }
 
     fn lane_quiet(self, acoustics: &LoadedAcoustics) -> io::Result<Vec<[i64; 2]>> {

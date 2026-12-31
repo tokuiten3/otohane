@@ -7,53 +7,10 @@ use crate::{
     time::{Clock, SampleRate, Source},
     Error, Result,
 };
-use std::collections::BTreeMap;
+use otohane_foundation::config::FadeParams;
+use std::collections::{BTreeMap, BTreeSet};
 
 const DECLICK_MS: f64 = 3.0;
-
-#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
-pub struct Cal10FadeConfig {
-    pub cut_in_ms: f64,
-    pub cut_out_ms: f64,
-    pub quiet_crossfade_ms: f64,
-    pub nondialogue_crossfade_ms: f64,
-    pub sounding_crossfade_ms: f64,
-}
-
-impl Default for Cal10FadeConfig {
-    fn default() -> Self {
-        Self {
-            cut_in_ms: 48.0,
-            cut_out_ms: 68.0,
-            quiet_crossfade_ms: 96.0,
-            nondialogue_crossfade_ms: 181.0,
-            sounding_crossfade_ms: 7.0,
-        }
-    }
-}
-
-impl Cal10FadeConfig {
-    pub fn protection_radius_ms(&self) -> f64 {
-        (self.nondialogue_crossfade_ms / 2.0).ceil()
-    }
-
-    pub fn validate(&self) -> Result<()> {
-        for value in [
-            self.cut_in_ms,
-            self.cut_out_ms,
-            self.quiet_crossfade_ms,
-            self.nondialogue_crossfade_ms,
-            self.sounding_crossfade_ms,
-        ] {
-            if !value.is_finite() || !(1.0..=5_000.0).contains(&value) {
-                return Err(Error::Invalid(
-                    "CAL-10 fade lengths must be finite and within [1, 5000] ms",
-                ));
-            }
-        }
-        Ok(())
-    }
-}
 
 pub(super) fn choose_cal10_fades(
     ir: &TimelineIr,
@@ -61,8 +18,8 @@ pub(super) fn choose_cal10_fades(
     quiet: &DisjointSpans<Source>,
     protected: &DisjointSpans<Source>,
     overrides: &BTreeMap<usize, SeamCrossfadeOverride>,
-    overlap: &std::collections::BTreeSet<String>,
-    config: &Cal10FadeConfig,
+    overlap: &BTreeSet<String>,
+    config: &FadeParams,
 ) -> Result<Vec<SeamRequest>> {
     let evidence = Evidence::new(measured.clock(), measured, quiet, protected)?;
     let clock = evidence.measured.clock();
@@ -169,7 +126,7 @@ impl<'a> Evidence<'a> {
     }
 }
 
-pub fn cal10_overlap_frames(rate: u32, config: &Cal10FadeConfig) -> Result<i64> {
+pub fn cal10_overlap_frames(rate: u32, config: &FadeParams) -> Result<i64> {
     Ok(Lengths::for_rate(rate, config)?.sounding)
 }
 
@@ -178,7 +135,7 @@ pub fn cal10_edge_frames(
     direction: FadeDirection,
     available: i64,
     evidence: &[DisjointSpans<Source>; 3],
-    config: &Cal10FadeConfig,
+    config: &FadeParams,
 ) -> Result<i64> {
     let [measured, quiet, protected] = evidence;
     let lengths = Lengths::for_rate(source.clock().rate().hz(), config)?;
@@ -323,14 +280,16 @@ struct Lengths {
 }
 
 impl Lengths {
-    fn for_rate(hz: u32, config: &Cal10FadeConfig) -> Result<Self> {
-        config.validate()?;
+    fn for_rate(hz: u32, config: &FadeParams) -> Result<Self> {
+        config.validate().map_err(|_| {
+            Error::Invalid("CAL-10 fade lengths must be finite and within [1, 5000] ms")
+        })?;
         let rate = f64::from(hz);
         let frames = |ms: f64| (rate * ms / 1000.0_f64).round_ties_even() as i64;
         let lengths = Lengths {
             quiet: frames(config.quiet_crossfade_ms),
             outside: frames(config.nondialogue_crossfade_ms),
-            protection_radius: frames(config.protection_radius_ms()),
+            protection_radius: frames((config.nondialogue_crossfade_ms / 2.0).ceil()),
             left_ramp: frames(config.cut_out_ms),
             right_ramp: frames(config.cut_in_ms),
             sounding: frames(config.sounding_crossfade_ms),
@@ -410,7 +369,7 @@ impl Lengths {
 pub(super) fn handle_windows(
     ir: &TimelineIr,
     clock: Clock<Source>,
-    config: &Cal10FadeConfig,
+    config: &FadeParams,
 ) -> Result<DisjointSpans<Source>> {
     let lengths = Lengths::for_rate(ir.clock().rate().hz(), config)?;
     let mut windows = vec![];
@@ -696,35 +655,7 @@ mod tests {
         se::GainDb,
         timeline::{ClipRequest, ItemRequest},
     };
-    use std::{collections::BTreeSet, sync::Arc};
-
-    fn preset_configs() -> [(&'static str, Cal10FadeConfig); 4] {
-        [
-            ("default", Cal10FadeConfig::default()),
-            (
-                "narration",
-                Cal10FadeConfig {
-                    quiet_crossfade_ms: 80.0,
-                    ..Cal10FadeConfig::default()
-                },
-            ),
-            (
-                "dialogue",
-                Cal10FadeConfig {
-                    cut_in_ms: 35.0,
-                    cut_out_ms: 50.0,
-                    ..Cal10FadeConfig::default()
-                },
-            ),
-            (
-                "asmr",
-                Cal10FadeConfig {
-                    nondialogue_crossfade_ms: 200.0,
-                    ..Cal10FadeConfig::default()
-                },
-            ),
-        ]
-    }
+    use std::sync::Arc;
 
     struct TwoClipFixture {
         source: Clock<Source>,
@@ -778,14 +709,20 @@ mod tests {
             gap,
         } = make_two_clip_timeline().expect("synthetic two-clip timeline");
         let empty = DisjointSpans::empty(source);
-        let presets = preset_configs();
-        let default_cfg = presets[0].1;
-        let narration_cfg = presets[1].1;
-        let dialogue_cfg = presets[2].1;
-        let asmr_cfg = presets[3].1;
-
-        assert_eq!(default_cfg.protection_radius_ms(), 91.0);
-        assert_eq!(asmr_cfg.protection_radius_ms(), 100.0);
+        let default_cfg = FadeParams::default();
+        let narration_cfg = FadeParams {
+            quiet_crossfade_ms: 80.0,
+            ..default_cfg
+        };
+        let dialogue_cfg = FadeParams {
+            cut_in_ms: 35.0,
+            cut_out_ms: 50.0,
+            ..default_cfg
+        };
+        let asmr_cfg = FadeParams {
+            nondialogue_crossfade_ms: 200.0,
+            ..default_cfg
+        };
 
         let default_out = voice
             .with_cal10_fades(&known, &gap, &empty, &[], &BTreeSet::new(), &default_cfg)
@@ -971,7 +908,7 @@ mod tests {
         assert_eq!(
             cal10_overlap_frames(
                 48_000,
-                &Cal10FadeConfig {
+                &FadeParams {
                     sounding_crossfade_ms: 10.0,
                     ..default_cfg
                 },
@@ -984,47 +921,50 @@ mod tests {
     #[test]
     fn invalid_fade_configs_are_rejected() {
         let bad_configs = [
-            Cal10FadeConfig {
+            FadeParams {
                 cut_in_ms: f64::NAN,
-                ..Cal10FadeConfig::default()
+                ..FadeParams::default()
             },
-            Cal10FadeConfig {
+            FadeParams {
                 cut_out_ms: -1.0,
-                ..Cal10FadeConfig::default()
+                ..FadeParams::default()
             },
-            Cal10FadeConfig {
+            FadeParams {
                 nondialogue_crossfade_ms: 5_001.0,
-                ..Cal10FadeConfig::default()
+                ..FadeParams::default()
             },
-            Cal10FadeConfig {
+            FadeParams {
                 sounding_crossfade_ms: 0.01,
-                ..Cal10FadeConfig::default()
+                ..FadeParams::default()
             },
-            Cal10FadeConfig {
+            FadeParams {
                 quiet_crossfade_ms: 0.01,
-                ..Cal10FadeConfig::default()
+                ..FadeParams::default()
             },
-            Cal10FadeConfig {
+            FadeParams {
                 cut_in_ms: 0.0,
-                ..Cal10FadeConfig::default()
+                ..FadeParams::default()
             },
-            Cal10FadeConfig {
+            FadeParams {
                 cut_out_ms: 0.99,
-                ..Cal10FadeConfig::default()
+                ..FadeParams::default()
             },
         ];
         for cfg in bad_configs {
-            assert!(cfg.validate().is_err());
-            assert!(Lengths::for_rate(48_000, &cfg).is_err());
+            assert_eq!(
+                cal10_overlap_frames(48_000, &cfg),
+                Err(Error::Invalid(
+                    "CAL-10 fade lengths must be finite and within [1, 5000] ms"
+                ))
+            );
         }
-        let min_valid = Cal10FadeConfig {
+        let min_valid = FadeParams {
             cut_in_ms: 1.0,
             cut_out_ms: 1.0,
             quiet_crossfade_ms: 1.0,
             nondialogue_crossfade_ms: 1.0,
             sounding_crossfade_ms: 1.0,
         };
-        assert!(min_valid.validate().is_ok());
-        assert!(Lengths::for_rate(48_000, &min_valid).is_ok());
+        assert_eq!(cal10_overlap_frames(48_000, &min_valid), Ok(48));
     }
 }

@@ -292,15 +292,13 @@ impl Runner<'_> {
             let prepared = self.prepared(&track.lanes()[0])?;
             let rate = program_clock(&prepared)?.rate();
             let spacing = pass::standalone_lengths(&script, &prepared, rate)?;
-            let fade = &self.work.resolved_settings.editing.fade;
-            let fade_cfg = otohane_plan::timeline::Cal10FadeConfig {
-                cut_in_ms: fade.cut_in_ms,
-                cut_out_ms: fade.cut_out_ms,
-                quiet_crossfade_ms: fade.quiet_crossfade_ms,
-                nondialogue_crossfade_ms: fade.nondialogue_crossfade_ms,
-                sounding_crossfade_ms: fade.sounding_crossfade_ms,
-            };
-            let timeline = Timeline::plan(&script, &inputs, rate.hz(), &spacing, &fade_cfg)?;
+            let timeline = Timeline::plan(
+                &script,
+                &inputs,
+                rate.hz(),
+                &spacing,
+                &self.work.resolved_settings.editing.fade,
+            )?;
             for (speaker, lane) in &timeline.lanes {
                 for clips in lane.utterances() {
                     let first = &clips[0];
