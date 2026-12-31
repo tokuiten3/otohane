@@ -416,15 +416,15 @@ tracks: [Solo, {id: Pair, voices: {a: {}, b: {}}}]
     }
 
     #[test]
-    fn resolve_v1_se_libraries_returns_empty_when_no_labels_and_no_libraries() {
+    fn work_without_labels_or_libraries_loads_no_se_library() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         std::fs::write(root.join("Tr1.txt"), "こんにちは。\n").unwrap();
-        std::fs::write(root.join("Tr1.wav"), b"").unwrap();
-        let raw = parse_work_document(
+        write_constant(&root.join("Tr1.wav"), 4800, 1000);
+        std::fs::write(root.join("otohane.yaml"),
             "schema: otohane.work.v1\nwork_id: demo\nscript: '{track}.txt'\naudio: { edit: '{track}.wav' }\ntracks: [Tr1]\n",
         )
         .unwrap();
-        assert!(resolve_v1_se_libraries(root, &raw).unwrap().is_empty());
+        assert!(Work::load(root).unwrap().se_libraries.is_empty());
     }
 }
