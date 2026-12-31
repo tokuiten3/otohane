@@ -577,7 +577,7 @@ pub fn load_replay(
         Some(key) => key,
         None => return Ok(None),
     };
-    let Some((bytes, _)) = store.restore(&key.to_hex())? else {
+    let Some(bytes) = store.restore(&key.to_hex())? else {
         return Ok(None);
     };
     let source = snapshot

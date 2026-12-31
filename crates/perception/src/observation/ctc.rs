@@ -209,7 +209,7 @@ impl RawEmissions {
         let Some(key) = ctc_replay_key(snapshot, binding, method)? else {
             return Ok(None);
         };
-        let Some((payload, _)) = store.restore(&key.to_hex())? else {
+        let Some(payload) = store.restore(&key.to_hex())? else {
             return Ok(None);
         };
         Ok(Some(decode_ctc(&payload, snapshot, binding, method, key)?))

@@ -34,10 +34,7 @@ fn public_machine_observations_bind_local_and_replay() {
     store
         .publish(&key, fixture_asr, local_record.clone())
         .unwrap();
-    assert_eq!(
-        store.restore(&key).unwrap().unwrap(),
-        (fixture_asr.to_vec(), local_record.clone())
-    );
+    assert_eq!(store.restore(&key).unwrap().unwrap(), *fixture_asr);
     let text = transcript(fixture_asr);
     let words = otohane_perception::g2p::morphemes(&text).unwrap();
     assert!(words.iter().any(|w| !w.phones.is_empty()));
@@ -94,7 +91,7 @@ fn installed_cloud_asr_replays_and_switches_only_on_terminal_provider_failure() 
     store
         .publish(&key, &data, client.descriptor().clone())
         .unwrap();
-    assert_eq!(store.restore(&key).unwrap().unwrap().0, data);
+    assert_eq!(store.restore(&key).unwrap().unwrap(), data);
     assert_eq!(requests.load(Ordering::Relaxed), 1);
 }
 

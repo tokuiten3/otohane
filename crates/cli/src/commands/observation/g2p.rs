@@ -115,7 +115,7 @@ impl G2pBinding {
     }
 
     pub(super) fn load(self, store: &ReplayStore) -> io::Result<Option<G2p>> {
-        let Some((bytes, _)) = store
+        let Some(bytes) = store
             .restore(&self.cache_key)
             .map_err(|error| observation_unavailable("g2p_replay_invalid", error))?
         else {

@@ -7,16 +7,6 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::path::PathBuf;
 
-struct VerifiedReplay {
-    payload: Vec<u8>,
-    provenance: Value,
-}
-
-enum Publication {
-    Inserted,
-    Existing(VerifiedReplay),
-}
-
 pub struct ReplayStore {
     root: PathBuf,
 }
@@ -30,15 +20,9 @@ impl ReplayStore {
         }
         Ok(self.root.join(format!("{key}.json")))
     }
-    pub fn restore(&self, key: &str) -> Result<Option<(Vec<u8>, Value)>> {
-        Ok(self
-            .read_verified(key)?
-            .map(|entry| (entry.payload, entry.provenance)))
-    }
-
-    fn read_verified(&self, key: &str) -> Result<Option<VerifiedReplay>> {
+    pub fn restore(&self, key: &str) -> Result<Option<Vec<u8>>> {
         let path = self.path(key)?;
-        let mut file = match open_replay(&path) {
+        let mut file = match otohane_persistence::open_source(&path).map_err(io::Error::from) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
@@ -67,10 +51,7 @@ impl ReplayStore {
         if value["payload_sha256"] != format!("{:x}", Sha256::digest(&payload)) {
             return Err(corrupt("payload digest mismatch"));
         }
-        Ok(Some(VerifiedReplay {
-            payload,
-            provenance: value["provenance"].clone(),
-        }))
+        Ok(Some(payload))
     }
     pub fn publish(&self, key: &str, payload: &[u8], provenance: Value) -> Result<()> {
         if self
@@ -88,41 +69,25 @@ impl ReplayStore {
         payload: &[u8],
         provenance: Value,
     ) -> Result<Option<Vec<u8>>> {
-        match self.publish_verified(key, payload, provenance)? {
-            Publication::Inserted => Ok(None),
-            Publication::Existing(replay) => Ok(Some(replay.payload)),
-        }
-    }
-
-    fn publish_verified(
-        &self,
-        key: &str,
-        payload: &[u8],
-        provenance: Value,
-    ) -> Result<Publication> {
         let dest = self.path(key)?;
         if !provenance.is_object() {
             return Err(Error::value("provenance must be an object"));
         }
-        if let Some(first) = self.read_verified(key)? {
-            return Ok(Publication::Existing(first));
+        if let Some(first) = self.restore(key)? {
+            return Ok(Some(first));
         }
         let envelope = json!({"schema":"otohane.perception-replay.v1", "cache_key":key,
             "payload_sha256":format!("{:x}", Sha256::digest(payload)),
             "payload_base64":STANDARD.encode(payload),"provenance":provenance});
         match publish_replay(&dest, &serde_json::to_vec(&envelope)?) {
-            Ok(()) => Ok(Publication::Inserted),
+            Ok(()) => Ok(None),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => self
-                .read_verified(key)?
-                .map(Publication::Existing)
+                .restore(key)?
+                .map(Some)
                 .ok_or_else(|| Error::runtime("perception replay disappeared during publication")),
             Err(error) => Err(error.into()),
         }
     }
-}
-
-fn open_replay(path: &Path) -> std::io::Result<std::fs::File> {
-    otohane_persistence::open_source(path).map_err(Into::into)
 }
 
 fn publish_replay(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -155,10 +120,7 @@ mod tests {
         store
             .publish(&key, b"observation", provenance.clone())
             .unwrap();
-        assert_eq!(
-            store.restore(&key).unwrap(),
-            Some((b"observation".to_vec(), provenance))
-        );
+        assert_eq!(store.restore(&key).unwrap().unwrap(), b"observation");
         store
             .publish(&key, b"observation", json!({"os":"Mac"}))
             .unwrap();
@@ -169,9 +131,10 @@ mod tests {
                 .kind,
             ErrorKind::ReplayResultChanged
         );
-        assert_eq!(store.restore(&key).unwrap().unwrap().0, b"observation");
+        assert_eq!(store.restore(&key).unwrap().unwrap(), b"observation");
         let path = tmp.path().join(format!("{key}.json"));
         let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(record["provenance"], provenance);
         record["payload_sha256"] = json!("bad");
         std::fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
         assert!(store.restore(&key).is_err());
@@ -199,8 +162,13 @@ mod tests {
             results.into_iter().find_map(Result::err).unwrap().kind,
             ErrorKind::ReplayResultChanged
         );
-        let (payload, provenance) = store.restore(&key).unwrap().unwrap();
+        let payload = store.restore(&key).unwrap().unwrap();
         assert!(payload == b"first" || payload == b"second");
-        assert_eq!(provenance["source"].as_str().unwrap().as_bytes(), payload);
+        let record = std::fs::read(tmp.path().join(format!("{key}.json"))).unwrap();
+        let record: Value = serde_json::from_slice(&record).unwrap();
+        assert_eq!(
+            record["provenance"]["source"].as_str().unwrap().as_bytes(),
+            payload
+        );
     }
 }

@@ -190,7 +190,7 @@ impl Client {
         input.validate()?;
         let key = self.response_key(input)?;
         let windows: Vec<Value> = match responses.restore(&key)? {
-            Some((saved, _)) => serde_json::from_slice(&saved)?,
+            Some(saved) => serde_json::from_slice(&saved)?,
             None => {
                 let windows = self.request_windows(input, verified_windows, budget)?;
                 let provenance = json!({"format":RESPONSE_SCHEMA,"cloud_asr":self.descriptor});
