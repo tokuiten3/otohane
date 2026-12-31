@@ -1,5 +1,4 @@
 use otohane_plan::{
-    bundle::Channels,
     interval::Interval,
     se::{Playback, SePlacement},
     snapshot::{AudioRole, ContentHash, InputSnapshot},
@@ -43,7 +42,7 @@ pub fn encode(snapshot: &InputSnapshot, ir: &TimelineIr) -> io::Result<TimelineA
             role: Cow::Borrowed(name),
             media_id: Cow::Borrowed(audio.media().id().as_str()),
             sha256: audio.sha256(),
-            channels: channel_count(audio.media().channels()),
+            channels: audio.media().channels().count() as u8,
             frames: audio.media().frames(),
         })
     })
@@ -63,13 +62,6 @@ pub fn encode(snapshot: &InputSnapshot, ir: &TimelineIr) -> io::Result<TimelineA
     bytes.push(b'\n');
     let sha256 = ContentHash::of(&bytes);
     Ok(TimelineArtifact { bytes, sha256 })
-}
-
-fn channel_count(channels: Channels) -> u8 {
-    match channels {
-        Channels::Mono => 1,
-        Channels::Stereo => 2,
-    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -283,7 +275,7 @@ fn effect(placement: &SePlacement) -> Effect<'_> {
         id: Cow::Borrowed(placement.id().as_str()),
         asset_id: Cow::Borrowed(asset.media().id().as_str()),
         asset: asset.clock().into(),
-        asset_channels: channel_count(asset.media().channels()),
+        asset_channels: asset.media().channels().count() as u8,
         asset_frames: asset.media().frames(),
         source: span(placement.source()),
         program: span(placement.program()),

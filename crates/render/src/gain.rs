@@ -13,7 +13,6 @@ use otohane_io::{
     work::Work,
 };
 use otohane_plan::{
-    bundle::Channels,
     decisions::Id,
     edit::{GainReference, DEFAULT_PEAK_CEILING_DBFS},
     gain_plan::{self, GainOutcome, RetainedVoice, TrackMeasurement},
@@ -222,10 +221,7 @@ fn read_retained(
     let mut max_peak: f64 = 0.0;
     for lane in lanes.iter().filter(|lane| !lane.muted) {
         let primary = lane.audio.media().id() == chosen;
-        let channels = match lane.audio.media().channels() {
-            Channels::Mono => 1,
-            Channels::Stereo => 2,
-        };
+        let channels = lane.audio.media().channels().count() as usize;
         let weights = [1.0; 2];
         let mut meter = primary
             .then(|| LoudnessMeter::new(&weights[..channels], ir.clock().rate().hz()))

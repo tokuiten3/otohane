@@ -117,11 +117,7 @@ pub(super) fn catalog_wave(
         frames: frames.into(),
     };
     let rate = SampleRate::new(rate).unwrap();
-    let channels = match channels {
-        1 => Channels::Mono,
-        2 => Channels::Stereo,
-        _ => panic!("unsupported fixture channel count"),
-    };
+    let channels = Channels::from_count(channels.into()).expect("mono or stereo fixture");
     let medium = MediaAsset::new(MediaId::new(id).unwrap(), rate, frames.into(), channels).unwrap();
     (
         entry,

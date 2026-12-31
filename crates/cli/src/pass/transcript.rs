@@ -7,10 +7,7 @@ use std::{
 
 use otohane_io::work::PreparedTrack;
 use otohane_perception::observation::dialogue::DialogueRead;
-use otohane_plan::{
-    bundle::Channels,
-    observation::{AsrPositionEvidence, AsrTranscript, Observation},
-};
+use otohane_plan::observation::{AsrPositionEvidence, AsrTranscript, Observation};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -307,10 +304,7 @@ pub(crate) fn build(
             role: SOURCE_ROLE.into(),
             sha256: source.sha256().to_hex(),
             sample_rate: source.clock().rate().hz(),
-            channels: match track.snapshot.bundle().edit().channels() {
-                Channels::Mono => 1,
-                Channels::Stereo => 2,
-            },
+            channels: track.snapshot.bundle().edit().channels().count(),
             frames: source.frame_count(),
         },
         script: TranscriptScript {

@@ -23,6 +23,21 @@ pub enum Channels {
     Mono,
     Stereo,
 }
+impl Channels {
+    pub const fn from_count(count: u32) -> Option<Self> {
+        match count {
+            1 => Some(Self::Mono),
+            2 => Some(Self::Stereo),
+            _ => None,
+        }
+    }
+    pub const fn count(self) -> u32 {
+        match self {
+            Self::Mono => 1,
+            Self::Stereo => 2,
+        }
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaAsset {
     id: MediaId,

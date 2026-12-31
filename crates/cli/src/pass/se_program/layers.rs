@@ -199,11 +199,8 @@ fn layer(
 fn se_asset(asset: &Asset, id: u64) -> io::Result<SeAsset> {
     let rate = SampleRate::new(asset.rate).or_invalid()?;
     let clock = Clock::new(id, rate).or_invalid()?;
-    let channels = match asset.channels {
-        1 => Channels::Mono,
-        2 => Channels::Stereo,
-        _ => return Err(invalid("SE requires mono or stereo audio")),
-    };
+    let channels = Channels::from_count(asset.channels)
+        .ok_or_else(|| invalid("SE requires mono or stereo audio"))?;
     let media = MediaAsset::new(
         MediaId::new(asset.id.clone()).or_invalid()?,
         rate,

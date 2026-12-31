@@ -443,10 +443,7 @@ impl Document {
                     && raw.frame_count == media.media().frames() =>
             {
                 Ok(Some(MarkerChannels::Known(
-                    match media.media().channels() {
-                        otohane_plan::bundle::Channels::Mono => 1,
-                        otohane_plan::bundle::Channels::Stereo => 2,
-                    },
+                    media.media().channels().count(),
                 )))
             }
             _ => Err(invalid("analysis marker does not match the input snapshot")),

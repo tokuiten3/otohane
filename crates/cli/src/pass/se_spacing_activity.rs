@@ -2,9 +2,11 @@ use crate::util::{invalid, InvalidResultExt};
 use std::io;
 
 use otohane_dsp::silence::{levels_db, quiet_cutoff_db, DIGITAL_SILENCE_DBFS};
-use otohane_io::{envelope_levels::EnvelopeLevels, observations::pause_window_frames};
+use otohane_io::{
+    envelope_levels::EnvelopeLevels,
+    observations::{envelope_window_ranges, pause_window_frames},
+};
 use otohane_plan::{
-    bundle::Channels,
     interval::{DisjointSpans, SourceRange},
     snapshot::AudioIdentity,
     time::Source,
@@ -37,48 +39,14 @@ pub(super) fn channel_active_from_levels(
     extent: SourceRange,
     levels: &EnvelopeLevels,
 ) -> io::Result<DisjointSpans<Source>> {
-    let window_frames = levels.key().window_frames;
-    if window_frames != pause_window_frames(audio.clock().rate().hz())? {
+    if levels.key().window_frames != pause_window_frames(audio.clock().rate().hz())? {
         return Err(invalid(
             "spacing envelope window differs from the source clock",
         ));
     }
-    let channels = match audio.media().channels() {
-        Channels::Mono => 1usize,
-        Channels::Stereo => 2usize,
-    };
-    let key = levels.key();
-    if key.channels as usize != channels
-        || key.sample_rate != audio.clock().rate().hz()
-        || key.frames != audio.media().frames() as u64
-        || key.window_frames != window_frames
-    {
-        return Err(invalid(
-            "observation source geometry differs from the snapshot",
-        ));
-    }
-    let mut ranges = Vec::with_capacity(levels.windows().len());
-    for index in 0..levels.windows().len() as u64 {
-        let start = index
-            .checked_mul(u64::from(window_frames))
-            .ok_or_else(|| invalid("spacing window offset overflow"))?;
-        let end = start
-            .checked_add(u64::from(window_frames))
-            .map_or(key.frames, |end| end.min(key.frames));
-        ranges.push(
-            SourceRange::from_values(
-                audio.clock(),
-                i64::try_from(start).or_invalid()?,
-                i64::try_from(end).or_invalid()?,
-            )
-            .or_invalid()?,
-        );
-    }
-    if ranges.is_empty() {
-        return Err(invalid("edit audio contains no windows"));
-    }
+    let ranges = envelope_window_ranges(audio, levels)?;
     let mut active = vec![false; ranges.len()];
-    for channel in 0..channels {
+    for channel in 0..audio.media().channels().count() as usize {
         let rms = levels.channel_rms(channel)?;
         if rms.len() != ranges.len() || rms.iter().any(|value| !value.is_finite()) {
             return Err(invalid("non-finite source spacing RMS"));
@@ -176,7 +144,7 @@ mod tests {
         observations::pause_quiet_from_levels, snapshot::hash_path,
     };
     use otohane_plan::{
-        bundle::{MediaAsset, MediaId},
+        bundle::{Channels, MediaAsset, MediaId},
         snapshot::AudioRole,
         time::{Clock, SampleRate},
     };
@@ -260,11 +228,8 @@ mod tests {
             MediaId::new("synthetic-source").or_invalid()?,
             sample_rate,
             frames as i64,
-            if channels == 1 {
-                Channels::Mono
-            } else {
-                Channels::Stereo
-            },
+            Channels::from_count(channels.into())
+                .ok_or_else(|| invalid("fixture channel count"))?,
         )
         .or_invalid()?;
         let audio = AudioIdentity::new(AudioRole::Edit, media.clone(), sha, clock).or_invalid()?;

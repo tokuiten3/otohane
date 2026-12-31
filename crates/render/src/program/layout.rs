@@ -5,7 +5,7 @@ use otohane_io::{
     se::{library::UNCLASSIFIED_CATEGORY, Asset},
     work::PreparedTrack,
 };
-use otohane_plan::{bundle::Channels, se::SePlacement, timeline::TimelineIr};
+use otohane_plan::{se::SePlacement, timeline::TimelineIr};
 
 use super::invalid;
 
@@ -33,13 +33,9 @@ pub(super) fn assign<'a>(
         let asset = track
             .se_asset(id)
             .ok_or_else(|| invalid(format!("SE asset is absent from the input bindings: {id}")))?;
-        let channels = match media.channels() {
-            Channels::Mono => 1,
-            Channels::Stereo => 2,
-        };
         if media.rate().hz() != asset.rate
             || media.frames() as u64 != asset.frames
-            || channels != asset.channels
+            || media.channels().count() != asset.channels
         {
             return Err(invalid(format!(
                 "SE asset geometry differs from input bindings: {id}"
@@ -53,7 +49,7 @@ pub(super) fn assign<'a>(
             .entry((
                 category,
                 if effect.pan().value() == 0.0 {
-                    channels
+                    asset.channels
                 } else {
                     2
                 },

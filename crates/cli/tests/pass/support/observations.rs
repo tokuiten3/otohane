@@ -1,6 +1,5 @@
 use super::audio::{FRAMES, RATE};
 use otohane_io::work::PreparedTrack;
-use otohane_plan::bundle::Channels;
 use otohane_plan::interval::{DisjointSpans, SourceRange};
 use otohane_plan::observation::{
     AcousticEnvelope, AsrPositionEvidence, AsrSegment, AsrTranscript, ChannelEnvelope,
@@ -202,10 +201,7 @@ pub(crate) fn test_envelope(
 ) -> Observation {
     let clock = track.snapshot.bundle().clock();
     let range = |s, e| SourceRange::from_values(clock, s, e).unwrap();
-    let channels = match track.snapshot.bundle().edit().channels() {
-        Channels::Mono => 1,
-        Channels::Stereo => 2,
-    };
+    let channels = track.snapshot.bundle().edit().channels().count() as usize;
     recorded(
         track,
         "envelope",

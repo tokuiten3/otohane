@@ -253,6 +253,18 @@ impl VerifiedAudioRegistry {
     }
 }
 
+fn media_asset(id: &str, info: AudioInfo) -> io::Result<MediaAsset> {
+    let channels = Channels::from_count(info.channels)
+        .ok_or_else(|| invalid("audio must be mono or stereo"))?;
+    MediaAsset::new(
+        MediaId::new(id).map_err(invalid)?,
+        SampleRate::new(info.sample_rate).map_err(invalid)?,
+        i64::try_from(info.frames).map_err(invalid)?,
+        channels,
+    )
+    .map_err(invalid)
+}
+
 #[derive(Clone, Copy)]
 enum PcmValidation {
     Proven,
@@ -300,18 +312,7 @@ impl OpenedAudio {
                 .and_then(|samples| samples.checked_mul(3))
                 == Some(layout.data_bytes)
             && layout.data_offset < source.byte_len();
-        let channels = match info.channels {
-            1 => Channels::Mono,
-            2 => Channels::Stereo,
-            _ => return Err(invalid("audio must be mono or stereo")),
-        };
-        let media = MediaAsset::new(
-            MediaId::new(&input.id).map_err(invalid)?,
-            SampleRate::new(info.sample_rate).map_err(invalid)?,
-            i64::try_from(info.frames).map_err(invalid)?,
-            channels,
-        )
-        .map_err(invalid)?;
+        let media = media_asset(&input.id, info)?;
         let hash = if let Some(entry) = verified {
             entry.sha256
         } else {
@@ -367,18 +368,7 @@ fn read_audio(input: &AudioInput, registry: &VerifiedAudioRegistry) -> io::Resul
         validated_pcm: true,
     }) = &proof
     {
-        let media = MediaAsset::new(
-            MediaId::new(&input.id).map_err(invalid)?,
-            SampleRate::new(entry.info.sample_rate).map_err(invalid)?,
-            i64::try_from(entry.info.frames).map_err(invalid)?,
-            match entry.info.channels {
-                1 => Channels::Mono,
-                2 => Channels::Stereo,
-                _ => return Err(invalid("audio must be mono or stereo")),
-            },
-        )
-        .map_err(invalid)?;
-        return Ok((media, entry.sha256));
+        return Ok((media_asset(&input.id, entry.info)?, entry.sha256));
     }
     OpenedAudio::open(input, proof)?.finish(registry)
 }

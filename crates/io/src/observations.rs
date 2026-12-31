@@ -7,7 +7,6 @@ use otohane_dsp::silence::{
     PAUSE_WINDOW_SECONDS, QUIET_MARGIN_DB, WINDOW_SECONDS,
 };
 use otohane_plan::{
-    bundle::Channels,
     interval::{DisjointSpans, SourceRange},
     observation::{
         AcousticEnvelope, ChannelEnvelope, EnvelopeWindow, MarkerPulse, MarkerPulses,
@@ -96,70 +95,48 @@ pub fn observe_edit_envelope(
     Ok((observation, audible))
 }
 
-pub fn pause_quiet_from_levels(
+pub fn envelope_window_ranges(
     audio: &AudioIdentity,
-    extent: SourceRange,
     levels: &crate::envelope_levels::EnvelopeLevels,
-) -> io::Result<DisjointSpans<Source>> {
-    let window_frames = levels.key().window_frames;
-    if window_frames != u32::try_from(edit_window_size(audio)?).map_err(crate::invalid)? {
-        return Err(invalid(
-            "pause envelope window differs from the source clock",
-        ));
-    }
-    let channels = match audio.media().channels() {
-        Channels::Mono => 1usize,
-        Channels::Stereo => 2usize,
-    };
+) -> io::Result<Vec<SourceRange>> {
     let key = levels.key();
-    if key.channels as usize != channels
+    let frames = audio.media().frames();
+    if key.channels != audio.media().channels().count()
         || key.sample_rate != audio.clock().rate().hz()
-        || key.frames != audio.media().frames() as u64
-        || key.window_frames != window_frames
+        || key.frames != frames as u64
     {
         return Err(invalid(
             "observation source geometry differs from the snapshot",
         ));
     }
-    let mut ranges = Vec::with_capacity(levels.windows().len());
-    for index in 0..levels.windows().len() as u64 {
-        let start = index
-            .checked_mul(u64::from(window_frames))
-            .ok_or_else(|| invalid("pause window offset overflow"))?;
-        let end = start
-            .checked_add(u64::from(window_frames))
-            .map_or(key.frames, |end| end.min(key.frames));
-        ranges.push(
-            SourceRange::from_values(
-                audio.clock(),
-                i64::try_from(start).map_err(invalid)?,
-                i64::try_from(end).map_err(invalid)?,
-            )
-            .map_err(invalid)?,
-        );
-    }
-    let mut rms_by_channel = [Vec::new(), Vec::new()];
-    for (channel, rms) in rms_by_channel.iter_mut().enumerate().take(channels) {
-        *rms = levels.channel_rms(channel)?;
-    }
-    if ranges.is_empty() {
-        return Err(invalid("edit audio contains no windows"));
-    }
+    (0..frames)
+        .step_by(key.window_frames as usize)
+        .map(|start| {
+            let end = start.saturating_add(key.window_frames.into()).min(frames);
+            SourceRange::from_values(audio.clock(), start, end).map_err(invalid)
+        })
+        .collect()
+}
 
-    let group = ((PAUSE_WINDOW_SECONDS / WINDOW_SECONDS).round() as usize).max(1);
-    let slices: Vec<&[f32]> = rms_by_channel
-        .iter()
-        .filter(|rms| !rms.is_empty())
-        .map(Vec::as_slice)
-        .collect();
-    if slices
-        .iter()
-        .copied()
-        .flatten()
-        .any(|value| !value.is_finite())
-    {
+pub fn pause_quiet_from_levels(
+    audio: &AudioIdentity,
+    extent: SourceRange,
+    levels: &crate::envelope_levels::EnvelopeLevels,
+) -> io::Result<DisjointSpans<Source>> {
+    if levels.key().window_frames != pause_window_frames(audio.clock().rate().hz())? {
+        return Err(invalid(
+            "pause envelope window differs from the source clock",
+        ));
+    }
+    let ranges = envelope_window_ranges(audio, levels)?;
+    let rms = (0..audio.media().channels().count() as usize)
+        .map(|channel| levels.channel_rms(channel))
+        .collect::<io::Result<Vec<_>>>()?;
+    if rms.iter().flatten().any(|value| !value.is_finite()) {
         return Err(invalid("non-finite source pause RMS"));
     }
+    let slices: Vec<&[f32]> = rms.iter().map(Vec::as_slice).collect();
+    let group = ((PAUSE_WINDOW_SECONDS / WINDOW_SECONDS).round() as usize).max(1);
     let mask = pause_quiet_channels_mask(&slices, group)
         .ok_or_else(|| invalid("invalid edit audio pause RMS windows"))?;
     let spans = ranges
@@ -332,13 +309,10 @@ fn read_bound<T>(
     path: &Path,
     read: impl FnOnce(&mut AudioReader, usize) -> io::Result<T>,
 ) -> io::Result<T> {
-    let channels = match audio.media().channels() {
-        Channels::Mono => 1,
-        Channels::Stereo => 2,
-    };
+    let channels = audio.media().channels().count();
     with_verified_audio(path, audio.sha256(), |reader| {
         let info = reader.info();
-        if info.channels != channels as u32
+        if info.channels != channels
             || info.sample_rate != audio.clock().rate().hz()
             || info.frames != audio.media().frames() as u64
         {
@@ -346,7 +320,7 @@ fn read_bound<T>(
                 "observation source geometry differs from the snapshot",
             ));
         }
-        read(reader, channels)
+        read(reader, channels as usize)
     })
 }
 
