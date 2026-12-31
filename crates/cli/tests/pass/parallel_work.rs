@@ -224,6 +224,21 @@ fn manifest(root: &Path) -> BTreeMap<String, (u64, String)> {
     out
 }
 
+#[test]
+fn check_locks_output_before_resolving_a_requested_build() {
+    let fixture = ParallelFixture::new();
+    let lock = fixture.output.join(".otohane/locks/work-run.lock");
+    fs::create_dir_all(&lock).unwrap();
+    let report = fixture.work.join("missing/build-report.json");
+    let output = fixture.run(
+        "check",
+        &os_args!["--track", "Tr3", "--build-report", report],
+        1,
+    );
+    assert_eq!(output.status.code(), Some(4));
+    let result = String::from_utf8(output.stdout).unwrap();
+    assert!(result.contains("work-run lock failed"), "{result}");
+}
 fn assert_no_staging(output_root: &Path, run: &Output) {
     const STAGING: &[u8] = b".otohane/staging";
     assert!(!output_root.join(".otohane/staging").exists());

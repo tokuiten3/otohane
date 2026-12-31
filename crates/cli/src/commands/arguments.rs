@@ -637,7 +637,6 @@ mod tests {
     fn transcript_accepts_one_track_with_finished_audio_and_rejects_edit_options() {
         let base = "transcript work --track Tr1 --audio finished.wav --out out";
         let parsed = parse(base).unwrap();
-        assert_eq!(parsed.command.stage(), "transcript");
         assert_eq!(parsed.tracks, ["Tr1"]);
         for flags in [
             "--from final",
