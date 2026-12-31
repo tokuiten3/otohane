@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use otohane_plan::{
     decisions::Severity,
     measurement::{
-        Finding, MeasurementContext, MeasurementContextInput, MeasurementResult, MeasurementScope,
-        MeasurementState, RenderScope,
+        Finding, MeasurementContext, MeasurementContextInput, MeasurementResult, MeasurementState,
+        RenderScope,
     },
     timeline::FadeChoice,
     Error, Result,
@@ -26,7 +26,7 @@ fn seam_review<'a, T>(
     check: &str,
 ) -> Option<(usize, &'a T, &'a Finding)> {
     let context = result.context();
-    let MeasurementScope::Rendered(RenderScope::Seam(index)) = context.target().scope() else {
+    let RenderScope::Seam(index) = context.target().scope() else {
         return None;
     };
     let MeasurementState::Measured(value) = result.state() else {

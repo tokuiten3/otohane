@@ -334,20 +334,14 @@ pub(super) fn resolve(
         if track == snapshot.source_binding().track_id() {
             applied = Some(applied_track.voice_gain);
         }
-        let ir_hash = target
-            .ir_hash()
-            .ok_or_else(|| stop(invalid("missing retained voice IR hash")))?;
-        let pcm_hash = target
-            .pcm_hash()
-            .ok_or_else(|| stop(invalid("missing retained voice PCM hash")))?;
         receipt.insert(
             track.as_str().into(),
             TrackGainReceipt {
                 snapshot_sha256: target.snapshot_id().to_hex(),
                 analysis_id: input.analysis.to_hex(),
                 decisions_sha256: input.publish_decisions.then(|| input.decisions.to_hex()),
-                retained_ir_sha256: ir_hash.to_hex(),
-                retained_pcm_sha256: pcm_hash.to_hex(),
+                retained_ir_sha256: target.ir_hash().to_hex(),
+                retained_pcm_sha256: target.pcm_hash().to_hex(),
                 integrated_lufs: value.integrated_lufs.value(),
                 sample_peak_dbfs: value.sample_peak_dbfs.value(),
                 offset_db: applied_track.offset_db,

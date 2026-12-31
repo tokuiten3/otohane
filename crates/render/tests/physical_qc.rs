@@ -3,7 +3,7 @@
 pub mod qc_support;
 use otohane_plan::{
     interval::DisjointSpans,
-    measurement::{MeasurementScope, MeasurementState, RenderScope},
+    measurement::{MeasurementState, RenderScope},
     snapshot::InputSnapshot,
     time::Clock,
     timeline::{GapPurpose, ItemRequest, SilentGap, TimelineIr},
@@ -93,8 +93,8 @@ fn exact_zero_is_allowed_in_voice_and_mix() {
         ("voice.geometry", RenderScope::Voice),
     ] {
         let target = result(&checks, check).context().target();
-        assert_eq!(target.scope(), &MeasurementScope::Rendered(scope));
-        assert_eq!(target.ir_hash(), Some(hash(6)));
+        assert_eq!(target.scope(), &scope);
+        assert_eq!(target.ir_hash(), hash(6));
         assert_eq!(target.snapshot_id(), snapshot.identity());
     }
     println!("exact zero inside a clip, across contiguous clips, and in the explicit gap is allowed on both buses");
@@ -313,10 +313,7 @@ fn seam_step_compares_rounded_level_and_floor_differences() {
             );
             assert_eq!(result.findings().len(), usize::from(expected_review));
             assert!(!result.blocks_completion());
-            assert_eq!(
-                result.context().target().scope(),
-                &MeasurementScope::Rendered(RenderScope::Seam(0))
-            );
+            assert_eq!(result.context().target().scope(), &RenderScope::Seam(0));
             println!(
                 "{kind} {difference:.2} → {:.1} dB, review={expected_review}",
                 step.step_db.value()

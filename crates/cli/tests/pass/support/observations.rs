@@ -133,7 +133,7 @@ pub(crate) fn recorded_script_match(
     Vec<u8>,
     otohane_render::cutcheck::script::RecordedScriptMatch,
 ) {
-    let voice_pcm = reference.qc.cutcheck.context().target().pcm_hash().unwrap();
+    let voice_pcm = reference.qc.cutcheck.context().target().pcm_hash();
     standard_script_match(
         snapshot,
         &reference.timeline_sha256.to_hex(),

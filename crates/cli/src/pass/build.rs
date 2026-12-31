@@ -239,7 +239,7 @@ fn publish_voice_pass(
         analysis_id,
         build_decisions_binding(decisions_hash, &staged.gain, track.build_settings_sha256)?,
     );
-    let checks = check_receipts(&evidence.qc, &staged.script_reviews, &staged.se_notes)?;
+    let checks = check_receipts(&evidence.qc, &staged.script_reviews, &staged.se_notes);
     let inspection = post_build::measured(
         post_build::InspectionContext {
             snapshot: Some(snapshot),

@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, io, path::Path};
 use otohane_io::script::{LineKind, Script};
 use otohane_plan::{
     decisions::Severity,
-    measurement::{MeasurementResult, MeasurementScope, MeasurementState, RenderScope},
+    measurement::{MeasurementResult, MeasurementState, RenderScope},
     snapshot::{AudioRole, ContentHash, InputSnapshot},
     Result,
 };
@@ -280,11 +280,11 @@ fn compare(
     let edit = snapshot
         .audio(AudioRole::Edit)
         .ok_or("missing edit audio")?;
-    if target.scope() != &MeasurementScope::Rendered(RenderScope::Voice)
+    if target.scope() != &RenderScope::Voice
         || target.snapshot_id() != snapshot.identity()
         || document.snapshot_sha256 != target.snapshot_id().to_hex()
-        || target.ir_hash().map(ContentHash::to_hex).as_deref() != Some(&document.timeline_sha256)
-        || target.pcm_hash().map(ContentHash::to_hex).as_deref() != Some(&document.voice_pcm_sha256)
+        || target.ir_hash().to_hex() != document.timeline_sha256
+        || target.pcm_hash().to_hex() != document.voice_pcm_sha256
         || document.script_sha256 != snapshot.script().to_hex()
         || input.script.sha256 != document.script_sha256
         || document.edit_sha256 != edit.sha256().to_hex()

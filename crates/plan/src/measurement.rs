@@ -1,7 +1,6 @@
 use crate::{
     decisions::{Id, Severity},
-    interval::ProgramRange,
-    observation::{MethodIdentity, ObservationSubject},
+    observation::MethodIdentity,
     snapshot::{id, nonempty, ContentHash, InputSnapshot},
     timeline::TimelineIr,
     Error, Result,
@@ -28,27 +27,13 @@ pub enum RenderScope {
     Voice,
     SePlacement(Id),
     Seam(usize),
-    Program(ProgramRange),
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MeasurementScope {
-    Analysis(ObservationSubject),
-    Rendered(RenderScope),
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MeasurementTarget {
     snapshot_id: ContentHash,
-    identity: TargetIdentity,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum TargetIdentity {
-    Analysis(MeasurementScope),
-    Rendered {
-        scope: MeasurementScope,
-        ir: ContentHash,
-        pcm: ContentHash,
-    },
+    scope: RenderScope,
+    ir_hash: ContentHash,
+    pcm_hash: ContentHash,
 }
 
 pub struct RenderBinding<'a> {
@@ -90,43 +75,18 @@ impl<'a> RenderBinding<'a> {
             RenderScope::Seam(index) if *index >= self.ir.seams().len() => {
                 return Err(Error::OutOfBounds);
             }
-            RenderScope::Program(range) => {
-                if range.clock() != self.ir.clock() {
-                    return Err(Error::ClockMismatch);
-                }
-                if range.end().value() > self.ir.length() {
-                    return Err(Error::OutOfBounds);
-                }
-            }
             _ => {}
         }
         Ok(MeasurementTarget {
             snapshot_id: self.snapshot_id,
-            identity: TargetIdentity::Rendered {
-                scope: MeasurementScope::Rendered(scope),
-                ir: self.ir_hash,
-                pcm,
-            },
+            scope,
+            ir_hash: self.ir_hash,
+            pcm_hash: pcm,
         })
     }
 }
 
 impl MeasurementTarget {
-    pub fn analysis(snapshot: &InputSnapshot, subject: ObservationSubject) -> Result<Self> {
-        let audio = snapshot
-            .audio(subject.role)
-            .ok_or(Error::Invalid("measurement input is absent"))?;
-        if subject.media_id.as_ref() != Some(audio.media().id()) {
-            return Err(Error::Invalid("measurement media mismatch"));
-        }
-        if !snapshot.bundle().extent().contains(subject.range)? {
-            return Err(Error::OutOfBounds);
-        }
-        Ok(Self {
-            snapshot_id: snapshot.identity(),
-            identity: TargetIdentity::Analysis(MeasurementScope::Analysis(subject)),
-        })
-    }
     pub fn rendered(
         snapshot: &InputSnapshot,
         ir: &TimelineIr,
@@ -139,22 +99,14 @@ impl MeasurementTarget {
     pub fn snapshot_id(&self) -> ContentHash {
         self.snapshot_id
     }
-    pub fn scope(&self) -> &MeasurementScope {
-        match &self.identity {
-            TargetIdentity::Analysis(scope) | TargetIdentity::Rendered { scope, .. } => scope,
-        }
+    pub fn scope(&self) -> &RenderScope {
+        &self.scope
     }
-    pub fn render_hashes(&self) -> Option<(ContentHash, ContentHash)> {
-        match self.identity {
-            TargetIdentity::Rendered { ir, pcm, .. } => Some((ir, pcm)),
-            TargetIdentity::Analysis(_) => None,
-        }
+    pub fn ir_hash(&self) -> ContentHash {
+        self.ir_hash
     }
-    pub fn ir_hash(&self) -> Option<ContentHash> {
-        self.render_hashes().map(|(ir, _)| ir)
-    }
-    pub fn pcm_hash(&self) -> Option<ContentHash> {
-        self.render_hashes().map(|(_, pcm)| pcm)
+    pub fn pcm_hash(&self) -> ContentHash {
+        self.pcm_hash
     }
 }
 
@@ -234,9 +186,6 @@ pub struct Finding {
 impl Finding {
     pub fn new(raw: FindingInput, context: &MeasurementContext) -> Result<Self> {
         nonempty(&raw.reason)?;
-        if raw.severity == Severity::Unmeasured {
-            return Err(Error::Invalid("unmeasured belongs to measurement state"));
-        }
         Ok(Self {
             id: id(raw.id)?,
             fingerprint: raw.fingerprint,

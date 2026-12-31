@@ -201,7 +201,7 @@ fn final_asr_fixed_responses_review_omission_repeat_insertion_and_substitution()
             panic!("{:?}", result.state())
         };
         assert_eq!(m.provider, "openai");
-        assert_eq!(result.context().target().pcm_hash(), Some(hash(9)));
+        assert_eq!(result.context().target().pcm_hash(), hash(9));
         if kind == "omission" {
             assert!(m
                 .items

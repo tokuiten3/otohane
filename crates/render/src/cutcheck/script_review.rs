@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use otohane_plan::{
     decisions::{ResolvedSpan, Severity, SpanAction},
-    measurement::{MeasurementResult, MeasurementScope, MeasurementTarget, RenderScope},
+    measurement::{MeasurementResult, MeasurementTarget, RenderScope},
     timeline::TimelineIr,
     Error, Result,
 };
@@ -91,7 +91,7 @@ pub fn measurement(
     input: Option<Input<'_>>,
     resolved: &[ResolvedSpan],
 ) -> Result<MeasurementResult<Vec<ScriptReview>>> {
-    if target.scope() != &MeasurementScope::Rendered(RenderScope::Voice) {
+    if target.scope() != &RenderScope::Voice {
         return Err(Error::Invalid(
             "script check requires a rendered voice target",
         ));

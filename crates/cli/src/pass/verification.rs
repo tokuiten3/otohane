@@ -625,7 +625,7 @@ fn remeasured_checks_match(
         context.gain,
         &measured,
     )?;
-    Ok(check_receipts(&measured, &script_reviews, &se_notes)? == report.checks)
+    Ok(check_receipts(&measured, &script_reviews, &se_notes) == report.checks)
 }
 
 #[cfg(test)]

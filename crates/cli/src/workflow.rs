@@ -180,7 +180,7 @@ pub(crate) fn check_rendered_output<A, B>(
                 Severity::Review => {
                     reasons.push(OutcomeReason::Review(finding.id().as_str().into()))
                 }
-                _ => (),
+                Severity::Report => (),
             }
         }
     }

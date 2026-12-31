@@ -569,7 +569,6 @@ pub enum Severity {
     Review,
     Stop,
     Report,
-    Unmeasured,
 }
 #[derive(Debug, Clone)]
 pub struct FindingInput {

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use otohane_io::observations::method_document;
 use otohane_plan::{
     decisions::Id,
-    measurement::{Finding, MeasurementResult, MeasurementScope, MeasurementState, RenderScope},
+    measurement::{Finding, MeasurementResult, MeasurementState, RenderScope},
 };
 use otohane_render::{
     cutcheck::script_review::{ScriptReview, CHECK_ID as SCRIPT_REVIEW_CHECK},
@@ -147,7 +147,7 @@ pub(super) fn check_receipts(
     qc: &VoiceMeasurements,
     script_reviews: &MeasurementResult<Vec<ScriptReview>>,
     se_notes: &[MeasurementResult<Value>],
-) -> io::Result<BTreeMap<String, CheckReceipt>> {
+) -> BTreeMap<String, CheckReceipt> {
     macro_rules! values {
         ($results:expr, $($field:ident $(.$get:ident())?),+ ) => {
             $results.iter().map(|r| receipt_with_value(r, |v| json!({
@@ -241,27 +241,23 @@ fn physical_value(metric: &PhysicalMetric) -> Value {
     }
 }
 
-fn receipt<T: Serialize>(result: &MeasurementResult<T>) -> io::Result<(String, CheckReceipt)> {
+fn receipt<T: Serialize>(result: &MeasurementResult<T>) -> (String, CheckReceipt) {
     receipt_with_value(result, |value| json!(value))
 }
 
 fn receipt_with_value<T>(
     result: &MeasurementResult<T>,
     value: impl FnOnce(&T) -> Value,
-) -> io::Result<(String, CheckReceipt)> {
+) -> (String, CheckReceipt) {
     use otohane_plan::decisions::Severity;
     let context = result.context();
     let target = context.target();
     let scope = match target.scope() {
-        MeasurementScope::Rendered(RenderScope::Mix) => "mix".into(),
-        MeasurementScope::Rendered(RenderScope::Voice) => "voice".into(),
-        MeasurementScope::Rendered(RenderScope::Seam(index)) => format!("seam:{index}"),
-        MeasurementScope::Rendered(RenderScope::SePlacement(id)) => format!("se:{}", id.as_str()),
-        _ => return Err(invalid("unexpected measurement scope in the voice pass")),
+        RenderScope::Mix => "mix".into(),
+        RenderScope::Voice => "voice".into(),
+        RenderScope::Seam(index) => format!("seam:{index}"),
+        RenderScope::SePlacement(id) => format!("se:{}", id.as_str()),
     };
-    let pcm_sha256 = target
-        .pcm_hash()
-        .ok_or_else(|| invalid("missing measured PCM identity"))?;
     let (state, reason, value) = match result.state() {
         MeasurementState::Measured(metric) => ("measured", None, Some(value(metric))),
         MeasurementState::Unmeasured { reason } => ("unmeasured", Some(reason.clone()), None),
@@ -284,23 +280,19 @@ fn receipt_with_value<T>(
                 Severity::Report => "report",
                 Severity::Review => "review",
                 Severity::Stop => "stop",
-                Severity::Unmeasured => "unmeasured",
             }
             .into(),
             reason: finding.reason().into(),
         })
         .collect();
-    Ok((
+    (
         context.id().as_str().into(),
         CheckReceipt {
             check_id: context.check_id().as_str().into(),
             target: scope,
             snapshot_sha256: target.snapshot_id().to_hex(),
-            timeline_sha256: target
-                .ir_hash()
-                .ok_or_else(|| invalid("missing measured IR identity"))?
-                .to_hex(),
-            pcm_sha256: pcm_sha256.to_hex(),
+            timeline_sha256: target.ir_hash().to_hex(),
+            pcm_sha256: target.pcm_hash().to_hex(),
             method: method_document(context.method()),
             required: context.required(),
             conditions: {
@@ -318,7 +310,7 @@ fn receipt_with_value<T>(
             value,
             findings,
         },
-    ))
+    )
 }
 
 pub(super) fn mix_review<'a>(
@@ -339,7 +331,7 @@ pub(super) fn mix_review<'a>(
     use otohane_plan::{
         measurement::{FindingInput, MeasurementContext, MeasurementContextInput},
         observation::{MethodIdentity, MethodIdentityInput},
-        snapshot::{ContentHash, VersionedContent},
+        snapshot::VersionedContent,
     };
     let mix = physical
         .iter()
@@ -372,8 +364,8 @@ pub(super) fn mix_review<'a>(
             &reason,
             &value,
             target.snapshot_id().to_hex(),
-            target.ir_hash().map(ContentHash::to_hex),
-            target.pcm_hash().map(ContentHash::to_hex),
+            target.ir_hash().to_hex(),
+            target.pcm_hash().to_hex(),
             method.implementation.hash().to_hex(),
         ))
         .or_invalid()?;

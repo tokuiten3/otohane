@@ -538,11 +538,8 @@ pub(crate) fn finding_with_id(
     hash.update(b"otohane.physical-qc-finding.v1\0");
     let target = context.target();
     hash.update(target.snapshot_id().as_bytes());
-    let (ir, pcm) = target.render_hashes().ok_or(otohane_plan::Error::Invalid(
-        "physical checks require a rendered target",
-    ))?;
-    hash.update(ir.as_bytes());
-    hash.update(pcm.as_bytes());
+    hash.update(target.ir_hash().as_bytes());
+    hash.update(target.pcm_hash().as_bytes());
     hash.update(context.method().implementation.hash().as_bytes());
     for (key, value) in context.conditions() {
         for field in [key, value] {

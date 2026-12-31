@@ -5,10 +5,7 @@ mod method;
 mod support;
 use method::method;
 use otohane_plan::measurement::FindingInput as MeasurementFindingInput;
-use otohane_plan::{
-    bundle::MediaId, decisions::*, measurement::*, observation::ObservationSubject,
-    snapshot::AudioRole, time::Clock,
-};
+use otohane_plan::{decisions::*, measurement::*, time::Clock};
 use std::collections::BTreeMap;
 use support::{hash, source};
 
@@ -31,15 +28,16 @@ fn make_finding(
 
 fn context(required: bool) -> MeasurementContext {
     let snapshot = support::snapshot(false);
-    let subject = ObservationSubject {
-        role: AudioRole::Edit,
-        media_id: Some(MediaId::new("edit").unwrap()),
-        range: snapshot.bundle().extent(),
-    };
+    let ir = support::voice_timeline(
+        snapshot.bundle().clone(),
+        Clock::new(1, source().rate()).unwrap(),
+        &[("voice", 0, 50)],
+    );
     MeasurementContext::new(MeasurementContextInput {
         id: "measurement-1".into(),
         check_id: "CAL-12".into(),
-        target: MeasurementTarget::analysis(&snapshot, subject).unwrap(),
+        target: MeasurementTarget::rendered(&snapshot, &ir, hash(8), hash(9), RenderScope::Mix)
+            .unwrap(),
         method: method(&[]),
         required,
         conditions: BTreeMap::from([("coverage".into(), "all channels".into())]),
@@ -109,7 +107,6 @@ fn findings_cannot_cross_measurement_contexts_or_duplicate_ids() {
     )
     .is_err());
     assert!(make_finding(&ctx, "finding", Severity::Review, "").is_err());
-    assert!(make_finding(&ctx, "finding", Severity::Unmeasured, "no PCM").is_err());
 }
 
 #[test]
@@ -165,12 +162,9 @@ fn rendered_measurements_bind_ir_pcm_and_existing_scope() {
         MeasurementTarget::rendered(&snapshot, &ir, hash(8), hash(9), RenderScope::Seam(0))
             .unwrap();
     assert_eq!(target.snapshot_id(), snapshot.identity());
-    assert_eq!(target.ir_hash(), Some(hash(8)));
-    assert_eq!(target.pcm_hash(), Some(hash(9)));
-    assert_eq!(
-        target.scope(),
-        &MeasurementScope::Rendered(RenderScope::Seam(0))
-    );
+    assert_eq!(target.ir_hash(), hash(8));
+    assert_eq!(target.pcm_hash(), hash(9));
+    assert_eq!(target.scope(), &RenderScope::Seam(0));
     assert!(
         MeasurementTarget::rendered(&snapshot, &ir, hash(8), hash(9), RenderScope::Seam(1))
             .is_err()

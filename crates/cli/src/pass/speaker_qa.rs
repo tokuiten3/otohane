@@ -276,7 +276,7 @@ pub(crate) fn measure(
         archive.peaks.as_deref(),
     )
     .map_err(invalid)?;
-    let mut checks = checks::check_receipts(&qc, &reviews, &[boundary])?;
+    let mut checks = checks::check_receipts(&qc, &reviews, &[boundary]);
     let mut issues = Vec::new();
     let mut reviews = Vec::new();
     let mut review =

@@ -7,7 +7,7 @@ use otohane_plan::*;
 #[path = "support/method.rs"]
 mod method;
 mod support;
-use bundle::{Channels, MediaId};
+use bundle::Channels;
 use gain_plan::*;
 use interval::{AssetRange, SourceRange};
 use measurement::*;
@@ -217,15 +217,16 @@ fn validation_collects_all_work_membership_measurement_and_mute_issues() {
         producer("C", Some(-20.0), -4.0),
     ];
     let ctx = input[0].1.context();
-    let subject = observation::ObservationSubject {
-        role: snapshot::AudioRole::Edit,
-        media_id: Some(MediaId::new("edit").unwrap()),
-        range: input[0].0.bundle().extent(),
-    };
+    let ir = support::voice_timeline(
+        input[0].0.bundle().clone(),
+        Clock::new(1, source().rate()).unwrap(),
+        &[("voice", 0, 50)],
+    );
     let wrong_context = MeasurementContext::new(MeasurementContextInput {
         id: "wrong".into(),
         check_id: "wrong".into(),
-        target: MeasurementTarget::analysis(&input[0].0, subject).unwrap(),
+        target: MeasurementTarget::rendered(&input[0].0, &ir, hash(8), hash(9), RenderScope::Mix)
+            .unwrap(),
         method: ctx.method().clone(),
         required: true,
         conditions: BTreeMap::new(),

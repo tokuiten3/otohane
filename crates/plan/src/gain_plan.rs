@@ -1,9 +1,7 @@
 use crate::{
     decisions::Id,
     edit::GainReference,
-    measurement::{
-        FiniteValue, MeasurementResult, MeasurementScope, MeasurementState, RenderScope,
-    },
+    measurement::{FiniteValue, MeasurementResult, MeasurementState, RenderScope},
     se::GainDb,
     snapshot::InputSnapshot,
     Error, Result,
@@ -124,7 +122,7 @@ pub fn plan(
         }
         let ctx = t.measurement.context();
         if ctx.target().snapshot_id() != t.snapshot.identity()
-            || ctx.target().scope() != &MeasurementScope::Rendered(RenderScope::Voice)
+            || ctx.target().scope() != &RenderScope::Voice
         {
             issues.push(GainInputIssue::TargetMismatch {
                 track_id: track_id.clone(),
@@ -307,7 +305,7 @@ pub fn plan_with_reference(
     }
     let ctx = measurement.measurement.context();
     if ctx.target().snapshot_id() != measurement.snapshot.identity()
-        || ctx.target().scope() != &MeasurementScope::Rendered(RenderScope::Voice)
+        || ctx.target().scope() != &RenderScope::Voice
     {
         issues.push(GainInputIssue::TargetMismatch {
             track_id: actual_track_id.clone(),

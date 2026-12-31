@@ -78,7 +78,7 @@ fn check_rendered_join(root: &Path, binary: &Path, polarity: [i16; 2]) {
     let result = evidence.qc.cutcheck;
     assert_eq!(
         result.context().target().ir_hash(),
-        Some(evidence.timeline_sha256)
+        evidence.timeline_sha256
     );
     let MeasurementState::Measured(metrics) = result.state() else {
         panic!("the actual source and PCM must align: {result:?}")

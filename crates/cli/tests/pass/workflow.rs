@@ -348,7 +348,7 @@ fn synthetic_recorded_work_completes_one_workflow_pass() {
         "はじめのことばです",
         "つぎのことばです",
     );
-    let voice_pcm = reference.qc.cutcheck.context().target().pcm_hash().unwrap();
+    let voice_pcm = reference.qc.cutcheck.context().target().pcm_hash();
 
     let pass = || {
         fixture

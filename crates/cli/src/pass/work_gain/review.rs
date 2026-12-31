@@ -1,6 +1,5 @@
 use super::{GainReceipt, MAX_OFFSET_BOOST_DB};
 use crate::util::invalid;
-use otohane_plan::snapshot::ContentHash;
 use std::{collections::BTreeMap, io};
 
 pub(super) fn is_excessive_offset_boost(offset_db: f64) -> bool {
@@ -76,8 +75,8 @@ pub(in crate::pass) fn check_offset_boost(
         &reason,
         &value,
         target.snapshot_id().to_hex(),
-        target.ir_hash().map(ContentHash::to_hex),
-        target.pcm_hash().map(ContentHash::to_hex),
+        target.ir_hash().to_hex(),
+        target.pcm_hash().to_hex(),
         context.method().implementation.hash().to_hex(),
     ))
     .map_err(invalid)?;

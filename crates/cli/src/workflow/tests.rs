@@ -76,28 +76,24 @@ fn measurement(
     state: MeasurementState<()>,
     severity: Option<Severity>,
 ) -> MeasurementResult<()> {
-    use otohane_plan::observation::ObservationSubject;
-    let subject = ObservationSubject {
-        role: AudioRole::Edit,
-        media_id: Some(MediaId::new("edit").unwrap()),
-        range: snapshot.bundle().extent(),
-    };
-    measure_target(
-        MeasurementTarget::analysis(snapshot, subject).unwrap(),
-        state,
-        severity,
-    )
-}
-fn measure_target(
-    target: MeasurementTarget,
-    state: MeasurementState<()>,
-    severity: Option<Severity>,
-) -> MeasurementResult<()> {
     use otohane_plan::{
-        measurement::{Finding, FindingInput, MeasurementContext, MeasurementContextInput},
+        measurement::{
+            Finding, FindingInput, MeasurementContext, MeasurementContextInput, RenderScope,
+        },
         observation::{MethodIdentity, MethodIdentityInput},
+        timeline::{GapPurpose, ItemRequest, SilentGap, TimelineIr},
     };
     use std::collections::BTreeMap;
+    let gap = SilentGap::new(1, GapPurpose::DeclaredPause, "program").unwrap();
+    let ir = TimelineIr::new(
+        Clock::new(2, SampleRate::new(48_000).unwrap()).unwrap(),
+        vec![ItemRequest::Silence(gap)],
+        vec![],
+        vec![],
+    )
+    .unwrap();
+    let target =
+        MeasurementTarget::rendered(snapshot, &ir, hash(6), hash(7), RenderScope::Mix).unwrap();
     let version = VersionedContent::new("meter".into(), "1".into(), hash(9)).unwrap();
     let method = MethodIdentity::new(MethodIdentityInput {
         implementation: version.clone(),

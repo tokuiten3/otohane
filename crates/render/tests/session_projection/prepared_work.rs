@@ -181,8 +181,7 @@ fn check_prepared_work(processed: bool) {
     }
     assert!(evidence.qc.physical.iter().all(|result| {
         let target = result.context().target();
-        target.ir_hash() == Some(artifact_hash)
-            && target.pcm_hash().is_some()
+        target.ir_hash() == artifact_hash
             && matches!(result.state(), MeasurementState::Measured(_))
             && !result.blocks_completion()
     }));
@@ -192,7 +191,7 @@ fn check_prepared_work(processed: bool) {
         .iter()
         .find(|result| result.context().check_id().as_str() == "voice.seam.level-step")
         .unwrap();
-    assert_eq!(level.context().target().ir_hash(), Some(artifact_hash));
+    assert_eq!(level.context().target().ir_hash(), artifact_hash);
     let MeasurementState::Measured(step) = level.state() else {
         panic!("the fixture has measurable voice on both sides of the seam")
     };
@@ -204,10 +203,7 @@ fn check_prepared_work(processed: bool) {
         .find(|check| check.context().check_id().as_str() == "voice.seam.join-attenuation")
         .unwrap();
     assert!(!attenuation.context().required());
-    assert_eq!(
-        attenuation.context().target().ir_hash(),
-        Some(artifact_hash)
-    );
+    assert_eq!(attenuation.context().target().ir_hash(), artifact_hash);
     assert_eq!(
         attenuation.context().target().pcm_hash(),
         level.context().target().pcm_hash()
