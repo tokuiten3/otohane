@@ -159,25 +159,72 @@ define_output_help!(
   複数トラックの終了コードは最大値です。--json はトラックごとの状態と理由を返します。",
 );
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(super) enum Command {
-    Analyze,
+    Analyze {
+        out: PathBuf,
+        asr_transcript: Option<PathBuf>,
+    },
     Build,
     Check,
     Status,
-    Excerpt,
-    Transcript,
+    Excerpt {
+        out: PathBuf,
+        source: ExcerptSource,
+        selection: ExcerptSelection,
+    },
+    Transcript {
+        out: PathBuf,
+        audio: PathBuf,
+        asr_transcript: Option<PathBuf>,
+    },
 }
-
+#[derive(PartialEq, Eq)]
+pub(super) enum ExcerptSource {
+    Build {
+        report: Option<PathBuf>,
+    },
+    Source,
+    Final {
+        audio: PathBuf,
+        asr_transcript: Option<PathBuf>,
+    },
+}
+#[derive(PartialEq, Eq)]
+pub(super) enum ExcerptSelection {
+    File(PathBuf),
+    Lines(String),
+}
 impl Command {
-    pub(super) fn stage(self) -> &'static str {
+    pub(super) fn stage(&self) -> &'static str {
         match self {
-            Self::Analyze => "analyze",
+            Self::Analyze { .. } => "analyze",
             Self::Build => "build",
             Self::Check => "check",
             Self::Status => "status",
-            Self::Excerpt => "excerpt",
-            Self::Transcript => "transcript",
+            Self::Excerpt { .. } => "excerpt",
+            Self::Transcript { .. } => "transcript",
+        }
+    }
+    pub(super) fn finished_audio(&self) -> Option<&Path> {
+        match self {
+            Self::Transcript { audio, .. }
+            | Self::Excerpt {
+                source: ExcerptSource::Final { audio, .. },
+                ..
+            } => Some(audio),
+            _ => None,
+        }
+    }
+    pub(super) fn asr_transcript(&self) -> Option<&Path> {
+        match self {
+            Self::Analyze { asr_transcript, .. }
+            | Self::Transcript { asr_transcript, .. }
+            | Self::Excerpt {
+                source: ExcerptSource::Final { asr_transcript, .. },
+                ..
+            } => asr_transcript.as_deref(),
+            _ => None,
         }
     }
 }
@@ -186,17 +233,10 @@ pub(super) struct Arguments {
     pub(super) command: Command,
     pub(super) work: PathBuf,
     pub(super) analysis: Option<PathBuf>,
-    pub(super) out: Option<PathBuf>,
-    pub(super) asr_transcript: Option<PathBuf>,
     pub(super) edit: Option<PathBuf>,
     pub(super) drop_heard: Option<PathBuf>,
     pub(super) map: Option<PathBuf>,
-    pub(super) build_report: Option<PathBuf>,
     pub(super) check_build_reports: Vec<PathBuf>,
-    pub(super) from: Option<PathBuf>,
-    pub(super) audio: Option<PathBuf>,
-    pub(super) selection: Option<PathBuf>,
-    pub(super) lines: Option<PathBuf>,
     pub(super) tracks: Vec<String>,
     pub(super) jobs: Option<NonZeroUsize>,
     pub(super) audition_cache: Option<PathBuf>,
@@ -265,83 +305,75 @@ impl MapArguments {
 impl Arguments {
     pub(super) fn parse(raw: &[String]) -> io::Result<Self> {
         let mut args = ArgCursor::new(raw);
-        use Command::*;
         let name = args.next().ok_or_else(|| invalid(HELP))?;
-        let command = [Analyze, Build, Check, Status, Excerpt, Transcript]
-            .into_iter()
-            .find(|command| command.stage() == name)
-            .ok_or_else(|| invalid(HELP))?;
+        if !matches!(
+            name,
+            "analyze" | "build" | "check" | "status" | "excerpt" | "transcript"
+        ) {
+            return Err(invalid(HELP));
+        }
         let work = args.value().ok_or_else(|| invalid(HELP))?;
-        let mut options = Self {
-            command,
-            work: work.into(),
-            analysis: None,
-            out: None,
-            asr_transcript: None,
-            edit: None,
-            map: None,
-            drop_heard: None,
-            build_report: None,
-            check_build_reports: Vec::new(),
-            from: None,
-            audio: None,
-            selection: None,
-            lines: None,
-            tracks: Vec::new(),
-            jobs: None,
-            audition_cache: None,
-            require_se_audition: false,
-            draft: false,
-            final_asr: false,
-        };
+        let (mut analysis, mut edit, mut map, mut drop_heard, mut audition_cache) =
+            (None, None, None, None, None);
+        let (mut tracks, mut jobs, mut check_build_reports) = (Vec::new(), None, Vec::new());
+        let (mut draft, mut final_asr, mut require_se_audition) = (false, false, false);
+        let (
+            mut out,
+            mut asr_transcript,
+            mut build_report,
+            mut from,
+            mut audio,
+            mut selection,
+            mut lines,
+        ) = (None::<PathBuf>, None, None, None, None, None, None);
         while let Some(flag) = args.next() {
-            let slot = match (flag, command) {
-                ("--draft", Build) if !options.draft => {
+            let slot = match (flag, name) {
+                ("--draft", "build") if !draft => {
                     reject_switch_value(&args)?;
-                    options.draft = true;
+                    draft = true;
                     continue;
                 }
-                ("--final-asr", Build | Check | Status | Excerpt) if !options.final_asr => {
+                ("--final-asr", "build" | "check" | "status" | "excerpt") if !final_asr => {
                     reject_switch_value(&args)?;
-                    options.final_asr = true;
+                    final_asr = true;
                     continue;
                 }
-                ("--require-se-audition", Check) if !options.require_se_audition => {
+                ("--require-se-audition", "check") if !require_se_audition => {
                     reject_switch_value(&args)?;
-                    options.require_se_audition = true;
+                    require_se_audition = true;
                     continue;
                 }
-                ("--jobs", Analyze | Build | Check | Status) => {
-                    if options.jobs.is_some() {
+                ("--jobs", "analyze" | "build" | "check" | "status") => {
+                    if jobs.is_some() {
                         return Err(invalid("引数が重複しています --jobs"));
                     }
-                    options.jobs = Some(parse_jobs(args.next())?);
+                    jobs = Some(parse_jobs(args.next())?);
                     continue;
                 }
                 ("--track", _) => {
-                    push_id(&mut options.tracks, &mut args, "トラック")?;
+                    push_id(&mut tracks, &mut args, "トラック")?;
                     continue;
                 }
-                ("--build-report", Check) => {
+                ("--build-report", "check") => {
                     let path = PathBuf::from(args.value().ok_or_else(|| invalid(HELP))?);
-                    if options.check_build_reports.contains(&path) {
+                    if check_build_reports.contains(&path) {
                         return Err(invalid(format!("引数が重複しています {flag}")));
                     }
-                    options.check_build_reports.push(path);
+                    check_build_reports.push(path);
                     continue;
                 }
-                ("--analysis", Build | Check | Status | Excerpt) => &mut options.analysis,
-                ("--out", Analyze | Excerpt | Transcript) => &mut options.out,
-                ("--asr-transcript", Analyze | Transcript | Excerpt) => &mut options.asr_transcript,
-                ("--audition-cache", Check) => &mut options.audition_cache,
-                ("--edit", Build | Check | Status) => &mut options.edit,
-                ("--drop-heard", Build | Check | Status) => &mut options.drop_heard,
-                ("--map", Build | Check | Status) => &mut options.map,
-                ("--build-report", Excerpt) => &mut options.build_report,
-                ("--from", Excerpt) => &mut options.from,
-                ("--audio", Excerpt | Transcript) => &mut options.audio,
-                ("--selection", Excerpt) => &mut options.selection,
-                ("--lines", Excerpt) => &mut options.lines,
+                ("--analysis", "build" | "check" | "status" | "excerpt") => &mut analysis,
+                ("--out", "analyze" | "excerpt" | "transcript") => &mut out,
+                ("--asr-transcript", "analyze" | "transcript" | "excerpt") => &mut asr_transcript,
+                ("--audition-cache", "check") => &mut audition_cache,
+                ("--edit", "build" | "check" | "status") => &mut edit,
+                ("--drop-heard", "build" | "check" | "status") => &mut drop_heard,
+                ("--map", "build" | "check" | "status") => &mut map,
+                ("--build-report", "excerpt") => &mut build_report,
+                ("--from", "excerpt") => &mut from,
+                ("--audio", "excerpt" | "transcript") => &mut audio,
+                ("--selection", "excerpt") => &mut selection,
+                ("--lines", "excerpt") => &mut lines,
                 _ => return Err(invalid(format!("未対応の引数 {flag}\n{HELP}"))),
             };
             if slot.is_some() {
@@ -349,53 +381,91 @@ impl Arguments {
             }
             *slot = Some(args.value().ok_or_else(|| invalid(HELP))?.into());
         }
-        if options.map.is_some()
-            && options.edit.is_none()
-            && command != Command::Status
-            && options.check_build_reports.is_empty()
-        {
+        if map.is_some() && edit.is_none() && name != "status" && check_build_reports.is_empty() {
             return Err(invalid("--map には --edit が必要です"));
         }
-        if options.drop_heard.is_some() && options.edit.is_none() {
+        if drop_heard.is_some() && edit.is_none() {
             return Err(invalid("--drop-heard には対象の --edit が必要です"));
         }
-        let valid = match command {
-            Command::Analyze => options.out.is_some(),
-            Command::Build => options.edit.is_some() && options.map.is_some(),
-            Command::Check if !options.check_build_reports.is_empty() => {
-                options.audition_cache.is_none() && !options.require_se_audition
+        let command = match name {
+            "analyze" => Command::Analyze {
+                out: out.ok_or_else(|| invalid(HELP))?,
+                asr_transcript,
+            },
+            "build" if edit.is_some() && map.is_some() => Command::Build,
+            "check"
+                if match (check_build_reports.is_empty(), edit.is_some()) {
+                    (false, _) => audition_cache.is_none() && !require_se_audition,
+                    (true, true) => map.is_some(),
+                    (true, false) => analysis.is_none(),
+                } =>
+            {
+                Command::Check
             }
-            Command::Check if options.edit.is_some() => options.map.is_some(),
-            Command::Check => options.analysis.is_none(),
-            Command::Excerpt => {
-                let from = options.from.as_deref().and_then(Path::to_str);
-                if options.asr_transcript.is_some() && from != Some("final") {
+            "excerpt" => {
+                let source = from.as_deref().and_then(Path::to_str);
+                if asr_transcript.is_some() && source != Some("final") {
                     return Err(invalid("excerpt --asr-transcript requires --from final"));
                 }
-                options.out.is_some()
-                    && options.tracks.len() == 1
-                    && options.selection.is_some() != options.lines.is_some()
-                    && match from {
-                        Some("build") => options.analysis.is_none() && options.audio.is_none(),
-                        Some("source") => options.build_report.is_none() && options.audio.is_none(),
-                        Some("final") => {
-                            options.audio.is_some()
-                                && options.analysis.is_none()
-                                && options.build_report.is_none()
+                if tracks.len() != 1 {
+                    return Err(invalid(HELP));
+                }
+                let selection = match (selection, lines) {
+                    (Some(path), None) => ExcerptSelection::File(path),
+                    (None, Some(range)) => ExcerptSelection::Lines(
+                        range
+                            .into_os_string()
+                            .into_string()
+                            .map_err(|_| invalid(HELP))?,
+                    ),
+                    _ => return Err(invalid(HELP)),
+                };
+                let source = match source {
+                    Some("build") if analysis.is_none() && audio.is_none() => {
+                        ExcerptSource::Build {
+                            report: build_report,
                         }
-                        _ => false,
                     }
+                    Some("source") if build_report.is_none() && audio.is_none() => {
+                        ExcerptSource::Source
+                    }
+                    Some("final") if analysis.is_none() && build_report.is_none() => {
+                        ExcerptSource::Final {
+                            audio: audio.ok_or_else(|| invalid(HELP))?,
+                            asr_transcript,
+                        }
+                    }
+                    _ => return Err(invalid(HELP)),
+                };
+                Command::Excerpt {
+                    out: out.ok_or_else(|| invalid(HELP))?,
+                    source,
+                    selection,
+                }
             }
-            Command::Transcript => {
-                options.out.is_some() && options.audio.is_some() && options.tracks.len() == 1
-            }
-            Command::Status => true,
+            "transcript" if tracks.len() == 1 => Command::Transcript {
+                out: out.ok_or_else(|| invalid(HELP))?,
+                audio: audio.ok_or_else(|| invalid(HELP))?,
+                asr_transcript,
+            },
+            "status" => Command::Status,
+            _ => return Err(invalid(HELP)),
         };
-        if valid {
-            Ok(options)
-        } else {
-            Err(invalid(HELP))
-        }
+        Ok(Self {
+            work: work.into(),
+            command,
+            analysis,
+            edit,
+            map,
+            drop_heard,
+            tracks,
+            jobs,
+            check_build_reports,
+            audition_cache,
+            require_se_audition,
+            draft,
+            final_asr,
+        })
     }
 }
 
@@ -429,7 +499,7 @@ pub(super) fn frame_range(flag: &str, value: Option<&str>) -> io::Result<[i64; 2
 
 #[cfg(test)]
 mod tests {
-    use super::{Arguments, Command};
+    use super::Arguments;
     use crate::commands::cli_args::parse_step_offsets;
 
     fn parse(words: &str) -> std::io::Result<Arguments> {
@@ -443,6 +513,19 @@ mod tests {
 
     #[test]
     fn external_excerpt_requires_final() {
+        for tail in [
+            "--from other --lines 1-2",
+            "--from source",
+            "--from source --lines 1-2 --selection S",
+        ] {
+            assert_eq!(
+                parse(&format!("excerpt W --track T --out out {tail}"))
+                    .err()
+                    .unwrap()
+                    .to_string(),
+                super::HELP
+            );
+        }
         for from in ["build", "source"] {
             let err=parse(&format!("excerpt work --track Tr1 --from {from} --lines 1-2 --out clips --asr-transcript response.json")).err().unwrap();
             assert!(err.to_string().contains("requires --from final"));
@@ -507,7 +590,6 @@ mod tests {
             );
         }
         assert_eq!(parse("check work").unwrap().jobs, None);
-        assert_eq!(Command::Analyze.stage(), "analyze");
     }
 
     #[test]
@@ -530,7 +612,6 @@ mod tests {
         ] {
             let parsed = parse(&command).unwrap();
             assert_eq!(parsed.check_build_reports.len(), count);
-            assert!(parsed.build_report.is_none());
         }
         assert!(parse(&format!(
             "{first} --build-report out/Tr1/build/build-report.json"

@@ -28,6 +28,8 @@ use crate::workflow::{OutcomeReason, Status};
 use otohane_audio::output::wav::{append_pcm24, pcm24_wave_header, riff_padding};
 use serde::{Deserialize, Serialize};
 
+const REPORT_SCHEMA: &str = "otohane.excerpt-report.v1";
+
 pub(super) const REPORT: &str = "excerpt-report.json";
 
 pub(super) struct Target {
@@ -579,7 +581,7 @@ fn inventory(root: &Path) -> io::Result<Inventory> {
         return Ok(Inventory::new());
     };
     let report: ReportInventory = read_json(&path)?;
-    if report.schema != "otohane.excerpt-report.v1" {
+    if report.schema != REPORT_SCHEMA {
         return Err(invalid("抜粋レポートの形式が不正です"));
     }
     let mut files = Inventory::from([(REPORT.into(), Some(hash))]);
@@ -602,7 +604,8 @@ fn write_report(out: &Path, report: &Value) -> io::Result<()> {
 
 pub(super) fn blocks(report_path: &Path, range: &str, out: &Path) -> io::Result<Outcome> {
     let report = crate::pass::probe_build(report_path)?;
-    let bytes = crate::pass::read(&report_path.with_file_name("timeline.json"))?;
+    let timeline_path = report_path.with_file_name("timeline.json");
+    let bytes = crate::pass::read(&timeline_path)?;
     if ContentHash::of(&bytes) != report.timeline_sha256 {
         return Err(invalid("excerpt timeline digest differs from build report"));
     }
@@ -628,16 +631,13 @@ pub(super) fn blocks(report_path: &Path, range: &str, out: &Path) -> io::Result<
     let span = timeline.excerpt(&first, &last)?;
     let audio = report_path.with_file_name("mix.wav");
     let name = format!("L{first}-{last}.wav");
-    let timeline_path = report_path.with_file_name("timeline.json");
     let delivery = FileSet::begin(
         out,
         LAYOUT,
         [audio.as_path(), report_path, &timeline_path],
         [REPORT.into(), name.clone().into()].into(),
     )?;
-    let staged_path = delivery.directory().join(&name);
-    let mut staged = fs::File::create(&staged_path)?;
-    with_pcm_wav(&audio, report.mix_sha256, |reader| {
+    let sha = with_pcm_wav(&audio, report.mix_sha256, |reader| {
         let info = reader.info();
         if info.frames != timeline.program_frames as u64
             || info.sample_rate != timeline.program_clock
@@ -645,11 +645,10 @@ pub(super) fn blocks(report_path: &Path, range: &str, out: &Path) -> io::Result<
         {
             return Err(invalid("excerpt mix differs from timeline geometry"));
         }
-        write_wav(reader, span, None, |bytes| staged.write_all(bytes))
+        write_clip(delivery.directory(), &name, reader, span, None)
     })?;
-    let sha = otohane_io::snapshot::hash_path(&staged_path)?;
     let path = out.join(&name);
-    let doc = json!({"schema":"otohane.excerpt-report.v1","from":"build","status":"complete","build_id":report.id.to_hex(),"timeline_sha256":report.timeline_sha256.to_hex(),"audio":{"sha256":report.mix_sha256.to_hex()},"clips":[{"from":first,"to":last,"file":name,"sha256":sha,"program":span,"status":"published"}]});
+    let doc = json!({"schema":REPORT_SCHEMA,"from":"build","status":"complete","build_id":report.id.to_hex(),"timeline_sha256":report.timeline_sha256.to_hex(),"audio":{"sha256":report.mix_sha256.to_hex()},"clips":[{"from":first,"to":last,"file":name,"sha256":sha,"program":span,"status":"published"}]});
     write_report(delivery.directory(), &doc)?;
     delivery.commit()?;
     Ok(Outcome {
@@ -659,18 +658,21 @@ pub(super) fn blocks(report_path: &Path, range: &str, out: &Path) -> io::Result<
     })
 }
 
-struct WrittenClip {
-    plan: Plan,
-    name: String,
-    sha256: String,
-}
-
-struct MeasuredClips {
-    info: otohane_io::audio::AudioInfo,
-    levels: Levels,
-    written: Vec<WrittenClip>,
-    rows: Vec<Value>,
-    reasons: Vec<OutcomeReason>,
+fn write_clip(
+    stage: &Path,
+    name: &str,
+    reader: &mut AudioReader,
+    range: [i64; 2],
+    fades: Option<&Plan>,
+) -> io::Result<String> {
+    let mut file = fs::File::create_new(stage.join(name))?;
+    let mut hash = Sha256::new();
+    write_wav(reader, range, fades, |bytes| {
+        file.write_all(bytes)?;
+        hash.update(bytes);
+        Ok(())
+    })?;
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 pub(super) fn run_with_fade(
@@ -716,13 +718,11 @@ pub(super) fn run_with_fade(
             .collect(),
     )?;
     let stage = delivery.directory();
-    let MeasuredClips {
-        info,
-        levels,
-        written,
-        rows: mut report_clips,
-        mut reasons,
-    } = with_pcm_wav(&target.audio, target.sha256, |reader| {
+    let mut reasons = Vec::new();
+    let mut review = Vec::new();
+    let mut artifacts = Vec::new();
+    let mut report_clips = Vec::new();
+    let (info, levels) = with_pcm_wav(&target.audio, target.sha256, |reader| {
         let info = reader.info();
         let channels = info.channels as usize;
         let frames = i64::try_from(info.frames).or_invalid()?;
@@ -739,81 +739,47 @@ pub(super) fn run_with_fade(
             meter.finish().ok_or_else(|| invalid("切る音が空です"))?
         };
 
-        let mut plans = Vec::new();
-        let mut report_clips = Vec::new();
-        let mut reasons = Vec::new();
         for clip in &inputs.selection.clips {
-            match plan_clip(clip, &lines, frames, &levels, info.sample_rate, fade) {
-                Ok(plan) => plans.push(plan),
+            let plan = match plan_clip(clip, &lines, frames, &levels, info.sample_rate, fade) {
+                Ok(plan) => plan,
                 Err(reason) => {
                     reasons.push(OutcomeReason::RequiredMissing(format!(
                         "excerpt.{}.{reason}",
                         clip.id
                     )));
-                    report_clips.push(json!({
-                        "id": clip.id, "status": "not_made", "reason": reason, "note": clip.note,
-                    }));
+                    report_clips.push(
+                        json!({"id":clip.id,"status":"not_made","reason":reason,"note":clip.note}),
+                    );
+                    continue;
                 }
-            }
-        }
-
-        let mut written = Vec::new();
-        for plan in plans {
+            };
             let name = format!("{}.wav", plan.clip.id);
-            let mut file = fs::File::create_new(stage.join(&name))?;
-            let mut hash = Sha256::new();
-            write_wav(
+            let sha256 = write_clip(
+                stage,
+                &name,
                 reader,
                 [plan.start.frame, plan.end.frame],
                 Some(&plan),
-                |bytes| {
-                    file.write_all(bytes)?;
-                    hash.update(bytes);
-                    Ok(())
-                },
             )?;
-            let sha = format!("{:x}", hash.finalize());
-            written.push(WrittenClip {
-                plan,
-                name,
-                sha256: sha,
-            });
+            let status = if plan.review.is_empty() {
+                "published"
+            } else {
+                review.extend(review_reasons(&plan));
+                "review"
+            };
+            artifacts.push(inputs.out.join(&name));
+            report_clips.push(clip_row(&plan, status, &name, &sha256));
         }
-        Ok(MeasuredClips {
-            info,
-            levels,
-            written,
-            rows: report_clips,
-            reasons,
-        })
+        Ok((info, levels))
     })?;
-    let mut artifacts = Vec::new();
-    for WrittenClip { plan, name, sha256 } in written {
-        let path = inputs.out.join(&name);
-        let status = if plan.review.is_empty() {
-            "published"
-        } else {
-            reasons.extend(review_reasons(&plan));
-            "review"
-        };
-        artifacts.push(path);
-        report_clips.push(clip_row(&plan, status, &name, &sha256));
-    }
-    let order: BTreeMap<&str, usize> = inputs
-        .selection
-        .clips
-        .iter()
-        .enumerate()
-        .map(|(i, clip)| (clip.id.as_str(), i))
-        .collect();
-    report_clips.sort_by_key(|clip| order.get(clip["id"].as_str().unwrap_or("")).copied());
+    reasons.extend(review);
     let status = if reasons.is_empty() {
         Status::Complete
     } else {
         Status::Incomplete
     };
     let report = json!({
-        "schema": "otohane.excerpt-report.v1",
+        "schema": REPORT_SCHEMA,
         "status": status,
         "from": target.from,
         "audio": {"path": target.audio, "sha256": target.sha256.to_hex(), "sample_rate": info.sample_rate,
@@ -822,7 +788,7 @@ pub(super) fn run_with_fade(
         "analysis_id": target.analysis_id,
         "snapshot_sha256": inputs.snapshot_sha256,
         "script_sha256": inputs.script.sha256,
-        "selection_sha256": inputs.selection.sha256,
+        "selection_sha256": inputs.selection.file.as_ref().map(|file| &file.sha256),
         "levels": {"window_frames": levels.window, "floor_db": levels.floor_db, "quiet_below_db": levels.quiet_below_db},
         "clips": report_clips,
     });

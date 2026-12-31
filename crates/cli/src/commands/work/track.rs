@@ -7,8 +7,8 @@ impl Runner<'_> {
         attempt: Option<&Attempt>,
     ) -> Result<ComputedTrack, VoicePassError> {
         let state = self.state_path(track);
-        Ok(match self.args.command {
-            Command::Analyze => {
+        Ok(match &self.args.command {
+            Command::Analyze { .. } => {
                 let mut artifacts = Vec::new();
                 let mut pending_analysis = Vec::new();
                 let lanes = track.lanes();
@@ -47,8 +47,12 @@ impl Runner<'_> {
                     pending_build: None,
                 }
             }
-            Command::Excerpt => {
-                let outcome = self.excerpt(track, &state)?;
+            Command::Excerpt {
+                source,
+                selection,
+                out,
+            } => {
+                let outcome = self.excerpt(track, &state, source, selection, out)?;
                 ComputedTrack::from_result(TrackResult::new(
                     track,
                     outcome.status,
@@ -56,7 +60,9 @@ impl Runner<'_> {
                     outcome.artifacts,
                 ))
             }
-            Command::Transcript => ComputedTrack::from_result(self.transcript(track)?),
+            Command::Transcript { out, .. } => {
+                ComputedTrack::from_result(self.transcript(track, out)?)
+            }
             Command::Status => {
                 ComputedTrack::from_result(self.publication_result(track, &state, false, attempt)?)
             }
@@ -226,7 +232,7 @@ impl Runner<'_> {
             }
         }
         let external = inputs::track_file(
-            self.args.asr_transcript.as_deref(),
+            self.args.command.asr_transcript(),
             track,
             "transcript.json",
             true,

@@ -255,7 +255,7 @@ pub(super) fn build_input_failure(args: &Arguments, work: &Work, error: &VoicePa
         .filter(|track| args.tracks.is_empty() || args.tracks.contains(&track.name))
         .map(|track| {
             let reasons = vec![error.outcome_reason()];
-            let mut result = TrackResult::failed(track, args.command, error);
+            let mut result = TrackResult::failed(track, &args.command, error);
             result.acceptance_inspection =
                 pass::unmeasured_fallback(None, None, &reasons, "build_input_failed").ok();
             result

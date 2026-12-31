@@ -553,6 +553,65 @@ fn excerpt_final_does_not_publish_a_clip_missing_an_inner_line() {
 }
 
 #[test]
+fn excerpt_report_preserves_selection_and_reason_order() {
+    use std::ffi::OsStr;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let ranges = [[19200, 48000], [90000, 120000], [211200, 240000]];
+    excerpt_final_lines(
+        root,
+        &[
+            "おはようございます",
+            "こんにちは",
+            "こんばんは",
+            "おやすみなさい",
+        ],
+        &[Some(ranges[0]), Some(ranges[1]), None, Some(ranges[2])],
+        6 * i64::from(RATE),
+        tone(&ranges),
+        "1-3",
+        2,
+    );
+    let selection = root.join("selection.json");
+    write_json(
+        &selection,
+        &json!({"schema":"otohane.excerpt-selection.v1","script_sha256":file_sha(&root.join("script.txt")),"clips":[{"id":"first","from":1,"to":1},{"id":"missing","from":3,"to":3},{"id":"review","from":1,"to":4}]}),
+    );
+    let audio = root.join("edit.wav");
+    let out = root.join("multiple");
+    let command = recording_env_command(root.join("recording.json"));
+    let args: &[&OsStr] = &os_args![
+        "--track",
+        "Tr1",
+        "--from",
+        "final",
+        "--audio",
+        audio,
+        "--selection",
+        selection,
+        "--out",
+        out
+    ];
+    let result = cli_report(command, root, root, "excerpt", args, 2);
+    let doc = read_json(out.join("excerpt-report.json"));
+    assert_eq!(
+        array(&doc["clips"])
+            .iter()
+            .map(|row| (row["id"].as_str().unwrap(), row["status"].as_str().unwrap()))
+            .collect::<Vec<_>>(),
+        [
+            ("first", "published"),
+            ("missing", "not_made"),
+            ("review", "review")
+        ]
+    );
+    assert_eq!(
+        result["reasons"],
+        json!([{"kind":"required_missing","detail":"excerpt.missing.line_unpositioned:3:no_read"},{"kind":"review","detail":"excerpt.review.inner_line_missing:3"}])
+    );
+}
+
+#[test]
 fn excerpt_final_asks_review_when_lines_abut_without_fade_room() {
     for gap in [0, 1] {
         let dir = tempfile::tempdir().unwrap();

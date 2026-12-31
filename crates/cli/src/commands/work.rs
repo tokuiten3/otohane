@@ -46,7 +46,7 @@ use inputs::{
 use publication::{PendingBuild, PublicationStaging};
 
 use super::{
-    arguments::{Arguments, Command, HELP},
+    arguments::{Arguments, Command},
     audition_se,
     recording::{program_clock, Settings},
     report::{Report, TrackResult},
@@ -138,7 +138,7 @@ pub(super) fn run(
 ) -> Result<Report, VoicePassError> {
     reset_runner_metrics();
     let work_root = fs::canonicalize(&args.work)?;
-    let mut work = match &args.audio {
+    let mut work = match args.command.finished_audio() {
         Some(audio) => Work::load_final_excerpt(&work_root, &args.tracks[0], audio)?,
         None => Work::load(&work_root)?,
     };
@@ -179,8 +179,8 @@ pub(super) fn run(
         )
         .into());
     }
-    if let Some(path) = &args.asr_transcript {
-        if args.audio.is_some() {
+    if let Some(path) = args.command.asr_transcript() {
+        if args.command.finished_audio().is_some() {
             if !path.symlink_metadata()?.is_file() {
                 return Err(invalid("--asr-transcript requires a single regular file").into());
             }
@@ -231,7 +231,7 @@ pub(super) fn run(
     } else {
         effective_jobs(args.jobs, selected.len())
     };
-    let cloud_sources = (args.command == Command::Analyze
+    let cloud_sources = (matches!(args.command, Command::Analyze { .. })
         && jobs.get() > 1
         && settings
             .acquisition
@@ -243,10 +243,8 @@ pub(super) fn run(
         Some((_, sources)) => otohane_foundation::execution::ObservationOrder::by_sources(sources),
         None => otohane_foundation::execution::ObservationOrder::new(),
     };
-    let analysis_base = if args.command == Command::Analyze {
-        args.out
-            .clone()
-            .ok_or_else(|| invalid("--out is required"))?
+    let analysis_base = if let Command::Analyze { out, .. } = &args.command {
+        out.clone()
     } else {
         args.analysis
             .clone()
@@ -301,7 +299,7 @@ pub(super) fn run(
                 otohane_foundation::execution::track_observation_guard(&observation_order, index);
             let attempt = attempts[index].as_ref();
             let mut computed = runner.track(track, attempt).unwrap_or_else(|error| {
-                let mut result = TrackResult::failed(track, args.command, &error);
+                let mut result = TrackResult::failed(track, &args.command, &error);
                 result.last_attempt = attempt.cloned();
                 ComputedTrack::from_result(result)
             });

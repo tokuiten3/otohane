@@ -21,9 +21,14 @@ pub struct Clip {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection {
-    pub sha256: Option<String>,
-    pub script_sha256: Option<String>,
+    pub file: Option<SelectionFile>,
     pub clips: Vec<Clip>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectionFile {
+    pub sha256: String,
+    pub script_sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -119,8 +124,10 @@ impl Selection {
             })
             .collect::<std::io::Result<Vec<_>>>()?;
         Ok(Self {
-            sha256: Some(format!("{:x}", Sha256::digest(&bytes))),
-            script_sha256: Some(raw.script_sha256),
+            file: Some(SelectionFile {
+                sha256: format!("{:x}", Sha256::digest(&bytes)),
+                script_sha256: raw.script_sha256,
+            }),
             clips: checked(clips)?,
         })
     }
@@ -140,8 +147,7 @@ impl Selection {
                 .ok_or_else(|| invalid("--lines must be <from>-<to>"))
         };
         Ok(Self {
-            sha256: None,
-            script_sha256: None,
+            file: None,
             clips: checked(vec![Clip {
                 id: format!("L{from}-{to}"),
                 from: parse(from, "start")?,
