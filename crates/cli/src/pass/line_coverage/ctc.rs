@@ -282,6 +282,9 @@ fn asr_window_inconclusive(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pass::line_coverage::measure;
+    use crate::pass::test_support::{spans, DialogueFixture};
+    use otohane_plan::observation::AsrPositionEvidence::ProviderVerified;
 
     #[test]
     fn short_or_long_ctc_readings_are_rejected() {
@@ -308,5 +311,65 @@ mod tests {
             ctc_reading_rejection(10, 1.0, None),
             Some(Reason::CtcReadingLengthUnavailable)
         );
+    }
+
+    #[test]
+    fn an_unmeasured_window_withholds_the_missing_verdict() {
+        let readings = [
+            (0, 48_000, "まみむ"),
+            (96_000, 144_000, "まみむ"),
+            (240_000, 288_000, "めもや"),
+        ];
+        let mut fixture = DialogueFixture::new(
+            288_000,
+            &["まみむ", "さしすせそ", "めもや"],
+            &readings.map(|(start, end, text)| (start, end, ProviderVerified, text)),
+            &readings.map(|(start, end, _)| (start, end)),
+            &["-", "a", "s", "*"],
+            |_| 0,
+            None,
+            &[("L1", &[0]), ("L1", &[1]), ("L3", &[2])],
+        );
+        fixture
+            .local
+            .line_romanizations
+            .insert("L2".into(), "sasasasa".into());
+        let mut rows = measure(
+            &fixture.track,
+            &fixture.asr,
+            &fixture.coarse,
+            Some(&fixture.local),
+            &[],
+        )
+        .unwrap()
+        .rows;
+        assert_eq!(
+            (rows[1].status, rows[1].reason),
+            (Status::Missing, Reason::AsrUnboundCtcNoMatch)
+        );
+        assert_eq!(
+            rows[1].ctc.as_ref().unwrap().window_source_frames,
+            [48_000, 96_000]
+        );
+
+        let transcript = fixture.asr.asr().unwrap();
+        for covered in [
+            [(0, 192_000), (240_000, 288_000)],
+            [(0, 48_000), (96_000, 288_000)],
+        ] {
+            let partial = AsrTranscript {
+                coverage: spans(transcript.coverage.clock(), &covered),
+                ..transcript.clone()
+            };
+            rows[1].status = Status::Uncertain;
+            rows[1].reason = Reason::NoUniqueAsrBinding;
+            rows[1].ctc = None;
+            check_unbound_readings(&fixture.track, &partial, &fixture.local, &mut rows).unwrap();
+            assert_eq!(
+                (rows[1].status, rows[1].reason),
+                (Status::Uncertain, Reason::NoUniqueAsrBinding)
+            );
+            assert!(rows[1].ctc.is_none());
+        }
     }
 }
