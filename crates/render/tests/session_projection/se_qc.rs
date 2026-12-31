@@ -1,5 +1,5 @@
 use super::fixtures::{
-    binary, catalog_wave, configure, full_voice_ir, place_once, prepare, repeated,
+    binary, catalog_wave, configure, full_voice_ir, place_once, prepare, render, repeated,
 };
 use super::test_wave::wave_samples;
 use otohane_plan::interval::{AssetRange, DisjointSpans, ProgramRange, SourceRange};
@@ -12,7 +12,7 @@ fn rendered_se_qc_detects_local_oversize_silent_crops_and_quiet_switches() {
     use otohane_plan::{decisions::Severity, measurement::MeasurementState};
     use otohane_render::{
         dialogue_qc::DialogueEvidence,
-        program::{archive_se_levels, check_archived_se_levels, render_program},
+        program::{archive_se_levels, check_archived_se_levels},
     };
 
     let binary = binary();
@@ -101,7 +101,7 @@ fn rendered_se_qc_detects_local_oversize_silent_crops_and_quiet_switches() {
             .unwrap();
         let output = work.join(name);
         let sc = output.join("soundcraft");
-        let rendered = render_program(&track, &ir, work, &binary, &output).unwrap();
+        let rendered = render(&track, &ir, work, &binary, &output).unwrap();
         let results = archive_se_levels(
             &track.snapshot,
             &ir,

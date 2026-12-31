@@ -9,7 +9,7 @@ use crate::soundcraft::native::render::{
     render_soundcraft_projection, ProjectionBinding, ProjectionRender,
 };
 use otohane_io::se_rate::timeline_rate_media;
-use otohane_io::{filesystem::publish_directory, se::Asset, timeline, work::PreparedTrack};
+use otohane_io::{se::Asset, work::PreparedTrack};
 use otohane_plan::{
     gain_plan::split_net_gains,
     se::{resampled_length, resampled_offset, SePlacement},
@@ -18,7 +18,10 @@ use otohane_plan::{
     timeline::TimelineIr,
 };
 
-use crate::voice_lanes::{voice_lanes, voice_lanes_for_work, voice_projection, VoiceLane};
+use crate::{
+    invalid,
+    voice_lanes::{voice_projection, VoiceLane},
+};
 
 mod layout;
 mod pan;
@@ -37,90 +40,11 @@ pub struct ProgramRender {
     pub se_report: SeRenderReport,
 }
 
-#[doc(hidden)]
-pub struct ProgramProjection {
-    pub projection: SessionProjection,
-    _converted: tempfile::TempDir,
-}
-
-#[doc(hidden)]
-pub fn project_program(
-    track: &PreparedTrack,
-    ir: &TimelineIr,
-    work_root: &Path,
-    output: &Path,
-) -> io::Result<ProgramProjection> {
-    let snapshot = &track.snapshot;
-    let ir_sha = timeline::encode(snapshot, ir)?.sha256;
-    let lanes = voice_lanes(snapshot, work_root)?;
-    let mut project = voice_projection(snapshot, ir, &lanes)?;
-    let parent = output
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    fs::create_dir_all(parent)?;
-    let converted = tempfile::Builder::new()
-        .prefix(".otohane-se-rate-")
-        .tempdir_in(parent)?;
-    let mut se_report = SeRenderReport::new(snapshot.identity(), ir_sha);
-    add_effects(
-        track,
-        ir,
-        &mut project,
-        &mut se_report,
-        |asset, rate, placement, pan| source_media(asset, rate, placement, pan, converted.path()),
-    )?;
-    Ok(ProgramProjection {
-        projection: project,
-        _converted: converted,
-    })
-}
-
-pub fn render_program(
-    track: &PreparedTrack,
-    ir: &TimelineIr,
-    work_root: &Path,
-    binary: &Path,
-    output: &Path,
-) -> io::Result<ProgramRender> {
-    let work = otohane_io::work::Work::load(work_root)?;
-    let lanes = voice_lanes_for_work(&track.snapshot, &work)?;
-    let ir_sha = timeline::encode(&track.snapshot, ir)?.sha256;
-    publish_render(output, |stage| {
-        let result = render_session(
-            track,
-            ir,
-            &lanes,
-            binary,
-            &stage.join("soundcraft"),
-            ir_sha,
-            None,
-            |_| {},
-        )?;
-        if !ir.se().is_empty() {
-            report::write(&stage.join("build-report.json"), &result.se_report)?;
-        }
-        Ok(result)
-    })
-}
-
-pub(crate) fn publish_render<T>(
-    output: &Path,
-    write: impl FnOnce(&Path) -> io::Result<T>,
-) -> io::Result<T> {
-    let mut rendered = None;
-    publish_directory(output, |stage| {
-        rendered = Some(write(stage)?);
-        Ok(())
-    })?;
-    rendered.ok_or_else(|| invalid("missing published render"))
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "The destination, cache and stage reporter are independent of the planned render"
 )]
-pub(crate) fn render_session(
+pub fn render_session(
     track: &PreparedTrack,
     ir: &TimelineIr,
     lanes: &[VoiceLane<'_>],
@@ -143,15 +67,7 @@ pub(crate) fn render_session(
         )?)
     };
     if let Some(converted) = &converted {
-        add_effects(
-            track,
-            ir,
-            &mut project,
-            &mut se_report,
-            |asset, rate, placement, pan| {
-                source_media(asset, rate, placement, pan, converted.path())
-            },
-        )?;
+        add_effects(track, ir, &mut project, &mut se_report, converted.path())?;
     }
     set_stage(BuildStage::SoundCraft);
     let soundcraft = render_soundcraft_projection(
@@ -173,7 +89,10 @@ pub(crate) fn render_session(
         manifest["pan_mapping"] = se_report.pan_mapping.clone();
         manifest["placement_sources"] =
             serde_json::to_value(&se_report.placement_sources).map_err(invalid)?;
-        report::write(&soundcraft_path.join("render-manifest.json"), &manifest)?;
+        fs::write(
+            soundcraft_path.join("render-manifest.json"),
+            serde_json::to_vec_pretty(&manifest).map_err(invalid)?,
+        )?;
     }
     Ok(ProgramRender {
         soundcraft,
@@ -190,13 +109,7 @@ pub fn project_speaker_effects(
     hash: ContentHash,
 ) -> io::Result<SeRenderReport> {
     let mut report = SeRenderReport::new(snapshot, hash);
-    add_effects(
-        track,
-        ir,
-        project,
-        &mut report,
-        |asset, rate, placement, pan| source_media(asset, rate, placement, pan, media_dir),
-    )?;
+    add_effects(track, ir, project, &mut report, media_dir)?;
     Ok(report)
 }
 
@@ -205,12 +118,7 @@ fn add_effects(
     ir: &TimelineIr,
     project: &mut SessionProjection,
     report: &mut SeRenderReport,
-    mut media_for: impl FnMut(
-        &Asset,
-        SampleRate,
-        &str,
-        f64,
-    ) -> io::Result<(SeMediaReference, Option<serde_json::Value>)>,
+    media_dir: &Path,
 ) -> io::Result<()> {
     let rate = ir.clock().rate();
     let lanes = layout::assign(track, ir, project.tracks.len())?;
@@ -245,8 +153,13 @@ fn add_effects(
             let media_id = match media.entry((asset_id, effect.pan().value().to_bits())) {
                 std::collections::btree_map::Entry::Occupied(existing) => existing.into_mut(),
                 std::collections::btree_map::Entry::Vacant(entry) => {
-                    let (reference, conversion) =
-                        media_for(bound, rate, effect.id().as_str(), effect.pan().value())?;
+                    let (reference, conversion) = source_media(
+                        bound,
+                        rate,
+                        effect.id().as_str(),
+                        effect.pan().value(),
+                        media_dir,
+                    )?;
                     if let Some(conversion) = conversion {
                         report.conversion(
                             reference.media_id.strip_prefix("se:").unwrap_or(asset_id),
@@ -409,5 +322,3 @@ fn media_reference(
         channels: asset.channels.into(),
     })
 }
-
-use crate::invalid;

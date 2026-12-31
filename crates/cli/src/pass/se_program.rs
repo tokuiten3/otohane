@@ -400,6 +400,7 @@ mod single_speaker_pan_override_tests {
         time::{Clock, Program, Source},
         timeline::{ClipRequest, ItemRequest},
     };
+    use otohane_render::projection::session::SessionProjection;
     use std::path::Path;
 
     fn write_mono_sine(path: &Path, frames: usize, amplitude: f64) {
@@ -743,13 +744,30 @@ mod single_speaker_pan_override_tests {
                 plan(&prepared, &ready, ir, None, &BTreeMap::new(), evidence).expect("plan se");
             assert_eq!(planned.ir.se()[0].pan().value(), pan_val);
 
-            let out = root.join("out");
-            let projected =
-                otohane_render::program::project_program(&prepared, &planned.ir, root, &out)
-                    .expect("project program");
-            assert_eq!(projected.projection.se_media.len(), 1);
-            let media_path = std::path::PathBuf::from(&projected.projection.se_media[0].path);
-            stereo_channel_rms(&media_path)
+            let mut project = SessionProjection {
+                sample_rate: 48_000,
+                program_frame_count: planned.ir.length().into(),
+                media: vec![],
+                tracks: vec![],
+                regions: vec![],
+                se_media: vec![],
+                se_tracks: vec![],
+                se_regions: vec![],
+                global_output_gain_db: 0.0,
+            };
+            let media_dir = root.join("media");
+            std::fs::create_dir(&media_dir).expect("create media directory");
+            otohane_render::program::project_speaker_effects(
+                &prepared,
+                &planned.ir,
+                &mut project,
+                &media_dir,
+                prepared.snapshot.identity(),
+                prepared.snapshot.identity(),
+            )
+            .expect("project effects");
+            assert_eq!(project.se_media.len(), 1);
+            stereo_channel_rms(Path::new(&project.se_media[0].path))
         };
 
         let (right_l, right_r) = run(0.5);

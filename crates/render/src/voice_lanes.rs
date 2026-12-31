@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::{
     invalid,
@@ -64,14 +64,6 @@ impl<'a> VoiceLane<'a> {
     pub fn role(&self) -> &'static str {
         self.role.name()
     }
-}
-
-pub(crate) fn voice_lanes<'a>(
-    snapshot: &'a InputSnapshot,
-    work_root: &Path,
-) -> std::io::Result<Vec<VoiceLane<'a>>> {
-    let work = Work::load(work_root)?;
-    voice_lanes_for_work(snapshot, &work)
 }
 
 pub fn voice_lanes_for_work<'a>(

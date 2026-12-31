@@ -1,4 +1,4 @@
-use super::fixtures::{background_noise, binary, configure, prepare, timeline};
+use super::fixtures::{background_noise, binary, configure, prepare, timeline_ir};
 use super::test_wave::wave_samples;
 use otohane_plan::bundle::SourceMaterial;
 use otohane_plan::interval::{DisjointSpans, SourceRange};
@@ -56,7 +56,7 @@ fn check_rendered_join(root: &Path, binary: &Path, polarity: [i16; 2]) {
         DisjointSpans::empty(clock),
     )
     .unwrap();
-    let ir = timeline(
+    let ir = timeline_ir(
         material,
         0.0,
         &[("before", 0, 192_000), ("after", 288_000, 480_000)],

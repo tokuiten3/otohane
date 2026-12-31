@@ -1,12 +1,21 @@
 use std::{fs, path::Path, sync::Arc};
 
-use otohane_io::se::CatalogEntry;
+use otohane_io::{
+    se::CatalogEntry,
+    timeline,
+    work::{PreparedTrack, Work},
+};
 use otohane_plan::{
     bundle::{ChannelBundle, Channels, MediaAsset, MediaId, SourceMaterial},
     interval::{AssetRange, DisjointSpans, ProgramRange, SourceRange},
     se::{GainDb, Pan, SeAsset, SePlacement, SePlacementId},
     time::{Clock, ProgramFrame, SampleRate},
     timeline::{ClipRequest, ItemRequest, SeamRequest, TimelineIr},
+};
+
+use otohane_render::{
+    program::{render_session, ProgramRender},
+    voice_lanes::voice_lanes_for_work,
 };
 
 use super::test_wave::wave_samples;
@@ -16,7 +25,30 @@ pub(super) fn binary() -> std::path::PathBuf {
         .expect("set SOUNDCRAFT_TEST_BINARY")
         .into()
 }
-pub(super) fn prepare(work: &Path, catalog: &[CatalogEntry]) -> otohane_io::work::PreparedTrack {
+pub(super) fn render(
+    track: &PreparedTrack,
+    ir: &TimelineIr,
+    work: &Path,
+    binary: &Path,
+    output: &Path,
+) -> std::io::Result<ProgramRender> {
+    let work = Work::load(work)?;
+    let lanes = voice_lanes_for_work(&track.snapshot, &work)?;
+    let ir_sha256 = timeline::encode(&track.snapshot, ir)?.sha256;
+    fs::create_dir(output)?;
+    render_session(
+        track,
+        ir,
+        &lanes,
+        binary,
+        &output.join("soundcraft"),
+        ir_sha256,
+        None,
+        |_| {},
+    )
+}
+
+pub(super) fn prepare(work: &Path, catalog: &[CatalogEntry]) -> PreparedTrack {
     prepare_with_sync(work, catalog, None)
 }
 
@@ -24,11 +56,8 @@ pub(super) fn prepare_with_sync(
     work: &Path,
     catalog: &[CatalogEntry],
     sync_profile: Option<otohane_dsp::synchronization::SyncProfile>,
-) -> otohane_io::work::PreparedTrack {
-    use otohane_io::{
-        snapshot::ProfileInput,
-        work::{PrepareOptions, Work},
-    };
+) -> PreparedTrack {
+    use otohane_io::{snapshot::ProfileInput, work::PrepareOptions};
     let loaded = Work::load(work).unwrap();
     let profile = ProfileInput::from_work(&loaded).unwrap();
     loaded
@@ -158,10 +187,10 @@ pub(super) fn voice_ir(
     let material =
         SourceMaterial::new_with_borrowable_deletions(bundle.clone(), empty(), empty(), empty())
             .unwrap();
-    timeline(material, gain, clips, vec![])
+    timeline_ir(material, gain, clips, vec![])
 }
 
-pub(super) fn timeline(
+pub(super) fn timeline_ir(
     material: SourceMaterial,
     gain: f64,
     clips: &[(&str, i64, i64)],

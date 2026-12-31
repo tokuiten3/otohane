@@ -1,4 +1,4 @@
-use std::{fs, sync::Arc};
+use std::{fs, path::Path, sync::Arc};
 
 use super::*;
 use otohane_plan::{
@@ -217,8 +217,7 @@ fn soundcraft_rejects_overlapping_se_envelopes_before_opening_media() {
 
     let fixture = Fixture::new(48_000, "");
     let ir = fixture.build(vec![fixture.clip("voice", 0, 960)], vec![]);
-    let lanes = voice_lanes(&fixture.snapshot, fixture.dir.path()).unwrap();
-    let mut project = voice_projection(&fixture.snapshot, &ir, &lanes).unwrap();
+    let mut project = fixture.project(&ir).unwrap();
     project.se_media.push(SeMediaReference {
         media_id: "se".into(),
         placement_id: "tap".into(),

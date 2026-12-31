@@ -1,12 +1,37 @@
 use super::fixtures::{
-    binary, catalog_wave, configure, full_voice_ir, place_once, prepare, repeated,
+    binary, catalog_wave, configure, full_voice_ir, place_once, prepare, render, repeated,
 };
 use super::test_wave::wave_samples;
 use otohane_plan::interval::{AssetRange, DisjointSpans, ProgramRange, SourceRange};
 use otohane_plan::se::{Pan, SeAsset};
 use otohane_plan::snapshot::ContentHash;
 use otohane_plan::time::Clock;
+use otohane_render::program::ProgramRender;
 use std::{fs, path::Path};
+
+fn assert_manifest_records(rendered: &ProgramRender, output: &Path) -> serde_json::Value {
+    let soundcraft = output.join("soundcraft");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(soundcraft.join("render-manifest.json")).unwrap())
+            .unwrap();
+    let report = serde_json::to_value(&rendered.se_report).unwrap();
+    for field in ["se_rate_conversions", "pan_mapping", "placement_sources"] {
+        assert_eq!(manifest[field], report[field], "{field}");
+    }
+    for media in rendered
+        .soundcraft
+        .media
+        .iter()
+        .filter(|media| media.media_id.starts_with("se:"))
+    {
+        let bundled = soundcraft.join("session").join(&media.path);
+        assert_eq!(
+            otohane_io::snapshot::hash_path(&bundled).unwrap().to_hex(),
+            media.content_sha256
+        );
+    }
+    manifest
+}
 
 #[test]
 #[ignore = "requires the real headless SoundCraft CLI"]
@@ -15,7 +40,7 @@ fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
     use otohane_plan::measurement::MeasurementState;
     use otohane_render::{
         dialogue_qc::DialogueEvidence,
-        program::{archive_se_levels, check_archived_se_levels, render_program, RatioBasis},
+        program::{archive_se_levels, check_archived_se_levels, RatioBasis},
     };
 
     let binary = binary();
@@ -97,21 +122,15 @@ fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
         .with_added_se(vec![once(Pan::new(0.5).unwrap())])
         .unwrap();
     let panned_path = work.join("derived-pan");
-    let baked = render_program(&track, &panned, work, Path::new(&binary), &panned_path).unwrap();
-    let projected =
-        otohane_render::program::project_program(&track, &panned, work, &panned_path).unwrap();
-    let region = &projected.projection.se_regions[0];
+    let baked = render(&track, &panned, work, &binary, &panned_path).unwrap();
+    assert_manifest_records(&baked, &panned_path);
+    let region = baked
+        .soundcraft
+        .placements
+        .iter()
+        .find(|placement| placement.component == "se")
+        .unwrap();
     assert_eq!(region.pan, 0.0);
-    assert_eq!(
-        projected
-            .projection
-            .se_tracks
-            .iter()
-            .find(|t| t.track_id == region.track_id)
-            .unwrap()
-            .pan,
-        0.0
-    );
     let baked = baked
         .soundcraft
         .media
@@ -121,24 +140,22 @@ fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
     let mut media =
         AudioReader::open(&panned_path.join("soundcraft/session").join(&baked.path)).unwrap();
     let mut stem = AudioReader::open(&panned_path.join("soundcraft/se.wav")).unwrap();
-    media.seek_frame(region.source_start_frame as u64).unwrap();
-    stem.seek_frame(region.program_start_frame as u64).unwrap();
-    let mut source = vec![0.0; 2 * region.frame_count as usize];
+    media.seek_frame(region.offset as u64).unwrap();
+    stem.seek_frame(region.start as u64).unwrap();
+    let mut source = vec![0.0; 2 * region.length as usize];
     let mut result = vec![0.0; source.len()];
     assert_eq!(
         media.read_frames(&mut source).unwrap(),
-        region.frame_count as usize
+        region.length as usize
     );
     assert_eq!(
         stem.read_frames(&mut result).unwrap(),
-        region.frame_count as usize
+        region.length as usize
     );
     assert!(source[1] > source[0] && source[0] > 0.0);
     for (source, actual) in source.into_iter().zip(result) {
         assert!((source * 10_f64.powf(-12.0 / 20.0) - actual).abs() <= 1.0 / 8388608.0);
     }
-
-    drop(projected);
 
     let short = |index: usize, start, gain| {
         place_once(
@@ -154,13 +171,11 @@ fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
         .with_added_se((0..32).map(|index| short(index, 1000, -20.0)).collect())
         .unwrap();
     let crowded_path = work.join("unsupported-lanes");
-    assert!(
-        render_program(&track, &crowded, work, &binary, &crowded_path)
-            .unwrap_err()
-            .to_string()
-            .contains("exceeds 32 session audio tracks")
-    );
-    assert!(!crowded_path.exists());
+    assert!(render(&track, &crowded, work, &binary, &crowded_path)
+        .unwrap_err()
+        .to_string()
+        .contains("exceeds 32 session audio tracks"));
+    assert!(fs::read_dir(&crowded_path).unwrap().next().is_none());
 
     let clipped_clock = clipped.clock();
     let clipped_effect = place_once(
@@ -175,7 +190,8 @@ fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
     placements.extend((0..100).map(|index| short(index, 10000 + index as i64 * 120, -20.0)));
     let ir = voice.with_added_se(placements).unwrap();
     let output = work.join("published");
-    let rendered = render_program(&track, &ir, work, &binary, &output).unwrap();
+    let rendered = render(&track, &ir, work, &binary, &output).unwrap();
+    let manifest = assert_manifest_records(&rendered, &output);
     let media = rendered
         .soundcraft
         .media
@@ -185,19 +201,8 @@ fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
     assert!(Path::new(&media.path).is_relative());
     let bundled = output.join("soundcraft/session").join(&media.path);
     assert_eq!(
-        otohane_io::snapshot::hash_path(&bundled).unwrap().to_hex(),
-        media.content_sha256
-    );
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&fs::read(output.join("soundcraft/render-manifest.json")).unwrap())
-            .unwrap();
-    assert_eq!(
         manifest["se_rate_conversions"]["tap"]["output"]["content_sha256"],
         media.content_sha256
-    );
-    assert_eq!(
-        manifest["se_rate_conversions"]["tap"],
-        rendered.se_report.se_rate_conversions["tap"]
     );
     assert_eq!(
         manifest["se_rate_conversions"]["tap"]["key_fields"]["runtime"]["implementation"],
@@ -334,7 +339,7 @@ fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
     };
     let qc_ir = make_qc_ir(0.0);
     let qc_output = work.join("placement-qc");
-    let qc_render = render_program(&track, &qc_ir, work, &binary, &qc_output).unwrap();
+    let qc_render = render(&track, &qc_ir, work, &binary, &qc_output).unwrap();
     let soundcraft = qc_output.join("soundcraft");
     let vocal = DisjointSpans::new(
         source_clock,
@@ -369,7 +374,7 @@ fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
     let delta = -3.5;
     let quieter_ir = make_qc_ir(delta);
     let quieter_output = work.join("placement-qc-quieter");
-    let quieter = render_program(&track, &quieter_ir, work, &binary, &quieter_output).unwrap();
+    let quieter = render(&track, &quieter_ir, work, &binary, &quieter_output).unwrap();
     let quieter_results = archive_se_levels(
         &track.snapshot,
         &quieter_ir,
@@ -546,11 +551,13 @@ fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
         ratio.lu, ratio.windows
     );
 
-    assert!(!fs::read_dir(work).unwrap().any(|entry| entry
-        .unwrap()
-        .file_name()
-        .to_string_lossy()
-        .starts_with(".otohane-")));
+    for directory in [work, &panned_path, &output, &qc_output] {
+        assert!(!fs::read_dir(directory).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".otohane-")));
+    }
     println!(
         "103 placements -> 3 SE lanes; first four regions {:?}; mono center gain {:.6}, stereo center 0 dB; {clipped_samples} SRC clips reported",
         &segments[..4],

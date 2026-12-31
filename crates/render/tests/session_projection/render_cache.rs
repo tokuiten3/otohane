@@ -1,5 +1,6 @@
 use super::fixtures::{
-    background_noise, binary, catalog_wave, configure, full_voice_ir, place_once, prepare, voice_ir,
+    background_noise, binary, catalog_wave, configure, full_voice_ir, place_once, prepare, render,
+    voice_ir,
 };
 use super::test_wave::wave_samples;
 use otohane_plan::interval::{AssetRange, DisjointSpans};
@@ -39,8 +40,7 @@ fn soundcraft_se_gain_only_rebuild_reuses_voice_and_matches_cold_build() {
     use otohane_plan::measurement::MeasurementState;
 
     use otohane_render::{
-        dialogue_qc::DialogueEvidence,
-        program::{archive_se_levels, render_program},
+        dialogue_qc::DialogueEvidence, program::archive_se_levels,
         voice_build::render_with_work_and_qc_with_runtime,
     };
 
@@ -102,9 +102,8 @@ fn soundcraft_se_gain_only_rebuild_reuses_voice_and_matches_cold_build() {
         vocal: &coverage,
         nonlexical: &empty_spans,
     };
-    let render = |ir: &TimelineIr, name: &str| {
-        render_program(&track, ir, work, &binary, &work.join(name)).unwrap()
-    };
+    let render =
+        |ir: &TimelineIr, name: &str| render(&track, ir, work, &binary, &work.join(name)).unwrap();
     let measure = |ir: &TimelineIr, name: &str| {
         let built = render(ir, name);
         let levels = archive_se_levels(
@@ -222,7 +221,6 @@ fn soundcraft_se_gain_only_rebuild_reuses_voice_and_matches_cold_build() {
         "soundcraft/voice.wav",
         "soundcraft/se.wav",
         "soundcraft/mix.wav",
-        "build-report.json",
         "soundcraft/render-manifest.json",
     ] {
         compare("warm-final", file);

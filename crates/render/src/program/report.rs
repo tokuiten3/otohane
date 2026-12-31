@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{collections::BTreeMap, io};
 
 use crate::projection::session::SeRegionProjection;
 use otohane_plan::{se::SePlacement, snapshot::ContentHash};
@@ -88,8 +88,4 @@ impl SeRenderReport {
             },
         );
     }
-}
-
-pub(super) fn write(path: &Path, document: &impl Serialize) -> io::Result<()> {
-    fs::write(path, serde_json::to_vec_pretty(document).map_err(invalid)?)
 }

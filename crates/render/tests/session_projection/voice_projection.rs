@@ -1,4 +1,4 @@
-use super::fixtures::{binary, prepare, timeline};
+use super::fixtures::{binary, prepare, render, timeline_ir};
 use super::test_wave::{hash, wave};
 use otohane_plan::bundle::SourceMaterial;
 use otohane_plan::interval::{DisjointSpans, SourceRange};
@@ -26,7 +26,7 @@ fn soundcraft_renders_the_same_ir_with_the_edit_lane_only() {
         DisjointSpans::new(clock, vec![span(480, 528), span(864, 960)]).unwrap(),
     )
     .unwrap();
-    let ir = timeline(
+    let ir = timeline_ir(
         material,
         -3.0,
         &[("first", 0, 480), ("second", 960, 1440)],
@@ -39,9 +39,7 @@ fn soundcraft_renders_the_same_ir_with_the_edit_lane_only() {
             },
         )],
     );
-    let built =
-        otohane_render::program::render_program(&track, &ir, work, &binary(), &work.join("built"))
-            .unwrap();
+    let built = render(&track, &ir, work, &binary(), &work.join("built")).unwrap();
     let rendered = built.soundcraft;
     let output = work.join("built/soundcraft");
     assert_eq!(rendered.snapshot_sha256, track.snapshot.identity().to_hex());

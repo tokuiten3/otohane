@@ -7,6 +7,7 @@ use std::{
 use crate::soundcraft::native::render::ProjectionRender;
 use otohane_io::{
     audio::with_verified_audio,
+    filesystem::publish_directory,
     timeline,
     work::{PreparedTrack, Work},
 };
@@ -142,7 +143,7 @@ pub fn render_with_work_and_qc_with_runtime(
         cache: cache_context.clone(),
     };
     let mut stage_started = None;
-    program::publish_render(output, |stage| {
+    publish_render(output, |stage| {
         fs::write(stage.join("timeline.json"), timeline.bytes.as_slice())?;
         let render_root = stage.join("soundcraft");
         let built = build_timing::measure(TimingStage::SoundcraftSession, || {
@@ -212,6 +213,15 @@ pub fn render_with_work_and_qc_with_runtime(
         Some(stage) => VoiceBuildError::Stopped { stage, source },
         None => VoiceBuildError::NotRun(source),
     })
+}
+
+fn publish_render<T>(output: &Path, write: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
+    let mut rendered = None;
+    publish_directory(output, |stage| {
+        rendered = Some(write(stage)?);
+        Ok(())
+    })?;
+    rendered.ok_or_else(|| crate::invalid("missing published render"))
 }
 
 #[expect(
