@@ -1,6 +1,7 @@
 mod cache;
 mod labels;
 pub mod library;
+mod paths;
 mod recipe;
 mod time;
 pub use cache::SePreparationCache;

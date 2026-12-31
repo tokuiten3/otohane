@@ -35,10 +35,7 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
             paths.extend(cfg.se_library_path(&home).or_invalid()?);
         }
     }
-    let libs = paths
-        .iter()
-        .map(|p| LoadedSeLibrary::load_for_work(p))
-        .collect::<io::Result<Vec<_>>>()?;
+    let libs = LoadedSeLibrary::load_all(&paths)?;
     let labels = info
         .se_labels
         .map(|p| Labels::load_with_libraries(&p, &info.root, &libs))

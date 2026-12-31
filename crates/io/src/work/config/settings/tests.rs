@@ -537,7 +537,7 @@ fn the_sign_of_zero_does_not_change_configuration_hashes() {
         )
         .unwrap();
         let work = Work::load(root).unwrap();
-        let libraries = super::super::load_se_libraries(&work.se_libraries).unwrap();
+        let libraries = crate::se::library::LoadedSeLibrary::load_all(&work.se_libraries).unwrap();
         let labels = crate::se::Labels::load_with_libraries(
             work.se_labels.as_ref().unwrap(),
             root,

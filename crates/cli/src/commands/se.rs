@@ -98,10 +98,7 @@ fn run_resolve(
     }
 
     let library_paths = resolve_library_paths(&info.se_libraries, machine_home)?;
-    let libraries = library_paths
-        .iter()
-        .map(|path| LoadedSeLibrary::load_for_work(path))
-        .collect::<io::Result<Vec<_>>>()?;
+    let libraries = LoadedSeLibrary::load_all(&library_paths)?;
 
     let script_labels: Vec<String> = extracted.into_iter().collect();
     let report = resolve_labels(&script_labels, &libraries)?;

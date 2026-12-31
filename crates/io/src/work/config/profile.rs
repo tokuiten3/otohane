@@ -1,6 +1,6 @@
 use super::{
-    config_path, load_se_libraries, merge_se_library_categories, parse_work_document, read,
-    resolve_v1_se_libraries, resolve_v1_settings,
+    config_path, merge_se_library_categories, parse_work_document, read, resolve_v1_se_libraries,
+    resolve_v1_settings,
 };
 use crate::invalid;
 use otohane_foundation::config::{ProjectConfig, ResolvedSettings};
@@ -31,7 +31,7 @@ pub fn load_project(root: &Path) -> io::Result<ProjectConfig> {
     let raw = parse_work_document(&read(&config_path(root))?)?;
     let (resolved, _, _) = resolve_v1_settings(root, &raw)?;
     let lib_paths = resolve_v1_se_libraries(root, &raw)?;
-    let loaded_libs = load_se_libraries(&lib_paths)?;
+    let loaded_libs = crate::se::library::LoadedSeLibrary::load_all(&lib_paths)?;
     let categories = merge_se_library_categories(&loaded_libs);
     project_config_from_resolved(&resolved, categories)
 }

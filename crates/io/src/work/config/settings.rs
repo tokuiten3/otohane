@@ -187,7 +187,7 @@ pub(super) fn v1_stage_hashes(
             let assets: Vec<_> = lib
                 .assets
                 .values()
-                .map(|item| (&item.asset.id, &item.asset.sha256, &item.asset.category))
+                .map(|item| (&item.id, &item.sha256, &item.category_id))
                 .collect();
             let sounds: Vec<_> = lib
                 .sounds

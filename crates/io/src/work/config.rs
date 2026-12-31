@@ -470,15 +470,6 @@ pub(super) fn resolve_v1_se_libraries(root: &Path, raw: &RawWorkV1) -> io::Resul
     }
 }
 
-pub(super) fn load_se_libraries(
-    paths: &[PathBuf],
-) -> io::Result<Vec<crate::se::library::LoadedSeLibrary>> {
-    paths
-        .iter()
-        .map(|path| crate::se::library::LoadedSeLibrary::load_for_work(path))
-        .collect()
-}
-
 pub(super) fn merge_se_library_categories(
     libraries: &[crate::se::library::LoadedSeLibrary],
 ) -> BTreeMap<String, String> {

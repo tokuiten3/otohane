@@ -3,7 +3,10 @@ use super::{
     Track, Work,
 };
 use crate::{
-    invalid, observation_cache::ObservationCache, script::BlockKind, se::SePreparationCache,
+    invalid,
+    observation_cache::ObservationCache,
+    script::BlockKind,
+    se::{library::LoadedSeLibrary, SePreparationCache},
     snapshot::VerifiedAudioRegistry,
 };
 use otohane_plan::{
@@ -47,11 +50,10 @@ fn validate_label_override_usage(
 
 fn hash_se_catalog(
     catalog: Option<&Path>,
-    se_libraries: &[PathBuf],
+    libraries: &[LoadedSeLibrary],
 ) -> io::Result<Option<ContentHash>> {
-    use crate::se::library::{AssetsSource, LoadedSeLibrary, SoundsSource};
-
-    if se_libraries.is_empty() {
+    let hash = |path: &Path| crate::snapshot::hash_path(path).map(ContentHash::to_hex);
+    if libraries.is_empty() {
         return catalog.map(crate::snapshot::hash_path).transpose();
     }
     let canonical_or_raw = |p: &Path| {
@@ -59,31 +61,18 @@ fn hash_se_catalog(
             .and_then(std::fs::canonicalize)
             .unwrap_or_else(|_| p.to_path_buf())
     };
-    let mut library_entries = Vec::with_capacity(se_libraries.len());
+    let mut library_entries = Vec::with_capacity(libraries.len());
     let mut covered_paths = BTreeSet::new();
-    for lib_path in se_libraries {
-        let loaded = LoadedSeLibrary::load_for_work(lib_path)?;
-        covered_paths.insert(canonical_or_raw(lib_path));
-        covered_paths.insert(canonical_or_raw(&loaded.manifest_path));
-        let manifest_sha = crate::snapshot::hash_path(&loaded.manifest_path)?.to_hex();
-        let assets_sha = match &loaded.manifest.assets {
-            AssetsSource::File(rel) => {
-                Some(crate::snapshot::hash_path(&loaded.root_dir.join(rel))?.to_hex())
-            }
-            AssetsSource::Inline(_) => None,
-        };
-        let sounds_sha = match &loaded.manifest.sounds {
-            Some(SoundsSource::File(rel)) => {
-                Some(crate::snapshot::hash_path(&loaded.root_dir.join(rel))?.to_hex())
-            }
-            Some(SoundsSource::Inline(_)) | None => None,
-        };
-        library_entries.push((manifest_sha, assets_sha, sounds_sha));
+    for library in libraries {
+        covered_paths.insert(canonical_or_raw(&library.manifest_path));
+        library_entries.push((
+            hash(&library.manifest_path)?,
+            library.assets_file().as_deref().map(hash).transpose()?,
+            library.sounds_file().as_deref().map(hash).transpose()?,
+        ));
     }
     let extra_catalog = match catalog {
-        Some(path) if !covered_paths.contains(&canonical_or_raw(path)) => {
-            Some(crate::snapshot::hash_path(path)?.to_hex())
-        }
+        Some(path) if !covered_paths.contains(&canonical_or_raw(path)) => Some(hash(path)?),
         _ => None,
     };
     crate::settings_hash::settings_hash(
@@ -501,7 +490,9 @@ impl PreparedTrack {
             false,
             crate::se::hash_analysis_labels,
         )?;
-        let actual_catalog = match hash_se_catalog(catalog, &work.se_libraries) {
+        let actual_catalog = match LoadedSeLibrary::load_all(&work.se_libraries)
+            .and_then(|libraries| hash_se_catalog(catalog, &libraries))
+        {
             Ok(hash) => hash,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Err(invalid("prepared SE catalog disappeared"));
@@ -659,7 +650,7 @@ impl Work {
                 )));
             }
         }
-        let loaded_libraries = super::config::load_se_libraries(&self.se_libraries)?;
+        let loaded_libraries = LoadedSeLibrary::load_all(&self.se_libraries)?;
         let library_entries =
             crate::se::library::collect_library_catalog_entries(&loaded_libraries)?;
         let mut entries: Vec<crate::se::CatalogEntry> = options.catalog.to_vec();
@@ -684,7 +675,7 @@ impl Work {
             .catalog_path
             .clone()
             .or_else(|| self.se_libraries.first().cloned());
-        let catalog_hash = hash_se_catalog(options.catalog_path.as_deref(), &self.se_libraries)?;
+        let catalog_hash = hash_se_catalog(options.catalog_path.as_deref(), &loaded_libraries)?;
         let mut checked_loops = std::collections::BTreeSet::new();
         let mut used_labels = BTreeSet::new();
         let mut cue_labels: BTreeMap<String, String> = BTreeMap::new();

@@ -510,10 +510,7 @@ fn resolve_audition_libraries(
     machine_home: Option<&Path>,
 ) -> io::Result<Vec<LoadedSeLibrary>> {
     if !explicit_libraries.is_empty() {
-        return explicit_libraries
-            .iter()
-            .map(|path| LoadedSeLibrary::load_for_work(path))
-            .collect();
+        return LoadedSeLibrary::load_all(explicit_libraries);
     }
     let referenced_assets = referenced_label_asset_ids(labels_path);
     if referenced_assets.is_empty() {

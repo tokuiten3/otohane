@@ -9,7 +9,7 @@ use otohane_foundation::single_flight::SingleFlight;
 use otohane_plan::snapshot::ContentHash;
 use sha2::{Digest, Sha256};
 use std::{
-    io::{self, Read},
+    io::{self, Read, Seek},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -238,6 +238,28 @@ fn inspect_loop_uncached(layer: &Layer) -> io::Result<()> {
         }
         Ok(())
     })
+}
+
+pub(super) fn probe_wav(source: &mut StableSource) -> io::Result<AudioInfo> {
+    let shown_path = source.path().display().to_string();
+    let file = source.file();
+    file.rewind()?;
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic)
+        .map_err(|e| invalid(format!("unreadable SE audio {shown_path}: {e}")))?;
+    file.rewind()?;
+    if &magic != b"RIFF" && &magic != b"RF64" {
+        return Err(invalid(format!(
+            "unsupported SE audio format (WAV required): {shown_path}"
+        )));
+    }
+    let info = AudioReader::open_file(file.try_clone()?)?.info();
+    if !(1..=2).contains(&info.channels) || info.frames == 0 || info.sample_rate == 0 {
+        return Err(invalid(format!(
+            "invalid WAV SE asset geometry: {shown_path}"
+        )));
+    }
+    Ok(info)
 }
 
 pub(super) fn asset(entry: &CatalogEntry, cache: &SePreparationCache) -> io::Result<Asset> {
