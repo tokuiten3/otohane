@@ -311,11 +311,7 @@ fn excerpt_build_report_does_not_accept_review() {
     let mut accepted: serde_json::Value = serde_json::from_slice(&original).unwrap();
     accepted["accepted_findings"] = json!(review_findings
         .iter()
-        .map(|finding| json!({
-            "reason": "公開状態の照合で指摘を受領",
-            "finding_id": finding["id"],
-            "fingerprint": finding["fingerprint"],
-        }))
+        .map(|finding| acceptance(finding, "公開状態の照合で指摘を受領"))
         .collect::<Vec<_>>());
     let accepted_bytes = serde_json::to_vec(&accepted).unwrap();
     fs::write(&edit, &accepted_bytes).unwrap();

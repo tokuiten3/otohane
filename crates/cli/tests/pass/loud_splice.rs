@@ -4,15 +4,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use otohane_plan::{
-    interval::{DisjointSpans, SourceRange},
-    observation::{AcousticEnvelope, ChannelEnvelope, EnvelopeWindow, ObservationValue},
-};
+use otohane_plan::interval::{DisjointSpans, SourceRange};
 use serde_json::{json, Value};
 
 const FRAMES: i64 = 4 * RATE as i64;
 const LINE: &str = "合成の台詞です";
-const WINDOW: i64 = 480;
 
 #[derive(Clone, Copy, Debug)]
 enum Sound {
@@ -129,11 +125,7 @@ impl Case {
     fn new(sound: Sound) -> Self {
         let root = tempfile::tempdir().unwrap();
         let work = root.path();
-        fs::write(
-            work.join("otohane.yaml"),
-            "schema: otohane.work.v1\nwork_id: synthetic\ntracks: [Tr1]\nscript: script.txt\naudio: {edit: edit.wav}\noutput: output\n",
-        )
-        .unwrap();
+        write_config(work, "tracks: [Tr1]", "{edit: edit.wav}", "");
         fs::write(work.join("script.txt"), format!("{LINE}\n")).unwrap();
         write_json(
             work.join("recording.json"),
@@ -149,36 +141,16 @@ impl Case {
         let track = prepared(work);
         let clock = track.snapshot.bundle().clock();
         let range = |start, end| SourceRange::from_values(clock, start, end).unwrap();
-        let asr = transcript_observation(&track, verified_transcript(&track, &lines));
+        let asr = verified_speech(&track, &lines);
         let (audible_start, audible_end) = sound.audible_range();
         let audible = DisjointSpans::new(clock, vec![range(audible_start, audible_end)]).unwrap();
-        let envelope = recorded(
-            &track,
-            "envelope",
-            ObservationValue::Envelope(AcousticEnvelope {
-                windows: (0..FRAMES)
-                    .step_by(WINDOW as usize)
-                    .map(|start| {
-                        let window = range(start, (start + WINDOW).min(FRAMES));
-                        let rms = if audible.intersects(window).unwrap() {
-                            0.031_622_776_6
-                        } else {
-                            0.0
-                        };
-                        EnvelopeWindow {
-                            range: window,
-                            channels: vec![ChannelEnvelope { rms, peak: rms }; sound.channels()],
-                        }
-                    })
-                    .collect(),
-            }),
-            [
-                ("window_samples".into(), WINDOW.to_string()),
-                ("hop_samples".into(), WINDOW.to_string()),
-            ]
-            .into_iter()
-            .collect(),
-        );
+        let envelope = test_envelope(&track, FRAMES, |window| {
+            if audible.intersects(window).unwrap() {
+                0.031_622_776_6
+            } else {
+                0.0
+            }
+        });
         let analysis = work.join("analysis");
         let analysis_id = analyze_recorded(
             &track,
@@ -329,13 +301,8 @@ fn synthetic_mid_word_splice_warns_without_blocking_and_quiet_mint_clears_it() {
     assert_eq!(loud_findings(&case.check(0)), warnings);
 
     let original = read_json(&case.ledger);
-    let sha = original["source"]["sha256"].as_str().unwrap();
     let mut invalid_mint = original.clone();
-    let invalid_id = format!("mint:{sha}:96000");
-    invalid_mint["boundaries"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"id": invalid_id, "frame": 96_000, "origin": "minted"}));
+    let invalid_id = invalid_mint.mint(96_000);
     invalid_mint["segments"][0]["end"] = json!(invalid_id);
     invalid_mint["segments"][1]["start"] = json!(invalid_id);
     write_json(&case.ledger, &invalid_mint);

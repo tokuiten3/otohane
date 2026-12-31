@@ -1,9 +1,9 @@
 use super::fixtures::{write_se_config, write_se_recording};
 use crate::support::{
-    analysis_at, analyze_and_map, analyze_recorded, artifact_path, assert_fields, asset, binary,
-    finish_edit, os_args, prepare_catalog, read_json, recorded_cli, recorded_segments, script_line,
-    script_match_evidence, test_envelope, two_readings, verified_pcm, verified_speech, voice_edit,
-    voice_pass_options, write_json, write_wav, JsonFields, FRAMES,
+    analyze_and_map, analyze_recorded, artifact_path, assert_fields, asset, binary, finish_edit,
+    os_args, prepare_catalog, read_archive, read_json, recorded_cli, recorded_segments,
+    script_line, script_match_evidence, test_envelope, two_readings, verified_pcm, verified_speech,
+    voice_edit, voice_pass_options, write_json, write_wav, JsonFields, FRAMES,
 };
 use otohane_cli::pass::ScriptMatchSource;
 use otohane_io::work::PreparedTrack;
@@ -68,7 +68,13 @@ fn after_se_gap_requires_a_safe_boundary_and_renders_both_one_sided_fades() {
     let analysis_root = work.join("analysis");
     let empty = DisjointSpans::empty(clock);
     let analyze = |audible: &DisjointSpans<_>, protected: &DisjointSpans<_>, drops: &[_]| {
-        let envelope = test_envelope(&track, |range| audible.contains(range).unwrap());
+        let envelope = test_envelope(&track, FRAMES, |range| {
+            if audible.contains(range).unwrap() {
+                0.1
+            } else {
+                0.0
+            }
+        });
         let analysis_id = analyze_recorded(
             &track,
             &asr,
@@ -79,7 +85,7 @@ fn after_se_gap_requires_a_safe_boundary_and_renders_both_one_sided_fades() {
             &analysis_root,
         )
         .unwrap();
-        let archive = analysis_at(&track, &analysis_root, analysis_id);
+        let archive = read_archive(analysis_root.join(analysis_id.to_hex()), &track.snapshot);
         (
             analysis_id,
             voice_edit(&archive, drops, &[(&step_id, 48_000, SeAnchorRole::Point)]),

@@ -26,7 +26,7 @@ fn build_input_failure_reports_unmeasured_acceptance_inspection() {
     let track = &report["tracks"][0];
     let error = track["error"].as_str().unwrap_or_default();
     assert!(
-        error.contains("missing-soundcraft") || error.contains("soundcraft"),
+        error.contains("missing-soundcraft"),
         "input failure must name the missing settings asset: {report}"
     );
     assert!(

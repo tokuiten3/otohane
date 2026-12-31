@@ -1,7 +1,7 @@
 use super::{
     assertions::JsonFields,
     cli::{os_args, recording_command},
-    files::{read_json, write_json},
+    files::{file_sha, read_json, write_json},
 };
 use otohane_cli::pass::edit::CheckedEdit;
 use otohane_plan::decisions::Id;
@@ -237,6 +237,23 @@ pub(crate) fn covering_clip(map: &Value, start: i64, end: i64) -> Value {
         .clone()
 }
 
+pub(crate) fn drop_verdicts<'a>(pack_dir: &Path, class: impl Fn(&Value) -> &'a str) -> Value {
+    let path = pack_dir.join("pack.json");
+    let pack = read_json(&path);
+    let verdicts: Vec<_> = pack["items"]
+        .rows()
+        .iter()
+        .map(|item| {
+            json!({
+                "item_id":item["item_id"],"segment_id":item["segment_id"],
+                "source_range":item["source_range"],"clip_wav_sha256":item["clip_wav_sha256"],
+                "class":class(item),
+            })
+        })
+        .collect();
+    json!({"pack_sha256":file_sha(&path),"verdicts":verdicts})
+}
+
 pub(crate) fn owner_confirm_drops(
     root: &Path,
     track: &str,
@@ -268,24 +285,12 @@ pub(crate) fn owner_confirm_drops(
     run(&args);
     let document = read_json(edit);
     let ledger = speaker.map_or(&document, |speaker| &document["voices"][speaker]["edit"]);
-    let manifest = read_json(pack.join("pack.json"));
-    let verdicts: Vec<_> = manifest["items"]
-        .rows()
-        .iter()
-        .map(|item| {
-            let declared = &ledger["segments"].row("id", &item["segment_id"])["content"];
-            json!({
-                "item_id": item["item_id"], "segment_id": item["segment_id"],
-                "source_range": item["source_range"], "clip_wav_sha256": item["clip_wav_sha256"],
-                "class": declared.as_str().unwrap_or("noise"),
-            })
-        })
-        .collect();
-    let pack_sha256 = fs::read_to_string(pack.join("pack.sha256")).unwrap();
-    write_json(
-        &answers,
-        &json!({"pack_sha256": pack_sha256.trim(), "verdicts": verdicts}),
-    );
+    let verdicts = drop_verdicts(&pack, |item| {
+        ledger["segments"].row("id", &item["segment_id"])["content"]
+            .as_str()
+            .unwrap_or("noise")
+    });
+    write_json(&answers, &verdicts);
     if facts.exists() {
         fs::remove_file(facts).unwrap();
     }

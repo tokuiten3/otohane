@@ -1,14 +1,15 @@
 use super::{turn, Scene, SceneOptions, END};
 use crate::support::{
-    analyze_and_map, binary, keep_edit, os_args, public_cli, public_report, recorded_cli,
-    recorded_segments, recorded_tracks, recording_command, write_frames, write_json, LedgerMutator,
+    analyze_and_map, binary, cli_json, drop_verdicts, keep_edit, os_args, public_cli,
+    public_report, recorded_cli, recorded_segments, recorded_tracks, recording_command,
+    synthetic_work, write_frames, write_json, LedgerMutator,
 };
 use serde_json::{json, Value};
 use std::{fs, path::Path, process::Command};
 
 fn single_speaker(root: &Path, renderer: &Path) {
     let text = "みずをいれます";
-    fs::write(root.join("otohane.yaml"), "schema: otohane.work.v1\nwork_id: synthetic\noutput: build\ntracks: [Tr1]\nscript: script.txt\naudio: {edit: edit.wav}\n").unwrap();
+    synthetic_work(root, "edit.wav");
     fs::write(root.join("script.txt"), text).unwrap();
     write_frames(&root.join("edit.wav"), 2, END, |frame| {
         let t = frame as f64 / 48000.;
@@ -222,16 +223,15 @@ fn single_voice_drop_facts_are_verified_for_edit_v4() {
     let root = scene.root.path().to_owned();
     fs::write(root.join("edit.json"), scene.edit.to_string()).unwrap();
     let run = |args: &[&str]| {
-        let result = Command::new(env!("CARGO_BIN_EXE_otohane"))
-            .args(args)
-            .arg("--json")
-            .current_dir(&root)
-            .env("HOME", &root)
-            .env("OTOHANE_HOME", root.join(".otohane"))
-            .output()
-            .unwrap();
-        assert!(result.status.success(), "{result:?}");
-        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+        let (ok, report) = cli_json(
+            Command::new(env!("CARGO_BIN_EXE_otohane"))
+                .current_dir(&root)
+                .env("HOME", &root)
+                .env("OTOHANE_HOME", root.join(".otohane")),
+            args,
+        );
+        assert!(ok, "{report}");
+        report
     };
     let drop_pack = run(&[
         "pack",
@@ -248,25 +248,10 @@ fn single_voice_drop_facts_are_verified_for_edit_v4() {
         "--out",
         "drop-pack",
     ]);
-    let pack_doc: Value =
-        serde_json::from_slice(&fs::read(root.join("drop-pack/pack.json")).unwrap()).unwrap();
-    let item = &pack_doc["items"][0];
-    fs::write(
-        root.join("verdicts.json"),
-        json!({
-            "pack_sha256": drop_pack["pack_sha256"],
-            "verdicts": [{
-                "item_id": item["item_id"],
-                "segment_id": item["segment_id"],
-                "source_range": item["source_range"],
-                "clip_wav_sha256": item["clip_wav_sha256"],
-                "class": "performance",
-                "confidence": "high"
-            }]
-        })
-        .to_string(),
-    )
-    .unwrap();
+    let mut verdicts = drop_verdicts(&root.join("drop-pack"), |_| "performance");
+    assert_eq!(verdicts["pack_sha256"], drop_pack["pack_sha256"]);
+    verdicts["verdicts"][0]["confidence"] = json!("high");
+    write_json(root.join("verdicts.json"), &verdicts);
     let attested = run(&[
         "attest",
         "--pack",
@@ -290,16 +275,14 @@ fn propose_writes_one_v4_container_or_an_explicit_lane_draft() {
     let root = scene.root.path().to_owned();
     let analysis = scene.analysis.clone();
     let propose = |extra: &[&str], out: &str| {
-        let result = recording_command(Path::new(env!("CARGO_BIN_EXE_otohane")), &root)
-            .current_dir(&root)
-            .args(["propose", ".", "--track", "Tr1", "--analysis"])
-            .arg(&analysis)
-            .args(extra)
-            .args(["--out", out, "--json"])
-            .output()
-            .unwrap();
-        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
-        (result.status.success(), report)
+        cli_json(
+            recording_command(Path::new(env!("CARGO_BIN_EXE_otohane")), &root)
+                .current_dir(&root)
+                .args(["propose", ".", "--track", "Tr1", "--analysis"])
+                .arg(&analysis)
+                .args(extra),
+            &["--out", out],
+        )
     };
     let (success, proposed) = propose(
         &["--map", "a=map-a/map.json", "--map", "b=map-b/map.json"],

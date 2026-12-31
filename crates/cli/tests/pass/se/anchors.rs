@@ -3,8 +3,8 @@ use super::fixtures::{
     SE_ANCHORS,
 };
 use crate::support::{
-    analyze_and_map, assert_fields, binary, os_args, read_json, recorded_cli, recorded_segments,
-    replace_text, verified_speech, write_json, JsonFields, FRAMES,
+    analyze_and_map, assert_fields, binary, os_args, read_archive, read_json, recorded_cli,
+    recorded_segments, replace_text, verified_speech, write_json, JsonFields, FRAMES,
 };
 use otohane_cli::workflow::OutcomeReason;
 use serde_json::{json, Value};
@@ -16,7 +16,10 @@ use std::path::Path;
 #[test]
 fn generated_se_boundaries_preserve_voice_and_performance_geometry() {
     let fixture = se_fixture(SeSpec::default());
-    let archive = fixture.archived_analysis();
+    let archive = read_archive(
+        fixture.analysis.join(fixture.analysis_id.to_hex()),
+        &fixture.track.snapshot,
+    );
     let edges = &archive.input.candidate_edges;
     for expected in [48_000, 144_000, 149_280, 150_240] {
         assert!(
@@ -135,10 +138,8 @@ fn selected_se_anchors_reach_both_outputs_and_review_check() {
         .reasons
         .contains(&OutcomeReason::Review(overlap_id.clone())));
     let mut accepted = read("edit.json");
-    accepted["accepted_findings"] = json!([{
-        "reason": "重ねたSEが意図した結果",
-        "finding_id": review["id"], "fingerprint": review["fingerprint"],
-    }]);
+    accepted["accepted_findings"] =
+        json!([crate::support::acceptance(review, "重ねたSEが意図した結果")]);
     let active = fixture.root.path().join("accept-se.json");
     write_json(&active, &accepted);
     let result = fixture

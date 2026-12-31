@@ -401,7 +401,7 @@ fn edit_v3_build_and_verify_accept_pause_trimming_and_wait_borrowing() {
         .collect();
     assert_eq!(sources.len(), 4, "{sources:?}");
     assert_eq!(*sources[1], json!([144_000, 144_960]));
-    assert!(sources[0][1].as_i64().unwrap() > 69_600, "{sources:?}");
+
     assert!(sources[0][1].as_i64().unwrap() > 71_040, "{sources:?}");
     assert!(sources[2][1].as_i64().unwrap() < 167_040, "{sources:?}");
 
@@ -434,9 +434,10 @@ fn edit_build_cannot_accept_true_peak_stop() {
         .expect("12 kHz square wave must exceed the true-peak limit");
     let ledger = case.ledger(1);
     let mut edit = read(&ledger);
-    edit["accepted_findings"] = json!([{
-        "finding_id": stop["id"], "fingerprint": stop["fingerprint"], "reason": "停止所見の受領を試す",
-    }]);
+    assert!(build["tracks"][0]["reasons"]
+        .rows()
+        .contains(&json!({"kind":"stop","detail":stop["id"]})));
+    edit["accepted_findings"] = json!([crate::support::acceptance(stop, "停止所見の受領を試す")]);
     write(&ledger, &edit);
     let rejected = case.cli(
         "check",

@@ -200,11 +200,7 @@ fn retained_source_script_reviews_are_published_and_acceptance_clears_them() {
         decisions["accepted_findings"]
             .as_array_mut()
             .unwrap()
-            .push(json!({
-                "reason": "合成音の指摘を受領",
-                "finding_id": finding["id"],
-                "fingerprint": finding["fingerprint"],
-            }));
+            .push(acceptance(finding, "合成音の指摘を受領"));
     }
     let active = fixture.root.path().join("accept-script.json");
     write_json(&active, &decisions);
@@ -492,54 +488,4 @@ fn cutcheck_m1_binds_recorded_transcripts_to_the_rendered_pcm() {
             .unwrap()
             .contains("differs from the pinned"));
     }
-}
-
-#[test]
-#[ignore = "requires the real SoundCraft CLI"]
-fn published_true_peak_stop_rejects_acceptance() {
-    let binary = binary();
-    let fixture = Fixture::with(FixtureSpec {
-        write_edit: &|path, head| {
-            write_wav_with_carrier(
-                path,
-                2_000.0,
-                head,
-                |frame| {
-                    if frame % 4 < 2 {
-                        1.0
-                    } else {
-                        -1.0
-                    }
-                },
-            );
-        },
-        ..Default::default()
-    });
-    let built = fixture.finish(&binary);
-    let id = built.build_id.unwrap();
-    let path = built.artifact.unwrap();
-    let report_file = path.join("build-report.json");
-    let report = fs::read(&report_file).unwrap();
-    let published: serde_json::Value = serde_json::from_slice(&report).unwrap();
-    let stop = array(&published["checks"]["mix.true_peak"]["findings"])
-        .iter()
-        .find(|finding| finding["severity"] == "stop")
-        .expect("12 kHz repeated +,+,-,- creates a true peak stop at the standard target");
-    assert!(built
-        .reasons
-        .contains(&OutcomeReason::Stop(stop["id"].as_str().unwrap().into())));
-    let mut decisions = read_json(path.join("edit.json"));
-    decisions["accepted_findings"] = json!([{
-        "reason": "停止指摘への受領を試す",
-        "finding_id": stop["id"],
-        "fingerprint": stop["fingerprint"],
-    }]);
-    let active = fixture.root.path().join("accept-stop.json");
-    write_json(&active, &decisions);
-    let error = fixture.pass(&binary).check(&active, id, true).unwrap_err();
-    assert_eq!(error.status().exit_code(), 4);
-    assert!(error
-        .to_string()
-        .contains("accept requires exact review finding"));
-    assert_eq!(fs::read(&report_file).unwrap(), report);
 }

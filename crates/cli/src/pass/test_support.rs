@@ -1,3 +1,9 @@
+use super::dialogue::{self, BindingPlace, CoarseAlignment, LineBinding, RecordedDialogue};
+use otohane_plan::observation::{
+    AsrPositionEvidence, CtcEmissions, CtcFrame, MarkerPulse, MarkerPulses,
+};
+
+use super::acoustics::LoadedAcoustics;
 use std::collections::BTreeMap;
 
 use otohane_plan::{
@@ -152,7 +158,6 @@ pub(super) fn write_wave(
     std::fs::write(path, bytes).unwrap();
 }
 
-use super::acoustics::LoadedAcoustics;
 pub(super) fn spans(clock: Clock<Source>, ranges: &[(i64, i64)]) -> DisjointSpans<Source> {
     DisjointSpans::new(
         clock,
@@ -406,11 +411,6 @@ pub(super) fn wave_asset(
         path,
     }
 }
-
-use super::dialogue::{self, BindingPlace, CoarseAlignment, LineBinding, RecordedDialogue};
-use otohane_plan::observation::{
-    AsrPositionEvidence, CtcEmissions, CtcFrame, MarkerPulse, MarkerPulses,
-};
 
 pub(super) struct DialogueFixture {
     pub track: otohane_io::work::PreparedTrack,

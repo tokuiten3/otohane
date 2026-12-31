@@ -2,7 +2,7 @@ use super::audio::{write_wav, FRAMES, RATE};
 use super::cli::voice_pass_options;
 use super::edit::{checked_edit, gap_drops, voice_edit, voice_plan};
 use super::files::{file_sha, write_json};
-use super::observations::{analysis_at, read_archive, test_envelope, verified_speech};
+use super::observations::{read_archive, test_envelope, verified_speech};
 use super::recordings::{recorded_asr_frames, replay_recording};
 use otohane_cli::pass;
 use otohane_cli::pass::VoicePassOptions;
@@ -11,7 +11,7 @@ use otohane_plan::edit_v3::{plan_voice_v3, DropReasonV3, ReadyEditLedgerV3};
 use otohane_plan::interval::{DisjointSpans, SourceRange};
 use otohane_plan::observation::{AsrTranscript, Observation};
 use otohane_plan::snapshot::ContentHash;
-use otohane_plan::time::Source;
+use otohane_plan::time::{Clock, Source};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -116,23 +116,18 @@ impl Fixture {
         }
         let track = prepare(work);
         let clock = track.snapshot.bundle().clock();
-        let range = |start, end| SourceRange::from_values(clock, start, end).unwrap();
-        let spans = |parts: &[(i64, i64)]| {
-            DisjointSpans::new(
-                clock,
-                parts
-                    .iter()
-                    .map(|&(start, end)| range(start, end))
-                    .collect(),
-            )
-            .unwrap()
-        };
         let mut sounds = vec![(0, audible_head), (335_040, FRAMES)];
         sounds.extend_from_slice(performance);
-        let audible = spans(&sounds);
-        let protected = spans(&[(47_520, 48_960), (335_040, 336_480)]);
+        let audible = spans(clock, &sounds);
+        let protected = spans(clock, &[(47_520, 48_960), (335_040, 336_480)]);
         let asr = verified_speech(&track, &[(text[0], 0, 48_000), (text[1], 336_000, FRAMES)]);
-        let envelope = test_envelope(&track, |range| audible.intersects(range).unwrap());
+        let envelope = test_envelope(&track, FRAMES, |range| {
+            if audible.intersects(range).unwrap() {
+                0.1
+            } else {
+                0.0
+            }
+        });
         let analysis_root = work.join("analysis");
         let analysis_id = analyze_recorded(
             &track,
@@ -165,12 +160,11 @@ impl Fixture {
             .join("analysis.json")
     }
 
-    pub(crate) fn archived_analysis(&self) -> otohane_io::analysis::AnalysisArtifact {
-        analysis_at(&self.track, &self.analysis, self.analysis_id)
-    }
-
     pub(crate) fn edit(&self, keep_all: bool) -> ReadyEditLedgerV3 {
-        let archive = self.archived_analysis();
+        let archive = read_archive(
+            self.analysis.join(self.analysis_id.to_hex()),
+            &self.track.snapshot,
+        );
         let drops = if keep_all {
             vec![]
         } else {
@@ -363,7 +357,10 @@ impl Fixture {
             &self.analysis,
         )
         .unwrap();
-        (id, analysis_at(&self.track, &self.analysis, id))
+        (
+            id,
+            read_archive(self.analysis.join(id.to_hex()), &self.track.snapshot),
+        )
     }
 
     pub(crate) fn published_build_count(&self) -> usize {
@@ -452,18 +449,15 @@ pub(crate) fn coverage_work(root: &Path, heading: &str, repeated_read: &str) -> 
     recorded_work(root, &script, json!(segments))
 }
 
-impl Fixture {
-    pub(crate) fn spans(&self, ranges: &[(i64, i64)]) -> DisjointSpans<Source> {
-        let clock = self.track.snapshot.bundle().clock();
-        let ranges = ranges
-            .iter()
-            .map(|&(start, end)| {
-                otohane_plan::interval::SourceRange::from_values(clock, start, end).unwrap()
-            })
-            .collect();
-        DisjointSpans::new(clock, ranges).unwrap()
-    }
+pub(crate) fn spans(clock: Clock<Source>, ranges: &[(i64, i64)]) -> DisjointSpans<Source> {
+    let ranges = ranges
+        .iter()
+        .map(|&(a, b)| SourceRange::from_values(clock, a, b).unwrap())
+        .collect();
+    DisjointSpans::new(clock, ranges).unwrap()
+}
 
+impl Fixture {
     pub(crate) fn measure(
         &self,
         asr: &Observation,

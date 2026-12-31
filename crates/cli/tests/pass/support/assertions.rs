@@ -64,3 +64,18 @@ pub(crate) fn reported_file<'a>(report: &'a Value, name: &str) -> &'a Path {
         .find(|path| path.ends_with(name))
         .unwrap_or_else(|| panic!("missing {name} in {report}"))
 }
+
+pub(crate) fn checks_with_id<'a>(
+    report: &'a Value,
+    id: &'a str,
+) -> impl Iterator<Item = (&'a String, &'a Value)> {
+    report["checks"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(move |(_, item)| item["check_id"] == id)
+}
+
+pub(crate) fn acceptance(finding: &Value, reason: &str) -> Value {
+    serde_json::json!({"finding_id":finding["id"],"fingerprint":finding["fingerprint"],"reason":reason})
+}

@@ -5,8 +5,9 @@ use std::{
 };
 
 use crate::support::{
-    delivered, file_sha, pcm16, read_json as read, recorded_segments, recorded_tracks,
-    recording_command, returned_wav, write_frames, write_json as write, Rollout, View, RATE,
+    cli_json, delivered, drop_verdicts, file_sha, pcm16, read_json as read, recorded_segments,
+    recorded_tracks, recording_command, returned_wav, write_frames, write_json as write, Rollout,
+    View, RATE,
 };
 use otohane_plan::snapshot::ContentHash;
 use serde_json::{json, Value};
@@ -161,16 +162,13 @@ impl Listening {
     }
 
     fn run(&self, args: &[&str]) -> (bool, Value) {
-        let out = Command::new(env!("CARGO_BIN_EXE_otohane"))
-            .current_dir(self.root.path())
-            .env("HOME", self.root.path())
-            .env("OTOHANE_HOME", self.path(".otohane"))
-            .args(args)
-            .arg("--json")
-            .output()
-            .unwrap();
-        let report = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{out:?}"));
-        (out.status.success(), report)
+        cli_json(
+            Command::new(env!("CARGO_BIN_EXE_otohane"))
+                .current_dir(self.root.path())
+                .env("HOME", self.root.path())
+                .env("OTOHANE_HOME", self.path(".otohane")),
+            args,
+        )
     }
 
     fn ok(&self, args: &[&str]) -> Value {
@@ -271,15 +269,12 @@ fn a_two_layer_rollout_verifies_the_mix_and_reconcile_maps_its_findings() {
     }
 
     let report = case.report.to_str().unwrap();
-    let reconcile = |findings: &[&str]| {
-        let mut args = vec!["reconcile", "--build-report", report];
-        for path in findings {
-            args.extend(["--findings", path]);
-        }
-        args.extend(["--out", "reconcile.json"]);
-        case.ok(&args)
-    };
-    let reconciled = reconcile(&["attestation.json", "attestation.json"]);
+    let (success, reconciled) = reconcile(
+        &case,
+        &["--out", "reconcile.json"],
+        &["attestation.json", "attestation.json"],
+    );
+    assert!(success, "{reconciled}");
     assert_eq!(reconciled["complete"], true);
     let finding = &reconciled["findings"][0];
     assert_eq!(finding["mapping_status"], "mapped");
@@ -944,14 +939,11 @@ impl Lane {
     }
 
     fn run(&self, args: &[&str]) -> (bool, Value) {
-        let out = recording_command(Path::new(env!("CARGO_BIN_EXE_otohane")), self.0.path())
-            .current_dir(self.0.path())
-            .args(args)
-            .arg("--json")
-            .output()
-            .unwrap();
-        let report = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{out:?}"));
-        (out.status.success(), report)
+        cli_json(
+            recording_command(Path::new(env!("CARGO_BIN_EXE_otohane")), self.0.path())
+                .current_dir(self.0.path()),
+            args,
+        )
     }
 
     fn ok(&self, args: &[&str]) -> Value {
@@ -1085,15 +1077,9 @@ fn propose_reuses_heard_ranges_only_for_the_same_audio() {
         "--out",
         "pack",
     ]);
-    let item = read(lane.path("pack/pack.json"))["items"][0].clone();
-    let sha = file_sha(&lane.path("pack/pack.json"));
     write(
         lane.path("verdicts.json"),
-        &json!({"pack_sha256": sha, "verdicts": [{
-            "item_id": item["item_id"], "segment_id": item["segment_id"],
-            "source_range": item["source_range"], "clip_wav_sha256": item["clip_wav_sha256"],
-            "class": "breath",
-        }]}),
+        &drop_verdicts(&lane.path("pack"), |_| "breath"),
     );
     lane.ok(&[
         "attest",

@@ -21,6 +21,12 @@ pub(crate) fn voice_pass_options<'a>(
     }
 }
 
+pub(crate) fn cli_json(command: &mut std::process::Command, args: &[&str]) -> (bool, Value) {
+    let output = command.args(args).arg("--json").output().unwrap();
+    let report = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"));
+    (output.status.success(), report)
+}
+
 pub(crate) fn binary() -> PathBuf {
     PathBuf::from(
         std::env::var_os("SOUNDCRAFT_TEST_BINARY")

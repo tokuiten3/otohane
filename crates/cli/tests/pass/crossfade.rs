@@ -27,7 +27,7 @@ fn declared_post_edge_crossfade_replaces_protected_audio_fallback_and_renders() 
                         ((frame - start).min(end - frame) as f64 / 240.0).min(1.0)
                     });
                 let level = 0.25 + 0.75 * ((time - 0.5) / 0.05).clamp(0.0, 1.0);
-                (std::f64::consts::TAU * (350.0 * time + 108.0 * time * time)).sin() * edge * level
+                sweep(frame) * edge * level
             });
         },
         ..Default::default()
@@ -212,9 +212,7 @@ fn declared_post_edge_crossfade_replaces_protected_audio_fallback_and_renders() 
     assert_ne!(repaired_root, artifact);
     assert!(artifact.join("mix.wav").is_file());
     assert!(repaired_root.join("mix.wav").is_file());
-    assert!(!repaired.reasons.iter().any(
-        |reason| matches!(reason, OutcomeReason::Review(id) if id.starts_with("voice.seam.fade-choice."))
-    ));
+
     assert!(repaired.reasons.is_empty(), "{:?}", repaired.reasons);
     assert_eq!(repaired.status.exit_code(), 0);
     let uncut = &read_json(&repaired_root, "build-report.json")["checks"]
@@ -228,12 +226,8 @@ fn declared_post_edge_crossfade_replaces_protected_audio_fallback_and_renders() 
     let sealed = fs::read(&report_file).unwrap();
     let report: serde_json::Value = serde_json::from_slice(&sealed).unwrap();
     let receipts = |check_id: &str| {
-        report["checks"]
-            .as_object()
-            .unwrap()
-            .values()
-            .filter(|check| check["check_id"] == check_id)
-            .cloned()
+        checks_with_id(&report, check_id)
+            .map(|(_, check)| check.clone())
             .collect::<Vec<_>>()
     };
     let covered = receipts("voice.seam.fade-choice");
@@ -245,13 +239,7 @@ fn declared_post_edge_crossfade_replaces_protected_audio_fallback_and_renders() 
         let mut edit = read_json(&artifact, "edit.json");
         edit["accepted_findings"] = accepted
             .iter()
-            .map(|check| {
-                json!({
-                    "finding_id": check["findings"][0]["id"],
-                    "fingerprint": check["findings"][0]["fingerprint"],
-                    "reason": "合成音の短いフェードを受領",
-                })
-            })
+            .map(|check| acceptance(&check["findings"][0], "合成音の短いフェードを受領"))
             .collect();
         write_json(&active, &edit);
         fixture
@@ -295,7 +283,10 @@ fn sealed_clean_observations_select_the_real_cal10_crossfade() {
         audible_head: 52_800,
         ..Default::default()
     });
-    let confirmed = fixture.spans(&[(52_800, 55_104), (141_696, 144_000)]);
+    let confirmed = spans(
+        fixture.track.snapshot.bundle().clock(),
+        &[(52_800, 55_104), (141_696, 144_000)],
+    );
     let archive = fixture.analyze_asr(&fixture.asr, Some(&confirmed)).unwrap();
     assert_ne!(archive, fixture.analysis_id);
     let build = || {

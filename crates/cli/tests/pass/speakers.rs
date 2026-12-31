@@ -387,7 +387,7 @@ fn overlay_receipts_require_the_same_speaker_range_and_mix() {
         .unwrap()
         .iter()
         .any(|f| f["finding"]["check"] == "se_qc" && f["finding"]["speaker"] == "a"));
-    let acceptance = json!([{"finding_id":finding["id"],"fingerprint":finding["fingerprint"],"reason":"inspected window"}]);
+    let acceptance = json!([crate::support::acceptance(finding, "inspected window")]);
     let finding_id = finding["id"].as_str().unwrap();
     let matched = |r: &Value| {
         r["acceptance"]["verdict"]["answers"]
@@ -511,7 +511,7 @@ fn standalone_spacing_preserves_stems_and_refuses_an_active_anchor() {
     };
     let review = reviews(&split_report);
     assert!(review["acceptance"].is_null());
-    let answer = json!([{"finding_id":review["id"],"fingerprint":review["fingerprint"],"reason":"listened to gap"}]);
+    let answer = json!([crate::support::acceptance(&review, "listened to gap")]);
     let review_id = review["id"].as_str().unwrap();
     let answer_for = |report: &Value| {
         report["acceptance"]["verdict"]["answers"]

@@ -193,11 +193,8 @@ fn retained_dialogue_gap_uses_nonlexical_observations() {
             .artifact
             .unwrap_or_else(|| panic!("{:?}", build.reasons));
         let report = read_json(artifact.join("build-report.json"));
-        let (check_id, gap) = report["checks"]
-            .as_object()
-            .unwrap()
-            .iter()
-            .find(|(_, item)| item["check_id"] == "voice.dialogue-gap")
+        let (check_id, gap) = checks_with_id(&report, "voice.dialogue-gap")
+            .next()
             .expect("the two retained lines yield a required gap measurement");
         assert_eq!(gap["required"], true);
         assert_eq!(
@@ -225,7 +222,10 @@ fn analysis_reuses_identical_output_and_commits_changed_evidence_under_a_new_id(
         fixture.analysis_id
     );
     assert_eq!(fs::read_dir(&fixture.analysis).unwrap().count(), 1);
-    fixture.protected = fixture.spans(&[(47_040, 48_960), (335_040, 336_480)]);
+    fixture.protected = spans(
+        fixture.track.snapshot.bundle().clock(),
+        &[(47_040, 48_960), (335_040, 336_480)],
+    );
     assert_ne!(
         fixture.analyze_asr(&fixture.asr, None).unwrap(),
         fixture.analysis_id
@@ -302,7 +302,7 @@ fn ordinary_dialogue_bindings_are_archived_from_the_same_observations() {
 #[test]
 fn a_gap_with_one_protected_edge_reaches_the_analysis_report() {
     let fixture = Fixture::new();
-    let left_only = fixture.spans(&[(47_520, 48_960)]);
+    let left_only = spans(fixture.track.snapshot.bundle().clock(), &[(47_520, 48_960)]);
     let id = fixture
         .measure(&fixture.asr, &left_only, &fixture.analysis)
         .unwrap();

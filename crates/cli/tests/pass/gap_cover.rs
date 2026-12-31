@@ -129,12 +129,8 @@ fn digital_zeros_are_retained_and_build_completes() {
 
 fn gap_checks(artifact: &std::path::Path, check_id: &str) -> Vec<serde_json::Value> {
     let report = read_json(artifact.join("build-report.json"));
-    report["checks"]
-        .as_object()
-        .unwrap()
-        .values()
-        .filter(|check| check["check_id"] == check_id)
-        .cloned()
+    checks_with_id(&report, check_id)
+        .map(|(_, check)| check.clone())
         .collect()
 }
 
@@ -156,9 +152,7 @@ fn rendered_gap_checks_report_the_defects_and_clear_after_cutting_them() {
         performance: &[],
         write_edit: &|path, _| {
             write_stereo_frames(path, FRAMES, |frame| {
-                let seconds = frame as f64 / f64::from(RATE);
-                let carrier =
-                    (std::f64::consts::TAU * (350.0 * seconds + 108.0 * seconds * seconds)).sin();
+                let carrier = sweep(frame);
                 if !(48_000..336_000).contains(&frame) {
                     (carrier * 2_000.0) as i16
                 } else if (110_000..122_000).contains(&frame) {
@@ -295,9 +289,7 @@ fn rendered_pause_noise_is_found_inside_a_vocal_span_without_a_reading() {
         performance: &[],
         write_edit: &|path, _| {
             write_stereo_frames(path, FRAMES, |frame| {
-                let seconds = frame as f64 / f64::from(RATE);
-                let carrier =
-                    (std::f64::consts::TAU * (350.0 * seconds + 108.0 * seconds * seconds)).sin();
+                let carrier = sweep(frame);
                 let amplitude = if !(48_000..336_000).contains(&frame) {
                     2_000.0
                 } else if noise.contains(&frame) {
@@ -390,10 +382,7 @@ fn rendered_tail_floor_is_reviewed_with_its_position_until_trimmed() {
             performance: &[],
             write_edit: &|path, _| {
                 write_stereo_frames(path, FRAMES, |frame| {
-                    let seconds = frame as f64 / f64::from(RATE);
-                    let carrier = (std::f64::consts::TAU
-                        * (350.0 * seconds + 108.0 * seconds * seconds))
-                        .sin();
+                    let carrier = sweep(frame);
                     let amplitude = if frame < 240_000 {
                         2_000.0
                     } else {

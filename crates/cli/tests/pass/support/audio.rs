@@ -102,3 +102,8 @@ pub(crate) fn set_right_channel(path: &Path, right: impl Fn(usize, i16) -> i16) 
     }
     fs::write(path, wave).unwrap();
 }
+
+pub(crate) fn sweep(frame: i64) -> f64 {
+    let seconds = frame as f64 / f64::from(RATE);
+    (std::f64::consts::TAU * (350.0 * seconds + 108.0 * seconds * seconds)).sin()
+}

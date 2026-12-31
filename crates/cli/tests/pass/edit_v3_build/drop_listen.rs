@@ -1,7 +1,7 @@
 use super::fixtures::{finding, Case, Scenario, BUILD_EDIT_ARGS, FRAMES, TRACK_MAP};
 use crate::support::{
-    artifact_path, assert_fields, read_json as read, source_edge, write_json as write, JsonFields,
-    LedgerMutator, Rollout, RATE,
+    artifact_path, assert_fields, cli_json, drop_verdicts, read_json as read, source_edge,
+    write_json as write, JsonFields, LedgerMutator, Rollout, RATE,
 };
 use otohane_plan::snapshot::ContentHash;
 use serde_json::{json, Value};
@@ -161,93 +161,41 @@ fn range_keyed_facts_and_unique_performance_gate() {
     finding(&before, "missing_heard");
     finding(&before, "invalid_heard_reference");
 
-    let run = |args: &[&str], ok: bool| -> Value {
-        let out = case.command().args(args).arg("--json").output().unwrap();
-        assert_eq!(out.status.success(), ok, "{out:?}");
-        serde_json::from_slice(&out.stdout).unwrap()
-    };
-
-    let packed = run(
-        &[
-            "pack",
-            "drop",
-            ".",
-            "--track",
-            "Tr1",
-            "--edit",
-            "edit-1.json",
-            "--out",
-            "drop-pack",
-        ],
-        true,
-    );
+    let packed = drop_pack(&case, &[], "drop-pack");
     assert_eq!(packed["pending_count"], 2);
     assert_eq!(packed["reels"], 1);
-    let pack = read(root.join("drop-pack/pack.json"));
-    let verdicts = |wait_class: &str, retake_class: &str| {
-        let rows: Vec<Value> = pack["items"]
-            .rows()
-            .iter()
-            .map(|item| {
-                let class = if item["segment_id"] == "wait" {
-                    wait_class
-                } else {
-                    retake_class
-                };
-                json!({
-                    "item_id": item["item_id"],
-                    "segment_id": item["segment_id"],
-                    "source_range": item["source_range"],
-                    "clip_wav_sha256": item["clip_wav_sha256"],
-                    "class": class,
-                    "heard_text": if class == "performance" { Some("演技テイク") } else { None },
-                    "confidence": "high",
-                })
-            })
-            .collect();
-        json!({
-            "pack_sha256": packed["pack_sha256"],
-            "verdicts": rows,
-        })
+    let verdicts = |wait: &str, retake: &str| {
+        let mut doc = drop_verdicts(&root.join("drop-pack"), |item| {
+            if item["segment_id"] == "wait" {
+                wait
+            } else {
+                retake
+            }
+        });
+        for row in doc["verdicts"].rows_mut() {
+            row["confidence"] = json!("high");
+            row["heard_text"] = if row["class"] == "performance" {
+                json!("演技テイク")
+            } else {
+                Value::Null
+            };
+        }
+        doc
     };
 
     write(
         root.join("verdicts-self.json"),
         &verdicts("noise", "performance"),
     );
-    let self_att = run(
-        &[
-            "attest",
-            "--pack",
-            "drop-pack",
-            "--verdicts",
-            "verdicts-self.json",
-            "--out",
-            "self-facts.json",
-        ],
-        true,
+    let self_att = attested(
+        &case,
+        "drop-pack",
+        &["--verdicts", "verdicts-self.json"],
+        "self-facts.json",
     );
     assert_eq!(self_att["authority"], "attested");
-    let check_with = |facts: &str, code: i32| {
-        case.cli(
-            "check",
-            &[
-                "--track",
-                "Tr1",
-                "--analysis",
-                "analysis",
-                "--edit",
-                "edit-1.json",
-                "--map",
-                TRACK_MAP,
-                "--drop-heard",
-                facts,
-            ],
-            code,
-        )
-    };
     finding(
-        &check_with("self-facts.json", 2)["tracks"][0],
+        &check_facts(&case, "self-facts.json", 2)["tracks"][0],
         "missing_heard",
     );
     let short = read(root.join(TRACK_MAP))["short_clips"][0]["id"].clone();
@@ -256,7 +204,7 @@ fn range_keyed_facts_and_unique_performance_gate() {
         .segment(1, json!({"heard": short, "content": "silence"}))
         .segment(3, json!({"heard": short, "content": "noise"}));
     write(case.ledger(1), &handwritten);
-    let reported = check_with("self-facts.json", 2);
+    let reported = check_facts(&case, "self-facts.json", 2);
     assert_eq!(
         finding(&reported["tracks"][0], "unverified_heard")["detail"]["blocking"],
         true
@@ -267,30 +215,23 @@ fn range_keyed_facts_and_unique_performance_gate() {
         root.join("verdicts-owner.json"),
         &verdicts("noise", "performance"),
     );
-    let owner_att = run(
-        &[
-            "attest",
-            "--pack",
-            "drop-pack",
-            "--verdicts",
-            "verdicts-owner.json",
-            "--owner-confirm",
-            "--out",
-            "owner-facts.json",
-        ],
-        true,
+    let owner_att = attested(
+        &case,
+        "drop-pack",
+        &["--verdicts", "verdicts-owner.json", "--owner-confirm"],
+        "owner-facts.json",
     );
     assert_eq!(owner_att["authority"], "owner_confirmed");
 
     finding(
-        &check_with("owner-facts.json", 2)["tracks"][0],
+        &check_facts(&case, "owner-facts.json", 2)["tracks"][0],
         "unique_performance",
     );
 
     ledger["segments"][3]["replaced_by"] = json!("wait");
     write(case.ledger(1), &ledger);
     finding(
-        &check_with("owner-facts.json", 2)["tracks"][0],
+        &check_facts(&case, "owner-facts.json", 2)["tracks"][0],
         "unique_performance",
     );
 
@@ -298,26 +239,11 @@ fn range_keyed_facts_and_unique_performance_gate() {
     ledger["segments"][0]["note"] = json!("unrelated edit note");
     write(case.ledger(1), &ledger);
     assert_eq!(
-        check_with("owner-facts.json", 0)["tracks"][0]["status"],
+        check_facts(&case, "owner-facts.json", 0)["tracks"][0]["status"],
         "complete"
     );
 
-    let cached = run(
-        &[
-            "pack",
-            "drop",
-            ".",
-            "--track",
-            "Tr1",
-            "--edit",
-            "edit-1.json",
-            "--cache",
-            "owner-facts.json",
-            "--out",
-            "drop-pack-cached",
-        ],
-        true,
-    );
+    let cached = drop_pack(&case, &["--cache", "owner-facts.json"], "drop-pack-cached");
     assert_eq!(cached["pending_count"], 0);
     assert_eq!(cached["cached_count"], 2);
 
@@ -325,39 +251,21 @@ fn range_keyed_facts_and_unique_performance_gate() {
         root.join("verdicts-unknown.json"),
         &verdicts("unknown", "noise"),
     );
-    let unk = run(
-        &[
-            "attest",
-            "--pack",
-            "drop-pack",
-            "--verdicts",
-            "verdicts-unknown.json",
-            "--owner-confirm",
-            "--out",
-            "unknown-facts.json",
-        ],
-        true,
+    let unk = attested(
+        &case,
+        "drop-pack",
+        &["--verdicts", "verdicts-unknown.json", "--owner-confirm"],
+        "unknown-facts.json",
     );
     assert_eq!(unk["facts_count"], 2);
     finding(
-        &check_with("unknown-facts.json", 2)["tracks"][0],
+        &check_facts(&case, "unknown-facts.json", 2)["tracks"][0],
         "invalid_heard_reference",
     );
-    let cached_unk = run(
-        &[
-            "pack",
-            "drop",
-            ".",
-            "--track",
-            "Tr1",
-            "--edit",
-            "edit-1.json",
-            "--cache",
-            "unknown-facts.json",
-            "--out",
-            "drop-pack-unknown-cached",
-        ],
-        true,
+    let cached_unk = drop_pack(
+        &case,
+        &["--cache", "unknown-facts.json"],
+        "drop-pack-unknown-cached",
     );
     assert_eq!(cached_unk["pending_count"], 1);
     assert_eq!(cached_unk["cached_count"], 1);
@@ -365,18 +273,29 @@ fn range_keyed_facts_and_unique_performance_gate() {
     let mut tampered = read(root.join("owner-facts.json"));
     tampered["facts"][0]["clip_wav_sha256"] = json!("0".repeat(64));
     write(root.join("tampered-facts.json"), &tampered);
-    check_with("tampered-facts.json", 4);
+    check_facts(&case, "tampered-facts.json", 4);
 }
 
 fn command(case: &Case, args: &[&str]) -> (bool, Value) {
-    let out = case.command().args(args).arg("--json").output().unwrap();
-    let report = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{out:?}"));
-    (out.status.success(), report)
+    cli_json(&mut case.command(), args)
 }
 
 fn accepted(case: &Case, args: &[&str]) -> Value {
     let (success, report) = command(case, args);
     assert!(success, "{report}");
+    report
+}
+
+fn attest(case: &Case, pack: &str, proof: &[&str], out: &str) -> (bool, Value) {
+    let mut args = vec!["attest", "--pack", pack];
+    args.extend(proof);
+    args.extend(["--out", out]);
+    command(case, &args)
+}
+
+fn attested(case: &Case, pack: &str, proof: &[&str], out: &str) -> Value {
+    let (ok, report) = attest(case, pack, proof, out);
+    assert!(ok, "{report}");
     report
 }
 
@@ -451,19 +370,7 @@ fn recorded_answer(
         log.metadata(name, seconds);
         log.listen(name, &root.join(name), &[[0.0, seconds]]);
     }
-    let verdicts: Vec<_> = pack["items"]
-        .rows()
-        .iter()
-        .map(|item| {
-            json!({
-                "item_id": item["item_id"], "segment_id": item["segment_id"],
-                "source_range": item["source_range"], "clip_wav_sha256": item["clip_wav_sha256"],
-                "class": class,
-            })
-        })
-        .collect();
-    let sha = ContentHash::of(fs::read(root.join("pack.json")).unwrap()).to_hex();
-    let mut answer = json!({"pack_sha256": sha, "verdicts": verdicts});
+    let mut answer = drop_verdicts(&root, |_| class);
     if let Some(model) = model {
         answer["model"] = json!(model);
     }
@@ -479,53 +386,20 @@ fn log_verified_facts_are_trusted_only_with_their_receipts() {
     let root = case.root.path();
     drop_pack(&case, &[], "all");
     let log = recorded_session(&case, "all", "session-1", "noise");
-    let attested = accepted(
-        &case,
-        &[
-            "attest",
-            "--pack",
-            "all",
-            "--log",
-            &log,
-            "--out",
-            "facts.json",
-        ],
-    );
-    assert_eq!(attested["authority"], "log_verified");
-    assert_eq!(attested["facts_count"], 2);
+    let verified = attested(&case, "all", &["--log", &log], "facts.json");
+    assert_eq!(verified["authority"], "log_verified");
+    assert_eq!(verified["facts_count"], 2);
     assert_eq!(
         check_facts(&case, "facts.json", 0)["tracks"][0]["status"],
         "complete"
     );
 
     let renamed = recorded_answer(&case, "all", "session-2", "noise", Some("listener-b"));
-    let (success, mismatched) = command(
-        &case,
-        &[
-            "attest",
-            "--pack",
-            "all",
-            "--log",
-            &renamed,
-            "--out",
-            "renamed.json",
-        ],
-    );
+    let (success, mismatched) = attest(&case, "all", &["--log", &renamed], "renamed.json");
     assert!(!success);
     assert!(mismatched["error"].text().contains("model_mismatch"));
     let named = recorded_answer(&case, "all", "session-3", "noise", Some("listener-a"));
-    accepted(
-        &case,
-        &[
-            "attest",
-            "--pack",
-            "all",
-            "--log",
-            &named,
-            "--out",
-            "named.json",
-        ],
-    );
+    attested(&case, "all", &["--log", &named], "named.json");
 
     let refused = |facts: &Value, reason: &str| {
         write(root.join("facts.json"), facts);
@@ -593,18 +467,7 @@ fn a_pack_cannot_declare_away_part_of_its_audio() {
     let mut log = Rollout::new("half", "listener-a");
     log.metadata(name, half);
     log.listen(name, &root.join("all").join(name), &[[0.0, half]]);
-    let verdicts: Vec<_> = genuine["items"]
-        .rows()
-        .iter()
-        .map(|item| {
-            json!({
-                "item_id": item["item_id"], "segment_id": item["segment_id"],
-                "source_range": item["source_range"], "clip_wav_sha256": item["clip_wav_sha256"],
-                "class": "noise",
-            })
-        })
-        .collect();
-    let answer = json!({"pack_sha256": pack_sha, "verdicts": verdicts});
+    let answer = drop_verdicts(&root.join("all"), |_| "noise");
     log.answer(&answer.to_string());
     log.save(root.join("half.jsonl"));
     write(root.join("verdicts.json"), &answer);
@@ -638,18 +501,11 @@ fn a_pack_cannot_declare_away_part_of_its_audio() {
     )
     .unwrap();
     write(root.join("verdicts.json"), &owned);
-    accepted(
+    attested(
         &case,
-        &[
-            "attest",
-            "--pack",
-            "all",
-            "--verdicts",
-            "verdicts.json",
-            "--owner-confirm",
-            "--out",
-            "facts.json",
-        ],
+        "all",
+        &["--verdicts", "verdicts.json", "--owner-confirm"],
+        "facts.json",
     );
     check_facts(&case, "facts.json", 0);
 
@@ -697,35 +553,12 @@ fn a_later_report_never_loses_the_evidence_it_replaces() {
     let root = case.root.path();
     drop_pack(&case, &[], "all");
     let log = recorded_session(&case, "all", "session-1", "noise");
-    accepted(
-        &case,
-        &[
-            "attest",
-            "--pack",
-            "all",
-            "--log",
-            &log,
-            "--out",
-            "first.json",
-        ],
-    );
+    attested(&case, "all", &["--log", &log], "first.json");
     let first = read(root.join("first.json"));
     let answer = |class: &str| {
-        let verdicts: Vec<_> = read(root.join("all/pack.json"))["items"]
-            .rows()
-            .iter()
-            .map(|item| {
-                json!({
-                    "item_id": item["item_id"], "segment_id": item["segment_id"],
-                    "source_range": item["source_range"],
-                    "clip_wav_sha256": item["clip_wav_sha256"], "class": class,
-                })
-            })
-            .collect();
-        let sha = ContentHash::of(fs::read(root.join("all/pack.json")).unwrap()).to_hex();
         write(
             root.join("answer.json"),
-            &json!({"pack_sha256": sha, "verdicts": verdicts}),
+            &drop_verdicts(&root.join("all"), |_| class),
         );
     };
     let merge = |from: &str, extra: &[&str], out: &str| {
@@ -815,35 +648,16 @@ fn merged_facts_keep_the_log_that_proved_each_range() {
     let root = case.root.path();
     drop_pack(&case, &["--segment", "wait"], "one");
     let first = recorded_session(&case, "one", "session-1", "noise");
-    accepted(
-        &case,
-        &[
-            "attest",
-            "--pack",
-            "one",
-            "--log",
-            &first,
-            "--out",
-            "first.json",
-        ],
-    );
+    attested(&case, "one", &["--log", &first], "first.json");
     let rest = drop_pack(&case, &["--cache", "first.json"], "two");
     assert_eq!(rest["cached_count"], 1);
     assert_eq!(rest["pending_count"], 1);
     let second = recorded_session(&case, "two", "session-2", "noise");
-    accepted(
+    attested(
         &case,
-        &[
-            "attest",
-            "--pack",
-            "two",
-            "--log",
-            &second,
-            "--merge-cache",
-            "first.json",
-            "--out",
-            "both.json",
-        ],
+        "two",
+        &["--log", &second, "--merge-cache", "first.json"],
+        "both.json",
     );
     let both = read(root.join("both.json"));
     let logs: Vec<_> = [&first, &second]
@@ -881,18 +695,7 @@ fn attest_refuses_existing_wav_and_input_collisions_and_is_idempotent() {
     let existing_wav = root.join("precious.wav");
     let wav_bytes = fs::read(root.join("edit.wav")).unwrap();
     fs::write(&existing_wav, &wav_bytes).unwrap();
-    let (success, refused) = command(
-        &case,
-        &[
-            "attest",
-            "--pack",
-            "all",
-            "--log",
-            &log,
-            "--out",
-            "precious.wav",
-        ],
-    );
+    let (success, refused) = attest(&case, "all", &["--log", &log], "precious.wav");
     assert!(
         !success
             && refused
@@ -909,51 +712,17 @@ fn attest_refuses_existing_wav_and_input_collisions_and_is_idempotent() {
     );
     assert!(!success, "{log_collision}");
 
-    let pack = read(root.join("all/pack.json"));
-    let verdicts_for = |class: &str| {
-        let rows: Vec<_> = pack["items"]
-            .rows()
-            .iter()
-            .map(|item| {
-                json!({
-                    "item_id": item["item_id"],
-                    "segment_id": item["segment_id"],
-                    "source_range": item["source_range"],
-                    "clip_wav_sha256": item["clip_wav_sha256"],
-                    "class": class,
-                })
-            })
-            .collect();
-        let sha = ContentHash::of(fs::read(root.join("all/pack.json")).unwrap()).to_hex();
-        json!({"pack_sha256": sha, "verdicts": rows})
-    };
+    let verdicts_for = |class: &str| drop_verdicts(&root.join("all"), |_| class);
     write(root.join("verdicts.json"), &verdicts_for("noise"));
-    let (success, verdict_collision) = command(
+    let (success, verdict_collision) = attest(
         &case,
-        &[
-            "attest",
-            "--pack",
-            "all",
-            "--verdicts",
-            "verdicts.json",
-            "--out",
-            "verdicts.json",
-        ],
+        "all",
+        &["--verdicts", "verdicts.json"],
+        "verdicts.json",
     );
     assert!(!success, "{verdict_collision}");
 
-    accepted(
-        &case,
-        &[
-            "attest",
-            "--pack",
-            "all",
-            "--log",
-            &log,
-            "--out",
-            "facts.json",
-        ],
-    );
+    attested(&case, "all", &["--log", &log], "facts.json");
     let saved_facts = fs::read(root.join("facts.json")).unwrap();
 
     #[cfg(unix)]
@@ -980,49 +749,24 @@ fn attest_refuses_existing_wav_and_input_collisions_and_is_idempotent() {
         }
     }
 
-    accepted(
-        &case,
-        &[
-            "attest",
-            "--pack",
-            "all",
-            "--log",
-            &log,
-            "--out",
-            "facts.json",
-        ],
-    );
+    attested(&case, "all", &["--log", &log], "facts.json");
     assert_eq!(fs::read(root.join("facts.json")).unwrap(), saved_facts);
 
     write(root.join("other-verdicts.json"), &verdicts_for("staff"));
-    let (success, overwrite) = command(
+    let (success, overwrite) = attest(
         &case,
-        &[
-            "attest",
-            "--pack",
-            "all",
-            "--verdicts",
-            "other-verdicts.json",
-            "--out",
-            "facts.json",
-        ],
+        "all",
+        &["--verdicts", "other-verdicts.json"],
+        "facts.json",
     );
     assert!(!success, "{overwrite}");
     assert_eq!(fs::read(root.join("facts.json")).unwrap(), saved_facts);
 
-    let (success, cache_collision) = command(
+    let (success, cache_collision) = attest(
         &case,
-        &[
-            "attest",
-            "--pack",
-            "all",
-            "--log",
-            &log,
-            "--merge-cache",
-            "facts.json",
-            "--out",
-            "facts.json",
-        ],
+        "all",
+        &["--log", &log, "--merge-cache", "facts.json"],
+        "facts.json",
     );
     assert!(!success, "{cache_collision}");
 

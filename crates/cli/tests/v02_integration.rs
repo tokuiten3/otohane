@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+#[path = "../../plan/tests/support/mod.rs"]
+mod plan_support;
+
 use otohane_audio::media::wave::write_pcm24;
 #[cfg(unix)]
 use otohane_foundation::config::MACHINE_CONFIG_FILE;
@@ -19,18 +22,14 @@ use otohane_io::{
 use otohane_perception::doctor::DOCTOR_SCHEMA_VERSION;
 use otohane_plan::{
     bundle::{ChannelBundle, Channels, MediaAsset, MediaId, SourceMaterial},
-    decisions::{BindingInput, SourceBinding},
     gap_discovery::{self, GapDiscovery, GapOptions, GapReasonKind},
     interval::{DisjointSpans, SourceRange},
     observation::{
         AcousticEnvelope, AsrPositionEvidence, AsrSegment, AsrTranscript, ChannelEnvelope,
-        EnvelopeWindow, MethodIdentity, MethodIdentityInput, Observation, ObservationInput,
-        ObservationOrigin, ObservationState, ObservationSubject, ObservationValue,
+        EnvelopeWindow, Observation, ObservationOrigin, ObservationState, ObservationValue,
     },
     se::GainDb,
-    snapshot::{
-        AudioIdentity, AudioRole, ContentHash, InputSnapshot, InputSnapshotInput, VersionedContent,
-    },
+    snapshot::InputSnapshot,
     time::{Clock, Program, SampleRate, Source},
     timeline::{
         Cal10Evidence, ClipRequest, FadeBranch, ItemRequest, RequestedFade, SeamTransition,
@@ -39,7 +38,7 @@ use otohane_plan::{
 };
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs,
     path::Path,
     process::{Command, Output},
@@ -700,90 +699,19 @@ fn build_synthetic_gap_inputs() -> GapFixture {
     let rate = SampleRate::new(1_000).unwrap();
     let clock = Clock::<Source>::new(1, rate).unwrap();
     let frames = 10_000i64;
-    let sha = ContentHash::from([1_u8; 32]);
-    let raw = BindingInput {
-        work_id: "work".into(),
-        track_id: "Tr1".into(),
-        source_id: "edit".into(),
-        sha256: sha.to_hex(),
-        clock,
-        frame_count: frames,
-    };
-    let edit = MediaAsset::new(
-        MediaId::new("edit").unwrap(),
-        rate,
-        frames,
-        Channels::Stereo,
-    )
-    .unwrap();
-    let audio = vec![AudioIdentity::new(AudioRole::Edit, edit.clone(), sha, clock).unwrap()];
-    let snapshot = InputSnapshot::new(InputSnapshotInput {
-        identity: ContentHash::from([3_u8; 32]),
-        source: SourceBinding::parse(raw).unwrap(),
-        bundle: ChannelBundle::new(clock, edit, None, None).unwrap(),
-        audio,
-        config: ContentHash::from([4_u8; 32]),
-        script: ContentHash::from([5_u8; 32]),
-        profile: VersionedContent::new(
-            "profile".into(),
-            "v1".into(),
-            ContentHash::from([6_u8; 32]),
-        )
-        .unwrap(),
-        se_labels: None,
-        se_catalog: None,
-    })
-    .unwrap();
+    let snapshot = InputSnapshot::new(plan_support::source_input(clock, frames, false)).unwrap();
     let extent = SourceRange::from_values(clock, 0, frames).unwrap();
     let segments = [(0_i64, 1_000_i64), (5_000, 6_000)];
-    let audible_ranges = segments
-        .iter()
-        .map(|&(s, e)| SourceRange::from_values(clock, s, e))
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    let audible = DisjointSpans::new(clock, audible_ranges).unwrap();
-
-    let make_obs = |id: &str, value: ObservationValue, params: &[(&str, &str)]| -> Observation {
-        let mut parameters = BTreeMap::new();
-        for &(k, v) in params {
-            parameters.insert(k.to_owned(), v.to_owned());
-        }
-        let method = MethodIdentity::new(MethodIdentityInput {
-            implementation: VersionedContent::new(
-                id.into(),
-                "v1".into(),
-                ContentHash::from([7_u8; 32]),
-            )
-            .unwrap(),
-            parameters,
-            parameters_hash: ContentHash::from([8_u8; 32]),
-            models: BTreeMap::new(),
-            runtime: VersionedContent::new(
-                "runtime".into(),
-                "v1".into(),
-                ContentHash::from([9_u8; 32]),
-            )
-            .unwrap(),
-            provider: "synthetic".into(),
-        })
-        .unwrap();
-        Observation::new(
-            ObservationInput {
-                id: id.into(),
-                snapshot_id: snapshot.identity(),
-                subject: ObservationSubject {
-                    role: AudioRole::Edit,
-                    media_id: Some(snapshot.bundle().edit().id().clone()),
-                    range: extent,
-                },
-                method: Some(method),
-                origin: Some(ObservationOrigin::Live),
-                provenance: None,
-                state: ObservationState::Observed(value),
-            },
+    let audible = plan_support::spans(clock, &segments);
+    let make_obs = |id: &str, value: ObservationValue, params: &[(&str, &str)]| {
+        plan_support::method::observation(
             &snapshot,
+            id,
+            extent,
+            ObservationState::Observed(value),
+            ObservationOrigin::Live,
+            params,
         )
-        .unwrap()
     };
 
     let asr_segments = segments

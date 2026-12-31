@@ -463,11 +463,7 @@ pub(super) fn accept_se_reviews_at(ledger: &Path, receipt: &Value) {
                 .find(|finding| finding["id"] == reason["detail"])
                 .unwrap();
             assert_eq!(finding["severity"], "review");
-            json!({
-                "finding_id": finding["id"],
-                "fingerprint": finding["fingerprint"],
-                "reason": "合成音の指摘を受領",
-            })
+            crate::support::acceptance(finding, "合成音の指摘を受領")
         })
         .collect();
     accepted.sort_by(|a, b| a["finding_id"].as_str().cmp(&b["finding_id"].as_str()));

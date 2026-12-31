@@ -1,4 +1,4 @@
-use super::audio::{FRAMES, RATE};
+use super::audio::RATE;
 use otohane_io::work::PreparedTrack;
 use otohane_plan::interval::{DisjointSpans, SourceRange};
 use otohane_plan::observation::{
@@ -161,43 +161,13 @@ pub(crate) fn standard_script_match(
 }
 
 pub(crate) fn verified_speech(track: &PreparedTrack, readings: &[(&str, i64, i64)]) -> Observation {
-    let bundle = track.snapshot.bundle();
-    let clock = bundle.clock();
-    recorded(
-        track,
-        "asr",
-        ObservationValue::Asr(AsrTranscript {
-            unplaced_ranges: None,
-            unaligned: vec![],
-            coverage: DisjointSpans::new(clock, vec![bundle.extent()]).unwrap(),
-            segments: readings
-                .iter()
-                .map(|&(text, start, end)| AsrSegment {
-                    text: text.into(),
-                    range: SourceRange::from_values(clock, start, end).unwrap(),
-                    position: AsrPositionEvidence::ProviderVerified,
-                })
-                .collect(),
-        }),
-        BTreeMap::new(),
-    )
-}
-
-pub(crate) fn analysis_at(
-    track: &PreparedTrack,
-    root: &Path,
-    id: ContentHash,
-) -> otohane_io::analysis::AnalysisArtifact {
-    otohane_io::analysis::decode(
-        fs::read(root.join(id.to_hex()).join("analysis.json")).unwrap(),
-        &track.snapshot,
-    )
-    .unwrap()
+    transcript_observation(track, verified_transcript(track, readings))
 }
 
 pub(crate) fn test_envelope(
     track: &PreparedTrack,
-    is_audible: impl Fn(SourceRange) -> bool,
+    frames: i64,
+    rms: impl Fn(SourceRange) -> f64,
 ) -> Observation {
     let clock = track.snapshot.bundle().clock();
     let range = |s, e| SourceRange::from_values(clock, s, e).unwrap();
@@ -206,11 +176,11 @@ pub(crate) fn test_envelope(
         track,
         "envelope",
         ObservationValue::Envelope(AcousticEnvelope {
-            windows: (0..FRAMES)
+            windows: (0..frames)
                 .step_by(480)
                 .map(|start| {
-                    let range = range(start, start + 480);
-                    let rms = if is_audible(range) { 0.1 } else { 0.0 };
+                    let range = range(start, (start + 480).min(frames));
+                    let rms = rms(range);
                     EnvelopeWindow {
                         range,
                         channels: vec![ChannelEnvelope { rms, peak: rms }; channels],
