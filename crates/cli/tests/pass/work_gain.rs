@@ -1,8 +1,5 @@
 use super::support::*;
-use otohane_cli::{
-    pass::{self, VoicePassOptions},
-    workflow::OutcomeReason,
-};
+use otohane_cli::{pass::VoicePassOptions, workflow::OutcomeReason};
 use otohane_plan::{
     interval::SourceRange,
     observation::{Observation, ObservationState},

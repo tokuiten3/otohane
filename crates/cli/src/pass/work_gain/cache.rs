@@ -19,7 +19,7 @@ struct RetainedPlanKey {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct PassCache {
+pub struct PassCache {
     pub(super) pause_quiet: SingleFlight<PauseQuietKey, ObservedEditTiming>,
     retained_plans: SingleFlight<RetainedPlanKey, PausePlan>,
     pub(crate) retained_measurements: RetainedMeasurementCache,

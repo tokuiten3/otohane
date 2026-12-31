@@ -2,7 +2,7 @@ use super::support::*;
 use otohane_cli::workflow::OutcomeReason;
 use otohane_plan::{
     discovery::DiscoveryGroupKindInput,
-    interval::{DisjointSpans, SourceRange},
+    interval::SourceRange,
     observation::{
         AsrPositionEvidence, Observation, ObservationInput, ObservationOrigin, ObservationState,
         ObservationValue,

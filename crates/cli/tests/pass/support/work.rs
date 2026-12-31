@@ -6,7 +6,7 @@ use super::observations::{analysis_at, read_archive, test_envelope, verified_spe
 use super::recordings::{recorded_asr_frames, replay_recording};
 use otohane_cli::pass;
 use otohane_cli::pass::VoicePassOptions;
-use otohane_io::work::{PrepareOptions, PreparedTrack, Work};
+use otohane_io::work::{PreparationContext, PrepareOptions, PreparedTrack, Work};
 use otohane_plan::edit_v3::{plan_voice_v3, DropReasonV3, ReadyEditLedgerV3};
 use otohane_plan::interval::{DisjointSpans, SourceRange};
 use otohane_plan::observation::{AsrTranscript, Observation};
@@ -196,6 +196,29 @@ impl Fixture {
     }
 }
 
+pub(crate) fn finish_edit(
+    track: &PreparedTrack,
+    root: &Path,
+    id: ContentHash,
+    ready: &ReadyEditLedgerV3,
+    options: VoicePassOptions<'_>,
+) -> Result<pass::VoicePassOutcome, pass::VoicePassError> {
+    pass::finish_edit(
+        pass::PublicationInputs {
+            track,
+            root,
+            id,
+            options,
+            context: &PreparationContext::discover(),
+            cache: &pass::PassCache::default(),
+        },
+        ready,
+        vec![],
+        None,
+        pass::BuildDestination::Published { staging: None },
+    )
+}
+
 pub(crate) fn analyze_recorded(
     track: &PreparedTrack,
     asr: &Observation,
@@ -261,13 +284,12 @@ impl<'a> BuildHarness<'a> {
         self,
         edit: &ReadyEditLedgerV3,
     ) -> Result<pass::VoicePassOutcome, pass::VoicePassError> {
-        pass::finish_edit(
+        finish_edit(
             self.track,
             &self.fixture.analysis,
             self.analysis,
             edit,
             self.options,
-            vec![],
         )
     }
     pub(crate) fn check(
@@ -277,11 +299,15 @@ impl<'a> BuildHarness<'a> {
         update: bool,
     ) -> Result<pass::VoicePassOutcome, pass::VoicePassError> {
         pass::check_published_edit(
-            self.track,
-            &self.fixture.analysis,
-            self.analysis,
-            checked_edit(edit),
-            self.options,
+            pass::PublicationInputs {
+                track: self.track,
+                root: &self.fixture.analysis,
+                id: self.analysis,
+                options: self.options,
+                context: &PreparationContext::discover(),
+                cache: &pass::PassCache::default(),
+            },
+            &checked_edit(edit),
             id,
             update,
         )

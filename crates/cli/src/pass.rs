@@ -33,8 +33,7 @@ pub(crate) use dialogue_gaps::{Reading, Receipt as GapInputs, FILE as DIALOGUE_G
 mod build;
 pub mod destinations;
 mod drop_levels;
-pub use build::finish_edit;
-pub(crate) use build::{finish_edit_with_drop_energy_cached, BuildDestination};
+pub use build::{finish_edit, BuildDestination};
 mod build_report;
 pub(crate) use build_report::{
     mix_inputs, probe_build, published_se_levels, ClipFrameRanges, ProbeBuild, PublishedSeLevel,
@@ -46,7 +45,7 @@ mod finding;
 pub(crate) use executable::{ExecutableIdentity, PRODUCT_CODE};
 pub(crate) mod gain_reference;
 mod identity;
-pub(crate) use edit::validate_edit_plan_cached;
+pub(crate) use edit::validate_edit_plan;
 mod line_coverage;
 pub(crate) use line_coverage::{LineCoverageEvidence, FILE as LINE_COVERAGE_FILE};
 mod post_build;
@@ -70,11 +69,10 @@ mod se_spacing_activity;
 pub(crate) use se_spacing_activity::SPLICE_ABSOLUTE_DBFS;
 pub(crate) mod transcript;
 mod verification;
-pub use verification::check_published_edit;
-pub(crate) use verification::{check_published_edit_cached, PublicationInputs};
+pub use verification::{check_published_edit, PublicationInputs};
 mod work_gain;
-pub use work_gain::WorkGainTrack;
-pub(crate) use work_gain::{lane_plan, PassCache};
+pub(crate) use work_gain::lane_plan;
+pub use work_gain::{PassCache, WorkGainTrack};
 
 pub struct VoicePassOptions<'a> {
     pub work_root: &'a Path,

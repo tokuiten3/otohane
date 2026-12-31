@@ -38,7 +38,7 @@ use super::{
     finding::FindingFormat,
     publication, read,
     work_gain::{GainReceipt, PassCache, VoicePlanner},
-    Reading, VoicePassError, VoicePassOutcome,
+    Reading, VoicePassError,
 };
 use crate::{commands::map, workflow::OutcomeReason};
 
@@ -80,25 +80,23 @@ pub struct DropEnergyCheck {
     quiet_floor_dbfs: f64,
 }
 
-pub(super) fn stop_on_non_quiet_drop(
+pub(super) fn non_quiet_drop_reasons(
     energy: Option<&DropEnergyCheck>,
     work: &Work,
     snapshot: &InputSnapshot,
     gain: &GainReceipt,
-) -> io::Result<Option<VoicePassOutcome>> {
+) -> io::Result<Vec<OutcomeReason>> {
     let Some(energy) = energy else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let track = publication::track_in_work(work, snapshot)?;
-    let Some(gain_db) = gain
-        .tracks
+    gain.tracks
         .get(&track.name)
         .and_then(|track| track.applied_gain_db)
-    else {
-        return Ok(None);
-    };
-    let reasons = drop_findings(energy, &track.name, gain_db)?;
-    Ok((!reasons.is_empty()).then_some(VoicePassOutcome::incomplete(reasons)))
+        .map_or_else(
+            || Ok(Vec::new()),
+            |gain_db| drop_findings(energy, &track.name, gain_db),
+        )
 }
 
 pub(crate) fn drop_findings(
@@ -410,7 +408,7 @@ fn evaluate_non_quiet_drops(
     clippy::too_many_arguments,
     reason = "Validation binds the edit and separate observation and listening inputs"
 )]
-pub(crate) fn validate_edit_plan_cached(
+pub(crate) fn validate_edit_plan(
     track: &PreparedTrack,
     work: &Work,
     root: &Path,

@@ -1,11 +1,11 @@
 use super::fixtures::{write_se_config, write_se_recording};
 use crate::support::{
     analysis_at, analyze_and_map, analyze_recorded, artifact_path, assert_fields, asset, binary,
-    os_args, prepare_catalog, read_json, recorded_cli, recorded_segments, script_line,
+    finish_edit, os_args, prepare_catalog, read_json, recorded_cli, recorded_segments, script_line,
     script_match_evidence, test_envelope, two_readings, verified_pcm, verified_speech, voice_edit,
     voice_pass_options, write_json, write_wav, JsonFields, FRAMES,
 };
-use otohane_cli::pass::{self, ScriptMatchSource};
+use otohane_cli::pass::ScriptMatchSource;
 use otohane_io::work::PreparedTrack;
 use otohane_plan::edit_v3::{DropReasonV3, ReadyEditLedgerV3, SeAnchorRole, SeamCrossfadeV3};
 use otohane_plan::interval::{DisjointSpans, SourceRange};
@@ -100,7 +100,7 @@ fn after_se_gap_requires_a_safe_boundary_and_renders_both_one_sided_fades() {
                   recorded: Option<&RecordedScriptMatch>| {
         let mut options = voice_pass_options(work, &binary, output, clock);
         options.script_match = recorded.map(ScriptMatchSource::Recorded);
-        pass::finish_edit(track, &analysis_root, analysis_id, edit, options, vec![])
+        finish_edit(track, &analysis_root, analysis_id, edit, options)
     };
     let read = |path: &Path, name: &str| read_json(path.join(name));
     let mix_window_zero = |path: &Path, from: i64, to: i64| {

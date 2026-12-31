@@ -1,15 +1,11 @@
 use crate::util::{invalid, InvalidResultExt};
-use std::{
-    io,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{io, path::Path};
 
 use otohane_io::{
     build_artifacts::{inspect_build, BuildArtifacts, BuildId, QcReuse},
     snapshot::hash_path,
     timeline,
-    work::{PreparationContext, PreparedTrack, Work},
+    work::{PreparationContext, PreparedTrack, Track, Work},
 };
 use otohane_plan::{
     edit::GainReference,
@@ -41,72 +37,45 @@ use super::{
 use crate::workflow::OutcomeReason;
 
 pub fn check_published_edit(
-    track: &PreparedTrack,
-    root: &Path,
-    id: ContentHash,
-    edit: CheckedEdit,
-    options: VoicePassOptions<'_>,
-    build_id: BuildId,
-    update: bool,
-) -> Result<VoicePassOutcome, VoicePassError> {
-    let context = PreparationContext::discover();
-    let cache = PassCache::default();
-    let inputs = PublicationInputs {
-        track,
-        root,
-        id,
-        options,
-        context: &context,
-        cache: &cache,
-    };
-    check_published_edit_cached(inputs, Arc::new(edit), build_id, update)
-}
-
-pub(crate) fn check_published_edit_cached(
     inputs: PublicationInputs<'_>,
-    edit: Arc<CheckedEdit>,
-    build_id: BuildId,
-    update: bool,
+    edit: &CheckedEdit,
+    build: BuildId,
+    update_acceptance: bool,
 ) -> Result<VoicePassOutcome, VoicePassError> {
     let Some(ready) = &edit.ready else {
         return Ok(VoicePassOutcome::incomplete(edit.reasons.clone()));
     };
-    let build_work = inputs.track.load_build_work(inputs.options.work_root)?;
-    if !published_gain_reference_matches(&build_work, inputs.options.output)? {
-        return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
-    }
-    let PreparedPublication {
-        work,
-        archived,
-        executable,
-        program,
-        gain,
-        frozen_gain_reference: _,
-    } = PreparedPublication::load(&inputs, ready, GainReferencePolicy::RequireFrozen)?;
     let PublicationInputs {
         track,
         options,
         context,
         ..
-    } = inputs;
-    if let Some(outcome) =
-        edit::stop_on_non_quiet_drop(edit.drop_energy.as_ref(), &work, &track.snapshot, &gain)?
-    {
-        return Ok(outcome);
+    } = &inputs;
+    let build_work = track.load_build_work(options.work_root)?;
+    if !published_gain_reference_matches(&build_work, options.output)? {
+        return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
     }
-    let publication = PublicationContext::new(
-        track,
-        &work,
-        &archived,
-        &options,
-        &program,
-        &gain,
-        &executable,
+    let prepared = PreparedPublication::load(&inputs, ready, GainReferencePolicy::RequireFrozen)?;
+    let non_quiet_drops = edit::non_quiet_drop_reasons(
+        edit.drop_energy.as_ref(),
+        &prepared.work,
+        &track.snapshot,
+        &prepared.gain,
     )?;
-    let definition = publication::track_in_work(&work, &track.snapshot)?;
-    context.verify_track_audio(definition, &track.snapshot)?;
+    if !non_quiet_drops.is_empty() {
+        return Ok(VoicePassOutcome::incomplete(non_quiet_drops));
+    }
+    let publication = PublicationContext::new(&inputs, &prepared)?;
+    context.verify_track_audio(publication.definition, &track.snapshot)?;
     context.verify_se_assets(track)?;
-    verify_publication(&publication, ready, Some(build_id), update)
+    verify_publication(
+        &publication,
+        ready,
+        VerifyIntent::Check {
+            build,
+            update_acceptance,
+        },
+    )
 }
 
 pub(super) struct PreparedPublication {
@@ -118,7 +87,7 @@ pub(super) struct PreparedPublication {
     pub frozen_gain_reference: Option<GainReference>,
 }
 
-pub(crate) struct PublicationInputs<'a> {
+pub struct PublicationInputs<'a> {
     pub track: &'a PreparedTrack,
     pub root: &'a Path,
     pub id: ContentHash,
@@ -174,41 +143,34 @@ impl PreparedPublication {
 }
 
 pub(super) struct PublicationContext<'a> {
-    track: &'a PreparedTrack,
-    work: &'a Work,
-    archived: &'a LoadedAnalysis,
-    options: &'a VoicePassOptions<'a>,
-    program: &'a PlannedSe,
-    gain: &'a GainReceipt,
-    executable: &'a ExecutableIdentity,
+    inputs: &'a PublicationInputs<'a>,
+    prepared: &'a PreparedPublication,
+    pub(super) definition: &'a Track,
     timeline: ContentHash,
     renderer: ContentHash,
-    output: PathBuf,
+}
+
+#[derive(Clone, Copy)]
+enum VerifyIntent {
+    ReuseMeasured,
+    Check {
+        build: BuildId,
+        update_acceptance: bool,
+    },
 }
 
 impl<'a> PublicationContext<'a> {
     pub(super) fn new(
-        track: &'a PreparedTrack,
-        work: &'a Work,
-        archived: &'a LoadedAnalysis,
-        options: &'a VoicePassOptions<'a>,
-        program: &'a PlannedSe,
-        gain: &'a GainReceipt,
-        executable: &'a ExecutableIdentity,
+        inputs: &'a PublicationInputs<'a>,
+        prepared: &'a PreparedPublication,
     ) -> io::Result<Self> {
-        let snapshot = &track.snapshot;
-        let project = publication::track_in_work(work, snapshot)?;
+        let snapshot = &inputs.track.snapshot;
         Ok(Self {
-            track,
-            work,
-            archived,
-            options,
-            program,
-            gain,
-            executable,
-            timeline: timeline::encode(snapshot, &program.ir)?.sha256,
-            renderer: hash_path(options.soundcraft_binary)?,
-            output: options.output.join(&project.project_id),
+            inputs,
+            prepared,
+            definition: publication::track_in_work(&prepared.work, snapshot)?,
+            timeline: timeline::encode(snapshot, &prepared.program.ir)?.sha256,
+            renderer: hash_path(inputs.options.soundcraft_binary)?,
         })
     }
 
@@ -216,7 +178,7 @@ impl<'a> PublicationContext<'a> {
         &self,
         ready: &ReadyEditLedgerV3,
     ) -> Result<Option<VoicePassOutcome>, VoicePassError> {
-        let outcome = verify_publication(self, ready, None, true)?;
+        let outcome = verify_publication(self, ready, VerifyIntent::ReuseMeasured)?;
         Ok(outcome.artifact.is_some().then_some(outcome))
     }
 }
@@ -233,15 +195,28 @@ fn published_gain_reference_matches(work: &Work, output: &Path) -> io::Result<bo
 fn verify_publication(
     context: &PublicationContext<'_>,
     ready: &ReadyEditLedgerV3,
-    requested_build: Option<BuildId>,
-    update: bool,
+    intent: VerifyIntent,
 ) -> Result<VoicePassOutcome, VoicePassError> {
-    let snapshot = &context.track.snapshot;
-    let analysis_id = context.archived.analysis_id;
-    let timeline = context.timeline;
-    let ir = &context.program.ir;
+    let PublicationContext {
+        inputs: PublicationInputs { track, options, .. },
+        prepared:
+            PreparedPublication {
+                work,
+                archived,
+                executable,
+                program,
+                gain,
+                ..
+            },
+        definition,
+        timeline,
+        renderer,
+    } = *context;
+    let snapshot = &track.snapshot;
+    let analysis_id = archived.analysis_id;
+    let ir = &program.ir;
     let track_decisions = otohane_io::work::load_track_decisions(
-        context.options.work_root,
+        options.work_root,
         snapshot.source_binding().track_id().as_str(),
     )?;
     let merged_ledger = otohane_io::edit_v3::merge_track_decisions_heard_lines(
@@ -250,24 +225,32 @@ fn verify_publication(
     )?;
     let ledger = &merged_ledger;
     let decisions_hash = edit::identity(ledger)?;
-    let settings = context.track.build_settings_sha256;
+    let settings = track.build_settings_sha256;
     let identity = VoiceBuildIdentity {
         snapshot: snapshot.identity(),
         timeline,
-        renderer: context.renderer,
+        renderer,
         analysis_id,
         decisions: decisions_hash,
         settings,
-        gain: context.gain,
+        gain,
         drop_proofs: ready.drop_proofs(),
-        local_voice_diff_lu: context.work.resolved_settings.qc.local_voice_diff_lu,
+        local_voice_diff_lu: work.resolved_settings.qc.local_voice_diff_lu,
     };
-    let source = context.options.script_match.as_ref();
-    let build_id = match requested_build {
-        Some(build) => build,
-        None => identity.build_id(script_match_contract(source, None)?)?,
+    let source = options.script_match.as_ref();
+    let (build_id, reusing, update) = match intent {
+        VerifyIntent::ReuseMeasured => (
+            identity.build_id(script_match_contract(source, None)?)?,
+            true,
+            true,
+        ),
+        VerifyIntent::Check {
+            build,
+            update_acceptance,
+        } => (build, false, update_acceptance),
     };
-    let inspected = match inspect_build(&context.output, build_id, context.executable.checkout())? {
+    let output = options.output.join(&definition.project_id);
+    let inspected = match inspect_build(&output, build_id, executable.checkout())? {
         BuildArtifacts::Missing => {
             return Ok(VoicePassOutcome::incomplete([OutcomeReason::MissingReport]))
         }
@@ -278,7 +261,7 @@ fn verify_publication(
     };
     let path = &inspected.path;
     let qc_reuse = inspected.qc_reuse;
-    if requested_build.is_none() && qc_reuse != QcReuse::Eligible {
+    if reusing && qc_reuse != QcReuse::Eligible {
         return Ok(VoicePassOutcome::incomplete([OutcomeReason::MissingReport]));
     }
     let report = match read(&path.join(REPORT_FILE)) {
@@ -290,9 +273,9 @@ fn verify_publication(
     };
     let seal = read(&path.join(REPORT_DIGEST))?;
     let report = verify_report(&report, &seal).map_err(VoicePassError::InvalidReport)?;
-    let same_executable = report.executable.as_ref() == Some(context.executable);
+    let same_executable = report.executable.as_ref() == Some(executable);
     let reusable_qc = qc_reuse == QcReuse::Eligible && same_executable;
-    if requested_build.is_none() && !reusable_qc {
+    if reusing && !reusable_qc {
         return Ok(VoicePassOutcome::incomplete([OutcomeReason::MissingReport]));
     }
     let unmeasured = report
@@ -300,15 +283,14 @@ fn verify_publication(
         .get(SCRIPT_MATCH_CHECK)
         .filter(|check| check.state == "unmeasured")
         .and_then(|check| check.reason.as_deref());
-    let sealed_final_asr_provider =
-        if requested_build.is_some() && context.options.script_match.is_none() {
-            report
-                .checks
-                .get(SCRIPT_MATCH_CHECK)
-                .and_then(CheckReceipt::final_asr_provider)
-        } else {
-            None
-        };
+    let sealed_final_asr_provider = if !reusing && options.script_match.is_none() {
+        report
+            .checks
+            .get(SCRIPT_MATCH_CHECK)
+            .and_then(CheckReceipt::final_asr_provider)
+    } else {
+        None
+    };
     let script_match = match sealed_final_asr_provider {
         Some(provider) => ContentHash::of(
             serde_json::to_vec(&(required_names(), provider, unmeasured)).or_invalid()?,
@@ -324,9 +306,9 @@ fn verify_publication(
         || inspected.file_sha256(Path::new("timeline.json"))
             != Some(report.timeline_sha256.as_str())
         || report.decisions_sha256 != decisions_hash.to_hex()
-        || report.gain.gain_reference != context.gain.gain_reference
+        || report.gain.gain_reference != gain.gain_reference
         || serde_json::to_vec(&report.gain).or_invalid()?
-            != serde_json::to_vec(context.gain).or_invalid()?
+            != serde_json::to_vec(gain).or_invalid()?
     {
         return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
     }
@@ -339,7 +321,7 @@ fn verify_publication(
     if !published_matches || !inspection_binding_matches(&report, snapshot, ir) {
         return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
     }
-    let enabled = context.options.script_match.is_some() || sealed_final_asr_provider.is_some();
+    let enabled = options.script_match.is_some() || sealed_final_asr_provider.is_some();
     if report.checks.get(SCRIPT_MATCH_CHECK).is_none_or(|check| {
         let capability = check.conditions.get("capability").map(String::as_str);
         let invalid_state = if enabled {
@@ -377,8 +359,7 @@ fn verify_publication(
             return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
         }
     }
-    let dialogue = context
-        .archived
+    let dialogue = archived
         .dialogue_gaps
         .as_ref()
         .map(|gaps| gaps.evidence(ir))
@@ -538,21 +519,18 @@ fn remeasured_checks_match(
     ledger: &otohane_plan::edit_v3::EditLedgerV3,
     dialogue: Option<DialogueEvidence<'_>>,
 ) -> Result<bool, VoicePassError> {
-    let snapshot = &context.track.snapshot;
-    let ir = &context.program.ir;
-    let timeline = context.timeline;
-    let takes = script_match_takes(
-        context.options,
-        context.track,
-        ready,
-        &context.archived.analysis,
-    )?;
-    let mut script_match = script_match_inputs(
-        context.options,
-        &context.track.script,
-        &takes,
-        &context.archived.analysis,
-    );
+    let PublicationInputs { track, options, .. } = context.inputs;
+    let PreparedPublication {
+        work,
+        archived,
+        program,
+        gain,
+        ..
+    } = context.prepared;
+    let snapshot = &track.snapshot;
+    let ir = &program.ir;
+    let takes = script_match_takes(options, track, ready, &archived.analysis)?;
+    let mut script_match = script_match_inputs(options, &track.script, &takes, &archived.analysis);
     if let Some(ScriptMatchInputs {
         evidence: ScriptMatchEvidence::Cloud(_, saved),
         ..
@@ -573,8 +551,8 @@ fn remeasured_checks_match(
     let mut measured = measure_published(
         snapshot,
         ir,
-        timeline,
-        context.work,
+        context.timeline,
+        work,
         (&mix, sha("mix")?),
         (&voice, sha("voice")?),
         script_match,
@@ -584,7 +562,7 @@ fn remeasured_checks_match(
         },
     )
     .map_err(VoicePassError::Publication)?;
-    let local_voice_diff_lu = Some(context.work.resolved_settings.qc.local_voice_diff_lu);
+    let local_voice_diff_lu = Some(work.resolved_settings.qc.local_voice_diff_lu);
     measured.se_levels = check_archived_se_levels(
         snapshot,
         ir,
@@ -594,11 +572,11 @@ fn remeasured_checks_match(
     )
     .map_err(VoicePassError::Publication)?;
     let (script_reviews, se_notes) = super::checks::review_edit(
-        context.track,
-        context.archived,
+        track,
+        archived,
         &edit::ledger_spans(ledger).expect("validated ready ledger"),
-        context.program,
-        context.gain,
+        program,
+        gain,
         &measured,
     )?;
     Ok(check_receipts(&measured, &script_reviews, &se_notes) == report.checks)
@@ -708,7 +686,7 @@ mod tests {
         let fake_soundcraft = root.join("soundcraft-fake");
         fs::write(&fake_soundcraft, b"fake").unwrap();
         let output = work.output.clone();
-        let options = VoicePassOptions {
+        let options = || VoicePassOptions {
             work_root: root,
             soundcraft_binary: &fake_soundcraft,
             output: &output,
@@ -724,13 +702,13 @@ mod tests {
             work: &work,
             archive: &archived,
             ready: &ready,
-            program_clock: options.program_clock,
+            program_clock: options().program_clock,
             cache: &cache,
             context: Some(&context),
         };
 
         let (_, receipt, frozen) =
-            work_gain::resolve(planner, &options, GainReferencePolicy::FreezeIfMissing).unwrap();
+            work_gain::resolve(planner, &options(), GainReferencePolicy::FreezeIfMissing).unwrap();
         let frozen = frozen.expect("first build with target_lufs freezes gain reference");
         assert_eq!(receipt.gain_reference, Some(frozen));
 
@@ -738,14 +716,15 @@ mod tests {
         otohane_io::work::save_gain_reference(&ref_path, &frozen).unwrap();
 
         let (_, verified_receipt, pending) =
-            work_gain::resolve(planner, &options, GainReferencePolicy::RequireFrozen).unwrap();
+            work_gain::resolve(planner, &options(), GainReferencePolicy::RequireFrozen).unwrap();
         assert_eq!(verified_receipt.gain_reference, Some(frozen));
         assert!(pending.is_none());
 
         fs::remove_file(&ref_path).unwrap();
 
         let missing_err =
-            work_gain::resolve(planner, &options, GainReferencePolicy::RequireFrozen).unwrap_err();
+            work_gain::resolve(planner, &options(), GainReferencePolicy::RequireFrozen)
+                .unwrap_err();
         assert!(matches!(missing_err, VoiceBuildError::Stopped { .. }));
 
         let checked = CheckedEdit {
@@ -755,48 +734,22 @@ mod tests {
             performance_attributions: Default::default(),
             drop_energy: None,
         };
+        let inputs = || PublicationInputs {
+            track: &prepared,
+            root: &analysis_root,
+            id: analysis_id,
+            options: options(),
+            context: &context,
+            cache: &cache,
+        };
         let build_id = BuildId::parse_hex(&"1".repeat(64)).unwrap();
-        let outcome = check_published_edit(
-            &prepared,
-            &analysis_root,
-            analysis_id,
-            checked.clone(),
-            VoicePassOptions {
-                work_root: root,
-                soundcraft_binary: &fake_soundcraft,
-                output: &output,
-                program_clock: voice_plan(clock).program_clock,
-                work_gain_tracks: &[],
-                referrals: vec![],
-                script_match: None,
-            },
-            build_id,
-            false,
-        )
-        .unwrap();
+        let outcome = check_published_edit(inputs(), &checked, build_id, false).unwrap();
         assert_eq!(outcome.status, Status::Incomplete);
         assert_eq!(outcome.reasons, vec![OutcomeReason::StaleInputs]);
 
         let drifted = GainReference::new(frozen.voice_median_lufs, -20.0, -1.0).unwrap();
         otohane_io::work::save_gain_reference(&ref_path, &drifted).unwrap();
-        let outcome = check_published_edit(
-            &prepared,
-            &analysis_root,
-            analysis_id,
-            checked,
-            VoicePassOptions {
-                work_root: root,
-                soundcraft_binary: &fake_soundcraft,
-                output: &output,
-                program_clock: voice_plan(clock).program_clock,
-                work_gain_tracks: &[],
-                referrals: vec![],
-                script_match: None,
-            },
-            build_id,
-            false,
-        )
-        .unwrap();
+        let outcome = check_published_edit(inputs(), &checked, build_id, false).unwrap();
         assert_eq!(outcome.status, Status::Incomplete);
         assert_eq!(outcome.reasons, vec![OutcomeReason::StaleInputs]);
     }

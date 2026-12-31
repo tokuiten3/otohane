@@ -83,7 +83,7 @@ impl Runner<'_> {
             let (archive, checked) =
                 self.requested_edit(&prepared, track, reference.paths(&ledger))?;
             if let Some(ready) = &checked.ready {
-                pass::validate_edit_plan_cached(
+                pass::validate_edit_plan(
                     &prepared,
                     self.work,
                     &archive.root,
@@ -152,7 +152,7 @@ impl Runner<'_> {
         let transcripts = self.transcripts(track)?;
         let gain_tracks = gain_tracks(&references, &companions);
         let options = self.options(prepared, transcripts.as_ref(), &gain_tracks)?;
-        let outcome = pass::finish_edit_with_drop_energy_cached(
+        let outcome = pass::finish_edit(
             pass::PublicationInputs {
                 track: prepared,
                 root: &root,

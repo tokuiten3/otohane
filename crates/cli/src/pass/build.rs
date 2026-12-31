@@ -7,8 +7,8 @@ use std::{
 
 use otohane_foundation::config::ContinuousSeOnset;
 use otohane_io::{
-    build_artifacts::{publish_build, BuildCheckout, BuildPublication},
-    work::{PauseBoundsConfig, PreparationContext, PreparedTrack, Work},
+    build_artifacts::{publish_build, BuildCheckout, BuildId, BuildPublication},
+    work::{PauseBoundsConfig, PreparedTrack, Track, Work},
 };
 use otohane_plan::{
     decisions::Id,
@@ -41,56 +41,53 @@ use super::{
     script_match::{script_match_inputs, script_match_takes},
     se_program::{self, PlannedSe},
     verification::{PreparedPublication, PublicationContext, PublicationInputs},
-    work_gain::{GainReceipt, GainReferencePolicy, PassCache},
+    work_gain::{GainReceipt, GainReferencePolicy},
     ExecutableIdentity, VoicePassError, VoicePassOptions, VoicePassOutcome,
 };
 use crate::workflow::{self, BuildOutput, OutcomeReason, Status};
 
-pub fn finish_edit(
-    track: &PreparedTrack,
-    root: &Path,
-    id: ContentHash,
-    ready: &ReadyEditLedgerV3,
-    options: VoicePassOptions<'_>,
-    warnings: Vec<workflow::OutcomeReason>,
-) -> Result<VoicePassOutcome, VoicePassError> {
-    finish_edit_with_drop_energy_cached(
-        PublicationInputs {
-            track,
-            root,
-            id,
-            options,
-            context: &PreparationContext::discover(),
-            cache: &PassCache::default(),
-        },
-        ready,
-        warnings,
-        None,
-        BuildDestination::Published { staging: None },
-    )
-}
-
 #[derive(Clone, Copy)]
-pub(crate) enum BuildDestination<'a> {
+pub enum BuildDestination<'a> {
     Draft,
     Published { staging: Option<&'a Path> },
 }
 
-pub(crate) fn finish_edit_with_drop_energy_cached(
+pub fn finish_edit(
     mut inputs: PublicationInputs<'_>,
     ready: &ReadyEditLedgerV3,
-    warnings: Vec<workflow::OutcomeReason>,
+    mut warnings: Vec<OutcomeReason>,
     drop_energy: Option<&DropEnergyCheck>,
     destination: BuildDestination<'_>,
 ) -> Result<VoicePassOutcome, VoicePassError> {
     let _timing = otohane_render::build_timing::install();
-    let PublicationInputs {
-        track,
-        context,
-        cache,
-        ..
-    } = inputs;
+    let track = inputs.track;
     let snapshot = &track.snapshot;
+    let prepared = PreparedPublication::load(&inputs, ready, GainReferencePolicy::FreezeIfMissing)?;
+    let non_quiet_drops =
+        edit::non_quiet_drop_reasons(drop_energy, &prepared.work, snapshot, &prepared.gain)?;
+    if let BuildDestination::Published { staging } = destination {
+        if !non_quiet_drops.is_empty() {
+            return Ok(VoicePassOutcome::incomplete(non_quiet_drops));
+        }
+        if prepared.executable.checkout() == BuildCheckout::VerifiedClean
+            && inputs.options.referrals.is_empty()
+        {
+            let publication = PublicationContext::new(&inputs, &prepared)?;
+            if let Some(outcome) = publication.reuse(ready)? {
+                if let Some(reference) = &prepared.frozen_gain_reference {
+                    gain_reference::stage_or_persist(
+                        staging,
+                        inputs.options.output,
+                        &publication.definition.project_id,
+                        reference,
+                    )?;
+                }
+                inputs.cache.retained_measurements.persist();
+                return Ok(outcome);
+            }
+        }
+    }
+    warnings.extend(non_quiet_drops);
     let PreparedPublication {
         work,
         archived,
@@ -98,289 +95,314 @@ pub(crate) fn finish_edit_with_drop_energy_cached(
         program,
         gain,
         frozen_gain_reference,
-    } = PreparedPublication::load(&inputs, ready, GainReferencePolicy::FreezeIfMissing)?;
-    let archived = &archived;
-    let mut warnings = warnings;
-    if let Some(outcome) = edit::stop_on_non_quiet_drop(drop_energy, &work, snapshot, &gain)? {
-        if matches!(destination, BuildDestination::Published { .. }) {
-            return Ok(outcome);
-        }
-        warnings.extend(outcome.reasons);
-    }
-    if matches!(destination, BuildDestination::Published { .. })
-        && executable.checkout() == BuildCheckout::VerifiedClean
-        && inputs.options.referrals.is_empty()
-    {
-        let publication = PublicationContext::new(
-            track,
-            &work,
-            archived,
-            &inputs.options,
-            &program,
-            &gain,
-            &executable,
-        )?;
-        if let Some(outcome) = publication.reuse(ready)? {
-            if let Some(reference) = frozen_gain_reference {
-                let definition = publication::track_in_work(&work, snapshot)?;
-                let staging = match destination {
-                    BuildDestination::Published { staging } => staging,
-                    BuildDestination::Draft => None,
-                };
-                gain_reference::stage_or_persist(
-                    staging,
-                    inputs.options.output,
-                    &definition.project_id,
-                    &reference,
-                )?;
-            }
-            cache.retained_measurements.persist();
-            return Ok(outcome);
-        }
-    }
+    } = prepared;
     let rendered = render_voice_pass(
         track,
         &work,
-        archived,
+        &archived,
         ready,
         &mut inputs.options,
         program,
         gain,
     )?;
-    let mut checked = workflow::check_rendered_output(
+    let (status, mut reasons, staged) = workflow::check_rendered_output(
         snapshot,
         &required_measurements(&inputs.options)?,
         rendered,
     )
     .map_err(VoicePassError::Workflow)?;
-    checked.1.extend(warnings);
+    reasons.extend(warnings);
     let definition = publication::track_in_work(&work, snapshot)?;
-    context.verify_track_audio(definition, snapshot)?;
-    context.verify_se_assets(track)?;
-    let published = publish_voice_pass(
-        &inputs,
-        &work,
-        archived,
-        ready.ledger(),
-        executable,
-        checked,
-        frozen_gain_reference,
-        destination,
-    )
+    inputs.context.verify_track_audio(definition, snapshot)?;
+    inputs.context.verify_se_assets(track)?;
+    let delivery = Delivery {
+        track,
+        options: &inputs.options,
+        work: &work,
+        archived: &archived,
+        definition,
+    };
+    let outcome = {
+        let _stage = otohane_render::build_timing::start(
+            otohane_render::build_timing::TimingStage::PublishReport,
+        );
+        delivery
+            .measure(ready.ledger(), executable, (status, reasons, staged))
+            .and_then(|build| match destination {
+                BuildDestination::Draft => delivery.replace_draft(&build),
+                BuildDestination::Published { staging } => {
+                    delivery.publish(&build, staging, frozen_gain_reference.as_ref())
+                }
+            })
+    }
     .map_err(|error| match error {
         VoicePassError::Io(error) => VoicePassError::Publication(error),
         other => other,
     })?;
     if matches!(destination, BuildDestination::Published { .. }) {
-        cache.retained_measurements.persist();
+        inputs.cache.retained_measurements.persist();
     }
-    Ok(published)
+    Ok(outcome)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Publication receives independent prepared context, verified render outputs, optional gain reference and destination"
-)]
-fn publish_voice_pass(
-    input: &PublicationInputs<'_>,
-    work: &Work,
-    archive: &LoadedAnalysis,
-    active: &EditLedgerV3,
-    executable: ExecutableIdentity,
-    (status, reasons, staged): (Status, Vec<OutcomeReason>, Staged),
-    frozen_gain_reference: Option<GainReference>,
-    destination: BuildDestination<'_>,
-) -> Result<VoicePassOutcome, VoicePassError> {
-    let _stage = otohane_render::build_timing::start(
-        otohane_render::build_timing::TimingStage::PublishReport,
-    );
-    let PublicationInputs { track, options, .. } = input;
-    let mut result = VoicePassOutcome {
-        status,
-        reasons,
-        build_id: None,
-        artifact: None,
-        draft_mix_sha256: None,
-    };
-    let snapshot = &track.snapshot;
-    let script = &track.script;
-    let definition = publication::track_in_work(work, snapshot)?;
-    let output = options.output.join(&definition.project_id);
-    let analysis_id = archive.analysis_id;
-    let evidence = &staged.evidence;
-    let renderer =
-        ContentHash::parse_hex(&evidence.soundcraft.soundcraft.binary_sha256).or_invalid()?;
-    let track_decisions =
-        otohane_io::work::load_track_decisions(options.work_root, &definition.name)?;
-    let active = otohane_io::edit_v3::merge_track_decisions_heard_lines(
-        active.clone(),
-        track_decisions.as_ref(),
-    )?;
-    let decisions_hash = edit::identity(&active)?;
-    let unmeasured = match evidence.qc.cutcheck_script.state() {
-        MeasurementState::Unmeasured { reason } => Some(reason.as_str()),
-        _ => None,
-    };
-    let id = VoiceBuildIdentity {
-        snapshot: snapshot.identity(),
-        timeline: evidence.timeline_sha256,
-        renderer,
-        analysis_id,
-        decisions: decisions_hash,
-        settings: track.build_settings_sha256,
-        gain: &staged.gain,
-        drop_proofs: &staged.drop_proofs,
-        local_voice_diff_lu: work.resolved_settings.qc.local_voice_diff_lu,
+struct Delivery<'a> {
+    track: &'a PreparedTrack,
+    options: &'a VoicePassOptions<'a>,
+    work: &'a Work,
+    archived: &'a LoadedAnalysis,
+    definition: &'a Track,
+}
+
+struct MeasuredBuild {
+    id: BuildId,
+    checkout: BuildCheckout,
+    decisions: ContentHash,
+    ledger: EditLedgerV3,
+    receipt: BuildReceipt,
+    verdict: Option<acceptance::Verdict>,
+    files: StagedFiles,
+}
+
+impl MeasuredBuild {
+    fn outcome(&self, artifact: PathBuf) -> VoicePassOutcome {
+        let (status, reasons) = match &self.verdict {
+            Some(verdict) => (verdict.status, &verdict.reasons),
+            None => (self.receipt.status, &self.receipt.reasons),
+        };
+        VoicePassOutcome {
+            status,
+            reasons: reasons.clone(),
+            build_id: None,
+            artifact: Some(artifact),
+            draft_mix_sha256: None,
+        }
     }
-    .build_id(script_match_contract(
-        options.script_match.as_ref(),
-        unmeasured,
-    )?)?;
-    let checks = check_receipts(&evidence.qc, &staged.script_reviews, &staged.se_notes);
-    let inspection = post_build::measured(
-        post_build::InspectionContext {
-            snapshot: Some(snapshot),
-            coverage: archive.coverage.as_ref(),
-            script: Some(script),
-            reasons: &result.reasons,
-            diagnostics: &staged.input_diagnostics,
-        },
-        post_build::RenderEvidence {
-            ir: &staged.ir,
-            checks: &checks,
-            decisions: decisions_hash,
+}
+
+impl Delivery<'_> {
+    fn measure(
+        &self,
+        ledger: &EditLedgerV3,
+        executable: ExecutableIdentity,
+        (status, reasons, staged): (Status, Vec<OutcomeReason>, Staged),
+    ) -> Result<MeasuredBuild, VoicePassError> {
+        let Self {
+            track,
+            options,
+            work,
+            archived,
+            definition,
+        } = self;
+        let snapshot = &track.snapshot;
+        let evidence = &staged.files.evidence;
+        let renderer =
+            ContentHash::parse_hex(&evidence.soundcraft.soundcraft.binary_sha256).or_invalid()?;
+        let track_decisions =
+            otohane_io::work::load_track_decisions(options.work_root, &definition.name)?;
+        let ledger = otohane_io::edit_v3::merge_track_decisions_heard_lines(
+            ledger.clone(),
+            track_decisions.as_ref(),
+        )?;
+        let decisions = edit::identity(&ledger)?;
+        let unmeasured = match evidence.qc.cutcheck_script.state() {
+            MeasurementState::Unmeasured { reason } => Some(reason.as_str()),
+            _ => None,
+        };
+        let id = VoiceBuildIdentity {
+            snapshot: snapshot.identity(),
             timeline: evidence.timeline_sha256,
-        },
-    );
-    let checkout = executable.checkout();
-    let receipt = BuildReceipt {
-        speakers: None,
-        build_id: id.to_hex(),
-        snapshot_sha256: snapshot.identity().to_hex(),
-        analysis_id: analysis_id.to_hex(),
-        timeline_sha256: evidence.timeline_sha256.to_hex(),
-        decisions_sha256: decisions_hash.to_hex(),
-        build_settings_sha256: Some(track.build_settings_sha256.to_hex()),
-        executable: Some(executable),
-        gain: staged.gain,
-        status: result.status,
-        reasons: result.reasons,
-        checks,
-        se_projection: evidence
-            .se_report
-            .as_ref()
-            .map(serde_json::to_value)
-            .transpose()
-            .or_invalid()?,
-        acceptance: None,
-        report_sha256: None,
-        input_diagnostics: staged.input_diagnostics,
-        omitted_lines: active.omitted_lines().to_vec(),
-        edit_clip_ranges: staged.edit_clip_ranges,
-        drop_proofs: staged
-            .drop_proofs
-            .iter()
-            .map(|(id, proof)| (id.as_str().to_owned(), *proof))
-            .collect(),
-        acceptance_inspection: Some(inspection),
-        output_wav_sha256: evidence
-            .soundcraft
-            .wavs
-            .iter()
-            .map(|(bus, wave)| (bus.clone(), wave.wav_sha256.clone()))
-            .collect(),
-    };
-    let verdict = acceptance::evaluate_with_decisions(&active, track_decisions.as_ref(), &receipt)?;
-    if let Some(verdict) = &verdict {
-        result.status = verdict.status;
-        result.reasons = verdict.reasons.clone();
-    } else {
-        result.reasons = receipt.reasons.clone();
+            renderer,
+            analysis_id: archived.analysis_id,
+            decisions,
+            settings: track.build_settings_sha256,
+            gain: &staged.gain,
+            drop_proofs: &staged.drop_proofs,
+            local_voice_diff_lu: work.resolved_settings.qc.local_voice_diff_lu,
+        }
+        .build_id(script_match_contract(
+            options.script_match.as_ref(),
+            unmeasured,
+        )?)?;
+        let checks = check_receipts(&evidence.qc, &staged.script_reviews, &staged.se_notes);
+        let inspection = post_build::measured(
+            post_build::InspectionContext {
+                snapshot: Some(snapshot),
+                coverage: archived.coverage.as_ref(),
+                script: Some(&track.script),
+                reasons: &reasons,
+                diagnostics: &staged.input_diagnostics,
+            },
+            post_build::RenderEvidence {
+                ir: &staged.ir,
+                checks: &checks,
+                decisions,
+                timeline: evidence.timeline_sha256,
+            },
+        );
+        let checkout = executable.checkout();
+        let receipt = BuildReceipt {
+            speakers: None,
+            build_id: id.to_hex(),
+            snapshot_sha256: snapshot.identity().to_hex(),
+            analysis_id: archived.analysis_id.to_hex(),
+            timeline_sha256: evidence.timeline_sha256.to_hex(),
+            decisions_sha256: decisions.to_hex(),
+            build_settings_sha256: Some(track.build_settings_sha256.to_hex()),
+            executable: Some(executable),
+            gain: staged.gain,
+            status,
+            reasons,
+            checks,
+            se_projection: evidence
+                .se_report
+                .as_ref()
+                .map(serde_json::to_value)
+                .transpose()
+                .or_invalid()?,
+            acceptance: None,
+            report_sha256: None,
+            input_diagnostics: staged.input_diagnostics,
+            omitted_lines: ledger.omitted_lines().to_vec(),
+            edit_clip_ranges: staged.edit_clip_ranges,
+            drop_proofs: staged
+                .drop_proofs
+                .iter()
+                .map(|(id, proof)| (id.as_str().to_owned(), *proof))
+                .collect(),
+            acceptance_inspection: Some(inspection),
+            output_wav_sha256: evidence
+                .soundcraft
+                .wavs
+                .iter()
+                .map(|(bus, wave)| (bus.clone(), wave.wav_sha256.clone()))
+                .collect(),
+        };
+        let verdict =
+            acceptance::evaluate_with_decisions(&ledger, track_decisions.as_ref(), &receipt)?;
+        Ok(MeasuredBuild {
+            id,
+            checkout,
+            decisions,
+            ledger,
+            receipt,
+            verdict,
+            files: staged.files,
+        })
     }
-    let BuildDestination::Published { staging } = destination else {
-        let mix_sha256 = receipt
+
+    fn replace_draft(&self, build: &MeasuredBuild) -> Result<VoicePassOutcome, VoicePassError> {
+        let mix_sha256 = build
+            .receipt
             .output_wav_sha256
             .get("mix")
             .ok_or_else(|| invalid("missing draft mix identity"))?;
-        result.artifact = Some(publication::replace_draft_mix(
-            options.output,
-            work,
-            definition,
-            &staged.path.join("soundcraft/mix.wav"),
-        )?);
-        result.draft_mix_sha256 = Some(mix_sha256.clone());
-        return Ok(result);
-    };
-    let report = serde_json::to_vec_pretty(&receipt).or_invalid()?;
-    let seal = ContentHash::of(&report).to_hex();
-    let edit_bytes = edit::encode(&active)?;
-    let publication_output = match staging {
-        Some(root) if !output.join(id.to_hex()).exists() => root.join(&definition.project_id),
-        _ => output.clone(),
-    };
-    let publication = publish_build(&publication_output, id, checkout, |stage| {
-        for entry in fs::read_dir(&staged.path)? {
-            let entry = entry?;
-            fs::rename(entry.path(), stage.join(entry.file_name()))?;
-        }
-        fs::write(stage.join(EDIT_FILE), &edit_bytes)?;
-        publication::write_public_views(
-            stage,
-            definition,
-            snapshot,
-            &archive.analysis,
-            &receipt,
-            &staged.resolved_edits,
-            &staged.se_stops,
-            evidence,
+        let mix = publication::replace_draft_mix(
+            self.options.output,
+            self.work,
+            self.definition,
+            &build.files.path.join("soundcraft/mix.wav"),
         )?;
-        fs::write(stage.join(REPORT_FILE), &report)?;
-        fs::write(
-            stage.join(EXECUTABLE_FILE),
-            serde_json::to_vec_pretty(&receipt.executable).or_invalid()?,
-        )?;
-        fs::write(stage.join(REPORT_DIGEST), &seal)
-    })?;
-    let (path, active_seal) = match publication {
-        BuildPublication::Published { path } => (path, seal.into_bytes()),
-        BuildPublication::Reused(existing) => {
-            for (bus, wave) in &evidence.soundcraft.wavs {
-                let relative = publication::wav_path(bus);
-                if existing.file_sha256(&relative) != Some(wave.wav_sha256.as_str()) {
-                    return Err(invalid("published render differs from newly measured WAV").into());
-                }
-            }
-            if edit::identity(&edit::read_ledger(&existing.path.join(EDIT_FILE))?)?
-                != decisions_hash
-            {
-                return Err(invalid("published build has different decision choices").into());
-            }
-            let existing_seal = restore_report(&existing.path, &report)?;
-            (existing.path, existing_seal)
-        }
-    };
-    acceptance::publish(&path, verdict.as_ref(), &active_seal)?;
-    if let Some(reference) = frozen_gain_reference {
-        gain_reference::stage_or_persist(
-            staging,
-            options.output,
-            &definition.project_id,
-            &reference,
-        )?;
+        Ok(VoicePassOutcome {
+            draft_mix_sha256: Some(mix_sha256.clone()),
+            ..build.outcome(mix)
+        })
     }
-    result.build_id = Some(id);
-    result.artifact = Some(path);
-    Ok(result)
+
+    fn publish(
+        &self,
+        build: &MeasuredBuild,
+        staging: Option<&Path>,
+        frozen_gain_reference: Option<&GainReference>,
+    ) -> Result<VoicePassOutcome, VoicePassError> {
+        let Self {
+            track,
+            options,
+            archived,
+            definition,
+            ..
+        } = self;
+        let MeasuredBuild {
+            id, receipt, files, ..
+        } = build;
+        let output = options.output.join(&definition.project_id);
+        let report = serde_json::to_vec_pretty(receipt).or_invalid()?;
+        let seal = ContentHash::of(&report).to_hex();
+        let edit_bytes = edit::encode(&build.ledger)?;
+        let publication_output = match staging {
+            Some(root) if !output.join(id.to_hex()).exists() => root.join(&definition.project_id),
+            _ => output,
+        };
+        let publication = publish_build(&publication_output, *id, build.checkout, |stage| {
+            for entry in fs::read_dir(&files.path)? {
+                let entry = entry?;
+                fs::rename(entry.path(), stage.join(entry.file_name()))?;
+            }
+            fs::write(stage.join(EDIT_FILE), &edit_bytes)?;
+            publication::write_public_views(
+                stage,
+                definition,
+                &track.snapshot,
+                &archived.analysis,
+                receipt,
+                &files.resolved_edits,
+                &files.se_stops,
+                &files.evidence,
+            )?;
+            fs::write(stage.join(REPORT_FILE), &report)?;
+            fs::write(
+                stage.join(EXECUTABLE_FILE),
+                serde_json::to_vec_pretty(&receipt.executable).or_invalid()?,
+            )?;
+            fs::write(stage.join(REPORT_DIGEST), &seal)
+        })?;
+        let (path, active_seal) = match publication {
+            BuildPublication::Published { path } => (path, seal.into_bytes()),
+            BuildPublication::Reused(existing) => {
+                for (bus, wave) in &files.evidence.soundcraft.wavs {
+                    let relative = publication::wav_path(bus);
+                    if existing.file_sha256(&relative) != Some(wave.wav_sha256.as_str()) {
+                        return Err(
+                            invalid("published render differs from newly measured WAV").into()
+                        );
+                    }
+                }
+                if edit::identity(&edit::read_ledger(&existing.path.join(EDIT_FILE))?)?
+                    != build.decisions
+                {
+                    return Err(invalid("published build has different decision choices").into());
+                }
+                let existing_seal = restore_report(&existing.path, &report)?;
+                (existing.path, existing_seal)
+            }
+        };
+        acceptance::publish(&path, build.verdict.as_ref(), &active_seal)?;
+        if let Some(reference) = frozen_gain_reference {
+            gain_reference::stage_or_persist(
+                staging,
+                options.output,
+                &definition.project_id,
+                reference,
+            )?;
+        }
+        Ok(VoicePassOutcome {
+            build_id: Some(*id),
+            ..build.outcome(path)
+        })
+    }
 }
 
-struct Staged {
+struct StagedFiles {
     _scratch: tempfile::TempDir,
     path: PathBuf,
     evidence: VoiceBuildEvidence,
-    ir: TimelineIr,
-    gain: GainReceipt,
     resolved_edits: Vec<publication::ResolvedEdit>,
     se_stops: Vec<se_program::SeStopReceipt>,
+}
+
+struct Staged {
+    files: StagedFiles,
+    ir: TimelineIr,
+    gain: GainReceipt,
     input_diagnostics: Vec<se_program::InputDiagnostic>,
     edit_clip_ranges: Option<super::build_report::ClipFrameRanges>,
     drop_proofs: BTreeMap<Id, DropProof>,
@@ -482,13 +504,15 @@ fn render_voice_pass(
     let referrals = std::mem::take(&mut options.referrals);
     Ok(BuildOutput {
         artifact: Staged {
-            _scratch: scratch,
-            path,
-            evidence,
+            files: StagedFiles {
+                _scratch: scratch,
+                path,
+                evidence,
+                resolved_edits: publication::resolved_edits(&resolved),
+                se_stops: program.stops,
+            },
             ir: program.ir,
             gain,
-            resolved_edits: publication::resolved_edits(&resolved),
-            se_stops: program.stops,
             input_diagnostics: program.diagnostics,
             edit_clip_ranges: edit.known_clips().map(|clips| {
                 clips

@@ -513,7 +513,7 @@ impl Runner<'_> {
         let paths = reference.paths(&published.edit_ledger);
         let checked = self.checked_edit(&prepared, track, root, id, paths)?;
         let update_acceptance = check_report && self.args.command == Command::Check;
-        pass::check_published_edit_cached(
+        pass::check_published_edit(
             pass::PublicationInputs {
                 track: &prepared,
                 root,
@@ -522,7 +522,7 @@ impl Runner<'_> {
                 context: &self.preparation,
                 cache: &self.pass_cache,
             },
-            checked,
+            &checked,
             build,
             update_acceptance,
         )

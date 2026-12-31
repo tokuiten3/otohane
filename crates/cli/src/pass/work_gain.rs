@@ -13,7 +13,7 @@ use crate::pass::{
     analysis::load_analysis, edit, gain_reference, se_program::PlannedSe, VoicePassOptions,
 };
 use crate::util::invalid;
-pub(crate) use cache::PassCache;
+pub use cache::PassCache;
 use otohane_io::work::PreparedTrack;
 use otohane_plan::{
     decisions::Id,

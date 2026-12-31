@@ -231,7 +231,7 @@ fn retained_ctc_kana_cue_reaches_probe_and_build() {
         otohane_io::edit_v3::decode_edit_v3(&ledger.to_string()).unwrap(),
     )
     .unwrap();
-    let outcome = otohane_cli::pass::finish_edit(
+    let outcome = finish_edit(
         track,
         path.parent().unwrap().parent().unwrap(),
         ContentHash::parse_hex(
@@ -245,7 +245,6 @@ fn retained_ctc_kana_cue_reaches_probe_and_build() {
         .unwrap(),
         &ready,
         voice_pass_options(root, &binary(), &root.join("output"), clock),
-        vec![],
     )
     .unwrap();
     let build = outcome.artifact.unwrap().join("build-report.json");
