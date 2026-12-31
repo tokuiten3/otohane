@@ -227,16 +227,11 @@ pub(crate) fn measure(
     .map_err(invalid)?;
     let takes =
         script_match::script_match_takes(options, track, &evidence.ledger, &archive.analysis)?;
-    let pairs = archive
-        .dialogue_gaps
-        .as_ref()
-        .map(|g| g.pairs(&ir))
-        .transpose()?;
     let dialogue = archive
         .dialogue_gaps
         .as_ref()
-        .zip(pairs.as_ref())
-        .map(|(g, p)| g.evidence(p));
+        .map(|gaps| gaps.evidence(&ir))
+        .transpose()?;
     let script =
         script_match::script_match_inputs(options, &track.script, &takes, &archive.analysis);
     let stem = &render.wavs[&format!("voice_{speaker}")];

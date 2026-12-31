@@ -346,7 +346,7 @@ fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
     .unwrap();
     let dialogue = DialogueEvidence {
         snapshot_sha256: track.snapshot.identity(),
-        pairs: &[],
+        pairs: vec![],
         readings: &DisjointSpans::empty(source_clock),
         coverage: &DisjointSpans::new(source_clock, vec![bundle.extent()]).unwrap(),
         vocal: &vocal,

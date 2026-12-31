@@ -75,7 +75,7 @@ fn twelve_second_gap_uses_vocal_coverage_and_real_quiet_windows() {
                 &voice,
                 &DialogueEvidence {
                     snapshot_sha256: hash,
-                    pairs,
+                    pairs: pairs.to_vec(),
                     readings: &DisjointSpans::new(
                         source,
                         pairs

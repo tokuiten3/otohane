@@ -395,19 +395,13 @@ fn verify_publication(
             return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
         }
     }
-    let pairs = context
-        .archived
-        .dialogue_gaps
-        .as_ref()
-        .map(|data| data.pairs(ir))
-        .transpose()?;
     let dialogue = context
         .archived
         .dialogue_gaps
         .as_ref()
-        .zip(pairs.as_ref())
-        .map(|(data, pairs)| data.evidence(pairs));
-    if pairs.is_none() {
+        .map(|gaps| gaps.evidence(ir))
+        .transpose()?;
+    if dialogue.is_none() {
         let id = otohane_render::dialogue_qc::MISSING_EVIDENCE_CHECK;
         if report.checks.get(id).is_none_or(|check| {
             check.check_id != id
@@ -418,7 +412,7 @@ fn verify_publication(
             return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
         }
     }
-    for pair in pairs.iter().flatten() {
+    for pair in dialogue.iter().flat_map(|evidence| &evidence.pairs) {
         let id = pair.measurement_id();
         if report.checks.get(&id).is_none_or(|check| {
             check.check_id != "voice.dialogue-gap" || !check.required || check.target != "voice"

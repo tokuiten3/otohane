@@ -454,17 +454,12 @@ fn render_voice_pass(
     let path = scratch.path().join("voice");
     let takes = script_match_takes(options, track, edit, &archived.analysis).map_err(not_run)?;
     let script_match = script_match_inputs(options, &track.script, &takes, &archived.analysis);
-    let pairs = archived
-        .dialogue_gaps
-        .as_ref()
-        .map(|data| data.pairs(&program.ir))
-        .transpose()
-        .map_err(not_run)?;
     let dialogue = archived
         .dialogue_gaps
         .as_ref()
-        .zip(pairs.as_ref())
-        .map(|(data, pairs)| data.evidence(pairs));
+        .map(|gaps| gaps.evidence(&program.ir))
+        .transpose()
+        .map_err(not_run)?;
     let track_decisions = otohane_io::work::load_track_decisions(
         options.work_root,
         track.snapshot.source_binding().track_id().as_str(),

@@ -23,6 +23,7 @@ use serde::Serialize;
 
 use crate::physical_qc::{finding, method_identity, IdentifiedPcm};
 
+#[derive(Clone)]
 pub struct DialoguePair {
     pub previous_id: Id,
     pub previous: SourceRange,
@@ -47,7 +48,7 @@ impl DialoguePair {
 
 pub struct DialogueEvidence<'a> {
     pub snapshot_sha256: ContentHash,
-    pub pairs: &'a [DialoguePair],
+    pub pairs: Vec<DialoguePair>,
     pub readings: &'a DisjointSpans<Source>,
     pub coverage: &'a DisjointSpans<Source>,
     pub vocal: &'a DisjointSpans<Source>,

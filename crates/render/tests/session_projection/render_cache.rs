@@ -96,7 +96,7 @@ fn soundcraft_se_gain_only_rebuild_reuses_voice_and_matches_cold_build() {
     let coverage = DisjointSpans::new(source_clock, vec![bundle.extent()]).unwrap();
     let dialogue = DialogueEvidence {
         snapshot_sha256: track.snapshot.identity(),
-        pairs: &[],
+        pairs: vec![],
         readings: &empty_spans,
         coverage: &coverage,
         vocal: &coverage,

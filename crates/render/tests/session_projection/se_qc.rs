@@ -83,7 +83,7 @@ fn rendered_se_qc_detects_local_oversize_silent_crops_and_quiet_switches() {
     };
     let dialogue = DialogueEvidence {
         snapshot_sha256: track.snapshot.identity(),
-        pairs: &[],
+        pairs: vec![],
         readings: &DisjointSpans::empty(source_clock),
         coverage: &evidence_spans(&[(0.0, 12.0)]),
         vocal: &evidence_spans(&[(0.0, 1.0)]),

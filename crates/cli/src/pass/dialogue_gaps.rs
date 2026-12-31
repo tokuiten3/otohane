@@ -203,7 +203,18 @@ impl Checked {
         self.vocal.spans()
     }
 
-    pub(super) fn pairs(&self, ir: &TimelineIr) -> io::Result<Vec<DialoguePair>> {
+    pub(super) fn evidence(&self, ir: &TimelineIr) -> io::Result<DialogueEvidence<'_>> {
+        Ok(DialogueEvidence {
+            snapshot_sha256: self.snapshot_sha256,
+            pairs: self.pairs(ir)?,
+            readings: &self.reading_spans,
+            coverage: &self.coverage,
+            vocal: &self.vocal,
+            nonlexical: &self.nonlexical,
+        })
+    }
+
+    fn pairs(&self, ir: &TimelineIr) -> io::Result<Vec<DialoguePair>> {
         let clock = self.coverage.clock();
         let retained = merge_source_spans(
             clock,
@@ -267,17 +278,6 @@ impl Checked {
             previous = Some((next, next_id));
         }
         Ok(pairs)
-    }
-
-    pub(super) fn evidence<'a>(&'a self, pairs: &'a [DialoguePair]) -> DialogueEvidence<'a> {
-        DialogueEvidence {
-            snapshot_sha256: self.snapshot_sha256,
-            pairs,
-            readings: &self.reading_spans,
-            coverage: &self.coverage,
-            vocal: &self.vocal,
-            nonlexical: &self.nonlexical,
-        }
     }
 }
 
