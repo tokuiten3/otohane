@@ -49,17 +49,76 @@ pub fn true_peak_8x_with(
         samples,
         channels,
         visit_above,
-        true,
+        0,
         true,
         visit_magnitude_at_eighth_frame,
     )
 }
 
-pub fn measure(
+const HISTORY_FRAMES: usize = 160 / 8;
+
+/// Measures consecutive blocks of one stream exactly as `true_peak_8x_with` measures the whole.
+#[derive(Debug, Clone)]
+pub struct TruePeakMeter {
+    channels: usize,
+    visit_above: f64,
+    window: Vec<f64>,
+    window_start_frame: usize,
+    peaks: Vec<f64>,
+}
+
+impl TruePeakMeter {
+    pub fn new(channels: usize, visit_above: f64) -> Self {
+        Self {
+            channels,
+            visit_above,
+            window: Vec::new(),
+            window_start_frame: 0,
+            peaks: vec![0.0; channels],
+        }
+    }
+
+    pub fn push(
+        &mut self,
+        samples: &[f64],
+        last_block: bool,
+        mut visit_magnitude_at_eighth_frame: impl FnMut(i64, usize, f64),
+    ) -> Result<(), &'static str> {
+        let measured_samples = self.window.len();
+        self.window.extend_from_slice(samples);
+        let origin = self.window_start_frame as i64 * 8;
+        let peaks = measure(
+            &self.window,
+            self.channels,
+            self.visit_above,
+            measured_samples,
+            last_block,
+            |eighths, channel, magnitude| {
+                visit_magnitude_at_eighth_frame(origin + eighths, channel, magnitude)
+            },
+        )?;
+        for (peak, block_peak) in self.peaks.iter_mut().zip(peaks) {
+            *peak = peak.max(block_peak);
+        }
+        let expired = self
+            .window
+            .len()
+            .saturating_sub(HISTORY_FRAMES * self.channels);
+        self.window.drain(..expired);
+        self.window_start_frame += expired / self.channels;
+        Ok(())
+    }
+
+    pub fn peaks(&self) -> &[f64] {
+        &self.peaks
+    }
+}
+
+fn measure(
     samples: &[f64],
     channels: usize,
     visit_above: f64,
-    first: bool,
+    measured_samples: usize,
     last_block: bool,
     mut visit_magnitude_at_eighth_frame: impl FnMut(i64, usize, f64),
 ) -> Result<Vec<f64>, &'static str> {
@@ -123,6 +182,7 @@ pub fn measure(
         Ok((peaks, visits))
     };
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let first = measured_samples / channels * 8;
     let total = if last_block { last + 1 } else { frames * 8 };
     const MAX_VISITS_PER_WORKER: usize = 65_536;
     let max_span = if visit_above < f64::INFINITY {
@@ -131,7 +191,7 @@ pub fn measure(
         total
     };
     let span = total.div_ceil(workers).max(1 << 16).min(max_span);
-    let mut ranges = (if first { 0 } else { 160 }..total)
+    let mut ranges = (first..total)
         .step_by(span)
         .map(|first| first..first.saturating_add(span).min(total));
     loop {
@@ -179,7 +239,6 @@ mod tests {
         }
         for phase in 0..8 {
             let gain: f64 = taps.iter().skip(phase).step_by(8).sum();
-            println!("phase {phase} DC gain={gain:.16}");
             assert!((gain - 1.0).abs() <= 4.0 * f64::EPSILON);
         }
     }

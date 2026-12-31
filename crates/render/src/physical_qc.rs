@@ -21,7 +21,10 @@ const NEGATIVE_PCM24_LIMIT: f64 = -1.0;
 const PEAK_MERGE_FRAMES: i64 = OUTPUT_RATE as i64 / 10;
 const TRUE_PEAK_LIMIT_LINEAR: f64 = 1.0;
 
-use otohane_dsp::loudness::{BlockLoudness, LoudnessMeter};
+use otohane_dsp::{
+    loudness::{BlockLoudness, LoudnessMeter},
+    true_peak::TruePeakMeter,
+};
 use otohane_io::audio::{AudioInfo, Pcm24File};
 use std::{
     io,
@@ -30,17 +33,25 @@ use std::{
     sync::Arc,
 };
 
-#[derive(Default)]
 struct Peaks {
     samples: usize,
     sample_peak: f64,
     clipped: Vec<PeakEvent>,
-    linear: [f64; 2],
+    true_peak: TruePeakMeter,
     events: Vec<PeakEvent>,
-    overlap: Vec<f64>,
 }
 
 impl Peaks {
+    fn new() -> Self {
+        Self {
+            samples: 0,
+            sample_peak: 0.0,
+            clipped: Vec::new(),
+            true_peak: TruePeakMeter::new(OUTPUT_CHANNELS, TRUE_PEAK_LIMIT_LINEAR),
+            events: Vec::new(),
+        }
+    }
+
     fn consume(&mut self, start: usize, samples: &[f64], last: bool) -> io::Result<()> {
         for (i, &v) in samples.iter().enumerate() {
             self.sample_peak = self.sample_peak.max(v.abs());
@@ -49,22 +60,11 @@ impl Peaks {
                 add_peak(&mut self.clipped, (start + i / 2) as i64, i % 2, v.abs());
             }
         }
-        let base = start - self.overlap.len() / 2;
-        self.overlap.extend_from_slice(samples);
-        let peak = otohane_dsp::true_peak::measure(
-            &self.overlap,
-            2,
-            TRUE_PEAK_LIMIT_LINEAR,
-            start == 0,
-            last,
-            |t, ch, v| add_peak(&mut self.events, base as i64 + t.div_euclid(8), ch, v),
-        )
-        .map_err(io::Error::other)?;
-        for (p, v) in self.linear.iter_mut().zip(peak) {
-            *p = p.max(v);
-        }
-        self.overlap.drain(..self.overlap.len().saturating_sub(40));
-        Ok(())
+        self.true_peak
+            .push(samples, last, |t, ch, v| {
+                add_peak(&mut self.events, t.div_euclid(8), ch, v)
+            })
+            .map_err(io::Error::other)
     }
 }
 
@@ -87,7 +87,7 @@ pub struct VoiceWav {
 
 impl RenderedMix {
     pub fn scan(path: &Path, wav_sha256: ContentHash) -> io::Result<Self> {
-        let mut peaks = Peaks::default();
+        let mut peaks = Peaks::new();
         let pcm = IdentifiedPcm::scan(path, wav_sha256, |info, start, data| {
             peaks.consume(start, data, (start + data.len() / 2) as u64 == info.frames)
         })?;
@@ -352,9 +352,8 @@ impl BusCheck<'_> {
             return unavailable(context, "PCM geometry or finiteness check failed");
         };
         let events = peaks.events.clone();
-        let peak = peaks.linear;
         let mut values = Vec::new();
-        for value in peak {
+        for &value in peaks.true_peak.peaks() {
             let Ok(finite) = FiniteValue::new(value) else {
                 return unavailable(context, "true-peak calculation produced a nonfinite value");
             };
@@ -526,14 +525,14 @@ mod tests {
             |t, ch, v| add_peak(&mut events, t.div_euclid(8), ch, v),
         )
         .unwrap();
-        let mut measured = Peaks::default();
+        let mut measured = Peaks::new();
         for (i, part) in data.chunks(64).enumerate() {
             measured
                 .consume(i * 32, part, i * 64 + part.len() == data.len())
                 .unwrap();
         }
         assert_eq!(events, measured.events);
-        assert_eq!(expected, measured.linear);
+        assert_eq!(expected, measured.true_peak.peaks());
         assert_eq!(measured.samples, 20);
         assert_eq!(measured.clipped.len(), 1);
     }
