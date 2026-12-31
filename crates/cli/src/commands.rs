@@ -202,6 +202,11 @@ fn dispatch(args: &[String], json: bool) -> Result<i32, VoicePassError> {
         }
         "propose" => propose::run(rest)?,
         "mix" => mix::run(rest)?,
+        "probe" => {
+            let request = probe::Request::parse(rest)?;
+            config::load(&request.work)?;
+            request.run()?
+        }
         "map" => {
             let input = arguments::MapArguments::parse(rest)?;
             map::run(input)?
@@ -214,20 +219,7 @@ fn dispatch(args: &[String], json: bool) -> Result<i32, VoicePassError> {
 
 fn run_work_command(args: &[String], json: bool) -> Result<i32, VoicePassError> {
     let input = Arguments::parse(args)?;
-    let command = match input.command {
-        Command::Probe => {
-            let request = probe::Request::try_from(input)?;
-            config::load(&request.work)?;
-            print_artifacts(&request.run()?, json);
-            return Ok(0);
-        }
-        Command::Analyze => work::TrackCommand::Analyze,
-        Command::Build => work::TrackCommand::Build,
-        Command::Check => work::TrackCommand::Check,
-        Command::Status => work::TrackCommand::Status,
-        Command::Excerpt => work::TrackCommand::Excerpt,
-        Command::Transcript => work::TrackCommand::Transcript,
-    };
+
     if input.draft {
         otohane_render::build_cache::BuildCache::disable_for_process();
     }
@@ -235,7 +227,7 @@ fn run_work_command(args: &[String], json: bool) -> Result<i32, VoicePassError> 
     let _stage = (input.command == Command::Build).then(|| {
         otohane_render::build_timing::start(otohane_render::build_timing::TimingStage::Build)
     });
-    Ok(work::run(input, command, &config)?.print(json))
+    Ok(work::run(input, &config)?.print(json))
 }
 
 pub(crate) fn write_stdout(text: &str) {

@@ -27,7 +27,8 @@ use serde_json::{json, Value};
 use tempfile::NamedTempFile;
 
 use super::{
-    arguments::{Arguments, BoundaryEdge, HELP},
+    arguments::{frame_range, push_id, reject_switch_value, HELP},
+    cli_args::ArgCursor,
     map::audio::Envelope,
 };
 use crate::{
@@ -63,6 +64,11 @@ struct SourceRequest {
     build_report: Option<PathBuf>,
 }
 
+#[derive(Clone, Copy)]
+enum BoundaryEdge {
+    Start,
+    End,
+}
 impl BoundaryEdge {
     fn name(self) -> &'static str {
         match self {
@@ -79,38 +85,87 @@ impl BoundaryEdge {
     }
 }
 
-impl TryFrom<Arguments> for Request {
-    type Error = io::Error;
-
-    fn try_from(args: Arguments) -> io::Result<Self> {
+impl Request {
+    pub(super) fn parse(raw: &[String]) -> io::Result<Self> {
         let usage = || invalid(HELP);
-        let [track] = <[String; 1]>::try_from(args.tracks).map_err(|_| usage())?;
-        let range = args.range.ok_or_else(usage)?;
-        let origin = match args.from.as_deref().and_then(Path::to_str) {
+        let mut args = ArgCursor::new(raw);
+        let work = args.value().ok_or_else(usage)?.into();
+        let mut tracks = Vec::new();
+        let (mut range, mut mint, mut speaker, mut boundary_edge) = (None, None, None, None);
+        let (mut analysis, mut out, mut build_report, mut from) = (None, None, None, None);
+        while let Some(flag) = args.next() {
+            let slot = match flag {
+                "--track" => {
+                    push_id(&mut tracks, &mut args, "トラック")?;
+                    continue;
+                }
+                "--speaker" if speaker.is_none() => {
+                    speaker = Some(args.value().ok_or_else(|| invalid(HELP))?.to_owned());
+                    continue;
+                }
+                "--boundary-edge" if boundary_edge.is_none() => {
+                    boundary_edge = Some(match args.value() {
+                        Some("start") => BoundaryEdge::Start,
+                        Some("end") => BoundaryEdge::End,
+                        Some(_) => return Err(invalid("invalid boundary edge")),
+                        None => return Err(invalid(HELP)),
+                    });
+                    continue;
+                }
+                "--range" if range.is_none() => {
+                    range = Some(frame_range(flag, args.next())?);
+                    continue;
+                }
+                "--mint" if mint.is_none() => {
+                    if args.peek().is_some_and(|value| value.starts_with("--")) {
+                        reject_switch_value(&args)?;
+                    }
+                    mint = Some(if args.peek().is_some_and(|s| !s.starts_with("--")) {
+                        Some(frame_range(flag, args.next())?)
+                    } else {
+                        None
+                    });
+                    continue;
+                }
+
+                "--analysis" => &mut analysis,
+                "--out" => &mut out,
+                "--build-report" => &mut build_report,
+                "--from" => &mut from,
+                _ => return Err(invalid(format!("未対応の引数 {flag}\n{HELP}"))),
+            };
+            if slot.is_some() {
+                return Err(invalid(format!("引数が重複しています {flag}")));
+            }
+            *slot = Some(args.value().ok_or_else(usage)?);
+        }
+        let [track] = <[String; 1]>::try_from(tracks).map_err(|_| usage())?;
+        let range = range.ok_or_else(usage)?;
+        let origin = match from {
             Some("source") => Origin::Source(SourceRequest {
-                analysis: args.analysis.ok_or_else(usage)?,
-                speaker: args.speaker,
-                edge: args.boundary_edge,
-                mint: args.mint.map(|search| search.unwrap_or(range)),
-                build_report: args.build_report,
+                analysis: analysis.ok_or_else(usage)?.into(),
+                speaker,
+                edge: boundary_edge,
+                mint: mint.map(|search| search.unwrap_or(range)),
+                build_report: build_report.map(PathBuf::from),
             }),
             Some("build")
-                if args.analysis.is_none()
-                    && args.speaker.is_none()
-                    && args.boundary_edge.is_none()
-                    && args.mint.is_none() =>
+                if analysis.is_none()
+                    && speaker.is_none()
+                    && boundary_edge.is_none()
+                    && mint.is_none() =>
             {
                 Origin::Build {
-                    report: args.build_report.ok_or_else(usage)?,
+                    report: build_report.ok_or_else(usage)?.into(),
                 }
             }
             _ => return Err(usage()),
         };
         Ok(Self {
-            work: args.work,
+            work,
             track,
             range,
-            out: args.out,
+            out: out.map(PathBuf::from),
             origin,
         })
     }
@@ -119,12 +174,16 @@ impl TryFrom<Arguments> for Request {
 #[test]
 fn probe_argument_errors() {
     let parse = |command: &str| {
-        let args = format!("probe {command}")
+        let args = command
             .split_whitespace()
             .map(String::from)
             .collect::<Vec<_>>();
-        Arguments::parse(&args).and_then(Request::try_from)
+        Request::parse(&args)
     };
+    assert_eq!(
+        parse("W --mint=--json").err().unwrap().to_string(),
+        format!("未対応の引数 --json\n{HELP}")
+    );
     let build = "W --track T --range 1:4 --from build --build-report R";
     for invalid in [
         "W --track T --from build --build-report R",
@@ -580,7 +639,8 @@ impl Source {
         let project = &track.project_id;
         let (revision, expected) = analysis_revision(analysis, project)?;
         let sealed = crate::pass::SealedRevision::read(&revision, expected)?;
-        let source = analysis::archived_source(&sealed.bytes, &track.work_id, &track.name)?;
+        let source = analysis::ArchivedAnalysis::decode(&sealed.bytes)?
+            .source(&track.work_id, &track.name)?;
         source.require_edit_of(project)?;
         let cues = sealed.cue_candidates()?;
         Ok(Self {

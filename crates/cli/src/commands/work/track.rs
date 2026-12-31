@@ -7,8 +7,8 @@ impl Runner<'_> {
         attempt: Option<&Attempt>,
     ) -> Result<ComputedTrack, VoicePassError> {
         let state = self.state_path(track);
-        Ok(match self.command {
-            TrackCommand::Analyze => {
+        Ok(match self.args.command {
+            Command::Analyze => {
                 let mut artifacts = Vec::new();
                 let mut pending_analysis = Vec::new();
                 let lanes = track.lanes();
@@ -47,7 +47,7 @@ impl Runner<'_> {
                     pending_build: None,
                 }
             }
-            TrackCommand::Excerpt => {
+            Command::Excerpt => {
                 let outcome = self.excerpt(track, &state)?;
                 ComputedTrack::from_result(TrackResult::new(
                     track,
@@ -56,16 +56,16 @@ impl Runner<'_> {
                     outcome.artifacts,
                 ))
             }
-            TrackCommand::Transcript => ComputedTrack::from_result(self.transcript(track)?),
-            TrackCommand::Status => {
+            Command::Transcript => ComputedTrack::from_result(self.transcript(track)?),
+            Command::Status => {
                 ComputedTrack::from_result(self.publication_result(track, &state, false, attempt)?)
             }
-            TrackCommand::Check if !self.args.check_build_reports.is_empty() => {
+            Command::Check if !self.args.check_build_reports.is_empty() => {
                 ComputedTrack::from_result(self.publication_result(track, &state, true, attempt)?)
             }
-            TrackCommand::Check => ComputedTrack::from_result(self.check(track)?),
-            TrackCommand::Build if !track.voices.is_empty() => self.build_voices(track)?,
-            TrackCommand::Build => {
+            Command::Check => ComputedTrack::from_result(self.check(track)?),
+            Command::Build if !track.voices.is_empty() => self.build_voices(track)?,
+            Command::Build => {
                 let prepared = self.prepared(track)?;
                 self.build(track, &state, &prepared)?
             }

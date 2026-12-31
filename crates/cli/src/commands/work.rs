@@ -132,18 +132,8 @@ fn write_runner_metrics() -> io::Result<()> {
     Ok(())
 }
 
-pub(super) enum TrackCommand {
-    Analyze,
-    Build,
-    Check,
-    Status,
-    Excerpt,
-    Transcript,
-}
-
 pub(super) fn run(
     args: Arguments,
-    command: TrackCommand,
     config: &std::sync::Arc<otohane_foundation::config::ProjectConfig>,
 ) -> Result<Report, VoicePassError> {
     reset_runner_metrics();
@@ -263,7 +253,6 @@ pub(super) fn run(
             .unwrap_or_else(|| otohane_io::work::state_dir(&work.output).join("analysis"))
     };
     let mut runner = Runner {
-        command,
         analysis_base,
         args: &args,
         work_root: &work_root,
@@ -419,7 +408,6 @@ struct PendingAnalysis {
 }
 
 struct Runner<'a> {
-    command: TrackCommand,
     analysis_base: PathBuf,
     args: &'a Arguments,
     work_root: &'a Path,

@@ -49,8 +49,11 @@ impl Document {
     ) -> io::Result<AnalysisArtifact> {
         let marker = snapshot.audio(AudioRole::Marker);
         let channels = self.marker_channels(marker)?;
-        let (input, dialogue_positions, source_asr) =
-            self.bind(snapshot.source_binding(), channels)?;
+        let BoundAnalysis {
+            input,
+            dialogue_positions,
+            source_asr,
+        } = self.bind(snapshot.source_binding(), channels)?;
         let analysis_id = analysis_identity(snapshot.identity(), &bytes);
         Ok(AnalysisArtifact {
             bytes,
@@ -76,6 +79,12 @@ impl ArchivedSource {
         }
         Ok(())
     }
+}
+
+pub struct BoundAnalysis {
+    pub input: AnalysisSet,
+    pub dialogue_positions: DialoguePositions,
+    pub source_asr: Option<Vec<SourceAsrSegment>>,
 }
 
 pub struct ArchivedAnalysis(Document);
@@ -122,26 +131,11 @@ impl ArchivedAnalysis {
             })
     }
 
-    pub fn bind(
-        self,
-        source: &SourceBinding,
-    ) -> io::Result<(AnalysisSet, DialoguePositions, Vec<SourceAsrSegment>)> {
-        let document = self.0;
-        let channels = document.marker.as_ref().map(|_| MarkerChannels::Archived);
-        let (input, positions, asr) = document.bind(source, channels)?;
-        Ok((input, positions, asr.unwrap_or_default()))
+    pub fn bind(self, source: &SourceBinding) -> io::Result<BoundAnalysis> {
+        const ARCHIVED_MARKER_CHANNELS: u32 = 2;
+        let channels = self.0.marker.as_ref().map(|_| ARCHIVED_MARKER_CHANNELS);
+        self.0.bind(source, channels)
     }
-}
-
-pub fn decode_archived_with_dialogue_and_asr(
-    bytes: &[u8],
-    source: &SourceBinding,
-) -> io::Result<(AnalysisSet, DialoguePositions, Vec<SourceAsrSegment>)> {
-    ArchivedAnalysis::decode(bytes)?.bind(source)
-}
-
-pub fn archived_source(bytes: &[u8], work: &str, track: &str) -> io::Result<ArchivedSource> {
-    ArchivedAnalysis::decode(bytes)?.source(work, track)
 }
 
 fn decode_document(bytes: &[u8]) -> io::Result<Document> {
@@ -434,7 +428,7 @@ impl Document {
     fn marker_channels(
         &self,
         marker: Option<&otohane_plan::snapshot::AudioIdentity>,
-    ) -> io::Result<Option<MarkerChannels>> {
+    ) -> io::Result<Option<u32>> {
         match (&self.marker, marker) {
             (None, None) => Ok(None),
             (Some(raw), Some(media))
@@ -442,9 +436,7 @@ impl Document {
                     && ContentHash::parse_hex(&raw.sha256).map_err(invalid)? == media.sha256()
                     && raw.frame_count == media.media().frames() =>
             {
-                Ok(Some(MarkerChannels::Known(
-                    media.media().channels().count(),
-                )))
+                Ok(Some(media.media().channels().count()))
             }
             _ => Err(invalid("analysis marker does not match the input snapshot")),
         }
@@ -453,12 +445,8 @@ impl Document {
     fn bind(
         self,
         expected: &SourceBinding,
-        marker_channels: Option<MarkerChannels>,
-    ) -> io::Result<(
-        AnalysisSet,
-        DialoguePositions,
-        Option<Vec<SourceAsrSegment>>,
-    )> {
+        marker_channels: Option<u32>,
+    ) -> io::Result<BoundAnalysis> {
         let clock = expected.clock();
         let extent = SourceRange::from_values(clock, 0, expected.frame_count()).map_err(invalid)?;
         if self.schema != SCHEMA
@@ -674,22 +662,11 @@ impl Document {
             candidate_ranges: self.candidate_ranges,
         };
         input.validate().map_err(invalid)?;
-        Ok((input, dialogue_positions, source_asr))
-    }
-}
-
-#[derive(Clone, Copy)]
-enum MarkerChannels {
-    Known(u32),
-    Archived,
-}
-
-impl MarkerChannels {
-    fn contains(self, channel: u32) -> bool {
-        match self {
-            Self::Known(count) => channel < count,
-            Self::Archived => channel < 2,
-        }
+        Ok(BoundAnalysis {
+            input,
+            dialogue_positions,
+            source_asr,
+        })
     }
 }
 
@@ -698,7 +675,7 @@ impl Observation {
         &self,
         extent: SourceRange,
         dialogue: &BTreeSet<&str>,
-        marker_channels: Option<MarkerChannels>,
+        marker_channels: Option<u32>,
     ) -> io::Result<()> {
         check_id(&self.observation_id)?;
         let range =
@@ -760,7 +737,7 @@ impl Observation {
                 let key = (at.value(), pulse.channel);
                 if !range.contains(covered).map_err(invalid)?
                     || !covered.contains_point(at).map_err(invalid)?
-                    || !channels.contains(pulse.channel)
+                    || pulse.channel >= channels
                     || prior.is_some_and(|prior| prior >= key)
                 {
                     return Err(invalid(

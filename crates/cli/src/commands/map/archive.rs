@@ -7,7 +7,7 @@ use std::{
 };
 
 use otohane_io::{
-    analysis::{ArchivedAnalysis, MarkerRecoveryKind, Pulse, SourceAsrSegment},
+    analysis::{ArchivedAnalysis, BoundAnalysis, MarkerRecoveryKind, Pulse, SourceAsrSegment},
     audio::with_verified_audio,
     script::Script,
     snapshot::source_media_id,
@@ -148,7 +148,12 @@ impl Archive {
         .map_err(invalid)?;
         let script_matches = document.script_revision() == script.sha256;
         let pulses = document.marker_pulses();
-        let (discovery, dialogue_positions, asr) = document.bind(&source)?;
+        let BoundAnalysis {
+            input: discovery,
+            dialogue_positions,
+            source_asr,
+        } = document.bind(&source)?;
+        let asr = source_asr.unwrap_or_default();
         let marker = discovery.marker.clone();
         if !script_matches {
             return Err(invalid("解析と現在の台本の SHA-256 が一致しません"));

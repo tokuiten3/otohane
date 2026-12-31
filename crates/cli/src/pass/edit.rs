@@ -539,16 +539,14 @@ pub(crate) fn resolve_excerpt_readings(
         return Err(invalid("excerpt edit ledger differs from build report"));
     }
     let source = track.snapshot.source_binding();
-    let (archived, positions, asr) = analysis::decode_archived_with_dialogue_and_asr(
-        &read(&build.join(analysis::FILE))?,
-        source,
-    )?;
+    let archived =
+        analysis::ArchivedAnalysis::decode(&read(&build.join(analysis::FILE))?)?.bind(source)?;
     let confirmed = v3_dialogue_positions(
         &track.script,
         source,
-        &archived,
-        &positions,
-        &asr,
+        &archived.input,
+        &archived.dialogue_positions,
+        archived.source_asr.as_deref().unwrap_or_default(),
         &track.project,
     )?;
     let mut ordinary = BTreeMap::<_, Vec<_>>::new();

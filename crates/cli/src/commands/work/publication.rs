@@ -116,7 +116,7 @@ impl Runner<'_> {
     fn commit_analysis(&self, pending: PendingAnalysis) -> Result<(), VoicePassError> {
         let PendingAnalysis { root, project, id } = pending;
         let mut lock_targets = vec![
-            state::normalize_output_path(self.args.out.as_deref().expect("analyze output"))?,
+            state::normalize_output_path(&self.analysis_base)?,
             state::normalize_output_path(&self.work.output)?,
         ];
         lock_targets.sort();

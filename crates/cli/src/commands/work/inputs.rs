@@ -218,15 +218,12 @@ impl Runner<'_> {
         reasons: &[OutcomeReason],
     ) -> Option<serde_json::Value> {
         let script = Script::load_without_se(&track.script).ok();
-        let cached = self.prepared.get_ready(&track.project_id).is_some();
-        let snapshot = if cached {
-            self.prepared(track)
-                .ok()
-                .map(|entry| entry.snapshot.clone())
-        } else {
-            None
-        };
-        let coverage = snapshot.as_ref().and_then(|snapshot| {
+        let prepared = self
+            .prepared
+            .get_ready(&track.project_id)
+            .and_then(|_| self.prepared(track).ok());
+        let snapshot = prepared.as_ref().map(|entry| &entry.snapshot);
+        let coverage = snapshot.and_then(|snapshot| {
             let (ledger, reference) = self.edit_reference(track, true).ok()??;
             let archive = self.edit_analysis(track, reference.paths(&ledger)).ok()?;
             pass::archived_coverage(&archive.root, snapshot, archive.id)
@@ -234,7 +231,7 @@ impl Runner<'_> {
         pass::unmeasured_fallback(
             coverage.as_ref(),
             script.as_ref(),
-            snapshot.as_ref(),
+            snapshot,
             reasons,
             "build_not_completed",
         )

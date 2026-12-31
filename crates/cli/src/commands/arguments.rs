@@ -166,7 +166,6 @@ pub(super) enum Command {
     Check,
     Status,
     Excerpt,
-    Probe,
     Transcript,
 }
 
@@ -178,16 +177,9 @@ impl Command {
             Self::Check => "check",
             Self::Status => "status",
             Self::Excerpt => "excerpt",
-            Self::Probe => "probe",
             Self::Transcript => "transcript",
         }
     }
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum BoundaryEdge {
-    Start,
-    End,
 }
 
 pub(super) struct Arguments {
@@ -207,10 +199,6 @@ pub(super) struct Arguments {
     pub(super) lines: Option<PathBuf>,
     pub(super) tracks: Vec<String>,
     pub(super) jobs: Option<NonZeroUsize>,
-    pub(super) range: Option<[i64; 2]>,
-    pub(super) speaker: Option<String>,
-    pub(super) boundary_edge: Option<BoundaryEdge>,
-    pub(super) mint: Option<Option<[i64; 2]>>,
     pub(super) audition_cache: Option<PathBuf>,
     pub(super) require_se_audition: bool,
     pub(super) draft: bool,
@@ -225,7 +213,11 @@ pub(super) struct MapArguments {
     pub out: Option<PathBuf>,
 }
 
-fn push_id(ids: &mut Vec<String>, args: &mut ArgCursor<'_>, label: &str) -> io::Result<()> {
+pub(super) fn push_id(
+    ids: &mut Vec<String>,
+    args: &mut ArgCursor<'_>,
+    label: &str,
+) -> io::Result<()> {
     let id = args.value().ok_or_else(|| invalid(HELP))?;
     if ids.iter().any(|seen| seen == id) {
         return Err(invalid(format!("{label}が重複しています {id}")));
@@ -275,7 +267,7 @@ impl Arguments {
         let mut args = ArgCursor::new(raw);
         use Command::*;
         let name = args.next().ok_or_else(|| invalid(HELP))?;
-        let command = [Analyze, Build, Check, Status, Excerpt, Transcript, Probe]
+        let command = [Analyze, Build, Check, Status, Excerpt, Transcript]
             .into_iter()
             .find(|command| command.stage() == name)
             .ok_or_else(|| invalid(HELP))?;
@@ -297,10 +289,6 @@ impl Arguments {
             lines: None,
             tracks: Vec::new(),
             jobs: None,
-            range: None,
-            speaker: None,
-            boundary_edge: None,
-            mint: None,
             audition_cache: None,
             require_se_audition: false,
             draft: false,
@@ -334,34 +322,6 @@ impl Arguments {
                     push_id(&mut options.tracks, &mut args, "トラック")?;
                     continue;
                 }
-                ("--speaker", Probe) if options.speaker.is_none() => {
-                    options.speaker = Some(args.value().ok_or_else(|| invalid(HELP))?.to_owned());
-                    continue;
-                }
-                ("--boundary-edge", Probe) if options.boundary_edge.is_none() => {
-                    options.boundary_edge = Some(match args.value() {
-                        Some("start") => BoundaryEdge::Start,
-                        Some("end") => BoundaryEdge::End,
-                        Some(_) => return Err(invalid("invalid boundary edge")),
-                        None => return Err(invalid(HELP)),
-                    });
-                    continue;
-                }
-                ("--range", Probe) if options.range.is_none() => {
-                    options.range = Some(frame_range(flag, args.next())?);
-                    continue;
-                }
-                ("--mint", Probe) if options.mint.is_none() => {
-                    if args.peek().is_some_and(|value| value.starts_with("--")) {
-                        reject_switch_value(&args)?;
-                    }
-                    options.mint = Some(if args.peek().is_some_and(|s| !s.starts_with("--")) {
-                        Some(frame_range(flag, args.next())?)
-                    } else {
-                        None
-                    });
-                    continue;
-                }
                 ("--build-report", Check) => {
                     let path = PathBuf::from(args.value().ok_or_else(|| invalid(HELP))?);
                     if options.check_build_reports.contains(&path) {
@@ -370,15 +330,15 @@ impl Arguments {
                     options.check_build_reports.push(path);
                     continue;
                 }
-                ("--analysis", Build | Check | Status | Excerpt | Probe) => &mut options.analysis,
-                ("--out", Analyze | Excerpt | Probe | Transcript) => &mut options.out,
+                ("--analysis", Build | Check | Status | Excerpt) => &mut options.analysis,
+                ("--out", Analyze | Excerpt | Transcript) => &mut options.out,
                 ("--asr-transcript", Analyze | Transcript | Excerpt) => &mut options.asr_transcript,
                 ("--audition-cache", Check) => &mut options.audition_cache,
                 ("--edit", Build | Check | Status) => &mut options.edit,
                 ("--drop-heard", Build | Check | Status) => &mut options.drop_heard,
                 ("--map", Build | Check | Status) => &mut options.map,
-                ("--build-report", Excerpt | Probe) => &mut options.build_report,
-                ("--from", Excerpt | Probe) => &mut options.from,
+                ("--build-report", Excerpt) => &mut options.build_report,
+                ("--from", Excerpt) => &mut options.from,
                 ("--audio", Excerpt | Transcript) => &mut options.audio,
                 ("--selection", Excerpt) => &mut options.selection,
                 ("--lines", Excerpt) => &mut options.lines,
@@ -429,7 +389,7 @@ impl Arguments {
             Command::Transcript => {
                 options.out.is_some() && options.audio.is_some() && options.tracks.len() == 1
             }
-            Command::Status | Command::Probe => true,
+            Command::Status => true,
         };
         if valid {
             Ok(options)
@@ -439,7 +399,7 @@ impl Arguments {
     }
 }
 
-fn reject_switch_value(args: &ArgCursor<'_>) -> io::Result<()> {
+pub(super) fn reject_switch_value(args: &ArgCursor<'_>) -> io::Result<()> {
     if args.has_inline_value() {
         let value = args.peek().unwrap_or_default();
         return Err(invalid(format!("未対応の引数 {value}\n{HELP}")));
@@ -495,7 +455,6 @@ mod tests {
             "build W --edit E --map M --draft",
             "status W --final-asr",
             "check W --require-se-audition",
-            "probe W --from build --build-report R --track T --range 0:1 --mint",
         ] {
             let error = parse(&format!("{command}=--json")).err().unwrap();
             assert_eq!(
