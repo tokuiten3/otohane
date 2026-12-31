@@ -226,17 +226,19 @@ fn publish_voice_pass(
     )?;
     let contract = drop_proof_contract(contract, &staged.drop_proofs)?;
     let contract = qc_policy_contract(contract, work)?;
-    let id = BuildId::from_inputs_bound_to_decisions(
-        BuildInputs {
-            snapshot: snapshot.identity(),
-            timeline: evidence.timeline_sha256,
-            renderer,
-            product_code_sha: ExecutableIdentity::product_code_sha(),
-            check_contract: contract,
-        },
-        analysis_id,
-        build_decisions_binding(decisions_hash, &staged.gain, track.build_settings_sha256)?,
-    );
+    let id = BuildId::from_inputs(BuildInputs {
+        snapshot: snapshot.identity(),
+        timeline: evidence.timeline_sha256,
+        renderer,
+        product_code_sha: ExecutableIdentity::product_code_sha(),
+        check_contract: contract,
+        analysis: analysis_id,
+        decisions: build_decisions_binding(
+            decisions_hash,
+            &staged.gain,
+            track.build_settings_sha256,
+        )?,
+    });
     let checks = check_receipts(&evidence.qc, &staged.script_reviews, &staged.se_notes);
     let inspection = post_build::measured(
         post_build::InspectionContext {

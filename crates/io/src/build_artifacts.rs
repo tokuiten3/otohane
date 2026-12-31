@@ -27,6 +27,8 @@ pub struct BuildInputs {
     pub product_code_sha: ContentHash,
     pub renderer: ContentHash,
     pub check_contract: ContentHash,
+    pub analysis: ContentHash,
+    pub decisions: ContentHash,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,36 +36,21 @@ pub struct BuildId(ContentHash);
 
 impl BuildId {
     pub fn parse_hex(value: &str) -> io::Result<Self> {
-        ContentHash::parse_hex(value)
-            .map(Self)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))
+        ContentHash::parse_hex(value).map(Self).map_err(invalid)
     }
 
-    pub fn from_inputs_bound_to_decisions(
-        inputs: BuildInputs,
-        analysis: ContentHash,
-        decisions: ContentHash,
-    ) -> Self {
-        Self::hash_inputs(
-            inputs,
-            b"otohane.build-id.v2.decisions\0",
-            &[analysis, decisions],
-        )
-    }
-
-    fn hash_inputs(inputs: BuildInputs, domain: &[u8], additional: &[ContentHash]) -> Self {
+    pub fn from_inputs(inputs: BuildInputs) -> Self {
         let mut hash = Sha256::new();
-        hash.update(domain);
+        hash.update(b"otohane.build-id.v2.decisions\0");
         for input in [
             inputs.snapshot,
             inputs.timeline,
             inputs.product_code_sha,
             inputs.renderer,
             inputs.check_contract,
-        ]
-        .iter()
-        .chain(additional)
-        {
+            inputs.analysis,
+            inputs.decisions,
+        ] {
             hash.update(input.as_bytes());
         }
         Self(ContentHash::from(hash))

@@ -889,17 +889,15 @@ pub(crate) fn publish(input: Publication<'_>) -> Result<PublishedSpeaker, super:
         ))
         .map_err(invalid)?,
     );
-    let build = BuildId::from_inputs_bound_to_decisions(
-        BuildInputs {
-            snapshot: hash(&render.snapshot_sha256)?,
-            timeline: hash(&render.ir_sha256)?,
-            renderer: hash(&render.soundcraft.binary_sha256)?,
-            product_code_sha: super::ExecutableIdentity::product_code_sha(),
-            check_contract,
-        },
+    let build = BuildId::from_inputs(BuildInputs {
+        snapshot: hash(&render.snapshot_sha256)?,
+        timeline: hash(&render.ir_sha256)?,
+        renderer: hash(&render.soundcraft.binary_sha256)?,
+        product_code_sha: super::ExecutableIdentity::product_code_sha(),
+        check_contract,
         analysis,
         decisions,
-    );
+    });
     let mix_pcm = render
         .wavs
         .get("mix")

@@ -262,17 +262,15 @@ fn verify_publication(
         };
         let contract = drop_proof_contract(contract, ready.drop_proofs())?;
         let contract = super::build::qc_policy_contract(contract, context.work)?;
-        Ok::<_, io::Error>(BuildId::from_inputs_bound_to_decisions(
-            BuildInputs {
-                snapshot: snapshot.identity(),
-                timeline,
-                renderer: context.renderer,
-                product_code_sha: ExecutableIdentity::product_code_sha(),
-                check_contract: contract,
-            },
-            analysis_id,
-            binding,
-        ))
+        Ok::<_, io::Error>(BuildId::from_inputs(BuildInputs {
+            snapshot: snapshot.identity(),
+            timeline,
+            renderer: context.renderer,
+            product_code_sha: ExecutableIdentity::product_code_sha(),
+            check_contract: contract,
+            analysis: analysis_id,
+            decisions: binding,
+        }))
     };
     let measured_id = expected_id_with_provider(None, None)?;
     let build_id = requested_build.unwrap_or(measured_id);

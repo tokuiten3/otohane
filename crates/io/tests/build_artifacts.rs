@@ -19,6 +19,8 @@ fn inputs() -> BuildInputs {
         product_code_sha: hash(3),
         renderer: hash(4),
         check_contract: hash(5),
+        analysis: hash(8),
+        decisions: hash(9),
     }
 }
 
@@ -34,10 +36,18 @@ fn write_artifacts(stage: &Path) -> io::Result<()> {
 }
 
 #[test]
+fn build_ids_keep_their_recorded_digest() {
+    assert_eq!(
+        BuildId::from_inputs(inputs()).to_hex(),
+        "d9d2fc50e103b1422f8155fee1e498fdb6762fb0c206433c550183f41287e854"
+    );
+}
+
+#[test]
 fn matching_artifacts_reuse_bytes_with_checkout_specific_qc_eligibility() {
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("WORK_Tr1");
-    let id = BuildId::from_inputs_bound_to_decisions(inputs(), hash(8), hash(9));
+    let id = BuildId::from_inputs(inputs());
     let clean = BuildCheckout::VerifiedClean;
     let dirty = BuildCheckout::UncommittedOrUnknown;
     assert_eq!(
@@ -70,14 +80,10 @@ fn matching_artifacts_reuse_bytes_with_checkout_specific_qc_eligibility() {
     }
     assert_eq!(fs::read_dir(&project).unwrap().count(), 1);
 
-    let changed = BuildId::from_inputs_bound_to_decisions(
-        BuildInputs {
-            snapshot: hash(6),
-            ..inputs()
-        },
-        hash(8),
-        hash(9),
-    );
+    let changed = BuildId::from_inputs(BuildInputs {
+        snapshot: hash(6),
+        ..inputs()
+    });
     assert_ne!(id, changed);
     assert_eq!(
         inspect_build(&project, changed, clean).unwrap(),
@@ -123,7 +129,7 @@ fn concurrent_builds_publish_one_tree_with_the_winners_qc_eligibility() {
     ] {
         let temp = tempfile::tempdir().unwrap();
         let project = temp.path();
-        let id = BuildId::from_inputs_bound_to_decisions(inputs(), hash(8), hash(9));
+        let id = BuildId::from_inputs(inputs());
         let barrier = Barrier::new(2);
         let publish = |checkout| {
             publish_build(project, id, checkout, |stage| {
