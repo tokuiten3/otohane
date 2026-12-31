@@ -99,7 +99,6 @@ local_voice_diff_lu = 5.0
     .unwrap();
 
     let work = Work::load(&work_dir).unwrap();
-    assert_eq!(work.state_dir_name(), ".otohane");
     assert_eq!(work.output, work_dir.join("build"));
     assert_eq!(
         work.resolved_settings.preset,

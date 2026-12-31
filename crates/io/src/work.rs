@@ -159,10 +159,6 @@ impl Work {
         (!self.cast.is_empty()).then_some(&self.cast)
     }
 
-    pub fn state_dir_name(&self) -> &'static str {
-        STATE_DIR
-    }
-
     pub fn gain_reference_path(&self) -> PathBuf {
         gain_reference_path(&self.output)
     }
@@ -201,6 +197,14 @@ impl Work {
     pub fn save_gain_reference(&self, reference: &GainReference) -> io::Result<()> {
         save_gain_reference(&self.gain_reference_path(), reference)
     }
+}
+
+pub fn state_dir(output: &Path) -> PathBuf {
+    output.join(STATE_DIR)
+}
+
+pub fn gain_reference_path(output: &Path) -> PathBuf {
+    state_dir(output).join("gain-reference.json")
 }
 
 fn check_non_symlink_dir(path: &Path) -> io::Result<()> {
@@ -328,10 +332,6 @@ pub fn save_track_decisions(
     let path = decisions_path(work_root, track_name);
     let bytes = serde_json::to_vec_pretty(decisions).map_err(crate::invalid)?;
     otohane_persistence::atomic_write_bytes(&path, &bytes, 0o644).map_err(io::Error::from)
-}
-
-pub fn gain_reference_path(output: &Path) -> PathBuf {
-    output.join(STATE_DIR).join("gain-reference.json")
 }
 
 pub fn load_gain_reference(path: &Path) -> io::Result<Option<GainReference>> {

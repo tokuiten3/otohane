@@ -5,7 +5,6 @@ use std::{
 };
 
 use crate::util::{invalid, sha256_hex};
-use otohane_foundation::config::STATE_DIR;
 use otohane_io::{
     build_artifacts::BuildId,
     se::{library::LoadedSeLibrary, Binding, Labels, Layer, Material},
@@ -91,7 +90,7 @@ impl MixReference {
         }
 
         for project in projects {
-            let pointer = output.join(STATE_DIR).join(format!("{project}.json"));
+            let pointer = otohane_io::work::state_dir(output).join(format!("{project}.json"));
             match fs::symlink_metadata(&pointer) {
                 Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
                     return Self::from_published_pointer(output, project, &pointer);
@@ -795,6 +794,7 @@ fn publish_generation(out: &Path, staged: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use otohane_foundation::config::STATE_DIR;
 
     #[test]
     fn explicit_mix_reference_uses_frozen_gain_reference_without_mtime() {

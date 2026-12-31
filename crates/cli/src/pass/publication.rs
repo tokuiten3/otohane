@@ -50,7 +50,7 @@ pub(crate) fn replace_draft_mix(
     track: &Track,
     rendered: &Path,
 ) -> io::Result<PathBuf> {
-    let state = output.join(work.state_dir_name());
+    let state = otohane_io::work::state_dir(output);
     let drafts = state.join("drafts");
     for directory in [&state, &drafts] {
         otohane_persistence::durable_mkdirs(directory, 0o755).map_err(io::Error::other)?;

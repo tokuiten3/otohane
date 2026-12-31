@@ -8,7 +8,7 @@ impl Runner<'_> {
     }
 
     pub(super) fn state_root(&self) -> PathBuf {
-        self.work.output.join(self.work.state_dir_name())
+        otohane_io::work::state_dir(&self.work.output)
     }
 
     pub(super) fn attempt_path(&self, track: &Track) -> PathBuf {
@@ -459,7 +459,6 @@ mod tests {
             std::fs::write(work_dir.join(format!("{track}.wav")), b"").unwrap();
         }
         let work = Work::load(&work_dir).unwrap();
-        assert_eq!(work.state_dir_name(), ".otohane");
         assert_eq!(
             work.gain_reference_path(),
             work.output.join(".otohane/gain-reference.json")

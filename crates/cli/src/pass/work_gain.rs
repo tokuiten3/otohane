@@ -209,14 +209,13 @@ fn measure_gain(
             )
         })
         .collect::<BTreeMap<_, _>>();
-    let state = options.output.join(work.state_dir_name());
     let existing = otohane_io::work::load_gain_reference(&otohane_io::work::gain_reference_path(
         options.output,
     ))
     .map_err(not_run)?;
     let target_lufs = work.resolved_settings.editing.voice.target_lufs;
     gain_reference::require_target(target_lufs, existing.as_ref()).map_err(stopped)?;
-    let summary_root = state.join("retained-gain");
+    let summary_root = otohane_io::work::state_dir(options.output).join("retained-gain");
     let measurer = RetainedMeasurer {
         work,
         cache: Some(RetainedGainCache {

@@ -734,9 +734,7 @@ mod tests {
         let frozen = frozen.expect("first build with target_lufs freezes gain reference");
         assert_eq!(receipt.gain_reference, Some(frozen));
 
-        let ref_path = output
-            .join(work.state_dir_name())
-            .join("gain-reference.json");
+        let ref_path = otohane_io::work::gain_reference_path(&output);
         otohane_io::work::save_gain_reference(&ref_path, &frozen).unwrap();
 
         let (_, verified_receipt, pending) =

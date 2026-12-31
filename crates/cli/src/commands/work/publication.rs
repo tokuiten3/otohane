@@ -44,13 +44,8 @@ fn check_non_symlink_dir(path: &Path) -> io::Result<Option<fs::Metadata>> {
 }
 
 impl PublicationStaging {
-    #[cfg(test)]
     pub(super) fn create(output: &Path) -> io::Result<Self> {
-        Self::create_in(output, otohane_foundation::config::STATE_DIR)
-    }
-
-    pub(super) fn create_in(output: &Path, state_dir_name: &str) -> io::Result<Self> {
-        let state_dir = output.join(state_dir_name);
+        let state_dir = otohane_io::work::state_dir(output);
         check_non_symlink_dir(&state_dir)?;
         let parent = state_dir.join("staging");
         if check_non_symlink_dir(&parent)?.is_some() {
@@ -126,10 +121,9 @@ impl Runner<'_> {
         ];
         lock_targets.sort();
         lock_targets.dedup();
-        let state_dir_name = self.work.state_dir_name();
         let _locks = lock_targets
             .into_iter()
-            .map(|target| state::lock_work_run_in(&target, state_dir_name))
+            .map(|target| state::lock_work_run_in(&target))
             .collect::<io::Result<Vec<_>>>()?;
         state::register(&self.state_root(), self.work_root, &project, &root, id)?;
         write_json(&root.join("latest.json"), &id.to_hex())?;
@@ -229,11 +223,8 @@ impl Runner<'_> {
             .staging
             .as_ref()
             .map(|staging| pass::gain_reference::staged_path(staging.path(), &track.project_id));
-        let gain_reference_path = self.work.gain_reference_path();
         let targets = CommitTargets {
             output: &self.work.output,
-            state_dir_name: self.work.state_dir_name(),
-            gain_reference_path: &gain_reference_path,
             target_lufs: self.work.resolved_settings.editing.voice.target_lufs,
             staged_gain_reference,
             project_id: &track.project_id,
@@ -691,8 +682,6 @@ impl Runner<'_> {
 
 struct CommitTargets<'a> {
     output: &'a Path,
-    state_dir_name: &'a str,
-    gain_reference_path: &'a Path,
     target_lufs: Option<f64>,
     staged_gain_reference: Option<PathBuf>,
     project_id: &'a str,
@@ -700,12 +689,9 @@ struct CommitTargets<'a> {
     build_reference_path: &'a Path,
 }
 
-fn lock_publication(
-    output: &Path,
-    state_dir: &str,
-) -> io::Result<otohane_persistence::AcquiredLock> {
+fn lock_publication(output: &Path) -> io::Result<otohane_persistence::AcquiredLock> {
     let normalized = state::normalize_output_path(output)?;
-    let state_root = normalized.join(state_dir);
+    let state_root = otohane_io::work::state_dir(&normalized);
     check_non_symlink_dir(&state_root)?;
     otohane_persistence::durable_mkdirs(&state_root, 0o755).map_err(io::Error::from)?;
     otohane_persistence::lock_exclusive(state_root.join("publication.lock"))
@@ -751,7 +737,8 @@ fn commit_build_with_writer<F>(
 where
     F: FnMut(&Path, &Published) -> io::Result<()>,
 {
-    let _publication_lock = lock_publication(targets.output, targets.state_dir_name)?;
+    let _publication_lock = lock_publication(targets.output)?;
+    let gain_reference_path = otohane_io::work::gain_reference_path(targets.output);
     let PendingBuild {
         state,
         staged_artifact,
@@ -781,11 +768,11 @@ where
                 ))));
             }
         }
-        let existed_before = targets.gain_reference_path.exists();
-        pass::gain_reference::persist(targets.gain_reference_path, &reference)?;
+        let existed_before = gain_reference_path.exists();
+        pass::gain_reference::persist(&gain_reference_path, &reference)?;
         created_gain_ref = !existed_before;
     } else {
-        let current = otohane_io::work::load_gain_reference(targets.gain_reference_path)?;
+        let current = otohane_io::work::load_gain_reference(&gain_reference_path)?;
         pass::gain_reference::require_target(targets.target_lufs, current.as_ref())
             .map_err(VoicePassError::gain_stop)?;
         if targets.target_lufs.is_some() {
@@ -824,7 +811,7 @@ where
             })
         {
             if created_gain_ref {
-                let _ = fs::remove_file(targets.gain_reference_path);
+                let _ = fs::remove_file(&gain_reference_path);
             }
             return Err(error.into());
         }
@@ -841,7 +828,7 @@ where
             let _ = otohane_persistence::move_path(final_path, staged);
         }
         if created_gain_ref {
-            let _ = fs::remove_file(targets.gain_reference_path);
+            let _ = fs::remove_file(&gain_reference_path);
         }
     };
     if let Err(error) = write_meta(targets.build_reference_path, &published) {
@@ -980,8 +967,6 @@ mod tests {
         let build_ref_path = build_ref_dir.join(format!("{build_hex}.json"));
         let targets = CommitTargets {
             output: &output,
-            state_dir_name: STATE_DIR,
-            gain_reference_path: &gain_ref_path,
             target_lufs: Some(-23.0),
             staged_gain_reference: Some(staged_ref),
             project_id: "Tr2",
@@ -1031,8 +1016,6 @@ mod tests {
         let build_ref_path = build_ref_dir.join(format!("{build_hex}.json"));
         let targets = CommitTargets {
             output: &output,
-            state_dir_name: STATE_DIR,
-            gain_reference_path: &gain_ref_path,
             target_lufs: Some(-23.0),
             staged_gain_reference: None,
             project_id: "Tr2",
@@ -1053,8 +1036,6 @@ mod tests {
         otohane_io::work::save_gain_reference(&gain_ref_path, &drifted).unwrap();
         let targets = CommitTargets {
             output: &output,
-            state_dir_name: STATE_DIR,
-            gain_reference_path: &gain_ref_path,
             target_lufs: Some(-23.0),
             staged_gain_reference: None,
             project_id: "Tr2",
@@ -1119,8 +1100,6 @@ mod tests {
             let err = commit_build_with_writer(
                 CommitTargets {
                     output: &output,
-                    state_dir_name: STATE_DIR,
-                    gain_reference_path: &gain_ref_path,
                     target_lufs,
                     staged_gain_reference: Some(staged_ref),
                     project_id: "Tr1",
@@ -1166,8 +1145,6 @@ mod tests {
             let build_ref_path = build_ref_dir.join(format!("{build_hex}.json"));
             let targets = CommitTargets {
                 output: &output,
-                state_dir_name: STATE_DIR,
-                gain_reference_path: &gain_ref_path,
                 target_lufs: Some(-23.0),
                 staged_gain_reference: Some(staged_ref),
                 project_id: "Tr1",
@@ -1223,8 +1200,6 @@ mod tests {
         let build_ref_path = build_ref_dir.join(format!("{build_hex}.json"));
         let targets = CommitTargets {
             output: &output,
-            state_dir_name: STATE_DIR,
-            gain_reference_path: &gain_ref_path,
             target_lufs: Some(-23.0),
             staged_gain_reference: None,
             project_id: "Tr2",

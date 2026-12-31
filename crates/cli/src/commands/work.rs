@@ -225,15 +225,10 @@ pub(super) fn run(
     .transpose()?;
     let _lock = (args.command == Command::Build
         || (args.command == Command::Check && !args.check_build_reports.is_empty()))
-    .then(|| {
-        state::lock_work_run_in(
-            &state::normalize_output_path(&work.output)?,
-            work.state_dir_name(),
-        )
-    })
+    .then(|| state::lock_work_run_in(&work.output))
     .transpose()?;
     let staging = (args.command == Command::Build && !args.draft)
-        .then(|| PublicationStaging::create_in(&work.output, work.state_dir_name()))
+        .then(|| PublicationStaging::create(&work.output))
         .transpose()?;
     let _timing = otohane_render::build_timing::install();
     let jobs = if args.command == Command::Build
@@ -265,7 +260,7 @@ pub(super) fn run(
     } else {
         args.analysis
             .clone()
-            .unwrap_or_else(|| work.output.join(work.state_dir_name()).join("analysis"))
+            .unwrap_or_else(|| otohane_io::work::state_dir(&work.output).join("analysis"))
     };
     let mut runner = Runner {
         command,
