@@ -89,6 +89,62 @@ fn inspect_output_and_dialogue_fingerprint_are_stable() {
 }
 
 #[test]
+fn speaker_turns_report_the_line_that_breaks_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("turns.txt");
+    let cast = [("a", "葵"), ("b", "凛")]
+        .map(|(id, name)| {
+            let member = CastMember {
+                name: name.to_owned(),
+                acting: None,
+            };
+            (id.to_owned(), member)
+        })
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    for (text, expected) in [
+        ("二人：\n\nあ\n", "3行: 話者見出しが必要です"),
+        (
+            "二人：\n\n葵：あ\n",
+            "3行: 並走・ユニゾンの発話がありません",
+        ),
+        ("二人：\n\n", "2行: 並走・ユニゾンの発話がありません"),
+        ("二人：あ\n\nい\n", "3行: 話者見出しが必要です"),
+        ("二人：【正面・中】あ\n", "1行: 定位の対象は1話者です"),
+        (
+            "葵：あ\n＋凛：\n[同時]\n",
+            "3行: 並走・ユニゾンの発話がありません",
+        ),
+        ("葵：あ\n＋凛：\n", "2行: 並走・ユニゾンの発話がありません"),
+        ("葵：あ\n＋凛：い\nう\n", "3行: 話者見出しが必要です"),
+        ("＋凛：い\n", "1行: 並走の先行発話が必要です"),
+        (
+            "＋(裏・以降)凛：あ\n＋(裏・以降)凛：い\n",
+            "2行: 裏レーンが既に開始されています",
+        ),
+        (
+            "＋(裏・以降)凛：あ\n凛：い\n",
+            "2行: 裏レーン継続中の自己重ね",
+        ),
+        (
+            "＋(裏・以降)凛：あ\n二人：い\n",
+            "2行: 裏レーン継続中の自己重ね",
+        ),
+        (
+            "＋(裏・停止)凛：\n",
+            "1行: 対応する裏レーン開始がありません",
+        ),
+        ("＋(裏・以降)葵＆凛：あ\n", "1行: 裏レーンの対象は1話者です"),
+        ("[同時]\n二人：あ\n", "2行: 同時話者が不正です"),
+        ("[同時]\n葵：あ\n葵：い\n", "3行: 同時話者が不正です"),
+    ] {
+        fs::write(&path, text).unwrap();
+        let error = Script::inspect(&path, Some(&cast)).unwrap_err();
+        assert_eq!(error.to_string(), expected, "{text:?}");
+    }
+}
+
+#[test]
 fn single_speaker_line_ids_are_stable() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("solo.txt");
