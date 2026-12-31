@@ -19,7 +19,7 @@ fn write_executable(path: &Path, content: &str) {
 #[test]
 fn install_json_keeps_runtime_setup_diagnostics_on_stderr() {
     use otohane_foundation::config::MACHINE_CONFIG_FILE;
-    use otohane_perception::setup::{digest, CTC_MODEL_REVISION};
+    use otohane_perception::{digest::path_sha256, setup::CTC_MODEL_REVISION};
 
     let fixture = tempfile::tempdir().unwrap();
     let base = fixture.path().canonicalize().unwrap();
@@ -32,7 +32,7 @@ fn install_json_keeps_runtime_setup_diagnostics_on_stderr() {
         base.join("model-manifest.json"),
         serde_json::json!({
             "revision": CTC_MODEL_REVISION,
-            "sha256": digest(&base.join("model.onnx")).unwrap(),
+            "sha256": path_sha256(&base.join("model.onnx")).unwrap(),
             "precision": "fp32",
             "output": "logits",
             "stride": 320

@@ -1,3 +1,4 @@
+use otohane_foundation::digest::is_sha256_hex;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
@@ -17,7 +18,6 @@ use serde_json::{json, Value};
 
 use crate::{
     cloud_asr::{validate_descriptor, ALIGNED_SCHEMA, TRANSCRIPT_SCHEMA},
-    digest::is_sha256_hex,
     observation::RawEmissions,
     observation_windows::ObservationPreparation,
     Error, Result,

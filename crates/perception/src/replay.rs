@@ -1,6 +1,6 @@
-use crate::digest::is_sha256_hex;
 use crate::{Error, ErrorKind, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use otohane_foundation::digest::is_sha256_hex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};

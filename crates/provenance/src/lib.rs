@@ -10,29 +10,22 @@ use sha2::{Digest, Sha256};
 pub mod attestation;
 pub mod checkout;
 
-fn walk(dir: &Path, visit: &mut impl FnMut(&fs::DirEntry) -> io::Result<bool>) -> io::Result<()> {
+fn collect_files(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        if visit(&entry)? {
-            walk(&entry.path(), visit)?;
-        }
-    }
-    Ok(())
-}
-
-fn collect_files(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
-    walk(dir, &mut |entry| {
         let name = entry.file_name();
         let name = name.to_str().expect("product source paths are UTF-8");
         if name.starts_with('.') || matches!(name, "target" | "build" | "dist") {
-            return Ok(false);
+            continue;
         }
         let kind = entry.file_type()?;
         if kind.is_file() {
             files.push(entry.path());
+        } else if kind.is_dir() {
+            collect_files(&entry.path(), files)?;
         }
-        Ok(kind.is_dir())
-    })
+    }
+    Ok(())
 }
 
 pub struct Sources {

@@ -103,12 +103,7 @@ impl Selection {
                 "excerpt selection schema must be {SCHEMA}"
             )));
         }
-        if raw.script_sha256.len() != 64
-            || !raw
-                .script_sha256
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
+        if !otohane_foundation::digest::is_sha256_hex(&raw.script_sha256) {
             return Err(invalid("script_sha256 must be a lowercase SHA-256"));
         }
         let clips = raw

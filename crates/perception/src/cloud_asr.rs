@@ -1,8 +1,9 @@
-use crate::{digest::is_sha256_hex, Error, Result};
+use crate::{Error, Result};
 use otohane_foundation::config::{
     machine::{gemini_accepts_thinking_level, valid_asr_model_name},
     AsrProviderKind,
 };
+use otohane_foundation::digest::is_sha256_hex;
 use serde_json::Value;
 use std::net::IpAddr;
 

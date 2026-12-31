@@ -80,7 +80,7 @@ fn ctc_emission_replay_restores_exact_frames_and_first_provenance() {
         .contains("conditions mismatch"));
     let mut parameters = method.parameters.clone();
     parameters.insert(
-        "ctc_conditions_v1".into(),
+        otohane_perception::conditions::CTC_CONDITION_PARAMETER.into(),
         otohane_perception::conditions::ctc_conditions_from_worker(&retry.worker_identity, 16000)
             .unwrap()
             .to_string(),

@@ -698,7 +698,7 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use otohane_perception::emission::EMISSION_SCHEMA;
+    use otohane_perception::observation::EMISSION_SCHEMA;
     use otohane_plan::snapshot::ContentHash;
     use serde_json::json;
 

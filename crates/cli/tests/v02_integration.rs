@@ -186,7 +186,7 @@ fn doctor_reports_capabilities_and_config_schema_covers_all_kinds() {
 
         let model_path = onnx_dir.join("model.onnx");
         fs::write(&model_path, b"synthetic-onnx-model").unwrap();
-        let model_sha = otohane_perception::setup::digest(&model_path).unwrap();
+        let model_sha = otohane_perception::digest::path_sha256(&model_path).unwrap();
         fs::write(
             onnx_dir.join("model-manifest.json"),
             json!({

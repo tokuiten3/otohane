@@ -48,13 +48,13 @@ pub fn git(root: &Path, args: &[impl AsRef<OsStr>]) -> io::Result<Vec<u8>> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TrackedFile {
-    pub relative_path: PathBuf,
-    pub git_blob_oid: String,
-    pub executable: bool,
+struct TrackedFile {
+    relative_path: PathBuf,
+    git_blob_oid: String,
+    executable: bool,
 }
 
-pub(crate) fn tracked_files(root: &Path, commit: &str) -> io::Result<Vec<TrackedFile>> {
+fn tracked_files(root: &Path, commit: &str) -> io::Result<Vec<TrackedFile>> {
     let tree = git(root, &["ls-tree", "-r", "-z", "--full-tree", commit])?;
     let mut files = Vec::new();
     for item in tree
@@ -98,7 +98,6 @@ pub(crate) fn tracked_files(root: &Path, commit: &str) -> io::Result<Vec<Tracked
             executable,
         });
     }
-    files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
     Ok(files)
 }
 

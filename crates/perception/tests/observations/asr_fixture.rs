@@ -106,7 +106,7 @@ pub(super) fn align_fixture(
     let mut rows = vec![vec![0.0, -20.0]; 167];
     rows[70] = vec![-20.0, 0.0];
     let emission = observation::RawEmissions {
-        schema: otohane_perception::emission::EMISSION_SCHEMA.into(),
+        schema: otohane_perception::observation::EMISSION_SCHEMA.into(),
         labels: vec!["-".into(), "a".into()],
         blank_index: 0,
         rows,
@@ -182,7 +182,10 @@ pub(super) fn emission_fixture(
     let method = MethodIdentity::new(MethodIdentityInput {
         implementation: base.implementation.clone(),
         parameters: BTreeMap::from([
-            ("ctc_conditions_v1".into(), conditions.to_string()),
+            (
+                otohane_perception::conditions::CTC_CONDITION_PARAMETER.into(),
+                conditions.to_string(),
+            ),
             ("preprocessing".into(), "mono-16k-v1".into()),
         ]),
         parameters_hash: base.parameters_hash,
@@ -194,7 +197,7 @@ pub(super) fn emission_fixture(
     (
         method,
         observation::RawEmissions {
-            schema: otohane_perception::emission::EMISSION_SCHEMA.into(),
+            schema: otohane_perception::observation::EMISSION_SCHEMA.into(),
             labels: vec!["blank".into(), "a".into()],
             blank_index: 0,
             rows: vec![row],

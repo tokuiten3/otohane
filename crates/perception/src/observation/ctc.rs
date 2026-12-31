@@ -11,6 +11,8 @@ use otohane_plan::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+pub const EMISSION_SCHEMA: &str = "otohane.phoneme-ctc.v1.emission";
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RawEmissions {
@@ -53,7 +55,7 @@ fn bind_emission(
     raw: &RawEmissions,
 ) -> Result<Observation> {
     let audio = binding.audio(snapshot)?;
-    if raw.schema != crate::emission::EMISSION_SCHEMA
+    if raw.schema != EMISSION_SCHEMA
         || raw.sample_rate != audio.clock().rate().hz()
         || raw.source_frames != audio.media().frames()
         || raw.stride == 0

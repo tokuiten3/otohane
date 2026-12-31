@@ -117,7 +117,7 @@ fn routes_preserve_same_raw_observation_and_states() {
             rows[21][0] = f32::NEG_INFINITY;
         }
         let emission = observation::RawEmissions {
-            schema: otohane_perception::emission::EMISSION_SCHEMA.into(),
+            schema: otohane_perception::observation::EMISSION_SCHEMA.into(),
             labels: vec!["-".into(), "*".into(), "a".into()],
             blank_index: 0,
             rows,

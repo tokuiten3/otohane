@@ -55,7 +55,7 @@ pub(super) fn extract(source: &Path, target: &Path, pin: &str) -> Result<bool> {
         return Ok(false);
     }
     file.rewind()?;
-    let digest = crate::digest::file_sha256(&mut file)?;
+    let digest = crate::digest::reader_sha256(&mut file)?;
     if digest != pin {
         return Err(Error::value("ORT archive SHA-256 mismatch"));
     }
@@ -116,7 +116,7 @@ mod tests {
         drop(tar);
         assert!(extract(&source, &target, "wrong").is_err());
         assert!(!target.exists());
-        let pin = crate::setup::digest(&source).unwrap();
+        let pin = crate::digest::path_sha256(&source).unwrap();
         assert!(extract(&source, &target, &pin).unwrap());
         assert_eq!(std::fs::read(target).unwrap(), b"ort");
     }

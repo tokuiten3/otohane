@@ -1,7 +1,7 @@
 pub mod asr_alignment;
 pub mod cloud_asr;
 pub mod ctc;
-mod digest;
+pub mod digest;
 mod error;
 pub mod g2p;
 pub use error::{Error, ErrorKind, Result};
@@ -12,7 +12,6 @@ pub mod observation;
 pub mod replay;
 pub mod stage;
 
-pub mod emission;
 pub mod observation_windows;
 pub mod setup;
 pub mod setup_machine;

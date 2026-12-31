@@ -19,6 +19,7 @@ pub use alignment::align_ctc;
 pub use asr::{live_asr, load_replay, publish_replay, replay_key};
 pub use ctc::{
     ctc_replay_key, live_ctc_emissions, load_ctc_replay, publish_ctc_replay, RawEmissions,
+    EMISSION_SCHEMA,
 };
 pub use line_reading::{check_line_reading, LineReadingCheck, LineReadingMatch};
 

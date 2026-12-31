@@ -5,7 +5,7 @@ mod preflight;
 #[cfg(test)]
 #[cfg(unix)]
 pub(crate) mod test_machine;
-pub use crate::digest::path_sha256 as digest;
+use crate::digest::path_sha256;
 use crate::{Error, ErrorKind, Result};
 use assets::{fetch_artifact, Artifact};
 pub(crate) use assets::{find_executable, local_ffmpeg_for_home};
@@ -199,7 +199,7 @@ fn receipt(root: &Path) -> Result<Receipt> {
         if !otohane_persistence::path_snapshot(&path)?.is_file() {
             return Err(Error::value("invalid ONNX runtime file"));
         }
-        files.insert(name.into(), json!(digest(&path)?));
+        files.insert(name.into(), json!(path_sha256(&path)?));
     }
     let manifest: Value = serde_json::from_slice(&fs::read(root.join(MANIFEST_FILE))?)?;
     if !files[MODEL_FILE]
@@ -249,7 +249,7 @@ impl RuntimeFile {
         if let Some(path) = self.local {
             let sha256 = match pin {
                 Some(pin) => pin,
-                None => digest(&path)?,
+                None => path_sha256(&path)?,
             };
             return Ok((path, sha256));
         }
@@ -315,7 +315,7 @@ pub(crate) fn install_with_sources(
             continue;
         }
         otohane_foundation::clone_copy::clone_copy2(source, &target)?;
-        if digest(&target)? != sha256 {
+        if path_sha256(&target)? != sha256 {
             return Err(Error::value(format!("{name} SHA-256 mismatch")));
         }
     }

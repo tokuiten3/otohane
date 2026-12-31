@@ -1,6 +1,7 @@
 pub mod clone_copy;
 pub mod config;
 mod diagnostics;
+pub mod digest;
 pub mod execution;
 pub mod product_code;
 pub mod single_flight;

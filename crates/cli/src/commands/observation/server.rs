@@ -9,7 +9,7 @@ use otohane_perception::{
     asr_alignment::{aligner_identity, RawTranscript},
     cloud_asr,
     conditions::{conditions_from_worker, ctc_conditions_from_worker},
-    emission::EMISSION_SCHEMA,
+    observation::EMISSION_SCHEMA,
     observation_windows::{prepare_observation_input, PreparedObservationInput},
     replay::ReplayStore,
 };
@@ -90,7 +90,7 @@ fn installed_ctc_method(expected: &ExpectedModels, identity: &Value) -> io::Resu
     installed_method(
         EMISSION_SCHEMA,
         (
-            "ctc_conditions_v1",
+            otohane_perception::conditions::CTC_CONDITION_PARAMETER,
             ctc_conditions_from_worker(identity, 16_000).or_invalid()?,
         ),
         BTreeMap::from([("ctc".into(), known_model(&expected.ctc_sha256)?)]),

@@ -379,7 +379,10 @@ pub(crate) fn validate(document: &TranscriptDocument) -> io::Result<()> {
     ensure!(
         document.source.channels > 0
             && document.source.frames > 0
-            && hashes.into_iter().flatten().all(|sha| is_sha256(sha)),
+            && hashes
+                .into_iter()
+                .flatten()
+                .all(|sha| otohane_foundation::digest::is_sha256_hex(sha)),
         "transcript source identity is invalid"
     );
     let extent = document.source.frames;
@@ -493,13 +496,6 @@ pub(crate) fn validate(document: &TranscriptDocument) -> io::Result<()> {
         return Err(invalid("transcript summary does not match its rows"));
     }
     Ok(())
-}
-
-fn is_sha256(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn valid_range([start, end]: [i64; 2], extent: i64, label: &str) -> io::Result<()> {

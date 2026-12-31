@@ -1,4 +1,5 @@
-use super::{digest, RuntimeSourceOverrides, CTC_MODEL_REVISION};
+use super::{RuntimeSourceOverrides, CTC_MODEL_REVISION};
+use crate::digest::path_sha256;
 use otohane_foundation::config::MACHINE_CONFIG_FILE;
 use std::{
     fs::{self, Permissions},
@@ -31,7 +32,7 @@ impl FakeMachine {
             onnx_dir.join("model-manifest.json"),
             serde_json::json!({
                 "revision": CTC_MODEL_REVISION,
-                "sha256": digest(&model).expect("digest model"),
+                "sha256": path_sha256(&model).expect("digest model"),
                 "precision": "fp32",
                 "output": "logits",
                 "stride": 320

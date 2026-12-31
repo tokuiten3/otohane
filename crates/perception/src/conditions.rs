@@ -4,7 +4,7 @@ use otohane_plan::observation::{MethodIdentity, ModelIdentity};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
-pub(crate) const CTC_CONDITION_PARAMETER: &str = "ctc_conditions_v1";
+pub const CTC_CONDITION_PARAMETER: &str = "ctc_conditions_v1";
 const CTC_SCHEMA: &str = "otohane.ctc-emission-conditions.v1";
 const PREP: &[&str] = &["filter", "window_policy"];
 const ALIGN: &[&str] = &[
@@ -215,7 +215,10 @@ pub fn conditions_from_worker(identity: &Value) -> Result<Value> {
         ("prepared_pcm_sha256", prep.get("prepared_pcm_sha256")),
     ] {
         if let Some(value) = value {
-            if !value.as_str().is_some_and(crate::digest::is_sha256_hex) {
+            if !value
+                .as_str()
+                .is_some_and(otohane_foundation::digest::is_sha256_hex)
+            {
                 return Err(Error::value(format!("invalid output digest {name}")));
             }
         }

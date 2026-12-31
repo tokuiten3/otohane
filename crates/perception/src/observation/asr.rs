@@ -99,7 +99,7 @@ fn check_identity(
         || audio_prep["prepared_pcm_sha256"] != preparation.prepared_pcm_sha256
         || !audio_prep["input16k_sha256"]
             .as_str()
-            .is_some_and(crate::digest::is_sha256_hex)
+            .is_some_and(otohane_foundation::digest::is_sha256_hex)
     {
         return Err(Error::value("worker preparation identity mismatch"));
     }

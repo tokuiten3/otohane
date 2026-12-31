@@ -1,4 +1,4 @@
-use super::digest;
+use crate::digest::path_sha256;
 use crate::{Error, ErrorKind, Result};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -124,7 +124,7 @@ fn publish_download(
         Ok(()) => Ok(()),
         Err(error) => {
             let error = std::io::Error::from(error);
-            if error.kind() == io::ErrorKind::AlreadyExists && digest(target)? == expected {
+            if error.kind() == io::ErrorKind::AlreadyExists && path_sha256(target)? == expected {
                 return Ok(());
             }
             Err(error.into())
@@ -168,7 +168,7 @@ pub(super) fn fetch_artifact(
         url,
         sha256: expected,
     } = artifact;
-    if !crate::digest::is_sha256_hex(expected) {
+    if !otohane_foundation::digest::is_sha256_hex(expected) {
         return Err(Error::value(
             "artifact SHA-256 must be lowercase hexadecimal",
         ));
@@ -176,7 +176,9 @@ pub(super) fn fetch_artifact(
     let target = directory.join(expected).join(name);
     let mismatch = || Error::value(format!("cached artifact digest mismatch: {name}"));
     let replace = match fs::symlink_metadata(&target) {
-        Ok(metadata) if metadata.is_file() && digest(&target)? == expected => return Ok(target),
+        Ok(metadata) if metadata.is_file() && path_sha256(&target)? == expected => {
+            return Ok(target)
+        }
         Ok(metadata) if metadata.is_file() && !offline => true,
         Ok(_) => return Err(mismatch()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
@@ -371,7 +373,7 @@ mod tests {
         assert_eq!(error, Error::new(ErrorKind::Os, "broken response body"));
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
         publish_download(contents.as_slice(), &target, &expected, false).unwrap();
-        assert_eq!(digest(&target).unwrap(), expected);
+        assert_eq!(path_sha256(&target).unwrap(), expected);
     }
 
     #[cfg(unix)]

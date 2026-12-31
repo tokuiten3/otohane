@@ -340,7 +340,7 @@ pub(crate) fn publish_synthetic_ctc(
         "fixture-ctc",
         &ContentHash::of(b"fixture-ctc").to_hex(),
         None,
-        "ctc_conditions_v1",
+        otohane_perception::conditions::CTC_CONDITION_PARAMETER,
         ctc_conditions_from_worker(&worker, 16_000)
             .unwrap()
             .to_string(),
@@ -360,7 +360,7 @@ pub(crate) fn publish_synthetic_ctc(
         },
     };
     let raw = RawEmissions {
-        schema: otohane_perception::emission::EMISSION_SCHEMA.into(),
+        schema: otohane_perception::observation::EMISSION_SCHEMA.into(),
         labels,
         blank_index: 0,
         rows,
