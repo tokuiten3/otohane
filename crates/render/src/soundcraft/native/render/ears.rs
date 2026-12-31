@@ -156,23 +156,10 @@ pub(super) fn measure(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use otohane_audio::output::wav::pcm24_wave_header;
 
     fn write_pcm24_stereo(path: &Path, frames: usize, amplitude: f64) -> WavReadback {
-        let channels = 2usize;
-        let data_len = frames * channels * 3;
-        let mut wav = Vec::with_capacity(44 + data_len);
-        wav.extend_from_slice(b"RIFF");
-        wav.extend_from_slice(&(36u32 + data_len as u32).to_le_bytes());
-        wav.extend_from_slice(b"WAVEfmt ");
-        wav.extend_from_slice(&16u32.to_le_bytes());
-        wav.extend_from_slice(&1u16.to_le_bytes());
-        wav.extend_from_slice(&(channels as u16).to_le_bytes());
-        wav.extend_from_slice(&48_000u32.to_le_bytes());
-        wav.extend_from_slice(&(48_000u32 * channels as u32 * 3).to_le_bytes());
-        wav.extend_from_slice(&((channels * 3) as u16).to_le_bytes());
-        wav.extend_from_slice(&24u16.to_le_bytes());
-        wav.extend_from_slice(b"data");
-        wav.extend_from_slice(&(data_len as u32).to_le_bytes());
+        let mut wav = pcm24_wave_header(frames as u64, 48_000, 2).unwrap();
         for frame in 0..frames {
             let s = if amplitude == 0.0 {
                 0i32

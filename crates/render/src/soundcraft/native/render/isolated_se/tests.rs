@@ -4,33 +4,14 @@ use super::super::{
 };
 use super::*;
 use crate::projection::session::SessionProjection;
-use otohane_audio::media::wave::AudioReader;
+use otohane_audio::{media::wave::AudioReader, output::wav::float_wave_header};
 use otohane_plan::snapshot::ContentHash;
 use std::collections::BTreeMap;
 
-fn write_audio_f32(
-    path: &Path,
-    samples: &[f32],
-    rate: u32,
-    channels: u16,
-    _: &str,
-) -> std::io::Result<()> {
-    let data = (samples.len() * 4) as u32;
-    let mut out = Vec::with_capacity(44 + data as usize);
-    out.extend(b"RIFF");
-    out.extend((36 + data).to_le_bytes());
-    out.extend(b"WAVEfmt ");
-    out.extend(16u32.to_le_bytes());
-    out.extend(3u16.to_le_bytes());
-    out.extend(channels.to_le_bytes());
-    out.extend(rate.to_le_bytes());
-    out.extend((rate * u32::from(channels) * 4).to_le_bytes());
-    out.extend((channels * 4).to_le_bytes());
-    out.extend(32u16.to_le_bytes());
-    out.extend(b"data");
-    out.extend(data.to_le_bytes());
-    samples.iter().for_each(|x| out.extend(x.to_le_bytes()));
-    std::fs::write(path, out)
+fn write_stereo_f32(path: &Path, samples: &[f32]) {
+    let mut wav = float_wave_header(2, 48_000, (samples.len() / 2) as i64).unwrap();
+    wav.extend(samples.iter().flat_map(|sample| sample.to_le_bytes()));
+    std::fs::write(path, wav).unwrap();
 }
 
 fn isolated_se_projection(
@@ -73,7 +54,7 @@ fn separate_speaker_stems_sum_to_the_voice_bus_with_only_active_regions() {
                 [v * left, v * right]
             })
             .collect::<Vec<_>>();
-        write_audio_f32(&path, &pcm, 48000, 2, "FLOAT").unwrap();
+        write_stereo_f32(&path, &pcm);
         let hash = file_sha256(&path).unwrap();
         (path, hash)
     };
@@ -179,10 +160,10 @@ fn soundcraft_producer_isolates_loop_regions_and_all_fade_segments() {
     let voice_path = dir.path().join("voice.wav");
     let se_path = dir.path().join("effect.wav");
     let other_path = dir.path().join("other.wav");
-    write_audio_f32(&voice_path, &vec![0.07; 96000 * 2], 48000, 2, "FLOAT").unwrap();
+    write_stereo_f32(&voice_path, &vec![0.07; 96000 * 2]);
     let se: Vec<_> = (0..48000).flat_map(|_| [0.075, 0.2]).collect();
-    write_audio_f32(&se_path, &se, 48000, 2, "FLOAT").unwrap();
-    write_audio_f32(&other_path, &vec![0.6; 96000 * 2], 48000, 2, "FLOAT").unwrap();
+    write_stereo_f32(&se_path, &se);
+    write_stereo_f32(&other_path, &vec![0.6; 96000 * 2]);
     let voice_sha = file_sha256(&voice_path).unwrap();
     let se_sha = file_sha256(&se_path).unwrap();
     let other_sha = file_sha256(&other_path).unwrap();
