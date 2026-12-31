@@ -7,10 +7,13 @@ use super::{
         collect_library_catalog_entries, portable_path, probe_wav, resolve_gain_reference_lufs,
         resolve_relative_no_symlink, LoadedSeLibrary, SeReviewState, SE_LABELS_SCHEMA_VERSION,
     },
-    time::{interval, positive},
+    time::interval,
     Asset, Binding, Labels, Layer, Material, SePreparationCache, Seconds, SpatialRole,
 };
-use crate::{audio::StableSource, invalid, settings_hash::settings_hash};
+use crate::{
+    audio::StableSource, filesystem::open_source, invalid, settings_hash::settings_hash,
+    yaml::strip_bom,
+};
 pub(super) use catalog::parse_catalog;
 pub use catalog::CatalogEntry;
 use otohane_plan::snapshot::ContentHash;
@@ -90,138 +93,189 @@ pub(super) struct ParsedBinding {
 }
 
 impl ParsedBinding {
-    fn effective_range(&self) -> (Option<&str>, Option<&str>) {
-        match &self.range_s {
-            Some([start, end]) => (Some(start.as_str()), Some(end.as_str())),
-            None => (self.source_start_s.as_deref(), self.source_end_s.as_deref()),
+    fn effective_range(&self) -> SourceRange<'_> {
+        effective_range(&self.range_s, &self.source_start_s, &self.source_end_s)
+    }
+
+    fn input<'a>(&'a self, name: &'a str, source: SourceRef<'a>) -> SourceInput<'a> {
+        SourceInput {
+            name,
+            layer: None,
+            source,
+            range: self.effective_range(),
         }
-    }
-
-    fn asset_input<'a>(&'a self, name: &'a str) -> Option<AssetInput<'a>> {
-        let (start, end) = self.effective_range();
-        Some(AssetInput {
-            name,
-            id: self.asset.as_deref()?,
-            layer: None,
-            start,
-            end,
-        })
-    }
-
-    fn path_input<'a>(&'a self, name: &'a str) -> Option<PathInput<'a>> {
-        let (start, end) = self.effective_range();
-        Some(PathInput {
-            name,
-            path: self.path.as_deref()?,
-            layer: None,
-            start,
-            end,
-        })
     }
 }
 
 impl ParsedLayer {
-    pub(super) fn effective_range(&self) -> (Option<&str>, Option<&str>) {
-        match &self.range_s {
-            Some([start, end]) => (Some(start.as_str()), Some(end.as_str())),
-            None => (self.source_start_s.as_deref(), self.source_end_s.as_deref()),
+    fn effective_range(&self) -> SourceRange<'_> {
+        effective_range(&self.range_s, &self.source_start_s, &self.source_end_s)
+    }
+
+    fn input<'a>(
+        &'a self,
+        name: &'a str,
+        position: (usize, usize),
+        source: SourceRef<'a>,
+    ) -> SourceInput<'a> {
+        SourceInput {
+            name,
+            layer: Some(position),
+            source,
+            range: self.effective_range(),
         }
     }
+}
 
-    fn asset_input<'a>(&'a self, name: &'a str, p: usize, i: usize) -> Option<AssetInput<'a>> {
-        let (start, end) = self.effective_range();
-        Some(AssetInput {
-            name,
-            id: self.asset.as_deref()?,
-            layer: Some((p + 1, i + 1)),
-            start,
-            end,
-        })
-    }
+type SourceRange<'a> = (Option<&'a str>, Option<&'a str>);
 
-    fn path_input<'a>(&'a self, name: &'a str, p: usize, i: usize) -> Option<PathInput<'a>> {
-        let (start, end) = self.effective_range();
-        Some(PathInput {
-            name,
-            path: self.path.as_deref()?,
-            layer: Some((p + 1, i + 1)),
-            start,
-            end,
-        })
+fn effective_range<'a>(
+    range_s: &'a Option<[String; 2]>,
+    source_start_s: &'a Option<String>,
+    source_end_s: &'a Option<String>,
+) -> SourceRange<'a> {
+    match range_s {
+        Some([start, end]) => (Some(start), Some(end)),
+        None => (source_start_s.as_deref(), source_end_s.as_deref()),
     }
 }
 
-struct AssetInput<'a> {
-    name: &'a str,
-    id: &'a str,
-    layer: Option<(usize, usize)>,
-    start: Option<&'a str>,
-    end: Option<&'a str>,
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SourceRef<'a> {
+    Asset(&'a str),
+    Path(&'a str),
 }
 
-struct PathInput<'a> {
+struct SourceInput<'a> {
     name: &'a str,
-    path: &'a str,
     layer: Option<(usize, usize)>,
-    start: Option<&'a str>,
-    end: Option<&'a str>,
+    source: SourceRef<'a>,
+    range: SourceRange<'a>,
 }
 
-impl AssetInput<'_> {
-    fn error(&self, cause: io::Error, entry: Option<&CatalogEntry>) -> io::Error {
+impl SourceInput<'_> {
+    fn error(&self, cause: io::Error, rate_and_frames: Option<(u32, u64)>) -> io::Error {
         let layer = self
             .layer
             .map(|(p, i)| format!(", pattern {p}, layer {i}"))
             .unwrap_or_default();
-        let length = match entry {
-            Some(e) if e.rate > 0 => {
-                format!(
-                    "{} s ({} frames)",
-                    e.frames as f64 / f64::from(e.rate),
-                    e.frames
-                )
+        let start = self.range.0.unwrap_or("omitted");
+        let end = self.range.1.unwrap_or("omitted");
+        let source = match self.source {
+            SourceRef::Asset(id) => {
+                format!("asset {id:?}, source_start_s={start}, source_end_s={end}")
+            }
+            SourceRef::Path(path) => format!("path {path:?}, range_s=({start}, {end})"),
+        };
+        let length = match rate_and_frames {
+            Some((rate, frames)) if rate > 0 => {
+                format!("{} s ({frames} frames)", frames as f64 / f64::from(rate))
             }
             _ => "unknown".into(),
         };
         io::Error::new(
             cause.kind(),
             format!(
-                "SE {:?}{layer}, asset {:?}, source_start_s={}, source_end_s={}, length={length}: {cause}",
-                self.name,
-                self.id,
-                self.start.unwrap_or("omitted"),
-                self.end.unwrap_or("omitted")
+                "SE {:?}{layer}, {source}, length={length}: {cause}",
+                self.name
             ),
         )
     }
 }
 
-impl PathInput<'_> {
-    fn error(&self, cause: io::Error, asset: Option<&Asset>) -> io::Error {
-        let layer = self
-            .layer
-            .map(|(p, i)| format!(", pattern {p}, layer {i}"))
-            .unwrap_or_default();
-        let length = match asset {
-            Some(a) if a.rate > 0 => {
-                format!(
-                    "{} s ({} frames)",
-                    a.frames as f64 / f64::from(a.rate),
-                    a.frames
-                )
+struct SourceResolver<'a> {
+    catalog: BTreeMap<&'a str, &'a CatalogEntry>,
+    work_root: &'a Path,
+    cache: &'a SePreparationCache,
+    resolved: BTreeMap<SourceRef<'a>, Asset>,
+}
+
+impl<'a> SourceResolver<'a> {
+    fn asset(&mut self, input: &SourceInput<'a>) -> io::Result<Asset> {
+        if let Some(asset) = self.resolved.get(&input.source) {
+            return Ok(asset.clone());
+        }
+        let asset = match input.source {
+            SourceRef::Asset(id) => {
+                let entry = self.catalog.get(id).copied();
+                entry
+                    .ok_or_else(|| invalid(format!("unknown SE asset {id}")))
+                    .and_then(|entry| asset(entry, self.cache))
+                    .map_err(|e| input.error(e, entry.map(|entry| (entry.rate, entry.frames))))?
             }
-            _ => "unknown".into(),
+            SourceRef::Path(path) => {
+                load_direct_path_asset(path, self.work_root).map_err(|e| input.error(e, None))?
+            }
         };
-        io::Error::new(
-            cause.kind(),
-            format!(
-                "SE {:?}{layer}, path {:?}, range_s=({}, {}), length={length}: {cause}",
-                self.name,
-                self.path,
-                self.start.unwrap_or("omitted"),
-                self.end.unwrap_or("omitted")
-            ),
-        )
+        self.resolved.insert(input.source, asset.clone());
+        Ok(asset)
+    }
+
+    fn layer(
+        &mut self,
+        input: &SourceInput<'a>,
+        at_s: &str,
+        gain_db: Option<f64>,
+    ) -> io::Result<Layer> {
+        let asset = self.asset(input)?;
+        let context = |e| input.error(e, Some((asset.rate, asset.frames)));
+        let (start, end) = match input.range {
+            (None, None) => Ok((0, asset.frames)),
+            (Some(start), Some(end)) => interval(start, end, &asset),
+            _ => Err(invalid("both SE range ends are required")),
+        }
+        .map_err(context)?;
+        let at_s = Seconds::parse(at_s).map_err(context)?;
+        if matches!(input.layer, Some((_, 1))) && !at_s.value.is_zero() {
+            return Err(context(invalid(format!(
+                "first layer requires at_s=0, got {}",
+                at_s.as_str()
+            ))));
+        }
+        Ok(Layer {
+            asset,
+            start,
+            end,
+            at_s,
+            gain_db: finite(gain_db)?,
+        })
+    }
+
+    fn patterns(
+        &mut self,
+        name: &'a str,
+        patterns: &'a [ParsedPattern],
+    ) -> io::Result<Vec<Vec<Layer>>> {
+        if patterns.is_empty() {
+            return Err(invalid("invalid patterns"));
+        }
+        let mut result = Vec::new();
+        for (p, pattern) in (1..).zip(patterns) {
+            if pattern.layers.is_empty() {
+                return Err(invalid("empty pattern"));
+            }
+            let mut layers = Vec::new();
+            for (i, layer) in (1..).zip(&pattern.layers) {
+                if !matches!(layer.effective_range(), (Some(_), Some(_))) {
+                    return Err(invalid(format!(
+                        "SE {name:?}, pattern {p}, layer {i}: requires range_s or both source_start_s and source_end_s"
+                    )));
+                }
+                let source = match (&layer.asset, &layer.path) {
+                    (Some(id), None) => SourceRef::Asset(id),
+                    (None, Some(path)) => SourceRef::Path(path),
+                    _ => {
+                        return Err(invalid(format!(
+                            "SE {name:?}, pattern {p}, layer {i}: requires exactly one of asset or path"
+                        )))
+                    }
+                };
+                let input = layer.input(name, (p, i), source);
+                layers.push(self.layer(&input, &layer.at_s, layer.gain_db)?);
+            }
+            result.push(layers);
+        }
+        Ok(result)
     }
 }
 
@@ -233,36 +287,58 @@ fn finite(v: Option<f64>) -> io::Result<Option<f64>> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-enum AssetOrigin<'a> {
-    Library(&'a LoadedSeLibrary),
-    NonLibrary,
+fn owning_library<'a>(
+    layer: &Layer,
+    libraries: &'a [LoadedSeLibrary],
+) -> Option<&'a LoadedSeLibrary> {
+    libraries.iter().find(|library| {
+        library.assets.get(&layer.asset.id).is_some_and(|resolved| {
+            ContentHash::parse_hex(&resolved.asset.sha256).ok() == Some(layer.asset.sha256)
+        })
+    })
 }
 
-fn classify_layer_origin<'a>(layer: &Layer, libraries: &'a [LoadedSeLibrary]) -> AssetOrigin<'a> {
-    if let Some(owner) = libraries.iter().find(|lib| {
-        lib.assets
-            .get(layer.asset.id.as_str())
-            .is_some_and(|resolved| {
-                ContentHash::parse_hex(&resolved.asset.sha256).ok() == Some(layer.asset.sha256)
-            })
-    }) {
-        AssetOrigin::Library(owner)
-    } else {
-        AssetOrigin::NonLibrary
+fn envelope_schema(document: &serde_yaml::Mapping) -> Option<&str> {
+    document.get("schema")?.as_str()
+}
+
+pub(crate) fn referenced_asset_ids(labels_path: &Path) -> BTreeSet<String> {
+    use serde_yaml::{Mapping, Value};
+    let document = open_source(labels_path)
+        .and_then(io::read_to_string)
+        .ok()
+        .and_then(|text| serde_yaml::from_str::<Value>(strip_bom(&text)).ok());
+    let Some(root) = document.as_ref().and_then(Value::as_mapping) else {
+        return BTreeSet::new();
+    };
+    let labels = match envelope_schema(root) {
+        Some(_) => root.get("labels").and_then(Value::as_mapping),
+        None => Some(root),
+    };
+    let mut ids = BTreeSet::new();
+    for label in labels.into_iter().flat_map(Mapping::values) {
+        let patterns = label.get("patterns").and_then(Value::as_sequence);
+        let layers = patterns
+            .into_iter()
+            .flatten()
+            .filter_map(|pattern| pattern.get("layers")?.as_sequence())
+            .flatten();
+        ids.extend(
+            std::iter::once(label)
+                .chain(layers)
+                .filter_map(|source| Some(source.get("asset")?.as_str()?.to_owned())),
+        );
     }
+    ids
 }
 
 pub(super) fn parse_extended_labels(text: &str) -> io::Result<BTreeMap<String, ParsedBinding>> {
     #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
     struct LabelsEnvelope {
-        schema: String,
-        #[serde(default)]
-        labels: Option<BTreeMap<String, ParsedBinding>>,
+        labels: BTreeMap<String, ParsedBinding>,
     }
 
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let text = strip_bom(text);
     // Validate scalar types separately because serde_yaml's String decoder accepts
     // numbers verbatim, which preserves the spelling needed for sample-exact timing.
     let syntax: serde_yaml::Value = serde_yaml::from_str(text).map_err(invalid)?;
@@ -272,11 +348,7 @@ pub(super) fn parse_extended_labels(text: &str) -> io::Result<BTreeMap<String, P
         None => return Err(invalid("SE labels must be a mapping")),
     };
 
-    let bindings: BTreeMap<String, ParsedBinding> = if Labels::is_level2_envelope(mapping) {
-        let schema = mapping
-            .get("schema")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid("missing SE labels schema"))?;
+    let bindings: BTreeMap<String, ParsedBinding> = if let Some(schema) = envelope_schema(mapping) {
         if schema != SE_LABELS_SCHEMA_VERSION {
             return Err(invalid(format!("unsupported SE labels schema: {schema}")));
         }
@@ -301,14 +373,9 @@ pub(super) fn parse_extended_labels(text: &str) -> io::Result<BTreeMap<String, P
             }
             None => return Ok(BTreeMap::new()),
         }
-        let envelope: LabelsEnvelope = serde_yaml::from_str(text).map_err(invalid)?;
-        if envelope.schema != SE_LABELS_SCHEMA_VERSION {
-            return Err(invalid(format!(
-                "unsupported SE labels schema: {}",
-                envelope.schema
-            )));
-        }
-        envelope.labels.unwrap_or_default()
+        serde_yaml::from_str::<LabelsEnvelope>(text)
+            .map_err(invalid)?
+            .labels
     } else {
         validate_label_shape(mapping)?;
         serde_yaml::from_str(text).map_err(invalid)?
@@ -464,69 +531,6 @@ fn load_direct_path_asset(rel_path: &str, work_root: &Path) -> io::Result<Asset>
 }
 
 impl Labels {
-    pub(crate) fn is_level2_envelope(mapping: &serde_yaml::Mapping) -> bool {
-        mapping
-            .get(serde_yaml::Value::String("schema".to_owned()))
-            .and_then(serde_yaml::Value::as_str)
-            .is_some()
-    }
-
-    pub(crate) fn extract_referenced_asset_ids(text: &str) -> BTreeSet<String> {
-        let mut ids = BTreeSet::new();
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        let Ok(value) = serde_yaml::from_str::<serde_yaml::Value>(text) else {
-            return ids;
-        };
-        let Some(root_map) = value.as_mapping() else {
-            return ids;
-        };
-        let entries = if Self::is_level2_envelope(root_map) {
-            match root_map
-                .get(serde_yaml::Value::String("labels".to_owned()))
-                .and_then(serde_yaml::Value::as_mapping)
-            {
-                Some(labels_map) => labels_map,
-                None => return ids,
-            }
-        } else {
-            root_map
-        };
-        for (_, entry) in entries {
-            let Some(map) = entry.as_mapping() else {
-                continue;
-            };
-            if let Some(id) = map
-                .get(serde_yaml::Value::String("asset".to_owned()))
-                .and_then(serde_yaml::Value::as_str)
-            {
-                ids.insert(id.to_owned());
-            }
-            if let Some(patterns) = map
-                .get(serde_yaml::Value::String("patterns".to_owned()))
-                .and_then(serde_yaml::Value::as_sequence)
-            {
-                for pattern in patterns {
-                    if let Some(layers) = pattern
-                        .as_mapping()
-                        .and_then(|m| m.get(serde_yaml::Value::String("layers".to_owned())))
-                        .and_then(serde_yaml::Value::as_sequence)
-                    {
-                        for layer in layers {
-                            if let Some(id) = layer
-                                .as_mapping()
-                                .and_then(|m| m.get(serde_yaml::Value::String("asset".to_owned())))
-                                .and_then(serde_yaml::Value::as_str)
-                            {
-                                ids.insert(id.to_owned());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        ids
-    }
-
     pub fn load_in_work(
         path: &Path,
         work_root: &Path,
@@ -556,13 +560,10 @@ impl Labels {
             if binding.gain_reference_lufs.is_some() || binding.gain_db.is_none() {
                 continue;
             }
-            let Some(owner) =
-                binding.material.layers().find_map(|layer| {
-                    match classify_layer_origin(layer, libraries) {
-                        AssetOrigin::Library(owner) => Some(owner),
-                        AssetOrigin::NonLibrary => None,
-                    }
-                })
+            let Some(owner) = binding
+                .material
+                .layers()
+                .find_map(|layer| owning_library(layer, libraries))
             else {
                 continue;
             };
@@ -605,149 +606,40 @@ impl Labels {
         cache: &SePreparationCache,
     ) -> io::Result<Self> {
         let raw = parse_extended_labels(text)?;
-        let mut entries = BTreeMap::new();
+        let mut catalog_by_id = BTreeMap::new();
         for entry in catalog.iter().filter(|_| !raw.is_empty()) {
-            if entry.id.trim().is_empty() || entries.insert(entry.id.clone(), entry).is_some() {
+            if entry.id.trim().is_empty()
+                || catalog_by_id.insert(entry.id.as_str(), entry).is_some()
+            {
                 return Err(invalid("invalid or duplicate catalog ID"));
             }
         }
-        let mut assets: BTreeMap<String, Asset> = BTreeMap::new();
-        let mut path_assets: BTreeMap<String, Asset> = BTreeMap::new();
+        let named: Vec<_> = raw.iter().map(|(name, r)| (label(name), r)).collect();
+        let mut sources = SourceResolver {
+            catalog: catalog_by_id,
+            work_root,
+            cache,
+            resolved: BTreeMap::new(),
+        };
+        let seconds = |value: &Option<String>| value.as_deref().map(Seconds::parse).transpose();
+        let duration =
+            |value: &Option<String>| value.as_deref().map(Seconds::parse_nonzero).transpose();
         let mut bindings = BTreeMap::new();
         let mut build_binding_hashes = BTreeMap::new();
-
-        let mut resolve_asset = |input: AssetInput<'_>, at_s: String, gain_db| {
-            let entry = entries.get(input.id).copied();
-            let context = |e| input.error(e, entry);
-            let asset = match assets.get(input.id) {
-                Some(value) => value.clone(),
-                None => {
-                    let entry = entry.ok_or_else(|| {
-                        context(invalid(format!("unknown SE asset {}", input.id)))
-                    })?;
-                    let value = asset(entry, cache).map_err(context)?;
-                    assets.insert(input.id.to_owned(), value.clone());
-                    value
-                }
-            };
-            let (start, end) = match (input.start, input.end) {
-                (None, None) => Ok((0, asset.frames)),
-                (Some(s), Some(e)) => interval(s, e, &asset),
-                _ => Err(invalid("both SE range ends are required")),
-            }
-            .map_err(context)?;
-            let at_s = Seconds::parse(at_s).map_err(context)?;
-            if let Some((_, layer)) = input.layer {
-                if layer == 1 && !at_s.value.is_zero() {
-                    return Err(context(invalid(format!(
-                        "first layer requires at_s=0, got {}",
-                        at_s.as_str()
-                    ))));
-                }
-            }
-            Ok(Layer {
-                asset,
-                start,
-                end,
-                at_s,
-                gain_db: finite(gain_db)?,
-            })
-        };
-
-        let mut resolve_path = |input: PathInput<'_>, at_s: String, gain_db| {
-            let asset = match path_assets.get(input.path) {
-                Some(value) => value.clone(),
-                None => {
-                    let value = load_direct_path_asset(input.path, work_root)
-                        .map_err(|e| input.error(e, None))?;
-                    path_assets.insert(input.path.to_owned(), value.clone());
-                    value
-                }
-            };
-            let context = |e| input.error(e, Some(&asset));
-            let (start, end) = match (input.start, input.end) {
-                (None, None) => Ok((0, asset.frames)),
-                (Some(s), Some(e)) => interval(s, e, &asset),
-                _ => Err(invalid("both SE range ends are required")),
-            }
-            .map_err(context)?;
-            let at_s = Seconds::parse(at_s).map_err(context)?;
-            if let Some((_, layer)) = input.layer {
-                if layer == 1 && !at_s.value.is_zero() {
-                    return Err(context(invalid(format!(
-                        "first layer requires at_s=0, got {}",
-                        at_s.as_str()
-                    ))));
-                }
-            }
-            Ok(Layer {
-                asset,
-                start,
-                end,
-                at_s,
-                gain_db: finite(gain_db)?,
-            })
-        };
-
-        for (name, r) in &raw {
-            let name = label(name);
-            if name.is_empty() || bindings.contains_key(&name) {
+        for (name, r) in &named {
+            if name.is_empty() || bindings.contains_key(name) {
                 return Err(invalid("empty or duplicate SE label"));
             }
-            build_binding_hashes.insert(name.clone(), build_parsed_binding_hash(&name, r)?);
-            let material = match (r.asset_input(&name), r.path_input(&name), &r.patterns) {
-                (Some(input), None, None) => {
-                    Material::Asset(resolve_asset(input, "0".into(), None)?)
-                }
-                (None, Some(input), None) => {
-                    Material::Asset(resolve_path(input, "0".into(), None)?)
-                }
+            build_binding_hashes.insert(name.clone(), build_parsed_binding_hash(name, r)?);
+            let mut whole = |source| sources.layer(&r.input(name, source), "0", None);
+            let material = match (&r.asset, &r.path, &r.patterns) {
+                (Some(id), None, None) => Material::Asset(whole(SourceRef::Asset(id))?),
+                (None, Some(path), None) => Material::Asset(whole(SourceRef::Path(path))?),
                 (None, None, Some(patterns)) => {
-                    if r.source_start_s.is_some()
-                        || r.source_end_s.is_some()
-                        || r.range_s.is_some()
-                        || patterns.is_empty()
-                    {
+                    if r.effective_range() != (None, None) {
                         return Err(invalid("invalid patterns"));
                     }
-                    let mut result = Vec::new();
-                    for (p_index, p) in patterns.iter().enumerate() {
-                        if p.layers.is_empty() {
-                            return Err(invalid("empty pattern"));
-                        }
-                        let mut layers = Vec::new();
-                        for (i, l) in p.layers.iter().enumerate() {
-                            let (start_opt, end_opt) = l.effective_range();
-                            if start_opt.is_none() || end_opt.is_none() {
-                                return Err(invalid(format!(
-                                    "SE {name:?}, pattern {}, layer {}: requires range_s or both source_start_s and source_end_s",
-                                    p_index + 1,
-                                    i + 1
-                                )));
-                            }
-                            let layer = match (
-                                l.asset_input(&name, p_index, i),
-                                l.path_input(&name, p_index, i),
-                            ) {
-                                (Some(input), None) => {
-                                    resolve_asset(input, l.at_s.clone(), l.gain_db)?
-                                }
-                                (None, Some(input)) => {
-                                    resolve_path(input, l.at_s.clone(), l.gain_db)?
-                                }
-                                _ => {
-                                    return Err(invalid(format!(
-                                        "SE {name:?}, pattern {}, layer {}: requires exactly one of asset or path",
-                                        p_index + 1,
-                                        i + 1
-                                    )))
-                                }
-                            };
-                            layers.push(layer);
-                        }
-                        result.push(layers);
-                    }
-                    Material::Patterns(result)
+                    Material::Patterns(sources.patterns(name, patterns)?)
                 }
                 _ => {
                     return Err(invalid(
@@ -756,7 +648,7 @@ impl Labels {
                 }
             };
             bindings.insert(
-                name,
+                name.clone(),
                 Binding {
                     physical: [
                         ("target", &r.target),
@@ -770,11 +662,11 @@ impl Labels {
                     material,
                     gain_db: finite(r.gain_db)?,
                     gain_reference_lufs: finite(r.gain_reference_lufs)?,
-                    after_voice_gap_s: positive(r.after_voice_gap_s.clone(), true)?,
-                    after_se_gap_s: positive(r.after_se_gap_s.clone(), true)?,
-                    end_post_roll_s: positive(r.end_post_roll_s.clone(), true)?,
-                    default_length_s: positive(r.default_length_s.clone(), false)?,
-                    repeat_gap_s: positive(r.repeat_gap_s.clone(), false)?,
+                    after_voice_gap_s: seconds(&r.after_voice_gap_s)?,
+                    after_se_gap_s: seconds(&r.after_se_gap_s)?,
+                    end_post_roll_s: seconds(&r.end_post_roll_s)?,
+                    default_length_s: duration(&r.default_length_s)?,
+                    repeat_gap_s: duration(&r.repeat_gap_s)?,
                     allow_nonverbal_overlap: r.allow_nonverbal_overlap.unwrap_or(false),
                 },
             );
@@ -833,17 +725,14 @@ mod tests {
         assert_eq!((layer.start, layer.end), (960, 3_840));
         assert_eq!(door.gain_reference_lufs, Some(-34.46));
         let adjusted = door
-            .resolve_word_gain_db(-24.46)
+            .word_gain_db(-24.46)
             .expect("resolve gain")
             .expect("some gain");
         assert!((adjusted - 4.0).abs() < 1e-12);
 
         let raw = &labels.bindings["素"];
         assert_eq!(raw.gain_reference_lufs, None);
-        assert_eq!(
-            raw.resolve_word_gain_db(-24.46).expect("raw gain"),
-            Some(-3.0)
-        );
+        assert_eq!(raw.word_gain_db(-24.46).expect("raw gain"), Some(-3.0));
     }
 
     #[test]
@@ -1162,19 +1051,23 @@ mod tests {
     }
 
     #[test]
-    fn extract_referenced_asset_ids_handles_level1_label_named_labels() {
-        let level1 = "labels:\n  asset: bell\ndoor:\n  asset: oak\n";
-        let ids = Labels::extract_referenced_asset_ids(level1);
-        assert_eq!(ids, BTreeSet::from(["bell".to_owned(), "oak".to_owned()]));
-
-        let level2 = "schema: otohane.se-labels.v1\nlabels:\n  labels:\n    asset: bell\n  door:\n    asset: oak\n";
-        assert_eq!(
-            Labels::extract_referenced_asset_ids(level2),
-            BTreeSet::from(["bell".to_owned(), "oak".to_owned()])
-        );
-
-        let empty_level2 = "schema: otohane.se-labels.v1\nlabels: null\n";
-        assert!(Labels::extract_referenced_asset_ids(empty_level2).is_empty());
+    fn referenced_asset_ids_reads_both_document_levels() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let labels_path = dir.path().join("se_labels.yaml");
+        assert!(referenced_asset_ids(&labels_path).is_empty());
+        for (document, expected) in [
+            ("labels:\n  asset: bell\ndoor:\n  asset: oak\n", &["bell", "oak"][..]),
+            (
+                "\u{feff}schema: otohane.se-labels.v1\nlabels:\n  labels:\n    asset: bell\n  door:\n    patterns: [{layers: [{asset: oak}, {path: a.wav}]}]\n",
+                &["bell", "oak"],
+            ),
+            ("schema: otohane.se-labels.v1\nlabels: null\n", &[]),
+            ("[unclosed", &[]),
+        ] {
+            fs::write(&labels_path, document).expect("write labels");
+            let ids = referenced_asset_ids(&labels_path);
+            assert_eq!(ids.iter().collect::<Vec<_>>(), expected, "{document:?}");
+        }
     }
 
     #[test]

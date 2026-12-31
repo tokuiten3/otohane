@@ -2,6 +2,7 @@ use super::{cache::StableText, label, CatalogEntry, SpatialRole};
 use crate::{
     audio::{AudioReader, StableSource},
     invalid,
+    yaml::strip_bom,
 };
 use otohane_plan::snapshot::ContentHash;
 use serde::{Deserialize, Serialize};
@@ -1371,10 +1372,6 @@ fn parent_dir(path: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
-fn strip_bom(text: &str) -> &str {
-    text.strip_prefix('\u{feff}').unwrap_or(text)
-}
-
 fn write_yaml_file(path: &Path, content: &str) -> io::Result<()> {
     let parent = parent_dir(path);
     match fs::symlink_metadata(path) {
@@ -1743,7 +1740,7 @@ mod tests {
         assert_eq!(binding.gain_reference_lufs, Some(-34.46));
         assert!(binding.allow_nonverbal_overlap);
         let word_gain = binding
-            .resolve_word_gain_db(-24.46)
+            .word_gain_db(-24.46)
             .expect("resolve gain")
             .expect("some gain");
         assert!((word_gain - 4.0).abs() < 1e-12);

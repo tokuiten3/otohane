@@ -651,7 +651,7 @@ pub(super) fn load(
     sha256: String,
     interpret: bool,
 ) -> io::Result<Script> {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let text = crate::yaml::strip_bom(text);
     let raw: Value = serde_yaml::from_str(text).map_err(invalid)?;
     load_parsed(raw, sha256, interpret)
 }

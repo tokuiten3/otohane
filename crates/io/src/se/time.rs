@@ -1,73 +1,19 @@
-use super::{Asset, Seconds};
+use super::Asset;
 use crate::invalid;
 use std::io;
 
-pub(super) fn positive(v: Option<String>, zero: bool) -> io::Result<Option<Seconds>> {
-    v.map(|s| {
-        let seconds = Seconds::parse(s)?;
-        if !zero && seconds.value.is_zero() {
-            return Err(invalid("invalid SE duration"));
-        }
-        Ok(seconds)
-    })
-    .transpose()
-}
-
 pub(super) fn normalized_seconds(s: &str) -> io::Result<(u128, u128)> {
-    let (mut n, mut d) = decimal(s)?;
-    while d > 1 && n % 10 == 0 {
-        n /= 10;
-        d /= 10;
+    let DecimalSeconds {
+        mut numerator,
+        mut denominator,
+    } = DecimalSeconds::parse(s)?;
+    while denominator > 1 && numerator % 10 == 0 {
+        numerator /= 10;
+        denominator /= 10;
     }
-    Ok((n, d))
+    Ok((numerator, denominator))
 }
 
-pub(super) fn decimal(s: &str) -> io::Result<(u128, u128)> {
-    let s = s.trim();
-    if s.starts_with('-') || s.is_empty() {
-        return Err(invalid("invalid decimal seconds"));
-    }
-    let s = s.strip_prefix('+').unwrap_or(s);
-    let (mantissa, exponent) = match s.split_once(['e', 'E']) {
-        Some((a, b)) => (a, b.parse::<i32>().map_err(invalid)?),
-        None => (s, 0),
-    };
-    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    if (whole.is_empty() && fraction.is_empty())
-        || !whole
-            .bytes()
-            .chain(fraction.bytes())
-            .all(|b| b.is_ascii_digit())
-    {
-        return Err(invalid("invalid decimal seconds"));
-    }
-    let digits = format!("{whole}{fraction}");
-    let numerator = digits.parse::<u128>().map_err(invalid)?;
-    let power = i32::try_from(fraction.len())
-        .map_err(invalid)?
-        .checked_sub(exponent)
-        .ok_or_else(|| invalid("seconds overflow"))?;
-    let (n, d) = if power >= 0 {
-        (
-            numerator,
-            10u128
-                .checked_pow(power as u32)
-                .ok_or_else(|| invalid("seconds overflow"))?,
-        )
-    } else {
-        (
-            numerator
-                .checked_mul(
-                    10u128
-                        .checked_pow(power.unsigned_abs())
-                        .ok_or_else(|| invalid("seconds overflow"))?,
-                )
-                .ok_or_else(|| invalid("seconds overflow"))?,
-            1,
-        )
-    };
-    Ok((n, d))
-}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct DecimalSeconds {
     numerator: u128,
@@ -75,8 +21,50 @@ pub(super) struct DecimalSeconds {
 }
 
 impl DecimalSeconds {
-    pub(super) fn parse(input: &str) -> io::Result<Self> {
-        let (numerator, denominator) = decimal(input)?;
+    pub(super) fn parse(s: &str) -> io::Result<Self> {
+        let s = s.trim();
+        if s.starts_with('-') || s.is_empty() {
+            return Err(invalid("invalid decimal seconds"));
+        }
+        let s = s.strip_prefix('+').unwrap_or(s);
+        let (mantissa, exponent) = match s.split_once(['e', 'E']) {
+            Some((a, b)) => (a, b.parse::<i32>().map_err(invalid)?),
+            None => (s, 0),
+        };
+        let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+        if (whole.is_empty() && fraction.is_empty())
+            || !whole
+                .bytes()
+                .chain(fraction.bytes())
+                .all(|b| b.is_ascii_digit())
+        {
+            return Err(invalid("invalid decimal seconds"));
+        }
+        let digits = format!("{whole}{fraction}");
+        let numerator = digits.parse::<u128>().map_err(invalid)?;
+        let power = i32::try_from(fraction.len())
+            .map_err(invalid)?
+            .checked_sub(exponent)
+            .ok_or_else(|| invalid("seconds overflow"))?;
+        let (numerator, denominator) = if power >= 0 {
+            (
+                numerator,
+                10u128
+                    .checked_pow(power as u32)
+                    .ok_or_else(|| invalid("seconds overflow"))?,
+            )
+        } else {
+            (
+                numerator
+                    .checked_mul(
+                        10u128
+                            .checked_pow(power.unsigned_abs())
+                            .ok_or_else(|| invalid("seconds overflow"))?,
+                    )
+                    .ok_or_else(|| invalid("seconds overflow"))?,
+                1,
+            )
+        };
         Ok(Self {
             numerator,
             denominator,

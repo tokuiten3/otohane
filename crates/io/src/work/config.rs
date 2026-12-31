@@ -263,7 +263,7 @@ pub(super) struct RawWorkV1 {
 }
 
 pub(super) fn parse_work_document(text: &str) -> io::Result<RawWorkV1> {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let text = crate::yaml::strip_bom(text);
     let syntax: serde_yaml::Value = serde_yaml::from_str(text).map_err(invalid)?;
     let mapping = syntax
         .as_mapping()
@@ -435,7 +435,7 @@ pub(super) fn resolve_v1_se_libraries(root: &Path, raw: &RawWorkV1) -> io::Resul
     let Ok(labels_path) = input(root, labels_rel, None) else {
         return Ok(Vec::new());
     };
-    let referenced_assets = referenced_label_asset_ids(&labels_path);
+    let referenced_assets = crate::se::referenced_asset_ids(&labels_path);
     if referenced_assets.is_empty() {
         return Ok(Vec::new());
     }
@@ -466,13 +466,6 @@ pub(super) fn resolve_v1_se_libraries(root: &Path, raw: &RawWorkV1) -> io::Resul
         ))),
         Err(error) => Err(error),
     }
-}
-
-fn referenced_label_asset_ids(labels_path: &Path) -> std::collections::BTreeSet<String> {
-    let Ok(text) = read(labels_path) else {
-        return std::collections::BTreeSet::new();
-    };
-    crate::se::Labels::extract_referenced_asset_ids(&text)
 }
 
 pub(super) fn load_se_libraries(
@@ -574,21 +567,5 @@ mod config_regression_tests {
         )
         .unwrap();
         assert!(resolve_v1_se_libraries(root, &raw).unwrap().is_empty());
-    }
-
-    #[test]
-    fn referenced_label_asset_ids_detects_level1_label_named_labels_and_siblings() {
-        let dir = tempfile::tempdir().unwrap();
-        let labels_path = dir.path().join("se_labels.yaml");
-        std::fs::write(
-            &labels_path,
-            "labels:\n  asset: bell\ndoor:\n  asset: oak\n",
-        )
-        .unwrap();
-        let ids = referenced_label_asset_ids(&labels_path);
-        assert_eq!(
-            ids,
-            std::collections::BTreeSet::from(["bell".to_owned(), "oak".to_owned()])
-        );
     }
 }

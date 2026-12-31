@@ -1,4 +1,4 @@
-use super::parse_extended_labels;
+use super::{parse_extended_labels, ParsedBinding, SourceInput, SourceRef};
 use crate::{audio::AudioReader, invalid};
 use serde::Deserialize;
 use std::{
@@ -19,18 +19,16 @@ pub struct CatalogEntry {
     pub frames: u64,
 }
 
-fn material_inputs(
-    bindings: &BTreeMap<String, super::ParsedBinding>,
-) -> BTreeMap<&str, super::AssetInput<'_>> {
+fn material_inputs(bindings: &BTreeMap<String, ParsedBinding>) -> BTreeMap<&str, SourceInput<'_>> {
     let mut ids = BTreeMap::new();
     for (name, binding) in bindings {
-        if let Some(input) = binding.asset_input(name) {
-            ids.insert(input.id, input);
+        if let Some(id) = &binding.asset {
+            ids.insert(id.as_str(), binding.input(name, SourceRef::Asset(id)));
         }
-        for (p, pattern) in binding.patterns.iter().flatten().enumerate() {
-            for (i, layer) in pattern.layers.iter().enumerate() {
-                if let Some(input) = layer.asset_input(name, p, i) {
-                    ids.insert(input.id, input);
+        for (p, pattern) in (1..).zip(binding.patterns.iter().flatten()) {
+            for (i, layer) in (1..).zip(&pattern.layers) {
+                if let Some(id) = &layer.asset {
+                    ids.insert(id, layer.input(name, (p, i), SourceRef::Asset(id)));
                 }
             }
         }
@@ -61,7 +59,7 @@ pub(in crate::se) fn parse_catalog(
         category: Option<String>,
     }
 
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let text = crate::yaml::strip_bom(text);
     let mut syntax: serde_yaml::Value = serde_yaml::from_str(text).map_err(invalid)?;
     syntax.apply_merge().map_err(invalid)?;
     let catalog: Catalog = serde_yaml::from_value(syntax).map_err(invalid)?;

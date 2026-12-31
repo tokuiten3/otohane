@@ -3,6 +3,7 @@ mod labels;
 pub mod library;
 mod time;
 pub use cache::SePreparationCache;
+pub(crate) use labels::referenced_asset_ids;
 pub use labels::CatalogEntry;
 pub(crate) use labels::{build_settings_hash, hash_analysis_labels};
 pub use time::seconds_to_frame;
@@ -46,15 +47,16 @@ impl Material {
         asset.into_iter().chain(patterns.iter().flatten())
     }
 }
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum SpatialRole {
     Named(SpatialName),
-    Fixed {
-        fixed: f64,
-    },
-    #[default]
-    Center,
+    Fixed { fixed: f64 },
+}
+impl Default for SpatialRole {
+    fn default() -> Self {
+        Self::Named(SpatialName::Center)
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -73,7 +75,7 @@ impl SpatialRole {
                     .min_by(|a, b| (a - value).abs().total_cmp(&(b - value).abs()))
                     .unwrap_or(0.0)
             }
-            _ => 0.0,
+            Self::Named(SpatialName::Center) => 0.0,
         }
     }
 }
@@ -93,34 +95,16 @@ pub struct Binding {
 }
 impl Binding {
     pub fn word_gain_db(&self, voice_median_lufs: f64) -> io::Result<Option<f64>> {
-        self.resolve_word_gain_db(voice_median_lufs)
-    }
-
-    pub fn resolve_word_gain_db(&self, voice_median_lufs: f64) -> io::Result<Option<f64>> {
-        resolve_word_gain_db(self.gain_db, self.gain_reference_lufs, voice_median_lufs)
-    }
-}
-
-pub fn resolve_word_gain_db(
-    gain_db: Option<f64>,
-    gain_reference_lufs: Option<f64>,
-    voice_median_lufs: f64,
-) -> io::Result<Option<f64>> {
-    match (gain_db, gain_reference_lufs) {
-        (Some(db), Some(ref_lufs)) => {
-            let resolved = db + (voice_median_lufs - ref_lufs);
-            if !resolved.is_finite() {
-                return Err(invalid("non-finite SE gain_db"));
-            }
-            Ok(Some(resolved))
+        let Some(db) = self.gain_db else {
+            return Ok(None);
+        };
+        let resolved = self
+            .gain_reference_lufs
+            .map_or(db, |reference| db + (voice_median_lufs - reference));
+        if !resolved.is_finite() {
+            return Err(invalid("non-finite SE gain_db"));
         }
-        (Some(db), None) => {
-            if !db.is_finite() {
-                return Err(invalid("non-finite SE gain_db"));
-            }
-            Ok(Some(db))
-        }
-        (None, _) => Ok(None),
+        Ok(Some(resolved))
     }
 }
 #[derive(Debug, Clone)]
@@ -137,9 +121,19 @@ pub struct Seconds {
 }
 
 impl Seconds {
-    fn parse(spelling: String) -> io::Result<Self> {
-        let value = time::DecimalSeconds::parse(&spelling)?;
-        Ok(Self { spelling, value })
+    fn parse(spelling: &str) -> io::Result<Self> {
+        Ok(Self {
+            spelling: spelling.to_owned(),
+            value: time::DecimalSeconds::parse(spelling)?,
+        })
+    }
+
+    fn parse_nonzero(spelling: &str) -> io::Result<Self> {
+        let seconds = Self::parse(spelling)?;
+        if seconds.value.is_zero() {
+            return Err(invalid("invalid SE duration"));
+        }
+        Ok(seconds)
     }
 
     pub fn as_str(&self) -> &str {
@@ -172,24 +166,16 @@ pub fn se_category_display<'a>(
     library_categories: &'a BTreeMap<String, String>,
 ) -> &'a str {
     let trimmed = category.trim();
-    if trimmed.is_empty() {
-        return library_categories
-            .get(library::UNCLASSIFIED_CATEGORY)
-            .map(String::as_str)
-            .filter(|label| !label.trim().is_empty())
-            .unwrap_or(library::UNCLASSIFIED_CATEGORY);
-    }
-    if let Some(label) = library_categories
-        .get(trimmed)
+    let id = if trimmed.is_empty() {
+        library::UNCLASSIFIED_CATEGORY
+    } else {
+        trimmed
+    };
+    library_categories
+        .get(id)
         .map(String::as_str)
         .filter(|label| !label.trim().is_empty())
-    {
-        return label;
-    }
-    if trimmed == library::UNCLASSIFIED_CATEGORY {
-        return library::UNCLASSIFIED_CATEGORY;
-    }
-    trimmed
+        .unwrap_or(id)
 }
 
 #[cfg(test)]
@@ -226,20 +212,36 @@ mod tests {
     }
 
     #[test]
-    fn resolve_word_gain_db_applies_reference_lufs_only_when_specified() {
+    fn word_gain_db_applies_reference_lufs_only_when_specified() {
+        let word_gain_db = |gain_db, gain_reference_lufs, voice_median_lufs| {
+            Binding {
+                physical: BTreeMap::new(),
+                spatial_role: SpatialRole::default(),
+                material: Material::Patterns(Vec::new()),
+                gain_db,
+                gain_reference_lufs,
+                after_voice_gap_s: None,
+                after_se_gap_s: None,
+                end_post_roll_s: None,
+                default_length_s: None,
+                repeat_gap_s: None,
+                allow_nonverbal_overlap: false,
+            }
+            .word_gain_db(voice_median_lufs)
+        };
         assert_eq!(
-            resolve_word_gain_db(Some(-6.0), None, -24.0).expect("unadjusted"),
+            word_gain_db(Some(-6.0), None, -24.0).expect("unadjusted"),
             Some(-6.0)
         );
-        let adjusted = resolve_word_gain_db(Some(-6.0), Some(-34.46), -24.46)
+        let adjusted = word_gain_db(Some(-6.0), Some(-34.46), -24.46)
             .expect("adjusted")
             .expect("some adjusted");
         assert!((adjusted - 4.0).abs() < 1e-12);
         assert_eq!(
-            resolve_word_gain_db(None, Some(-34.46), -24.46).expect("none"),
+            word_gain_db(None, Some(-34.46), -24.46).expect("none"),
             None
         );
-        assert!(resolve_word_gain_db(Some(f64::NAN), None, -24.0).is_err());
-        assert!(resolve_word_gain_db(Some(-6.0), Some(f64::INFINITY), -24.0).is_err());
+        assert!(word_gain_db(Some(f64::NAN), None, -24.0).is_err());
+        assert!(word_gain_db(Some(-6.0), Some(f64::INFINITY), -24.0).is_err());
     }
 }

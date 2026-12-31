@@ -96,7 +96,7 @@ impl Selection {
         let mut bytes = Vec::new();
         open_source(path)?.read_to_end(&mut bytes)?;
         let text = std::str::from_utf8(&bytes).map_err(invalid)?;
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let text = crate::yaml::strip_bom(text);
         let raw: RawSelection = serde_yaml::from_str(text).map_err(invalid)?;
         if raw.schema != SCHEMA {
             return Err(invalid(format!(
