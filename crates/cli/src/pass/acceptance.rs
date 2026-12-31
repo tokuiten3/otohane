@@ -128,7 +128,7 @@ pub(super) fn evaluate_with_decisions(
     }))
 }
 
-pub(super) fn evaluate_findings<'a>(
+fn evaluate_findings<'a>(
     registry: Vec<FindingInput>,
     findings: impl Iterator<Item = &'a AcceptedFindingV3>,
 ) -> Result<(BTreeSet<String>, Vec<Value>), DecisionError> {

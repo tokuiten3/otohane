@@ -1,22 +1,11 @@
 use crate::voice_build::BuildStage;
-use std::{
-    collections::BTreeMap,
-    fs,
-    io::{self, Read},
-    path::{Component, Path},
-};
+use std::{collections::BTreeMap, fs, io, path::Path};
 
 use otohane_io::se_rate::timeline_rate_media_native;
-use otohane_io::{
-    filesystem::{open_source, publish_directory},
-    se::Asset,
-    timeline,
-    work::PreparedTrack,
-};
+use otohane_io::{filesystem::publish_directory, se::Asset, timeline, work::PreparedTrack};
 use otohane_plan::{
     gain_plan::split_net_gains,
     se::{resampled_length, resampled_offset, SePlacement},
-    snapshot::ContentHash,
     time::SampleRate,
     timeline::TimelineIr,
 };
@@ -29,10 +18,6 @@ use otohane_render::soundcraft::native::render::{
 };
 
 use crate::voice_lanes::{voice_lanes, voice_lanes_for_work, voice_projection, VoiceLane};
-
-use crate::soundcraft::native::session::MediaRecord;
-use serde::Deserialize;
-use serde_json::Value;
 
 mod layout;
 mod pan;
@@ -434,111 +419,3 @@ fn media_reference(
 }
 
 use crate::voice_lanes::invalid;
-
-#[derive(Deserialize)]
-struct Manifest {
-    snapshot_sha256: String,
-    ir_sha256: String,
-    media: Vec<MediaRecord>,
-    pan_mapping: Value,
-    se_rate_conversions: BTreeMap<String, Value>,
-    placement_sources: BTreeMap<String, report::PlacementSource>,
-}
-
-pub fn verify_program(
-    track: &PreparedTrack,
-    ir: &TimelineIr,
-    work_root: &Path,
-    output: &Path,
-) -> io::Result<()> {
-    let snapshot = &track.snapshot;
-    let lanes = voice_lanes(snapshot, work_root).map_err(invalid)?;
-    let mut projection = voice_projection(snapshot, ir, &lanes).map_err(invalid)?;
-    let mut proof = SeRenderReport::new(
-        snapshot.identity().to_hex(),
-        timeline::encode(snapshot, ir)?.sha256.to_hex(),
-    );
-    let soundcraft = output.join("soundcraft");
-    let manifest: Manifest = read(&soundcraft.join("render-manifest.json"))?;
-    if manifest.snapshot_sha256 != proof.snapshot_sha256 || manifest.ir_sha256 != proof.ir_sha256 {
-        return Err(invalid(
-            "SE render manifest differs from the current snapshot or IR",
-        ));
-    }
-    let scratch = tempfile::tempdir()?;
-    add_effects(
-        track,
-        ir,
-        &mut projection,
-        &mut proof,
-        |asset, rate, placement, pan| {
-            let (reference, receipt) = source_media(asset, rate, placement, pan, scratch.path())?;
-            verify_bundled_effect(&soundcraft.join("session"), &manifest, &reference)?;
-            Ok((reference, receipt))
-        },
-    )?;
-    let built: SeRenderReport = read(&output.join("build-report.json"))?;
-    if manifest.pan_mapping != proof.pan_mapping
-        || manifest.se_rate_conversions != proof.se_rate_conversions
-        || manifest.placement_sources != proof.placement_sources
-        || built != proof
-    {
-        return Err(invalid(
-            "published SE proofs disagree with the IR or each other",
-        ));
-    }
-    Ok(())
-}
-
-fn verify_bundled_effect(
-    session: &Path,
-    manifest: &Manifest,
-    reference: &SeMediaReference,
-) -> io::Result<()> {
-    let mut records = manifest
-        .media
-        .iter()
-        .filter(|record| record.media_id == reference.media_id);
-    let record = records
-        .next()
-        .ok_or_else(|| invalid("missing packaged SE"))?;
-    if records.next().is_some() {
-        return Err(invalid("multiple packaged SE bindings"));
-    }
-    let relative = Path::new(&record.path);
-    let mut components = relative.components();
-    if !matches!(
-        (components.next(), components.next(), components.next()),
-        (Some(Component::Normal(folder)), Some(Component::Normal(_)), None) if folder == "Audio Files"
-    ) || !fs::symlink_metadata(session.join("Audio Files"))?.is_dir()
-    {
-        return Err(invalid("invalid bundled SE path"));
-    }
-    let path = session.join(relative);
-    let expected = ContentHash::parse_hex(&reference.content_sha256).map_err(invalid)?;
-    if record.content_sha256 != reference.content_sha256
-        || i128::from(record.sample_rate) != reference.sample_rate
-        || i128::from(record.frame_count) != reference.frame_count
-        || i128::from(record.channels) != reference.channels
-    {
-        return Err(invalid("packaged SE differs from expected PCM"));
-    }
-    otohane_io::audio::with_verified_audio(&path, expected, |reader| {
-        let info = reader.info();
-        if i128::from(info.sample_rate) != reference.sample_rate
-            || i128::from(info.frames) != reference.frame_count
-            || i128::from(info.channels) != reference.channels
-        {
-            return Err(invalid(
-                "packaged SE audio geometry differs from expected PCM",
-            ));
-        }
-        Ok(())
-    })
-}
-
-fn read<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
-    let mut bytes = Vec::new();
-    open_source(path)?.read_to_end(&mut bytes)?;
-    serde_json::from_slice(&bytes).map_err(invalid)
-}

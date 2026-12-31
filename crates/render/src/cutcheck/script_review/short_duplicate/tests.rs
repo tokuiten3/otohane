@@ -62,7 +62,6 @@ fn program(
     script: &str,
     readings: &[(&str, [i64; 2])],
     clips: &[ClipFrames],
-    blind: &[[i64; 2]],
 ) -> Vec<ShortDuplicate> {
     let kana: Vec<_> = readings.iter().map(|(text, _)| chars(text)).collect();
     let rows: Vec<_> = kana
@@ -73,7 +72,7 @@ fn program(
             program: *program,
         })
         .collect();
-    detect_from_program(&lines(script), &rows, clips, blind, RATE)
+    detect_from_program(&lines(script), &rows, clips, RATE)
 }
 #[test]
 fn normalized_morae_and_seam_geometry() {
@@ -164,7 +163,6 @@ fn seam_readings_against_local_script() {
                 script,
                 &[(left, [50_000, 95_000]), (right, [96_500, 150_000])],
                 &CLIPS,
-                &[],
             ),
         ] {
             assert_eq!(
@@ -197,7 +195,6 @@ fn seam_evidence_binds_both_paths() {
         SCRIPT,
         &[(LEFT, [50_000, 95_000]), (RIGHT, [96_500, 150_000])],
         &CLIPS,
-        &[],
     )
     .remove(0);
     assert_eq!(s.id, "script_short_duplicate.96000.144000.96000");
@@ -240,24 +237,21 @@ fn source_repair_and_distant_readings_clear_the_finding() {
 #[test]
 fn program_coverage_and_utterance_edges() {
     let spanning = "さあこれこれがいいね";
-    let result = program(SCRIPT, &[(spanning, [50_000, 150_000])], &CLIPS, &[]);
+    let result = program(SCRIPT, &[(spanning, [50_000, 150_000])], &CLIPS);
     assert_eq!(result.len(), 1);
     let f = &result[0];
     assert_eq!((f.confidence, f.reading.as_str()), (Candidate, "これ"));
     assert_eq!(f.left_program, Some([50_000, 96_000]));
     assert_eq!(f.right_program, Some([96_000, 150_000]));
-    assert!(program(spanning, &[(spanning, [50_000, 150_000])], &CLIPS, &[]).is_empty());
+    assert!(program(spanning, &[(spanning, [50_000, 150_000])], &CLIPS).is_empty());
     let three = [
         CLIPS[0],
         CLIPS[1],
         clip([300_000, 400_000], [192_000, 292_000]),
     ];
-    assert!(program(SCRIPT, &[(spanning, [50_000, 200_000])], &three, &[]).is_empty());
+    assert!(program(SCRIPT, &[(spanning, [50_000, 200_000])], &three).is_empty());
     let near = [(LEFT, [50_000, 140_000]), (RIGHT, [148_000, 200_000])];
-    assert_eq!(program(SCRIPT, &near, &LONG, &[]).len(), 1);
-    for gap in [[141_000, 146_000], [60_000, 61_000]] {
-        assert!(program(SCRIPT, &near, &LONG, &[gap]).is_empty());
-    }
+    assert_eq!(program(SCRIPT, &near, &LONG).len(), 1);
     let script = "ねえきいてさあこれがいいねほんとうに";
     for (end, count) in [(143_000, 1), (40_000, 0)] {
         let found = program(
@@ -267,7 +261,6 @@ fn program_coverage_and_utterance_edges() {
                 ("これがいいねほんとうに", [145_000, 287_000]),
             ],
             &LONG,
-            &[],
         );
         assert_eq!(found.len(), count);
         if let Some(f) = found.first() {
@@ -291,7 +284,7 @@ proptest::proptest! {
             readings.extend([(LEFT, [start + 50_000, start + 95_000]), (RIGHT, [start + 96_500, start + 150_000])]);
             start += 192_000;
         }
-        let found = program(SCRIPT, &readings, &clips, &[]);
+        let found = program(SCRIPT, &readings, &clips);
         let ids: std::collections::BTreeSet<_> = found.iter().map(|f| f.id.as_str()).collect();
         proptest::prop_assert_eq!(found.len(), replays);
         proptest::prop_assert_eq!(ids.len(), replays);

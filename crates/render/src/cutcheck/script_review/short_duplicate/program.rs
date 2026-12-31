@@ -40,12 +40,10 @@ pub fn detect_from_program(
     lines: &[Line<'_>],
     utterances: &[ProgramUtterance<'_>],
     clips: &[ClipFrames],
-    blind: &[[i64; 2]],
     rate: u32,
 ) -> Vec<ShortDuplicate> {
     let window = window_frames(rate);
     let script = Window::new(lines, 0, lines.len());
-    let blind = |range| blind.iter().any(|&gap| intersects_program(range, gap));
     clips
         .windows(2)
         .filter(|pair| discontinuous(&pair[0], &pair[1]))
@@ -55,8 +53,8 @@ pub fn detect_from_program(
                 .filter(|u| u.program[0] < pair[0].program[1] && pair[1].program[0] < u.program[1])
                 .collect();
             match spanning.as_slice() {
-                [] => across_seam(lines, &script, utterances, pair, window, &blind),
-                [utterance] => within_utterance(lines, &script, utterance, pair, &blind),
+                [] => across_seam(lines, &script, utterances, pair, window),
+                [utterance] => within_utterance(lines, &script, utterance, pair),
                 _ => None,
             }
         })
@@ -68,12 +66,8 @@ fn within_utterance(
     script: &Window,
     utterance: &ProgramUtterance<'_>,
     pair: &[ClipFrames],
-    blind: &impl Fn([i64; 2]) -> bool,
 ) -> Option<ShortDuplicate> {
-    if utterance.program[0] < pair[0].program[0]
-        || pair[1].program[1] < utterance.program[1]
-        || blind(utterance.program)
-    {
+    if utterance.program[0] < pair[0].program[0] || pair[1].program[1] < utterance.program[1] {
         return None;
     }
     let morae = morae(utterance.kana);
@@ -119,7 +113,6 @@ fn across_seam(
     utterances: &[ProgramUtterance<'_>],
     pair: &[ClipFrames],
     window: i64,
-    blind: &impl Fn([i64; 2]) -> bool,
 ) -> Option<ShortDuplicate> {
     let inside = |clip: &ClipFrames, u: &ProgramUtterance<'_>| {
         clip.program[0] <= u.program[0] && u.program[1] <= clip.program[1]
@@ -140,13 +133,9 @@ fn across_seam(
         return None;
     }
     let between = [left.program[1], right.program[0]];
-    if blind(left.program)
-        || blind(right.program)
-        || blind(between)
-        || utterances.iter().enumerate().any(|(index, u)| {
-            index != left_index && index != right_index && intersects_program(between, u.program)
-        })
-    {
+    if utterances.iter().enumerate().any(|(index, u)| {
+        index != left_index && index != right_index && intersects_program(between, u.program)
+    }) {
         return None;
     }
     let (left_morae, right_morae) = (morae(left.kana), morae(right.kana));

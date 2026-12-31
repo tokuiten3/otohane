@@ -13,9 +13,7 @@ pub(super) fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
     use otohane_plan::measurement::MeasurementState;
     use otohane_render::{
         dialogue_qc::DialogueEvidence,
-        program::{
-            archive_se_levels, check_archived_se_levels, render_program, verify_program, RatioBasis,
-        },
+        program::{archive_se_levels, check_archived_se_levels, render_program, RatioBasis},
     };
 
     let binary = binary();
@@ -98,7 +96,6 @@ pub(super) fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
         .unwrap();
     let panned_path = work.join("derived-pan");
     let baked = render_program(&track, &panned, work, Path::new(&binary), &panned_path).unwrap();
-    verify_program(&track, &panned, work, &panned_path).unwrap();
     let projected =
         otohane_render::program::project_program(&track, &panned, work, &panned_path).unwrap();
     let region = &projected.projection.se_regions[0];
@@ -177,7 +174,6 @@ pub(super) fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
     let ir = voice.with_added_se(placements).unwrap();
     let output = work.join("published");
     let rendered = render_program(&track, &ir, work, &binary, &output).unwrap();
-    verify_program(&track, &ir, work, &output).unwrap();
     let media = rendered
         .soundcraft
         .media
@@ -547,14 +543,6 @@ pub(super) fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
         "CAL-22–26: isolated median {} LU over {} windows, digital zero and exact short-event energy; altered session media rejected",
         ratio.lu, ratio.windows
     );
-
-    let mut damaged = fs::read(&bundled).unwrap();
-    damaged[100] ^= 1;
-    fs::write(&bundled, damaged).unwrap();
-    assert!(verify_program(&track, &ir, work, &output)
-        .unwrap_err()
-        .to_string()
-        .contains("differs from the recorded SHA-256"));
 
     assert!(!fs::read_dir(work).unwrap().any(|entry| entry
         .unwrap()

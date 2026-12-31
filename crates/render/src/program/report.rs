@@ -2,13 +2,12 @@ use std::{collections::BTreeMap, fs, io, path::Path};
 
 use otohane_plan::se::SePlacement;
 use otohane_render::projection::session::SeRegionProjection;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::invalid;
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Serialize)]
 pub struct SeRenderReport {
     pub schema: String,
     pub snapshot_sha256: String,
@@ -19,8 +18,7 @@ pub struct SeRenderReport {
     pub findings: Vec<SrcClipping>,
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Serialize)]
 pub struct PlacementSource {
     pub asset_id: String,
     pub asset_rate: u32,
@@ -30,8 +28,7 @@ pub struct PlacementSource {
     pub net_gain_db: f64,
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Serialize)]
 pub struct SrcClipping {
     pub kind: String,
     pub severity: String,

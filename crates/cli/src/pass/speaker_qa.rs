@@ -161,24 +161,14 @@ fn review_finding(
     scope: Value,
     pcm: &str,
     observation: &str,
-    answers: &[otohane_plan::edit_v3::AcceptedFindingV3],
-) -> io::Result<(String, String, Value, bool)> {
+) -> io::Result<(String, String, Value)> {
     let mut detail =
         json!({"id":id,"speaker":speaker,"reason":reason,"blocks":scope,"target_pcm":pcm});
     let fingerprint = digest(&serde_json::to_vec(&(&detail, observation))?)?.to_hex();
-    let registry = vec![otohane_plan::decisions::FindingInput {
-        id: id.into(),
-        fingerprint: fingerprint.clone(),
-        severity: otohane_plan::decisions::Severity::Review,
-    }];
-    let matching = answers
-        .iter()
-        .filter(|a| a.finding_id.as_str() == id && a.fingerprint == fingerprint);
-    let (accepted, receipts) = super::acceptance::evaluate_findings(registry, matching)
-        .map_err(|e| invalid(format!("{e:?}")))?;
+    otohane_plan::decisions::Id::parse(id.into()).map_err(|e| invalid(format!("{e:?}")))?;
     detail["fingerprint"] = json!(fingerprint);
-    detail["acceptance"] = json!(receipts.first());
-    Ok((id.into(), fingerprint, detail, accepted.contains(id)))
+    detail["acceptance"] = Value::Null;
+    Ok((id.into(), fingerprint, detail))
 }
 
 pub(crate) struct LaneQa<'a> {
@@ -291,15 +281,8 @@ pub(crate) fn measure(
     let mut reviews = Vec::new();
     let mut review =
         |id: &str, reason: &str, scope: Value, observation: &str| -> io::Result<(String, String)> {
-            let (id, fingerprint, detail, _) = review_finding(
-                speaker,
-                id,
-                reason,
-                scope,
-                &stem.pcm_sha256,
-                observation,
-                &[],
-            )?;
+            let (id, fingerprint, detail) =
+                review_finding(speaker, id, reason, scope, &stem.pcm_sha256, observation)?;
             reviews.push(detail);
             Ok((id, fingerprint))
         };
@@ -391,7 +374,6 @@ pub(crate) fn measure(
             &track.script,
             timeline.program_clock,
             &segments,
-            &[],
         );
         for (i, f) in found.iter_mut().enumerate() {
             f.id = format!("short-{speaker}-{:03}", i + 1);
@@ -1276,7 +1258,6 @@ pub(crate) fn short_repeats(
     script: &Script,
     rate: u32,
     segments: &[(i64, i64, &str)],
-    blind: &[[i64; 2]],
 ) -> Vec<otohane_render::cutcheck::script_review::short_duplicate::ShortDuplicate> {
     use otohane_io::script::LineKind;
     use otohane_perception::dialogue::kana::kana_axes;
@@ -1328,17 +1309,16 @@ pub(crate) fn short_repeats(
             program: *program,
         })
         .collect();
-    short_duplicate::detect_from_program(&lines, &utterances, &clips, blind, rate)
+    short_duplicate::detect_from_program(&lines, &utterances, &clips, rate)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use otohane_io::script::{Line, LineKind};
-    use otohane_plan::{decisions::Id, edit_v3::AcceptedFindingV3};
 
     #[test]
-    fn short_repeats_detects_repeated_prefix_across_seam_and_respects_blind_ranges() {
+    fn short_repeats_detects_repeated_prefix_across_seam() {
         let empty = Script {
             compiled: None,
             readings: Default::default(),
@@ -1346,7 +1326,7 @@ mod tests {
             sha256: "a".repeat(64),
             lines: vec![],
         };
-        assert!(short_repeats(std::iter::empty(), &empty, 48_000, &[], &[]).is_empty());
+        assert!(short_repeats(std::iter::empty(), &empty, 48_000, &[]).is_empty());
 
         let script = Script {
             compiled: None,
@@ -1367,22 +1347,13 @@ mod tests {
             (10_000, 46_000, "おはよ"),
             (50_000, 130_000, "おはようございます"),
         ];
-        let found = short_repeats(clips.into_iter(), &script, 48_000, &segments, &[]);
+        let found = short_repeats(clips.into_iter(), &script, 48_000, &segments);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].line.as_deref(), Some("L1"));
-
-        let suppressed = short_repeats(
-            clips.into_iter(),
-            &script,
-            48_000,
-            &segments,
-            &[[0, 144_000]],
-        );
-        assert!(suppressed.is_empty());
     }
     #[test]
     fn first_layer_review_requires_the_same_stem_speaker_block_and_frames() {
-        let finding = |speaker, block, range: [i64; 2], pcm, answers: &[AcceptedFindingV3]| {
+        let fingerprint = |speaker, block, range: [i64; 2], pcm| {
             review_finding(
                 speaker,
                 "voice.review",
@@ -1390,25 +1361,19 @@ mod tests {
                 json!([[block, range]]),
                 pcm,
                 "measurement",
-                answers,
             )
             .unwrap()
+            .1
         };
-        let (_, fp, _, accepted) = finding("a", "b0001", [10, 20], "pcm1", &[]);
-        assert!(!accepted);
-        let answers = [AcceptedFindingV3 {
-            finding_id: Id::parse("voice.review".into()).unwrap(),
-            fingerprint: fp,
-            reason: "listened".into(),
-        }];
-        assert!(finding("a", "b0001", [10, 20], "pcm1", &answers).3);
+        let bound = fingerprint("a", "b0001", [10, 20], "pcm1");
+        assert_eq!(fingerprint("a", "b0001", [10, 20], "pcm1"), bound);
         for (s, b, r, pcm) in [
             ("b", "b0001", [10, 20], "pcm1"),
             ("a", "b0002", [10, 20], "pcm1"),
             ("a", "b0001", [11, 20], "pcm1"),
             ("a", "b0001", [10, 20], "pcm2"),
         ] {
-            assert!(!finding(s, b, r, pcm, &answers).3);
+            assert_ne!(fingerprint(s, b, r, pcm), bound);
         }
     }
 
@@ -1433,7 +1398,7 @@ mod tests {
             (10_000, 46_000, "明日"),
             (50_000, 130_000, "あしたはいい天気ですね"),
         ];
-        let found = short_repeats(clips.into_iter(), &script, 48_000, &segments, &[]);
+        let found = short_repeats(clips.into_iter(), &script, 48_000, &segments);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].line.as_deref(), Some("L1"));
     }
