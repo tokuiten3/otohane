@@ -1,3 +1,4 @@
+use super::super::document::{SessionDocument, TrackKind};
 use super::{
     bounce::Bounce,
     session::{self, file_sha256},
@@ -18,7 +19,7 @@ const SCHEMA: &str = "otohane.isolated-se-render.v1";
 const PAYLOAD: &str = "se.wav";
 pub struct IsolatedSeRenderer {
     binary: PathBuf,
-    document: Value,
+    document: SessionDocument,
     placements: Vec<session::Placement>,
     frame_count: i64,
     renderer_binary_sha256: String,
@@ -32,10 +33,19 @@ pub struct IsolatedStem {
 }
 
 struct IsolatedSession<'a> {
-    document: Value,
+    document: SessionDocument,
     media: Vec<&'a (PathBuf, String)>,
 }
 
+fn key_document(mut document: SessionDocument) -> SessionDocument {
+    document
+        .tracks
+        .retain(|track| track.kind == TrackKind::Master || !track.mixer.mute);
+    for source in &mut document.sources {
+        source.path = "content-sha256-bound".into();
+    }
+    document
+}
 impl IsolatedSeRenderer {
     pub fn open_for_projection(
         binary: &Path,
@@ -70,20 +80,14 @@ impl IsolatedSeRenderer {
         if manifest["session_sha256"].as_str() != Some(session_sha256.as_str()) {
             return Err("isolated SE session differs from the program manifest".into());
         }
-        let mut document: Value = serde_json::from_slice(&document_bytes)?;
-        if document["sample_rate"] != 48000 {
+        let mut document: SessionDocument = serde_json::from_slice(&document_bytes)?;
+        if document.sample_rate != 48000 {
             return Err("isolated SE requires the original 48000 Hz program".into());
         }
         let parent = session_path.parent().ok_or("session has no parent")?;
-        for source in document["sources"]
-            .as_array_mut()
-            .ok_or("invalid session sources")?
-        {
-            let path = source["path"]
-                .as_str()
-                .ok_or("session source has no path")?;
-            if !Path::new(path).is_absolute() {
-                source["path"] = json!(parent.join(path));
+        for source in &mut document.sources {
+            if !source.path.is_absolute() {
+                source.path = parent.join(&source.path);
             }
         }
         let frame_count = manifest["wavs"]["mix"]["frame_count"]
@@ -149,17 +153,7 @@ impl IsolatedSeRenderer {
         std::fs::write(&path, session::json_bytes(&document)?)?;
         let session_sha256 = file_sha256(&path)?;
         let media_identity: Vec<_> = media.iter().map(|(_, sha)| json!({"sha256":sha})).collect();
-        let mut key_document = document.clone();
-        if let Some(tracks) = key_document["tracks"].as_array_mut() {
-            tracks
-                .retain(|track| track["kind"] == "Master" || track["mixer"]["mute"] != json!(true));
-        }
-        if let Some(sources) = key_document["sources"].as_array_mut() {
-            for source in sources {
-                source["path"] = json!("content-sha256-bound");
-            }
-        }
-        let isolated_key_sha256 = sha256_json(&key_document)?;
+        let isolated_key_sha256 = sha256_json(&key_document(document))?;
         let cache_key = CacheKey::new(
             CacheKind::IsolatedSe,
             SCHEMA,
@@ -248,92 +242,37 @@ impl IsolatedSeRenderer {
         let mut document = self.document.clone();
         let mut found = HashSet::new();
         let mut needed_sources = HashSet::new();
-        for track in document["tracks"]
-            .as_array_mut()
-            .ok_or("invalid session tracks")?
-        {
-            if track["kind"] == "Master" {
+        for track in &mut document.tracks {
+            if track.kind == TrackKind::Master {
                 continue;
             }
-            let mut contains_target = false;
-            for playlist in track["playlists"]
-                .as_array_mut()
-                .ok_or("invalid session playlists")?
-            {
-                let clips = playlist["clips"]
-                    .as_array_mut()
-                    .ok_or("invalid session clips")?;
-                clips.retain(|clip| {
-                    if let Some(id) = clip["id"].as_i64().filter(|id| clip_ids.contains(id)) {
-                        found.insert(id);
-                        contains_target = true;
-                        true
-                    } else {
-                        false
-                    }
-                });
+            let clips = &mut track.playlists[0].clips;
+            clips.retain(|clip| clip_ids.contains(&clip.id));
+            if clips.is_empty() {
+                track.mixer.mute = true;
             }
-            if !contains_target {
-                track["mixer"]["mute"] = json!(true);
+            for clip in clips {
+                found.insert(clip.id);
+                needed_sources.insert(clip.source());
             }
         }
         if found != clip_ids {
             return Err("isolated SE clip/segment selection differs from the session".into());
         }
-        for track in document["tracks"]
-            .as_array()
-            .ok_or("invalid session tracks")?
-        {
-            if track["kind"] == "Master" {
-                continue;
-            }
-            for playlist in track["playlists"]
-                .as_array()
-                .ok_or("invalid session playlists")?
-            {
-                for clip in playlist["clips"]
-                    .as_array()
-                    .ok_or("invalid session clips")?
-                {
-                    let content = clip["content"]
-                        .as_object()
-                        .ok_or("isolated SE clip has invalid content")?;
-                    if content.len() != 1 || !content.contains_key("Audio") {
-                        return Err("isolated SE clip has unsupported content".into());
-                    }
-                    needed_sources.insert(
-                        content["Audio"]["source"]
-                            .as_i64()
-                            .ok_or("isolated SE clip has no audio source")?,
-                    );
-                }
-            }
-        }
-        let sources = document["sources"]
-            .as_array_mut()
-            .ok_or("invalid session sources")?;
-        sources.retain(|source| {
-            source["id"]
-                .as_i64()
-                .is_some_and(|id| needed_sources.contains(&id))
-        });
-        let present_sources: HashSet<_> = sources
-            .iter()
-            .filter_map(|source| source["id"].as_i64())
-            .collect();
+        let sources = &mut document.sources;
+        sources.retain(|source| needed_sources.contains(&source.id));
+        let present_sources: HashSet<_> = sources.iter().map(|source| source.id).collect();
         if present_sources != needed_sources || sources.len() != needed_sources.len() {
             return Err("isolated SE audio source inventory differs from its clips".into());
         }
         let mut checked_media = Vec::new();
         for source in sources {
-            let id = source["id"]
-                .as_i64()
-                .ok_or("invalid isolated SE media id")?;
+            let id = source.id;
             let binding = self
                 .bound_media
                 .get(&id)
                 .ok_or("isolated SE media is absent from program readback")?;
-            if source["path"].as_str().map(Path::new) != Some(binding.0.as_path()) {
+            if source.path != binding.0 {
                 return Err("isolated SE media path differs from program readback".into());
             }
             checked_media.push(binding);

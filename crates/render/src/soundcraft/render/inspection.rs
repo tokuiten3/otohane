@@ -97,9 +97,7 @@ pub(super) fn inspect(
 fn verify_inspection(output: &str, session: &SoundcraftSession) -> Result<Value, SoundcraftError> {
     let observed: Value = serde_json::from_str(output)?;
     let parsed: EngineInspection = serde_json::from_value(observed.clone())?;
-    let expected_sources = session.document["sources"]
-        .as_array()
-        .ok_or("invalid sources")?;
+    let expected_sources = &session.document.sources;
     let sources: HashMap<_, _> = parsed.sources.iter().map(|s| (s.id, s)).collect();
     if sources.len() != parsed.sources.len()
         || sources.len() != expected_sources.len()
@@ -108,37 +106,33 @@ fn verify_inspection(output: &str, session: &SoundcraftSession) -> Result<Value,
         return Err("SoundCraft did not load every referenced medium".into());
     }
     for expected in expected_sources {
-        let actual = sources.get(&expected["id"].as_i64().ok_or("invalid source id")?);
+        let actual = sources.get(&expected.id);
         if !actual.is_some_and(|a| {
-            expected["path"].as_str() == Some(a.path.as_str())
-                && expected["channels"].as_i64() == Some(a.channels)
-                && expected["frames"].as_i64() == Some(a.frames)
+            expected.path.to_str() == Some(a.path.as_str())
+                && expected.channels == a.channels
+                && expected.frames == a.frames
         }) {
             return Err("SoundCraft engine source readback mismatch".into());
         }
     }
-    let expected_tracks = session.document["tracks"]
-        .as_array()
-        .ok_or("invalid tracks")?;
+    let expected_tracks = &session.document.tracks;
     let tracks: HashMap<_, _> = parsed.tracks.iter().map(|t| (t.id, t)).collect();
     if tracks.len() != parsed.tracks.len() || tracks.len() != expected_tracks.len() {
         return Err("SoundCraft engine clip/track inventory mismatch".into());
     }
     let mut clips = HashMap::new();
     for expected_track in expected_tracks {
-        let track_id = expected_track["id"].as_i64().ok_or("invalid track id")?;
+        let track_id = expected_track.id;
         let track = tracks
             .get(&track_id)
             .ok_or("missing SoundCraft engine track")?;
-        let expected = expected_track["playlists"][0]["clips"]
-            .as_array()
-            .ok_or("invalid clips")?;
+        let expected = &expected_track.playlists[0].clips;
         let by_id: HashMap<_, _> = track.clips.iter().map(|clip| (clip.id, clip)).collect();
         if by_id.len() != track.clips.len() || by_id.len() != expected.len() {
             return Err("SoundCraft engine clip/track inventory mismatch".into());
         }
         for entry in expected {
-            let id = entry["id"].as_i64().ok_or("invalid clip id")?;
+            let id = entry.id;
             let actual = by_id
                 .get(&id)
                 .ok_or("SoundCraft engine clip track mismatch")?;
@@ -146,22 +140,17 @@ fn verify_inspection(output: &str, session: &SoundcraftSession) -> Result<Value,
                 return Err("duplicate SoundCraft clip id".into());
             }
         }
-        let mixer = &expected_track["mixer"];
-        let pan = mixer["pan"].as_array().ok_or("invalid pan")?;
+        let mixer = &expected_track.mixer;
+        let pan = &mixer.pan;
         if track.pan.len() != pan.len()
             || track
                 .pan
                 .iter()
                 .zip(pan)
-                .any(|(x, y)| !isclose(*x, y.as_f64().unwrap_or(f64::NAN), 1e-9, 1e-6))
-            || !isclose(
-                track.volume_db,
-                mixer["volume_db"].as_f64().unwrap_or(f64::NAN),
-                1e-6,
-                1e-5,
-            )
-            || track.mute != mixer["mute"].as_bool().unwrap_or(false)
-            || expected_track["comments"].as_str() != Some(track.comments.as_str())
+                .any(|(x, y)| !isclose(*x, *y, 1e-9, 1e-6))
+            || !isclose(track.volume_db, mixer.volume_db, 1e-6, 1e-5)
+            || track.mute != mixer.mute
+            || expected_track.comments != track.comments
         {
             return Err("SoundCraft engine mixer readback mismatch".into());
         }
@@ -177,16 +166,11 @@ fn verify_inspection(output: &str, session: &SoundcraftSession) -> Result<Value,
             {
                 return Err("SoundCraft engine placement readback mismatch".into());
             }
-            if expected["content"]["Audio"]["source"].as_i64() != Some(clip.source)
-                || expected["fade_in"]["len"].as_i64() != Some(clip.fade_in)
-                || expected["fade_out"]["len"].as_i64() != Some(clip.fade_out)
-                || clip.muted != expected["muted"].as_bool().unwrap_or(false)
-                || !isclose(
-                    clip.gain_db,
-                    expected["gain_db"].as_f64().ok_or("invalid gain")?,
-                    1e-6,
-                    1e-5,
-                )
+            if expected.source() != clip.source
+                || expected.fade_in.len != clip.fade_in
+                || expected.fade_out.len != clip.fade_out
+                || clip.muted != expected.muted.unwrap_or(false)
+                || !isclose(clip.gain_db, expected.gain_db, 1e-6, 1e-5)
             {
                 return Err("SoundCraft engine clip processing readback mismatch".into());
             }
@@ -214,12 +198,30 @@ mod tests {
 
     #[test]
     fn inspection_checks_clip_ids_by_track() {
-        let mixer = json!({"pan": [0.0], "volume_db": 0, "mute": false});
+        use crate::soundcraft::document::{
+            Clip, ClipContent, Fade, FadeShape, SessionDocument, Track, TrackKind,
+        };
         let expected = |id, ids: &[i64]| {
-            json!({
-                "id": id, "comments": "", "mixer": mixer,
-                "playlists": [{"clips": ids.iter().map(|id| json!({"id":id})).collect::<Vec<_>>()}]
-            })
+            let mut track = Track::new(id, format!("track-{id}"), TrackKind::Audio, 1, 0.0, false);
+            track.comments.clear();
+            track.playlists[0].clips = ids
+                .iter()
+                .map(|&id| Clip {
+                    id,
+                    name: format!("clip-{id}"),
+                    start: 0,
+                    length: 1,
+                    content: ClipContent::Audio {
+                        source: 1,
+                        offset: 0,
+                    },
+                    gain_db: 0.0,
+                    fade_in: Fade::new(0, FadeShape::Linear),
+                    fade_out: Fade::new(0, FadeShape::Linear),
+                    muted: Some(false),
+                })
+                .collect();
+            track
         };
         let actual = |id, ids: &[i64]| {
             json!({
@@ -230,7 +232,11 @@ mod tests {
         };
         let session = SoundcraftSession {
             session_path: Default::default(),
-            document: json!({"sources": [], "tracks": [expected(1, &[10,11]), expected(2, &[20])]}),
+            document: SessionDocument::new(
+                vec![],
+                vec![expected(1, &[10, 11]), expected(2, &[20])],
+                21,
+            ),
             placements: vec![],
             media: vec![],
         };

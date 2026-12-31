@@ -1,3 +1,4 @@
+use super::super::document::{SessionDocument, TrackKind};
 use super::{
     bounce::{manifest_command, Bounce},
     session::{self, SoundcraftSession},
@@ -12,10 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) fn stem_document(
-    s: &SoundcraftSession,
-    component: &str,
-) -> Result<Value, SoundcraftError> {
+pub(super) fn stem_document(s: &SoundcraftSession, component: &str) -> SessionDocument {
     let mut document = s.document.clone();
     let wanted: HashSet<_> = s
         .placements
@@ -23,17 +21,15 @@ pub(super) fn stem_document(
         .filter(|x| x.component == component)
         .map(|x| x.soundcraft_track_id)
         .collect();
-    for track in document["tracks"].as_array_mut().ok_or("invalid tracks")? {
-        if track["kind"] != "Master"
-            && !wanted.contains(&track["id"].as_i64().ok_or("invalid track id")?)
-        {
-            track["mixer"]["mute"] = json!(true);
-        }
-    }
-    Ok(document)
+    document.mute_except(&wanted);
+    document
 }
 
-fn write_stem(root: &Path, name: &str, document: &Value) -> Result<PathBuf, SoundcraftError> {
+fn write_stem(
+    root: &Path,
+    name: &str,
+    document: &SessionDocument,
+) -> Result<PathBuf, SoundcraftError> {
     let path = root.join("session").join(format!("{name}.scraft"));
     std::fs::write(&path, session::json_bytes(document)?)?;
     Ok(path)
@@ -47,7 +43,7 @@ fn bounce_cached_voice(
     cache: &BuildCache,
     renderer_binary_sha256: &str,
     session: &SoundcraftSession,
-    document: Value,
+    document: SessionDocument,
     output: &Path,
     extent: i64,
     voice_timeline_sha256: Option<&str>,
@@ -85,14 +81,14 @@ fn bounce_cached_voice(
 struct Job {
     component: String,
     stage: Option<TimingStage>,
-    document: Option<Value>,
+    document: Option<SessionDocument>,
     path: PathBuf,
 }
 pub(super) fn bounce_all(
     binary: &Path,
     renderer_binary_sha256: &str,
     s: &SoundcraftSession,
-    speaker_stems: Vec<(String, Value)>,
+    speaker_stems: Vec<(String, SessionDocument)>,
     root: &Path,
     extent: i64,
     voice_timeline_sha256: Option<&str>,
@@ -105,9 +101,7 @@ pub(super) fn bounce_all(
         ("se", TimingStage::SoundcraftBounceSe),
         ("mix", TimingStage::SoundcraftBounceMix),
     ] {
-        let document = (component != "mix")
-            .then(|| stem_document(s, component))
-            .transpose()?;
+        let document = (component != "mix").then(|| stem_document(s, component));
         let path = match &document {
             Some(document) => write_stem(root, component, document)?,
             None => s.session_path.clone(),
@@ -197,7 +191,7 @@ fn join_bounce<T>(
 const SCHEMA: &str = "otohane.voice-render.v1";
 const PAYLOAD: &str = "voice.wav";
 fn voice_cache_key<'a>(
-    mut document: Value,
+    mut document: SessionDocument,
     session: &'a SoundcraftSession,
     renderer_binary_sha256: &str,
     extent: i64,
@@ -208,11 +202,9 @@ fn voice_cache_key<'a>(
         tracks.insert(placement.soundcraft_track_id);
         media_ids.insert(placement.media_id.as_str());
     }
-    if let Some(items) = document["tracks"].as_array_mut() {
-        items.retain(|track| {
-            track["kind"] == "Master" || track["id"].as_i64().is_some_and(|id| tracks.contains(&id))
-        });
-    }
+    document
+        .tracks
+        .retain(|track| track.kind == TrackKind::Master || tracks.contains(&track.id));
     let stem_sha256 = sha256_json(&document)?;
     let media: Vec<_> = session
         .media

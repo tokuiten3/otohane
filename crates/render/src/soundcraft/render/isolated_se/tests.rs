@@ -248,9 +248,9 @@ fn soundcraft_producer_isolates_loop_regions_and_all_fade_segments() {
             .unwrap();
     let reference_path = dir.path().join("reference.wav");
     let mut doc = reference.document.clone();
-    for track in doc["tracks"].as_array_mut().unwrap() {
-        if track["kind"] != "Master" && !track["name"].as_str().unwrap().starts_with("se-") {
-            track["mixer"]["mute"] = json!(true);
+    for track in &mut doc.tracks {
+        if track.kind != TrackKind::Master && !track.name.starts_with("se-") {
+            track.mixer.mute = true;
         }
     }
     let reference_session = reference.session_path.with_file_name("reference.scraft");
@@ -333,7 +333,7 @@ fn voice_crossfade_and_se_session_bytes_are_stable() {
     let root = dir.path().join("session");
     let s = session::write_projection_session(&p, &root).unwrap();
     let bytes = std::fs::read(&s.session_path).unwrap();
-    let document: Value = serde_json::from_slice(&bytes).unwrap();
+    let document: SessionDocument = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(session::json_bytes(&document).unwrap(), bytes);
     let normalized = |bytes: Vec<u8>| {
         let mut text = String::from_utf8(bytes).unwrap();
@@ -342,7 +342,7 @@ fn voice_crossfade_and_se_session_bytes_are_stable() {
         text = text.replace(&path, "\"voice.wav\"");
         ContentHash::of(text.as_bytes()).to_hex()
     };
-    let stem = super::super::stems::stem_document(&s, "voice").unwrap();
+    let stem = super::super::stems::stem_document(&s, "voice");
     let mut renderer = IsolatedSeRenderer {
         binary: PathBuf::new(),
         document,
@@ -355,21 +355,17 @@ fn voice_crossfade_and_se_session_bytes_are_stable() {
             .map(|m| (m.id, (root.join(&m.path), m.content_sha256.clone())))
             .collect(),
     };
-    for src in renderer.document["sources"].as_array_mut().unwrap() {
-        let path = root.join(src["path"].as_str().unwrap());
-        src["path"] = json!(path);
+    for src in &mut renderer.document.sources {
+        src.path = root.join(&src.path);
     }
-    let mut key = renderer
+    let isolated = renderer
         .isolated_session(&["target:0".into(), "target:1".into()])
         .unwrap()
         .document;
-    key["tracks"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|track| track["kind"] == "Master" || track["mixer"]["mute"] != json!(true));
-    for source in key["sources"].as_array_mut().unwrap() {
-        source["path"] = json!("content-sha256-bound");
-    }
+    let isolated_bytes = session::json_bytes(&isolated).unwrap();
+    let parsed: SessionDocument = serde_json::from_slice(&isolated_bytes).unwrap();
+    assert_eq!(session::json_bytes(&parsed).unwrap(), isolated_bytes);
+    let key = key_document(parsed);
     assert_eq!(
         [
             normalized(bytes),

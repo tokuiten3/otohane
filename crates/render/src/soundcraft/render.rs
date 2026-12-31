@@ -231,7 +231,7 @@ fn render_selected_projection(
             let name = format!("voice_{speaker}");
             let stem = stage.path().join(format!("{name}.wav"));
             stems.push(stem);
-            lanes.push((name, stem_document(&lane, "voice")?));
+            lanes.push((name, stem_document(&lane, "voice")));
         }
     }
     let (commands, wavs) = bounce_all(
