@@ -166,7 +166,7 @@ fn review_finding(
     let mut detail =
         json!({"id":id,"speaker":speaker,"reason":reason,"blocks":scope,"target_pcm":pcm});
     let fingerprint = digest(&serde_json::to_vec(&(&detail, observation))?)?.to_hex();
-    otohane_plan::decisions::Id::parse(id.into()).map_err(|e| invalid(format!("{e:?}")))?;
+    otohane_plan::decisions::Id::parse(id.into()).map_err(invalid)?;
     detail["fingerprint"] = json!(fingerprint);
     detail["acceptance"] = Value::Null;
     Ok((id.into(), fingerprint, detail))

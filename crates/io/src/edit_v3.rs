@@ -155,7 +155,7 @@ impl TryFrom<AnchorDocument> for SeAnchorV3 {
     }
 }
 fn parse_id(value: String) -> io::Result<Id> {
-    Id::parse(value).map_err(|error| invalid(format!("{error:?}")))
+    Id::parse(value).map_err(invalid)
 }
 
 pub fn encode_edit_v3(ledger: &EditLedgerV3) -> io::Result<String> {
@@ -232,7 +232,7 @@ pub(crate) fn bind_document(
         clock,
         frame_count: source.frame_count,
     })
-    .map_err(|error| invalid(format!("{error:?}")))?;
+    .map_err(invalid)?;
     let binding = match document.speaker {
         Some(name) => {
             let speaker = parse_id(name)?;
@@ -258,7 +258,7 @@ pub(crate) fn bind_document(
                 raw.frame_count,
                 &binding,
             )
-            .map_err(|error| invalid(format!("{error:?}")))
+            .map_err(invalid)
         })
         .transpose()?;
     let points = document

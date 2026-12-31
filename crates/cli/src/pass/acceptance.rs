@@ -163,8 +163,7 @@ pub(super) fn verify_saved(report: &BuildReceipt, ledger: &EditLedgerV3) -> io::
         .clone()
         .with_accepted_findings(findings)
         .map_err(report_integrity)?;
-    let calculated =
-        evaluate(&authorization, report).map_err(|error| report_integrity(format!("{error:?}")))?;
+    let calculated = evaluate(&authorization, report).map_err(report_integrity)?;
     if calculated.as_ref() != Some(&saved.verdict) {
         return Err(report_integrity(
             "stored verdict does not follow from the accepted findings",

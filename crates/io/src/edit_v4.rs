@@ -101,7 +101,7 @@ struct Allocation {
 }
 
 fn id(text: String) -> io::Result<Id> {
-    Id::parse(text).map_err(|e| invalid(format!("{e:?}")))
+    Id::parse(text).map_err(invalid)
 }
 
 pub fn decode(

@@ -166,8 +166,7 @@ impl Receipt {
             .into_iter()
             .map(|reading| {
                 Ok((
-                    Id::parse(reading.dialogue_id)
-                        .map_err(|error| invalid(format!("{error:?}")))?,
+                    Id::parse(reading.dialogue_id).map_err(invalid)?,
                     parse(reading.range)?,
                 ))
             })
@@ -240,7 +239,7 @@ impl Checked {
                     range.start().value(),
                     range.end().value()
                 ))
-                .map_err(|error| invalid(format!("{error:?}")))?;
+                .map_err(invalid)?;
                 bounds.push((retained_range, id));
             }
         }

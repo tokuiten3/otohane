@@ -2,7 +2,10 @@ use crate::{
     interval::{DisjointSpans, SourceRange},
     time::{Clock, Source, SourceFrame},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 pub const ANALYSIS_SCHEMA: &str = "otohane.analysis.v3";
 
@@ -11,9 +14,14 @@ pub enum DecisionError {
     Invalid(&'static str),
     UnknownId(String),
     DuplicateId(String),
-    Binding,
     Geometry(crate::Error),
 }
+impl fmt::Display for DecisionError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{self:?}")
+    }
+}
+impl std::error::Error for DecisionError {}
 impl From<crate::Error> for DecisionError {
     fn from(e: crate::Error) -> Self {
         Self::Geometry(e)
@@ -26,7 +34,7 @@ pub struct Id(String);
 
 impl<'de> serde::Deserialize<'de> for Id {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Self::parse(String::deserialize(d)?).map_err(|e| serde::de::Error::custom(format!("{e:?}")))
+        Self::parse(String::deserialize(d)?).map_err(serde::de::Error::custom)
     }
 }
 impl Id {

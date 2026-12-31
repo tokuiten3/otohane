@@ -63,7 +63,7 @@ pub(super) fn required_measurements(
         .into_iter()
         .chain(options.script_match.is_some().then_some(SCRIPT_MATCH_CHECK))
         .map(|name| {
-            let id = Id::parse(name.into()).map_err(|error| invalid(format!("{error:?}")))?;
+            let id = Id::parse(name.into()).map_err(invalid)?;
             Ok((id.clone(), id))
         })
         .collect()

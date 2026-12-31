@@ -1,7 +1,7 @@
 use crate::invalid;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt, io,
+    io,
 };
 
 use otohane_plan::{
@@ -446,7 +446,7 @@ impl Document {
                     return Err(invalid("analysis marker clock does not match the source"));
                 }
                 MarkerBinding::parse(raw.media_id, raw.sha256, clock, raw.frame_count, expected)
-                    .map_err(debug_error)
+                    .map_err(invalid)
             })
             .transpose()?;
         for revision in [
@@ -642,7 +642,7 @@ impl Document {
             candidate_edges: self.candidate_edges,
             candidate_ranges: self.candidate_ranges,
         };
-        input.validate().map_err(debug_error)?;
+        input.validate().map_err(invalid)?;
         Ok((input, dialogue_positions, source_asr))
     }
 }
@@ -875,7 +875,7 @@ fn require_dialogue(id: &str, known: &BTreeSet<&str>) -> io::Result<()> {
 }
 
 fn check_id(id: &str) -> io::Result<Id> {
-    Id::parse(id.into()).map_err(debug_error)
+    Id::parse(id.into()).map_err(invalid)
 }
 
 fn check_text(text: &str, description: &str) -> io::Result<()> {
@@ -883,10 +883,6 @@ fn check_text(text: &str, description: &str) -> io::Result<()> {
         return Err(invalid(format!("missing {description}")));
     }
     Ok(())
-}
-
-fn debug_error(reason: impl fmt::Debug) -> io::Error {
-    invalid(format!("{reason:?}"))
 }
 
 #[cfg(test)]

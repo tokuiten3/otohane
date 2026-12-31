@@ -29,12 +29,7 @@ pub(crate) fn v3_dialogue_ranges(
     let mut out = v3_dialogue_positions(script, source, discovery, ordinary, asr, project_config)?;
     bridge_mid_line_retake_gaps(&mut out, clock, rate)?;
     out.into_iter()
-        .map(|(line, ranges)| {
-            Ok((
-                Id::parse(line).map_err(|error| invalid(format!("{error:?}")))?,
-                ranges,
-            ))
-        })
+        .map(|(line, ranges)| Ok((Id::parse(line).map_err(invalid)?, ranges)))
         .collect()
 }
 

@@ -597,8 +597,7 @@ fn context(
     conditions: BTreeMap<String, String>,
     placement: &SePlacement,
 ) -> io::Result<MeasurementContext> {
-    let id =
-        Id::parse(placement.id().as_str().into()).map_err(|error| invalid(format!("{error:?}")))?;
+    let id = Id::parse(placement.id().as_str().into()).map_err(invalid)?;
     let instance = format!("se.placement.level.{}", id.as_str());
     let target = binding
         .target(pcm, RenderScope::SePlacement(id))

@@ -357,7 +357,7 @@ fn detect_ctc_conflicts(
         );
         Ok(IndependentGapEvidence {
             snapshot_id: input.snapshot.identity(),
-            observation_id: Id::parse(id).map_err(|error| Error::value(format!("{error:?}")))?,
+            observation_id: Id::parse(id).map_err(|error| Error::value(error.to_string()))?,
             range,
             kind: AdditionalEvidenceKind::ConflictingAlignment,
             method: method.clone(),

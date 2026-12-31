@@ -79,7 +79,7 @@ pub fn measure_track_gain_with_reference_cached(
     session: &RetainedMeasurementCache,
     verified: Option<&VerifiedAudioRegistry>,
 ) -> io::Result<ReferenceGainOutcome> {
-    let work_id = Id::parse(work.work_id.clone()).map_err(|error| invalid(format!("{error:?}")))?;
+    let work_id = Id::parse(work.work_id.clone()).map_err(invalid)?;
     let track_id = track.snapshot.source_binding().track_id().clone();
     let method = method_identity("retained-voice-gain").map_err(invalid)?;
     let measurement = measure(track, work, &method, cache.as_ref(), session, verified)?;
@@ -129,11 +129,11 @@ pub fn measure_work_gain_for_work_cached(
     session: &RetainedMeasurementCache,
     verified: Option<&VerifiedAudioRegistry>,
 ) -> io::Result<WorkGainEvidence> {
-    let work_id = Id::parse(work.work_id.clone()).map_err(|error| invalid(format!("{error:?}")))?;
+    let work_id = Id::parse(work.work_id.clone()).map_err(invalid)?;
     let expected = work
         .tracks
         .iter()
-        .map(|track| Id::parse(track.name.clone()).map_err(|error| invalid(format!("{error:?}"))))
+        .map(|track| Id::parse(track.name.clone()).map_err(invalid))
         .collect::<io::Result<Vec<_>>>()?;
     let method = method_identity("retained-voice-gain").map_err(invalid)?;
     let measurements = tracks

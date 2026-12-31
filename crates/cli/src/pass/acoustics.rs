@@ -142,7 +142,7 @@ impl AcousticReceipt {
                 if raw.schema != CLEAN_SCHEMA {
                     return Err(invalid("unknown clean evidence schema").into());
                 }
-                Id::parse(raw.asr_observation_id).map_err(|error| invalid(format!("{error:?}")))?;
+                Id::parse(raw.asr_observation_id).map_err(invalid)?;
                 let coverage = bind(raw.asr_coverage)?
                     .intersection(&measured)
                     .or_invalid()?;

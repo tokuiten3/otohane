@@ -133,8 +133,7 @@ pub(in crate::pass) fn bind_ledger_anchors<'a>(
         };
         bound.insert(
             key.as_str(),
-            SourcePoint::on_range(sample, segment.id.clone(), range)
-                .map_err(|e| invalid(format!("{e:?}")))?,
+            SourcePoint::on_range(sample, segment.id.clone(), range).map_err(invalid)?,
         );
     }
     Ok(bound)

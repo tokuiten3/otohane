@@ -289,6 +289,27 @@ fn rejects_unknown_fields_and_invalid_bindings_and_references() {
 }
 
 #[test]
+fn binding_digests_accept_any_hex_case_and_reject_everything_else() {
+    let lowercase = encode_edit_v3(&decode(&document()).unwrap()).unwrap();
+    for (binding, reason) in [
+        ("source", r#"Invalid("source extent or sha256")"#),
+        (
+            "marker",
+            r#"Invalid("marker binding must match source clock and extent")"#,
+        ),
+    ] {
+        let mut doc = document();
+        let digest = doc[binding]["sha256"].as_str().unwrap().to_uppercase();
+        doc[binding]["sha256"] = json!(digest);
+        assert_eq!(encode_edit_v3(&decode(&doc).unwrap()).unwrap(), lowercase);
+        for digest in ["ab".repeat(31), "gg".repeat(32), "声".repeat(32)] {
+            doc[binding]["sha256"] = json!(digest);
+            assert_eq!(decode(&doc).unwrap_err().to_string(), reason);
+        }
+    }
+}
+
+#[test]
 fn loaded_script_supplies_dialogue_and_performance_ids_in_order() {
     let scratch = tempfile::tempdir().unwrap();
     let path = scratch.path().join("script.txt");

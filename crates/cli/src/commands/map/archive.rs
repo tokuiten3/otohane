@@ -164,7 +164,7 @@ impl Archive {
             clock: Clock::new(SOURCE_CLOCK, SampleRate::new(rate).or_invalid()?).or_invalid()?,
             frame_count,
         })
-        .map_err(|error| invalid(format!("{error:?}")))?;
+        .map_err(invalid)?;
         let (discovery, dialogue_positions, asr) = document.bind(&source)?;
         let marker = discovery.marker.clone();
         let archived: AnalysisEvidence = serde_json::from_slice(&sealed.bytes).or_invalid()?;

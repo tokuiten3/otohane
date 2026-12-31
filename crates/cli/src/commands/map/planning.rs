@@ -935,7 +935,7 @@ fn short_requests(
 }
 
 pub(super) fn id(text: String) -> io::Result<Id> {
-    Id::parse(text).map_err(|error| invalid(format!("{error:?}")))
+    Id::parse(text).map_err(invalid)
 }
 
 pub(super) fn draft_id([start, end]: Span) -> io::Result<Id> {
