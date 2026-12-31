@@ -125,13 +125,11 @@ impl Runner<'_> {
                 self.analysis_root(&lane)
             };
             let heard = self.voice_drop_heard(&lane, true, None)?;
-            let manifest = heard
+            let heard_hash = heard
                 .as_deref()
-                .map(pass::facts::verified_bytes)
-                .transpose()?;
-            let heard_hash = manifest
-                .as_deref()
-                .map(|bytes| ContentHash::of(bytes).to_hex());
+                .map(pass::facts::verified_hash)
+                .transpose()?
+                .map(ContentHash::to_hex);
             let mut lane_edit = if let Some(facts) = &heard {
                 let bytes = otohane_io::edit_v3::encode_edit_v3(voice.edit())?;
                 pass::facts::apply_to_ledger(bytes.as_bytes(), facts, &lane.audio.edit)?

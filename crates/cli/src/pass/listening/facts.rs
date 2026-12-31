@@ -225,25 +225,8 @@ pub(crate) struct FactStore {
     pub facts: Vec<DropFact>,
 }
 
-impl FactStore {
-    pub(crate) fn validate(&mut self) -> io::Result<()> {
-        if self.schema != FACTS_SCHEMA {
-            return Err(invalid("unsupported drop-facts schema"));
-        }
-        let mut keys = BTreeSet::new();
-        for fact in &mut self.facts {
-            fact.validate()?;
-            if !keys.insert(fact.key()) {
-                return Err(invalid("duplicate drop fact for the same range"));
-            }
-        }
-        Ok(())
-    }
-}
-
-pub(crate) fn load_store(path: &Path) -> io::Result<(Vec<u8>, FactStore)> {
-    let bytes = read(path)?;
-    let document: Value = serde_json::from_slice(&bytes).map_err(invalid)?;
+fn parse_store(path: &Path, bytes: &[u8]) -> io::Result<FactStore> {
+    let document: Value = serde_json::from_slice(bytes).map_err(invalid)?;
     if document.get("schema").and_then(Value::as_str) != Some(FACTS_SCHEMA) {
         return Err(invalid(format!(
             "unsupported drop-facts schema in {}: expected {FACTS_SCHEMA}; run `otohane attest` again to create it",
@@ -251,12 +234,24 @@ pub(crate) fn load_store(path: &Path) -> io::Result<(Vec<u8>, FactStore)> {
         )));
     }
     let mut store: FactStore = serde_json::from_value(document).map_err(invalid)?;
-    store.validate()?;
-    Ok((bytes, store))
+    let mut keys = BTreeSet::new();
+    for fact in &mut store.facts {
+        fact.validate()?;
+        if !keys.insert(fact.key()) {
+            return Err(invalid("duplicate drop fact for the same range"));
+        }
+    }
+    Ok(store)
 }
 
-pub(crate) fn verified_bytes(path: &Path) -> io::Result<Vec<u8>> {
-    Ok(load_store(path)?.0)
+pub(crate) fn load_store(path: &Path) -> io::Result<FactStore> {
+    parse_store(path, &read(path)?)
+}
+
+pub(crate) fn verified_hash(path: &Path) -> io::Result<ContentHash> {
+    let bytes = read(path)?;
+    parse_store(path, &bytes)?;
+    Ok(ContentHash::of(bytes))
 }
 
 pub(crate) fn merge_facts(existing: Vec<DropFact>, incoming: Vec<DropFact>) -> Vec<DropFact> {
@@ -313,7 +308,7 @@ pub(crate) fn apply_to_ledger(
     source_audio: &Path,
 ) -> io::Result<crate::pass::edit::ListenedLedger> {
     let ledger = decode_edit_v3(std::str::from_utf8(ledger_bytes).map_err(invalid)?)?;
-    let store = load_store(facts_path)?.1;
+    let store = load_store(facts_path)?;
     let receipts = receipt::root_for(facts_path);
     let expected_hash = ledger.binding().sha256();
     let source_sha = expected_hash.to_hex();
@@ -428,7 +423,7 @@ pub(crate) fn reusable_facts(
     source_audio: &Path,
     source_sha256: ContentHash,
 ) -> io::Result<BTreeMap<FactKey, FactClass>> {
-    let store = load_store(path)?.1;
+    let store = load_store(path)?;
     let source_sha256 = source_sha256.to_hex();
     let receipts = receipt::root_for(path);
     let mut opened = BTreeMap::new();
@@ -573,11 +568,9 @@ mod tests {
             log_sha256s: vec![sha('c')],
             ..wide.clone()
         };
-        let mut store = FactStore {
-            schema: FACTS_SCHEMA.into(),
-            facts: merge_facts(vec![wide.clone()], vec![bare.clone()]),
-        };
-        store.validate().unwrap();
-        assert_eq!(store.facts, [wide, bare]);
+        assert_eq!(
+            merge_facts(vec![wide.clone()], vec![bare.clone()]),
+            [wide, bare]
+        );
     }
 }

@@ -86,9 +86,8 @@ impl Runner<'_> {
                 ledger,
                 drop_heard: paths
                     .drop_heard
-                    .map(pass::facts::verified_bytes)
-                    .transpose()?
-                    .map(ContentHash::of),
+                    .map(pass::facts::verified_hash)
+                    .transpose()?,
                 catalog,
                 decisions,
             })

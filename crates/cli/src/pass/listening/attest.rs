@@ -814,7 +814,7 @@ fn attest_drop(request: &Request) -> io::Result<Value> {
     let accepted = request.accept::<DropAnswer>(&media, &item_media)?;
     let (existing, carry_source) = match &request.merge_cache {
         Some(path) if path.try_exists()? => {
-            let facts = facts::load_store(path)?.1.facts;
+            let facts = facts::load_store(path)?.facts;
             let ids: BTreeSet<String> =
                 facts.iter().flat_map(DropFact::receipts).cloned().collect();
             (facts, Some((path.as_path(), ids)))
@@ -829,11 +829,10 @@ fn attest_drop(request: &Request) -> io::Result<Value> {
         preview_receipt.as_deref(),
     )?;
     let recorded = facts.len();
-    let mut store = FactStore {
+    let store = FactStore {
         schema: FACTS_SCHEMA.into(),
         facts: facts::merge_facts(existing, facts),
     };
-    store.validate()?;
     let bytes = serde_json::to_vec_pretty(&store).map_err(invalid)?;
     ensure_output_writable(out, &bytes)?;
     if let Some((source_cache, ids)) = carry_source {

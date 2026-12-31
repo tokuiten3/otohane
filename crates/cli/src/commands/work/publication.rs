@@ -350,9 +350,9 @@ impl Runner<'_> {
         let heard = self.voice_drop_heard(lane, true, paths.drop_heard.clone())?;
         let heard = heard
             .as_deref()
-            .map(pass::facts::verified_bytes)
+            .map(pass::facts::verified_hash)
             .transpose()?
-            .map(|bytes| ContentHash::of(bytes).to_hex());
+            .map(ContentHash::to_hex);
         let recorded = self.transcripts(lane)?;
         let transcript = match self.script_match(recorded.as_ref())? {
             Some(source) => Some(source.input_sha256()?),
@@ -615,9 +615,9 @@ impl Runner<'_> {
                 )?;
                 let heard = heard
                     .as_deref()
-                    .map(pass::facts::verified_bytes)
+                    .map(pass::facts::verified_hash)
                     .transpose()?
-                    .map(|bytes| ContentHash::of(bytes).to_hex());
+                    .map(ContentHash::to_hex);
                 let archive_root = lane_locator
                     .map(|locator| locator.archive_root.as_path())
                     .unwrap_or_else(|| Path::new(""));
