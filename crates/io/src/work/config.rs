@@ -445,7 +445,7 @@ pub(super) fn resolve_v1_se_libraries(root: &Path, raw: &RawWorkV1) -> io::Resul
     let Some(machine) = MachineConfig::load_from_home(&home).map_err(invalid)? else {
         return Ok(Vec::new());
     };
-    let Some(default_lib) = machine.resolve_se_library(&home) else {
+    let Some(default_lib) = machine.se_library_path(&home).ok().flatten() else {
         return Ok(Vec::new());
     };
     match crate::filesystem::resolve_input(&default_lib) {

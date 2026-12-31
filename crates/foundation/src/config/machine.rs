@@ -130,6 +130,10 @@ pub fn valid_asr_base_url(value: &str) -> bool {
     host_valid && (!is_http || loopback)
 }
 
+fn invalid(message: impl Into<String>) -> Error {
+    Error::new("invalid_machine", message)
+}
+
 fn is_drive_relative(raw: &str) -> bool {
     matches!(
         raw.as_bytes(),
@@ -140,16 +144,15 @@ fn is_drive_relative(raw: &str) -> bool {
 
 fn validate_machine_path_syntax(raw: &str) -> Result<()> {
     if raw.trim().is_empty() {
-        return Err(Error::new("invalid_machine", "path must be non-empty"));
+        return Err(invalid("path must be non-empty"));
     }
     if raw.starts_with('~') {
         let current_user =
             raw == "~" || raw.starts_with("~/") || (cfg!(windows) && raw.starts_with("~\\"));
         if !current_user {
-            return Err(Error::new(
-                "invalid_machine",
-                format!("other users' home directories are not supported: {raw:?}"),
-            ));
+            return Err(invalid(format!(
+                "other users' home directories are not supported: {raw:?}"
+            )));
         }
         return Ok(());
     }
@@ -160,10 +163,9 @@ fn validate_machine_path_syntax(raw: &str) -> Result<()> {
                 .components()
                 .any(|c| matches!(c, Component::Prefix(_) | Component::RootDir)))
     {
-        return Err(Error::new(
-            "invalid_machine",
-            format!("drive-relative or root-relative path is not supported: {raw:?}"),
-        ));
+        return Err(invalid(format!(
+            "drive-relative or root-relative path is not supported: {raw:?}"
+        )));
     }
     Ok(())
 }
@@ -172,17 +174,12 @@ pub fn resolve_machine_path(raw: &str, home: &Path) -> Result<PathBuf> {
     validate_machine_path_syntax(raw)?;
     let path = Path::new(raw);
     if raw.starts_with('~') {
-        let expanded = crate::tempspace::expand_current_user(path).map_err(|error| {
-            Error::new(
-                "invalid_machine",
-                format!("cannot expand home path {raw:?}: {error}"),
-            )
-        })?;
+        let expanded = crate::tempspace::expand_current_user(path)
+            .map_err(|error| invalid(format!("cannot expand home path {raw:?}: {error}")))?;
         if !expanded.is_absolute() {
-            return Err(Error::new(
-                "invalid_machine",
-                format!("expanded path for {raw:?} must be absolute"),
-            ));
+            return Err(invalid(format!(
+                "expanded path for {raw:?} must be absolute"
+            )));
         }
         Ok(expanded)
     } else if path.is_absolute() {
@@ -190,6 +187,10 @@ pub fn resolve_machine_path(raw: &str, home: &Path) -> Result<PathBuf> {
     } else {
         Ok(home.join(path))
     }
+}
+
+fn resolve_optional(raw: Option<&str>, home: &Path) -> Result<Option<PathBuf>> {
+    raw.map(|raw| resolve_machine_path(raw, home)).transpose()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -217,15 +218,8 @@ pub struct AsrProviderEntry {
 }
 
 impl AsrProviderEntry {
-    pub fn try_resolve_api_key_file(&self, home: &Path) -> Result<Option<PathBuf>> {
-        self.api_key_file
-            .as_deref()
-            .map(|raw| resolve_machine_path(raw, home))
-            .transpose()
-    }
-
-    pub fn resolve_api_key_file(&self, home: &Path) -> Option<PathBuf> {
-        self.try_resolve_api_key_file(home).ok().flatten()
+    pub fn api_key_file_path(&self, home: &Path) -> Result<Option<PathBuf>> {
+        resolve_optional(self.api_key_file.as_deref(), home)
     }
 }
 
@@ -260,9 +254,8 @@ impl Default for MachineConfig {
 impl MachineConfig {
     pub fn parse_toml(source: &str) -> Result<Self> {
         let source = source.strip_prefix('\u{feff}').unwrap_or(source);
-        let config: Self = toml::from_str(source).map_err(|error| {
-            Error::new("invalid_machine", format!("invalid config.toml: {error}"))
-        })?;
+        let config: Self = toml::from_str(source)
+            .map_err(|error| invalid(format!("invalid config.toml: {error}")))?;
         config.validate()?;
         Ok(config)
     }
@@ -280,75 +273,42 @@ impl MachineConfig {
         };
         #[cfg(windows)]
         let opened = crate::windows::open(&mut options, &path);
+        let at_path =
+            |problem: &dyn std::fmt::Display| invalid(format!("{}: {problem}", path.display()));
         let file = match opened {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => {
-                return Err(Error::new(
-                    "invalid_machine",
-                    format!("{}: {error}", path.display()),
-                ))
-            }
+            Err(error) => return Err(at_path(&error)),
         };
-        let metadata = file.metadata().map_err(|error| {
-            Error::new("invalid_machine", format!("{}: {error}", path.display()))
-        })?;
+        let metadata = file.metadata().map_err(|error| at_path(&error))?;
         if !metadata.is_file() || crate::platform::link(&metadata) {
-            return Err(Error::new(
-                "invalid_machine",
-                format!(
-                    "{}: config.toml must be a regular non-symlink file",
-                    path.display()
-                ),
-            ));
-        }
-        if metadata.len() > MAX_MACHINE_CONFIG_BYTES as u64 {
-            return Err(Error::new(
-                "invalid_machine",
-                format!(
-                    "{}: config.toml exceeds {MAX_MACHINE_CONFIG_BYTES} bytes",
-                    path.display()
-                ),
-            ));
+            return Err(at_path(&"config.toml must be a regular non-symlink file"));
         }
         let mut bytes = Vec::new();
         file.take(MAX_MACHINE_CONFIG_BYTES as u64 + 1)
             .read_to_end(&mut bytes)
-            .map_err(|error| {
-                Error::new("invalid_machine", format!("{}: {error}", path.display()))
-            })?;
+            .map_err(|error| at_path(&error))?;
         if bytes.len() > MAX_MACHINE_CONFIG_BYTES {
-            return Err(Error::new(
-                "invalid_machine",
-                format!(
-                    "{}: config.toml exceeds {MAX_MACHINE_CONFIG_BYTES} bytes",
-                    path.display()
-                ),
-            ));
+            return Err(at_path(&format_args!(
+                "config.toml exceeds {MAX_MACHINE_CONFIG_BYTES} bytes"
+            )));
         }
-        let text = crate::diagnostics::decode_utf8(bytes).map_err(|error| {
-            Error::new("invalid_machine", format!("{}: {error}", path.display()))
-        })?;
+        let text = crate::diagnostics::decode_utf8(bytes).map_err(|error| at_path(&error))?;
         Self::parse_toml(&text).map(Some)
     }
 
     pub fn validate(&self) -> Result<()> {
-        let invalid = |msg: &str| Error::new("invalid_machine", msg);
         if self.schema != MACHINE_SCHEMA_VERSION {
             return Err(invalid("config.toml uses an unsupported schema version"));
         }
         let validate_path = |label: &str, raw: &str| -> Result<()> {
-            validate_machine_path_syntax(raw).map_err(|error| {
-                Error::new("invalid_machine", format!("{label}: {}", error.message))
-            })?;
+            validate_machine_path_syntax(raw)
+                .map_err(|error| invalid(format!("{label}: {}", error.message)))?;
             if raw.starts_with('~') {
                 let expanded = crate::tempspace::expand_current_user(Path::new(raw))
-                    .map_err(|error| Error::new("invalid_machine", format!("{label}: {error}")))?;
+                    .map_err(|error| invalid(format!("{label}: {error}")))?;
                 if !expanded.is_absolute() {
-                    return Err(Error::new(
-                        "invalid_machine",
-                        format!("{label}: expanded path must be absolute"),
-                    ));
+                    return Err(invalid(format!("{label}: expanded path must be absolute")));
                 }
             }
             Ok(())
@@ -368,24 +328,22 @@ impl MachineConfig {
         let mut seen_order = HashSet::new();
         for name in &self.asr.order {
             if !seen_order.insert(name.as_str()) {
-                return Err(Error::new(
-                    "invalid_machine",
-                    format!("asr.order contains duplicate provider {name:?}"),
-                ));
+                return Err(invalid(format!(
+                    "asr.order contains duplicate provider {name:?}"
+                )));
             }
             if !self.asr.providers.contains_key(name) {
-                return Err(Error::new(
-                    "invalid_machine",
-                    format!("asr.order references unknown provider {name:?}"),
-                ));
+                return Err(invalid(format!(
+                    "asr.order references unknown provider {name:?}"
+                )));
             }
         }
         for (name, entry) in &self.asr.providers {
             if !valid_asr_model_name(entry.provider, &entry.model) {
-                return Err(Error::new(
-                    "invalid_machine",
-                    format!("asr.providers.{name}.model is invalid: {:?}", entry.model),
-                ));
+                return Err(invalid(format!(
+                    "asr.providers.{name}.model is invalid: {:?}",
+                    entry.model
+                )));
             }
             if let Some(raw) = entry.api_key_file.as_deref() {
                 validate_path(&format!("asr.providers.{name}.api_key_file"), raw)?;
@@ -395,96 +353,66 @@ impl MachineConfig {
                 AsrProviderKind::Openai | AsrProviderKind::Gemini
             ) && entry.api_key_file.is_none()
             {
-                return Err(Error::new(
-                    "invalid_machine",
-                    format!(
-                        "asr.providers.{name}.api_key_file is required for {}",
-                        entry.provider.as_str()
-                    ),
-                ));
+                return Err(invalid(format!(
+                    "asr.providers.{name}.api_key_file is required for {}",
+                    entry.provider.as_str()
+                )));
             }
             if entry.provider == AsrProviderKind::OpenaiCompatible {
                 let Some(url) = entry.base_url.as_deref() else {
-                    return Err(Error::new(
-                        "invalid_machine",
-                        format!("asr.providers.{name}.base_url is required for openai-compatible"),
-                    ));
+                    return Err(invalid(format!(
+                        "asr.providers.{name}.base_url is required for openai-compatible"
+                    )));
                 };
                 if !valid_asr_base_url(url) {
-                    return Err(Error::new(
-                        "invalid_machine",
-                        format!("asr.providers.{name}.base_url is invalid: {url:?}"),
-                    ));
+                    return Err(invalid(format!(
+                        "asr.providers.{name}.base_url is invalid: {url:?}"
+                    )));
                 }
             } else if entry.base_url.is_some() {
-                return Err(Error::new(
-                    "invalid_machine",
-                    format!("asr.providers.{name}.base_url is only allowed for openai-compatible"),
-                ));
+                return Err(invalid(format!(
+                    "asr.providers.{name}.base_url is only allowed for openai-compatible"
+                )));
             }
             if let Some(level) = entry.thinking_level.as_deref() {
                 if entry.provider != AsrProviderKind::Gemini {
-                    return Err(Error::new(
-                        "invalid_machine",
-                        format!("asr.providers.{name}.thinking_level is only allowed for gemini"),
-                    ));
+                    return Err(invalid(format!(
+                        "asr.providers.{name}.thinking_level is only allowed for gemini"
+                    )));
                 }
                 if !matches!(level, "minimal" | "low" | "medium" | "high") {
-                    return Err(Error::new(
-                        "invalid_machine",
-                        format!(
-                            "asr.providers.{name}.thinking_level has unsupported value {level:?}"
-                        ),
-                    ));
+                    return Err(invalid(format!(
+                        "asr.providers.{name}.thinking_level has unsupported value {level:?}"
+                    )));
                 }
                 if !gemini_accepts_thinking_level(&entry.model) {
-                    return Err(Error::new(
-                        "invalid_machine",
-                        format!(
-                            "asr.providers.{name}.thinking_level is not supported for model {:?}",
-                            entry.model
-                        ),
-                    ));
+                    return Err(invalid(format!(
+                        "asr.providers.{name}.thinking_level is not supported for model {:?}",
+                        entry.model
+                    )));
                 }
             }
         }
         Ok(())
     }
 
-    pub fn try_resolve_ffmpeg(&self, home: &Path) -> Result<Option<PathBuf>> {
-        self.paths
-            .ffmpeg
-            .as_deref()
-            .map(|raw| resolve_machine_path(raw, home))
-            .transpose()
+    pub fn ffmpeg_path(&self, home: &Path) -> Result<Option<PathBuf>> {
+        resolve_optional(self.paths.ffmpeg.as_deref(), home)
     }
 
-    pub fn try_resolve_soundcraft(&self, home: &Path) -> Result<Option<PathBuf>> {
-        self.paths
-            .soundcraft
-            .as_deref()
-            .map(|raw| resolve_machine_path(raw, home))
-            .transpose()
+    pub fn soundcraft_path(&self, home: &Path) -> Result<Option<PathBuf>> {
+        resolve_optional(self.paths.soundcraft.as_deref(), home)
     }
 
-    pub fn try_resolve_se_library(&self, home: &Path) -> Result<Option<PathBuf>> {
-        self.paths
-            .default_se_library
-            .as_deref()
-            .map(|raw| resolve_machine_path(raw, home))
-            .transpose()
+    pub fn se_library_path(&self, home: &Path) -> Result<Option<PathBuf>> {
+        resolve_optional(self.paths.default_se_library.as_deref(), home)
     }
+}
 
-    pub fn resolve_ffmpeg(&self, home: &Path) -> Option<PathBuf> {
-        self.try_resolve_ffmpeg(home).ok().flatten()
-    }
-
-    pub fn resolve_soundcraft(&self, home: &Path) -> Option<PathBuf> {
-        self.try_resolve_soundcraft(home).ok().flatten()
-    }
-
-    pub fn resolve_se_library(&self, home: &Path) -> Option<PathBuf> {
-        self.try_resolve_se_library(home).ok().flatten()
+pub fn configured_ffmpeg(home: &Path) -> Result<Option<PathBuf>> {
+    match MachineConfig::load_from_home(home)? {
+        Some(config) => config.ffmpeg_path(home),
+        None => Ok(None),
     }
 }
 
@@ -540,18 +468,21 @@ thinking_level = "low"
             .expect("expected config");
         assert_eq!(loaded.asr.when_unavailable, FallbackPolicy::Next);
         assert_eq!(loaded.asr.order, ["openai", "local", "gemini"]);
-        assert_eq!(loaded.resolve_ffmpeg(dir.path()), Some(ffmpeg));
         assert_eq!(
-            loaded.resolve_soundcraft(dir.path()),
+            loaded.ffmpeg_path(dir.path()).expect("resolve path"),
+            Some(ffmpeg)
+        );
+        assert_eq!(
+            loaded.soundcraft_path(dir.path()).expect("resolve path"),
             Some(dir.path().join("bin/soundcraft-cli"))
         );
         assert_eq!(
-            loaded.resolve_se_library(dir.path()),
+            loaded.se_library_path(dir.path()).expect("resolve path"),
             Some(dir.path().join("se/library.yaml"))
         );
         let openai = loaded.asr.providers.get("openai").expect("missing openai");
         assert_eq!(
-            openai.resolve_api_key_file(dir.path()),
+            openai.api_key_file_path(dir.path()).expect("resolve path"),
             Some(dir.path().join("secrets/openai.key"))
         );
     }

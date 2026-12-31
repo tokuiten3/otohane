@@ -216,20 +216,15 @@ fn resolve_ffmpeg_for_home(
         return find_executable(&path.to_string_lossy());
     }
     if let Some(home) = home {
-        if let Some(config) = otohane_foundation::config::MachineConfig::load_from_home(home)
+        if let Some(path) = otohane_foundation::config::configured_ffmpeg(home)
             .map_err(|e| Error::new(e.kind, e.message))?
         {
-            if let Some(path) = config
-                .try_resolve_ffmpeg(home)
-                .map_err(|e| Error::new(e.kind, e.message))?
-            {
-                return find_executable(&path.to_string_lossy()).map_err(|_| {
-                    Error::value(format!(
-                        "configured paths.ffmpeg is not executable: {}",
-                        path.display()
-                    ))
-                });
-            }
+            return find_executable(&path.to_string_lossy()).map_err(|_| {
+                Error::value(format!(
+                    "configured paths.ffmpeg is not executable: {}",
+                    path.display()
+                ))
+            });
         }
     }
     find_executable("ffmpeg").map_err(|_| Error::value("install ffmpeg or set OTOHANE_FFMPEG"))

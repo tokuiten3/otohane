@@ -84,15 +84,10 @@ fn resolve_ffmpeg_program_for(
         return Ok(program);
     }
     if let Some(home) = home {
-        if let Some(config) = otohane_foundation::config::MachineConfig::load_from_home(home)
-            .map_err(|e| err(e.to_string()))?
+        if let Some(path) =
+            otohane_foundation::config::configured_ffmpeg(home).map_err(|e| err(e.to_string()))?
         {
-            if let Some(path) = config
-                .try_resolve_ffmpeg(home)
-                .map_err(|e| err(e.to_string()))?
-            {
-                return Ok(path.into_os_string());
-            }
+            return Ok(path.into_os_string());
         }
     }
     Ok(otohane_foundation::platform::resolve("ffmpeg"))

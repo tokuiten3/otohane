@@ -5,8 +5,8 @@ pub mod provenance;
 pub mod schema;
 use crate::{diagnostics::quoted, Error, Result};
 pub use machine::{
-    AsrProviderEntry, AsrProviderKind, FallbackPolicy, MachineConfig, MACHINE_CONFIG_FILE,
-    MACHINE_SCHEMA_VERSION, STATE_DIR,
+    configured_ffmpeg, AsrProviderEntry, AsrProviderKind, FallbackPolicy, MachineConfig,
+    MACHINE_CONFIG_FILE, MACHINE_SCHEMA_VERSION, STATE_DIR,
 };
 pub use params::{
     AnalysisParams, CastMember, ContinuousSeOnset, EditingParams, FadeParams, NonverbalParams,

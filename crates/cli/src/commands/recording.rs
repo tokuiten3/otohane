@@ -412,7 +412,7 @@ fn resolve_installed_soundcraft(
             otohane_foundation::config::MachineConfig::load_from_home(home)
                 .ok()
                 .flatten()
-                .and_then(|cfg| cfg.try_resolve_soundcraft(home).ok().flatten())
+                .and_then(|cfg| cfg.soundcraft_path(home).ok().flatten())
                 .map(PathBuf::into_os_string)
         });
     find_soundcraft(explicit.as_deref(), path).unwrap_or_else(|| PathBuf::from(SOUNDCRAFT))

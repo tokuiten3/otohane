@@ -32,7 +32,7 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
         let home =
             machine_home_candidate(opts.get("--machine-home").map(Path::new)).or_invalid()?;
         if let Some(cfg) = MachineConfig::load_from_home(&home).or_invalid()? {
-            paths.extend(cfg.try_resolve_se_library(&home).or_invalid()?);
+            paths.extend(cfg.se_library_path(&home).or_invalid()?);
         }
     }
     let libs = paths

@@ -173,7 +173,12 @@ pub(super) fn resolve_library_paths(
     let Some(machine_cfg) = MachineConfig::load_from_home(&home).or_invalid()? else {
         return Ok(Vec::new());
     };
-    Ok(machine_cfg.resolve_se_library(&home).into_iter().collect())
+    Ok(machine_cfg
+        .se_library_path(&home)
+        .ok()
+        .flatten()
+        .into_iter()
+        .collect())
 }
 
 fn write_resolved_labels_yaml(

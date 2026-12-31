@@ -74,7 +74,7 @@ fn routes_from(
             ("asr_provider".into(), json!(entry.provider.as_str())),
             ("asr_model".into(), json!(entry.model)),
         ]);
-        if let Some(key_path) = entry.try_resolve_api_key_file(home).or_invalid()? {
+        if let Some(key_path) = entry.api_key_file_path(home).or_invalid()? {
             launch.insert(
                 "api_key_file".into(),
                 json!(key_path.to_string_lossy().into_owned()),
@@ -96,7 +96,7 @@ fn routes_from(
         return Err(invalid("no native ASR providers"));
     }
     let cache = cache.unwrap_or_else(|| home.join("perception-state").join("replay"));
-    let ffmpeg = machine.try_resolve_ffmpeg(home).or_invalid()?;
+    let ffmpeg = machine.ffmpeg_path(home).or_invalid()?;
     Ok(Routes {
         entries,
         cache,
@@ -259,12 +259,7 @@ pub(in crate::commands::observation) fn acquire(
     let isolated = isolate_source(path, edit, source.sha256())?;
     if let Some(response) = external {
         let home = expand_current_user(&crate::commands::lifecycle::default_machine_home()?)?;
-        let ffmpeg = MachineConfig::load_from_home(&home)
-            .or_invalid()?
-            .map(|machine| machine.try_resolve_ffmpeg(&home))
-            .transpose()
-            .or_invalid()?
-            .flatten();
+        let ffmpeg = otohane_foundation::config::configured_ffmpeg(&home).or_invalid()?;
         let local = Routes {
             entries: vec![],
             ffmpeg,

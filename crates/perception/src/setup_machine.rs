@@ -730,7 +730,7 @@ fn check_asr_provider(
     entry: &AsrProviderEntry,
     home: &Path,
 ) -> (DiagnosticCheck, bool) {
-    let resolved_key = match entry.try_resolve_api_key_file(home) {
+    let resolved_key = match entry.api_key_file_path(home) {
         Ok(key) => key,
         Err(error) => {
             return (
@@ -989,7 +989,7 @@ fn check_private_directory_status(
 }
 
 fn check_default_se_library(config: Option<&MachineTomlConfig>, home: &Path) -> DiagnosticCheck {
-    let Some(path) = config.and_then(|cfg| cfg.try_resolve_se_library(home).ok().flatten()) else {
+    let Some(path) = config.and_then(|cfg| cfg.se_library_path(home).ok().flatten()) else {
         return DiagnosticCheck {
             name: "default_se_library".into(),
             status: CheckStatus::Missing,
@@ -1124,7 +1124,7 @@ pub fn diagnose_machine(home: &Path) -> MachineDiagnostics {
         "ffmpeg",
         config
             .as_ref()
-            .and_then(|cfg| cfg.try_resolve_ffmpeg(home).ok().flatten()),
+            .and_then(|cfg| cfg.ffmpeg_path(home).ok().flatten()),
         Some("OTOHANE_FFMPEG"),
         "ffmpeg",
         "install ffmpeg on PATH or set paths.ffmpeg in config.toml",
@@ -1134,7 +1134,7 @@ pub fn diagnose_machine(home: &Path) -> MachineDiagnostics {
         "soundcraft",
         config
             .as_ref()
-            .and_then(|cfg| cfg.try_resolve_soundcraft(home).ok().flatten()),
+            .and_then(|cfg| cfg.soundcraft_path(home).ok().flatten()),
         Some("OTOHANE_SOUNDCRAFT_BINARY"),
         "soundcraft-cli",
         "install soundcraft-cli on PATH or set paths.soundcraft in config.toml",
