@@ -14,6 +14,7 @@ use otohane_io::{
 };
 use otohane_plan::{
     decisions::{AnalysisSet, BindingInput, CandidateInput, Id, MarkerBinding, SourceBinding},
+    gap_discovery::GapCandidateFacts,
     interval::SourceRange,
     snapshot::ContentHash,
     time::{Clock, SampleRate},
@@ -74,15 +75,10 @@ pub(super) struct RecoveredReadReference {
     pub original_asr_indices: Vec<usize>,
 }
 
-pub(super) enum CandidateKind {
-    Other,
-    Gap { quiet: bool, unverified: bool },
-}
-
 pub(super) struct ArchivedCandidate<'a> {
     pub id: &'a str,
     pub range: SourceRange,
-    pub kind: CandidateKind,
+    pub gap: Option<GapCandidateFacts>,
 }
 
 pub(super) struct Archive {
@@ -247,20 +243,13 @@ impl Archive {
             .candidates
             .iter()
             .map(|CandidateInput { id, start, end }| {
-                let kind = if let Some(gap) = id.strip_prefix("gap-") {
-                    let detail = gap.split_once('-');
-                    CandidateKind::Gap {
-                        quiet: detail.is_some_and(|(_, acoustic)| {
-                            acoustic.split('-').next() == Some("quiet")
-                        }),
-                        unverified: detail.is_some_and(|(reason, _)| reason == "unverified"),
-                    }
-                } else {
-                    CandidateKind::Other
-                };
                 let range =
                     SourceRange::from_values(self.source.clock(), *start, *end).or_invalid()?;
-                Ok(ArchivedCandidate { id, range, kind })
+                Ok(ArchivedCandidate {
+                    id,
+                    range,
+                    gap: GapCandidateFacts::from_id(id),
+                })
             })
     }
 

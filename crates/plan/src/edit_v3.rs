@@ -96,6 +96,10 @@ pub struct BoundaryCatalog {
     points: BTreeMap<Id, BoundaryPoint>,
 }
 
+pub fn minted_boundary_id(sha256: &str, frame: i64) -> String {
+    format!("mint:{sha256}:{frame}")
+}
+
 impl BoundaryCatalog {
     pub fn new(binding: &SourceBinding, points: Vec<BoundaryPoint>) -> Result<Self> {
         let mut catalog = BTreeMap::new();
@@ -103,7 +107,7 @@ impl BoundaryCatalog {
             validate_point(binding, point.frame)?;
             let boundary_id = point.id.as_str();
             if point.origin == BoundaryOrigin::Minted {
-                if boundary_id != format!("mint:{}:{}", binding.sha256(), point.frame.value()) {
+                if boundary_id != minted_boundary_id(binding.sha256(), point.frame.value()) {
                     return Err(Error::Invalid("invalid minted boundary id"));
                 }
             } else if boundary_id.starts_with("mint:") {

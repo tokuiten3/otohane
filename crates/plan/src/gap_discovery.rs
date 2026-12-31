@@ -27,13 +27,47 @@ pub enum GapReasonKind {
 }
 
 impl GapReasonKind {
-    pub fn id_component(self) -> &'static str {
+    fn id_component(self) -> &'static str {
         match self {
             Self::LongWait => "wait",
             Self::AudibleWithoutAsr => "audible",
             Self::UnverifiedSpeechPosition => "unverified",
             Self::UnboundSpeech => "unbound",
         }
+    }
+}
+
+pub fn gap_candidate_id(kind: GapReasonKind, audible: bool, start: i64, end: i64) -> String {
+    let audio = if audible { "sound" } else { "quiet" };
+    format!("gap-{}-{audio}-{start}-{end}", kind.id_component())
+}
+
+/// The facts a gap candidate ID carries. Older IDs name only some of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GapCandidateFacts {
+    pub kind: Option<GapReasonKind>,
+    pub audible: Option<bool>,
+}
+
+impl GapCandidateFacts {
+    pub fn from_id(id: &str) -> Option<Self> {
+        let mut parts = id.strip_prefix("gap-")?.split('-');
+        let kind = parts.next();
+        Some(Self {
+            kind: [
+                GapReasonKind::LongWait,
+                GapReasonKind::AudibleWithoutAsr,
+                GapReasonKind::UnverifiedSpeechPosition,
+                GapReasonKind::UnboundSpeech,
+            ]
+            .into_iter()
+            .find(|candidate| kind == Some(candidate.id_component())),
+            audible: match parts.next() {
+                Some("sound") => Some(true),
+                Some("quiet") => Some(false),
+                _ => None,
+            },
+        })
     }
 }
 
@@ -639,8 +673,7 @@ fn add_group(
     let mut candidates = Vec::new();
     for (range, kind, audible) in pieces {
         let (start, end) = (range.start().value(), range.end().value());
-        let audio = if audible { "sound" } else { "quiet" };
-        let candidate_id = format!("gap-{}-{audio}-{start}-{end}", kind.id_component());
+        let candidate_id = gap_candidate_id(kind, audible, start, end);
         output.candidates.push(CandidateInput {
             id: candidate_id.clone(),
             start,

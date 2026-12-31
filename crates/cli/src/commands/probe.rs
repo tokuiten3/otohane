@@ -12,7 +12,7 @@ use otohane_dsp::{
     silence::quiet_cutoff_db,
 };
 use otohane_io::{analysis, audio::AudioReader, observation_cache::ObservationCache, work::Work};
-use otohane_plan::snapshot::ContentHash;
+use otohane_plan::{edit_v3::minted_boundary_id, snapshot::ContentHash};
 use serde_json::{json, Value};
 use tempfile::NamedTempFile;
 
@@ -506,7 +506,7 @@ fn mint_boundary(range: [i64; 2], envelope: &Envelope, sha256: ContentHash) -> i
     let frame = start + (end - start) / 2;
     let sha256 = sha256.to_hex();
     Ok(json!({
-        "id": format!("mint:{sha256}:{frame}"), "source_sha256": sha256,
+        "id": minted_boundary_id(&sha256, frame), "source_sha256": sha256,
         "frame": frame, "search_range": range, "window": [start, end],
         "louder_channel_rms_dbfs": level,
     }))

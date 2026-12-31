@@ -14,6 +14,7 @@ use otohane_plan::{
         DropContent, DropReasonV3, EditLedgerV3, SegmentAnnotationV3, SegmentKindV3, SegmentV3,
     },
     edit_v4::SegmentAllocation,
+    gap_discovery::GapReasonKind,
     interval::{DisjointSpans, SourceRange},
     time::Source,
 };
@@ -22,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::pass::facts::FactClass;
 
 use super::{
-    archive::{Archive, ArchivedCandidate, CandidateKind},
+    archive::{Archive, ArchivedCandidate},
     audio::{Envelope, ValleyContext},
     Span,
 };
@@ -180,18 +181,14 @@ fn candidate_ranges<'a>(
         add_edges(points, range, Origin::CandidateEdge);
     }
     for candidate in archive.candidates() {
-        let ArchivedCandidate { id, range, kind } = candidate?;
+        let ArchivedCandidate { id, range, gap } = candidate?;
         candidates.insert(id, range);
         add_edges(points, range, Origin::CandidateEdge);
-        if let CandidateKind::Gap {
-            quiet: is_quiet,
-            unverified: is_unverified,
-        } = kind
-        {
-            if is_quiet {
+        if let Some(gap) = gap {
+            if gap.audible == Some(false) {
                 quiet.push(range);
             }
-            if is_unverified {
+            if gap.kind == Some(GapReasonKind::UnverifiedSpeechPosition) {
                 unverified.push(range);
             }
         }

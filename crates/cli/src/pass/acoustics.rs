@@ -4,6 +4,7 @@ use std::io;
 use otohane_plan::{
     clean_handles::CleanHandleEvidence,
     decisions::{CandidateInput, Id},
+    gap_discovery::{GapCandidateFacts, GapReasonKind},
     interval::{DisjointSpans, SourceRange},
     observation::{AcousticEnvelope, AsrTranscript},
     snapshot::InputSnapshot,
@@ -91,10 +92,12 @@ impl AcousticReceipt {
                 )
                 .or_invalid()?;
                 let mut non_asr = audible.difference(&speech).or_invalid()?.spans().to_vec();
-                for candidate in candidates
-                    .iter()
-                    .filter(|candidate| candidate.id.starts_with("gap-audible-sound-"))
-                {
+                for candidate in candidates.iter().filter(|candidate| {
+                    GapCandidateFacts::from_id(&candidate.id).is_some_and(|gap| {
+                        gap.kind == Some(GapReasonKind::AudibleWithoutAsr)
+                            && gap.audible == Some(true)
+                    })
+                }) {
                     non_asr.push(
                         SourceRange::from_values(clock, candidate.start, candidate.end)
                             .or_invalid()?,

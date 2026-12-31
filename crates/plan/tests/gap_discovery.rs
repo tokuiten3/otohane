@@ -7,7 +7,10 @@ mod support;
 use otohane_plan::{
     decisions::{AnalysisSet, CandidateInput, EvidenceState, Id},
     edit_v3::DropReasonV3,
-    gap_discovery::{build, GapDiscovery, GapOptions, GapReasonKind, UnverifiedSpeechKind},
+    gap_discovery::{
+        build, gap_candidate_id, GapCandidateFacts, GapDiscovery, GapOptions, GapReasonKind,
+        UnverifiedSpeechKind,
+    },
     interval::{DisjointSpans, SourceRange},
     observation::{
         AcousticEnvelope, AsrPositionEvidence, AsrSegment, AsrTranscript, ChannelEnvelope,
@@ -821,4 +824,38 @@ fn a_long_unbound_read_splits_measured_quiet_from_the_remaining_sound() {
             (29_500, 32_000),
         ])
     );
+}
+
+#[test]
+fn a_candidate_id_yields_the_facts_it_was_issued_with() {
+    use GapReasonKind::{AudibleWithoutAsr, LongWait, UnboundSpeech, UnverifiedSpeechPosition};
+    for kind in [
+        LongWait,
+        AudibleWithoutAsr,
+        UnverifiedSpeechPosition,
+        UnboundSpeech,
+    ] {
+        for audible in [true, false] {
+            assert_eq!(
+                GapCandidateFacts::from_id(&gap_candidate_id(kind, audible, 100, 200)),
+                Some(GapCandidateFacts {
+                    kind: Some(kind),
+                    audible: Some(audible),
+                })
+            );
+        }
+    }
+    for (id, kind) in [
+        ("gap-unverified-100-200", Some(UnverifiedSpeechPosition)),
+        ("gap-next", None),
+    ] {
+        assert_eq!(
+            GapCandidateFacts::from_id(id),
+            Some(GapCandidateFacts {
+                kind,
+                audible: None,
+            })
+        );
+    }
+    assert_eq!(GapCandidateFacts::from_id("take-quiet-1"), None);
 }

@@ -4,7 +4,8 @@ use std::path::Path;
 
 use otohane_io::work::{PreparedTrack, Track};
 use otohane_plan::edit_v3::{
-    BoundaryOrigin, CheckEvidence, EditLedgerV3, LoudSpliceEvidence, SpliceValleyCandidate,
+    minted_boundary_id, BoundaryOrigin, CheckEvidence, EditLedgerV3, LoudSpliceEvidence,
+    SpliceValleyCandidate,
 };
 use otohane_plan::snapshot::ContentHash;
 use serde::Serialize;
@@ -269,7 +270,7 @@ pub(super) fn splice_edge_hints(
                         offset_frames: offset,
                         offset_ms: offset as f64 * 1_000.0 / f64::from(rate),
                         rms_dbfs: db(rms_dbfs_centi),
-                        suggested_boundary_id: format!("mint:{}:{candidate}", source.sha256()),
+                        suggested_boundary_id: minted_boundary_id(source.sha256(), candidate),
                     }
                 }),
             })

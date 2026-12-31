@@ -274,7 +274,7 @@ fn ask_between_takes(
 
 fn split_long_waits(gaps: &mut GapDiscovery) -> Result<()> {
     use otohane_dsp::dialogue_gap::{LINE_GAP_KEEP_AFTER_SECONDS, LINE_GAP_KEEP_BEFORE_SECONDS};
-    use otohane_plan::gap_discovery::GapReasonKind;
+    use otohane_plan::gap_discovery::{gap_candidate_id, GapReasonKind};
     let mut entries: Vec<Option<CandidateInput>> = std::mem::take(&mut gaps.candidates)
         .into_iter()
         .map(Some)
@@ -321,13 +321,7 @@ fn split_long_waits(gaps: &mut GapDiscovery) -> Result<()> {
             edges.extend(cuts.into_iter().filter(|&cut| start < cut && cut < end));
             edges.push(end);
             for pair in edges.windows(2) {
-                let id = format!(
-                    "gap-{}-{}-{}-{}",
-                    item.kind.id_component(),
-                    if item.audible { "sound" } else { "quiet" },
-                    pair[0],
-                    pair[1]
-                );
+                let id = gap_candidate_id(item.kind, item.audible, pair[0], pair[1]);
                 by_id.entry(id.clone()).or_default().push(entries.len());
                 entries.push(Some(CandidateInput {
                     id: id.clone(),
