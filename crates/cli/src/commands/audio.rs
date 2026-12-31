@@ -1,11 +1,10 @@
-use super::cli_args::{ArgCursor, FlagError};
+use super::cli_args::{options, required};
 use crate::util::invalid;
 use otohane_audio::output::wav::{append_pcm24, pcm24_wave_header, riff_padding};
 use otohane_dsp::{fade, loop_seam, loudness, spectrum, true_peak};
 use otohane_io::{audio::AudioReader, filesystem::publish_file, se::seconds_to_frame};
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
     io::{self, Write},
     path::Path,
 };
@@ -16,23 +15,6 @@ pub(super) const HELP: &str = "audio: WAVの帯域・音量計測、候補との
   otohane audio trim WAV --start SEC --end SEC --out WAV [--fade-in SEC] [--fade-out SEC] [--json]
   otohane audio loop-check WAV [--json]";
 
-pub(super) fn options<'a>(
-    args: &'a [String],
-    allowed: &[&str],
-) -> io::Result<BTreeMap<&'a str, &'a str>> {
-    ArgCursor::new(args)
-        .options(allowed)
-        .map_err(|err| match err {
-            FlagError::Unknown(k) => invalid(format!("未対応の引数 {k}")),
-            FlagError::Duplicate(k) => invalid(format!("引数の重複 {k}")),
-            FlagError::MissingValue(k) => invalid(format!("値が必要です {k}")),
-        })
-}
-pub(super) fn required<'a>(opts: &BTreeMap<&str, &'a str>, key: &str) -> io::Result<&'a str> {
-    opts.get(key)
-        .copied()
-        .ok_or_else(|| invalid(format!("{key} が必要です")))
-}
 pub(super) struct Clip {
     samples: Vec<f64>,
     channels: usize,
@@ -267,6 +249,12 @@ mod tests {
             rate: 8000,
             channels: 1,
         };
+        assert_eq!(
+            clip.trim(&["--start", "0", "--end", "0.001"].map(String::from))
+                .unwrap_err()
+                .to_string(),
+            "--out が必要です"
+        );
         let trim = |c: &Clip, fade_in: &str| {
             c.trim(
                 &[

@@ -1,4 +1,4 @@
-use super::cli_args::{ArgCursor, FlagError};
+use super::cli_args::{required, ArgCursor, FlagError};
 use super::{arguments::frame_range, recording::Settings, state::normalize_output_path};
 use crate::pass::mix_inputs;
 use crate::util::{invalid, read_json, InvalidResultExt};
@@ -87,18 +87,11 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
         }
         .or_invalid();
     }
-    let required = |flag| {
-        options
-            .get(flag)
-            .copied()
-            .map(Path::new)
-            .ok_or_else(|| invalid(format!("{flag} が必要です")))
-    };
-    let report = required("--build-report")?.canonicalize()?;
+    let report = Path::new(required(&options, "--build-report")?).canonicalize()?;
     let root = report
         .parent()
         .ok_or_else(|| invalid("build directory missing"))?;
-    let out = normalize_output_path(required("--out")?)?;
+    let out = normalize_output_path(Path::new(required(&options, "--out")?))?;
     if out.starts_with(root) || out.try_exists()? {
         return Err(invalid(
             "--out は元の build の外の新規ディレクトリを指定してください",
@@ -108,7 +101,7 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
         .get("--range")
         .map(|s| frame_range("--range", Some(s)))
         .transpose()?;
-    let config: mix::MixConfig = read_json(required("--config")?)?;
+    let config: mix::MixConfig = read_json(Path::new(required(&options, "--config")?))?;
     let (build, hashes) = mix_inputs(&report)?;
     let parent = out
         .parent()

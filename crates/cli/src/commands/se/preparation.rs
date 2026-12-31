@@ -2,7 +2,10 @@ use super::{
     expand_track_path, extract_work_se_info, machine_home_candidate, resolve_labels,
     InvalidResultExt, LoadedSeLibrary, MachineConfig, Script, SE_LABELS_SCHEMA_VERSION,
 };
-use crate::commands::audio::{options, required, Clip};
+use crate::commands::{
+    audio::Clip,
+    cli_args::{options, required},
+};
 use crate::util::invalid;
 use otohane_io::{
     filesystem::{open_source, publish_directory},

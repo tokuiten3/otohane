@@ -1,5 +1,23 @@
 use crate::util::{invalid, InvalidResultExt};
-use std::{io, path::PathBuf};
+use std::{collections::BTreeMap, io, path::PathBuf};
+
+pub(super) fn options<'a>(
+    args: &'a [String],
+    allowed: &[&str],
+) -> io::Result<BTreeMap<&'a str, &'a str>> {
+    ArgCursor::new(args)
+        .options(allowed)
+        .map_err(|err| match err {
+            FlagError::Unknown(k) => invalid(format!("未対応の引数 {k}")),
+            FlagError::Duplicate(k) => invalid(format!("引数の重複 {k}")),
+            FlagError::MissingValue(k) => invalid(format!("値が必要です {k}")),
+        })
+}
+pub(super) fn required<'a>(opts: &BTreeMap<&str, &'a str>, key: &str) -> io::Result<&'a str> {
+    opts.get(key)
+        .copied()
+        .ok_or_else(|| invalid(format!("{key} が必要です")))
+}
 
 pub fn extract_json_flag(args: &[String]) -> io::Result<(bool, Vec<String>)> {
     let mut json = false;
@@ -671,8 +689,8 @@ impl<'a> ArgCursor<'a> {
     pub(crate) fn options(
         mut self,
         allowed: &[&str],
-    ) -> Result<std::collections::BTreeMap<&'a str, &'a str>, FlagError<'a>> {
-        let mut options = std::collections::BTreeMap::new();
+    ) -> Result<BTreeMap<&'a str, &'a str>, FlagError<'a>> {
+        let mut options = BTreeMap::new();
         while let Some(flag) = self.next() {
             if !allowed.contains(&flag) {
                 return Err(FlagError::Unknown(flag));
