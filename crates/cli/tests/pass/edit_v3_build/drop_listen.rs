@@ -888,7 +888,13 @@ fn attest_refuses_existing_wav_and_input_collisions_and_is_idempotent() {
             "precious.wav",
         ],
     );
-    assert!(!success, "{refused}");
+    assert!(
+        !success
+            && refused
+                .to_string()
+                .contains("--out already exists with different content"),
+        "{refused}"
+    );
     assert_eq!(fs::read(&existing_wav).unwrap(), wav_bytes);
     assert!(!root.join("precious.receipts").exists());
 
