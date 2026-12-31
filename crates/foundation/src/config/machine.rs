@@ -12,6 +12,23 @@ pub const MACHINE_CONFIG_FILE: &str = "config.toml";
 pub const MACHINE_SCHEMA_VERSION: &str = "otohane.machine.v1";
 const MAX_MACHINE_CONFIG_BYTES: usize = 1024 * 1024;
 
+pub fn machine_home() -> std::io::Result<PathBuf> {
+    let home = match std::env::var_os("OTOHANE_HOME").filter(|home| !home.is_empty()) {
+        Some(home) => PathBuf::from(home),
+        #[cfg(windows)]
+        None => crate::windows::local_home()?,
+        #[cfg(unix)]
+        None => crate::tempspace::home_dir()?.join(".otohane"),
+    };
+    if !home.is_absolute() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "OTOHANE_HOME must be absolute",
+        ));
+    }
+    Ok(home)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FallbackPolicy {

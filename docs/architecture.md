@@ -439,7 +439,7 @@ Five PlusCal/TLA+ models under `formal/` check critical state-machine and concur
 
 | Operation | Implementation |
 | --- | --- |
-| Machine & work settings, presets, and stage hashes | [`machine.rs`](../crates/foundation/src/config/machine.rs), [`params.rs`](../crates/foundation/src/config/params.rs), [`setup_machine.rs`](../crates/perception/src/setup_machine.rs), [`resources.rs`](../crates/foundation/src/config/resources.rs), [`settings.rs`](../crates/io/src/work/config/settings.rs) |
+| Machine & work settings, presets, and stage hashes | [`machine.rs`](../crates/foundation/src/config/machine.rs), [`params.rs`](../crates/foundation/src/config/params.rs), [`setup_machine.rs`](../crates/perception/src/setup_machine.rs), [`settings.rs`](../crates/io/src/work/config/settings.rs) |
 | Decisions & frozen gain reference | [`edit/mod.rs`](../crates/plan/src/edit/mod.rs) |
 | SE library & label resolution | [`se/library.rs`](../crates/io/src/se/library.rs) |
 | Japanese `.txt` script parser & inspection | [`script/txt.rs`](../crates/io/src/script/txt.rs) |

@@ -3,44 +3,20 @@ use super::{
     resolve_v1_se_libraries, resolve_v1_settings,
 };
 use crate::invalid;
-use otohane_foundation::config::{
-    ProjectConfig, ResolvedSettings, Vocabulary, VOCABULARY_SCHEMA_VERSION,
-};
+use otohane_foundation::config::{ProjectConfig, ResolvedSettings};
 use serde_json::Value;
-use std::{collections::BTreeMap, io, path::Path, sync::Arc};
+use std::{collections::BTreeMap, io, path::Path};
 
 pub(super) fn project_config_from_resolved(
     resolved: &ResolvedSettings,
-    se_categories: &BTreeMap<String, String>,
+    se_categories: BTreeMap<String, String>,
 ) -> io::Result<ProjectConfig> {
-    let mut profile_settings = otohane_foundation::config::Profile {
-        reading_aliases: resolved.analysis.reading_aliases.clone(),
-        se_categories: se_categories.clone(),
-        local_voice_diff_lu: Some(resolved.qc.local_voice_diff_lu),
-        cross_track_diff_lu: Some(resolved.qc.cross_track_diff_lu),
-        long_wait_s: Some(resolved.analysis.long_wait_s),
-        asr_prompt: resolved.analysis.asr_prompt.clone(),
-        ..otohane_foundation::config::Profile::default()
-    };
-    profile_settings.structure.retake.markers = Some(resolved.analysis.retake_markers.clone());
-    profile_settings.nonverbal.labels = resolved.analysis.nonverbal.labels.clone();
-    profile_settings.nonverbal.cues = resolved.analysis.nonverbal.cues.clone();
-    profile_settings.nonverbal.tokens = resolved.analysis.nonverbal.tokens.clone();
-    profile_settings.nonverbal.patterns = resolved.analysis.nonverbal.patterns.clone();
-
-    let toml_source = toml::to_string(&profile_settings).map_err(invalid)?;
-    let mut project = ProjectConfig::parse(&toml_source).map_err(invalid)?;
-    project.vocabulary = Some(Arc::new(Vocabulary {
-        schema_version: VOCABULARY_SCHEMA_VERSION.to_owned(),
-        retake_markers: resolved.analysis.retake_markers.clone(),
-        reading_aliases: resolved.analysis.reading_aliases.clone(),
-    }));
-    project.hash = crate::settings_hash::settings_hash(
+    let hash = crate::settings_hash::settings_hash(
         b"otohane.project-config.v2\0",
-        &(resolved, se_categories),
+        &(resolved, &se_categories),
     )?
     .to_hex();
-    Ok(project)
+    ProjectConfig::new(resolved.analysis.clone(), se_categories, hash).map_err(invalid)
 }
 
 pub fn effective(root: &Path) -> io::Result<(Value, Value)> {
@@ -57,7 +33,7 @@ pub fn load_project(root: &Path) -> io::Result<ProjectConfig> {
     let lib_paths = resolve_v1_se_libraries(root, &raw)?;
     let loaded_libs = load_se_libraries(&lib_paths)?;
     let categories = merge_se_library_categories(&loaded_libs);
-    project_config_from_resolved(&resolved, &categories)
+    project_config_from_resolved(&resolved, categories)
 }
 
 #[cfg(test)]
@@ -75,7 +51,7 @@ mod tests {
         std::fs::write(dir.path().join("script.txt"), "hello\n").unwrap();
         std::fs::write(dir.path().join("edit.wav"), b"").unwrap();
         let loaded = load_project(dir.path()).unwrap();
-        assert_eq!(loaded.settings.long_wait_s, Some(3.0));
+        assert_eq!(loaded.analysis.long_wait_s, 3.0);
         let (values, _) = effective(dir.path()).unwrap();
         assert_eq!(values["preset"], "narration");
         let work = crate::work::Work::load(dir.path()).unwrap();

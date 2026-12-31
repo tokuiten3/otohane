@@ -120,7 +120,6 @@ local_voice_diff_lu = 5.0
     assert_eq!(work.se_libraries.len(), 1);
     assert_eq!(
         work.project
-            .settings
             .se_categories
             .get("ambient")
             .map(String::as_str),

@@ -4,9 +4,7 @@ use std::{collections::BTreeMap, io};
 use otohane_io::{analysis::AnalysisArtifact, work::PreparedTrack};
 use otohane_perception::dialogue::{
     kana::kana_axes,
-    retake::{
-        fold_markers, fold_text, is_lexical, is_speechlike, retake_markers, strip_stage_notes,
-    },
+    retake::{fold_markers, fold_text, is_lexical, is_speechlike, strip_stage_notes},
 };
 use otohane_plan::{
     decisions::ResolvedSpan,
@@ -24,7 +22,7 @@ pub(super) fn measure(
     target: &MeasurementTarget,
     resolved: &[ResolvedSpan],
 ) -> io::Result<MeasurementResult<Vec<ScriptReview>>> {
-    let markers = retake_markers(&track.project);
+    let markers = &track.project.analysis.retake_markers;
     let mut conditions = BTreeMap::from([
         (
             "source_analysis_sha256".into(),
@@ -32,7 +30,7 @@ pub(super) fn measure(
         ),
         (
             "retake_markers_sha256".into(),
-            digest(&serde_json::to_vec(&markers).or_invalid()?)?.to_hex(),
+            digest(&serde_json::to_vec(markers).or_invalid()?)?.to_hex(),
         ),
     ]);
     let Some(segments) = analysis.source_asr.as_deref() else {

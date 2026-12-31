@@ -4,9 +4,12 @@ use otohane_audio::media::wave::write_pcm24;
 #[cfg(unix)]
 use otohane_foundation::config::MACHINE_CONFIG_FILE;
 use otohane_foundation::config::{
-    params::{resolve_settings, PartialAnalysisParams, PartialEditingParams, PartialQcParams},
+    params::{
+        resolve_settings, PartialAnalysisParams, PartialEditingParams, PartialQcParams,
+        SettingsLayer,
+    },
     schema::{SE_LABELS_SCHEMA_VERSION, SE_LIBRARY_SCHEMA_VERSION},
-    Preset, MACHINE_SCHEMA_VERSION, PROFILE_SCHEMA_VERSION, WORK_SCHEMA_VERSION,
+    Preset, ValueOrigin, MACHINE_SCHEMA_VERSION, PROFILE_SCHEMA_VERSION, WORK_SCHEMA_VERSION,
 };
 use otohane_io::{
     script::{txt::SCRIPT_INSPECT_SCHEMA_VERSION, LineKind, Script},
@@ -639,13 +642,12 @@ fn preset_fade_config(preset: Preset) -> (Cal10FadeConfig, f64) {
     let (settings, _) = resolve_settings(
         preset,
         None,
-        None,
-        (
-            &PartialAnalysisParams::default(),
-            &PartialEditingParams::default(),
-            &PartialQcParams::default(),
-        ),
-        vec!["リテイク".into()],
+        SettingsLayer {
+            origin: ValueOrigin::Default,
+            analysis: &PartialAnalysisParams::default(),
+            editing: &PartialEditingParams::default(),
+            qc: &PartialQcParams::default(),
+        },
     )
     .unwrap();
     let fade = &settings.editing.fade;

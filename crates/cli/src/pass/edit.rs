@@ -128,7 +128,7 @@ pub(crate) fn script_lines_for_check(
         LineKind::StageDirection(text)
             if has_non_lexical_performance(text, project_config)
                 || project_config
-                    .settings
+                    .analysis
                     .nonverbal
                     .cues
                     .iter()

@@ -145,7 +145,6 @@ fn ordinary_observations_produce_dialogue_take_and_independent_gap_evidence() {
             &[],
             &Default::default(),
             &Default::default(),
-            None,
         )
         .unwrap();
         if with_marker && with_wrong_marker && phonetic_gap && origin == ObservationOrigin::Live {
@@ -157,7 +156,6 @@ fn ordinary_observations_produce_dialogue_take_and_independent_gap_evidence() {
                 &[],
                 &Default::default(),
                 &Default::default(),
-                None,
             )
             .unwrap();
             assert!(without_ctc.alignments.is_empty() && without_ctc.restarts.is_empty());
@@ -180,7 +178,6 @@ fn ordinary_observations_produce_dialogue_take_and_independent_gap_evidence() {
                 &[],
                 &Default::default(),
                 &Default::default(),
-                None,
             )
             .unwrap();
             assert!(blocked

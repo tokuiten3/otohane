@@ -327,7 +327,7 @@ impl Work {
         let configured_libraries = resolve_v1_se_libraries(root, &raw)?;
         let loaded_libraries = load_se_libraries(&configured_libraries)?;
         let categories = merge_se_library_categories(&loaded_libraries);
-        let project = project_config_from_resolved(&resolved_settings, &categories)?;
+        let project = project_config_from_resolved(&resolved_settings, categories)?;
         let se_libraries = if matches!(mode, InputMode::Edit) {
             configured_libraries
         } else {

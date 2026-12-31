@@ -80,7 +80,7 @@ fn agent_configuration_round_trip() {
             thinking_level: None,
         },
         Some(dir.path().join("key.txt")),
-        profile.settings.asr_prompt.as_deref(),
+        profile.analysis.asr_prompt.as_deref(),
     )
     .unwrap();
     use sha2::{Digest, Sha256};

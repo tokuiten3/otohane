@@ -439,7 +439,7 @@ stereo_correlation = Σ LR / sqrt(Σ L² × Σ R²)
 
 | 処理 | 実装 |
 | --- | --- |
-| 機器・作品設定、プリセット、4 段階ハッシュ | [`machine.rs`](../../crates/foundation/src/config/machine.rs)、[`params.rs`](../../crates/foundation/src/config/params.rs)、[`setup_machine.rs`](../../crates/perception/src/setup_machine.rs)、[`resources.rs`](../../crates/foundation/src/config/resources.rs)、[`settings.rs`](../../crates/io/src/work/config/settings.rs) |
+| 機器・作品設定、プリセット、4 段階ハッシュ | [`machine.rs`](../../crates/foundation/src/config/machine.rs)、[`params.rs`](../../crates/foundation/src/config/params.rs)、[`setup_machine.rs`](../../crates/perception/src/setup_machine.rs)、[`settings.rs`](../../crates/io/src/work/config/settings.rs) |
 | 判断台帳と凍結音量基準 | [`edit/mod.rs`](../../crates/plan/src/edit/mod.rs) |
 | SE 庫とラベル解決 | [`se/library.rs`](../../crates/io/src/se/library.rs) |
 | 日本語 `.txt` 台本パーサと検査 | [`script/txt.rs`](../../crates/io/src/script/txt.rs) |

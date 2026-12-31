@@ -18,7 +18,7 @@ pub enum SoundKind {
 
 fn project_sound(token: &str, project_config: &ProjectConfig) -> bool {
     project_config
-        .patterns
+        .nonverbal_patterns
         .iter()
         .any(|p| p.is_match(token).unwrap_or(false))
 }
@@ -122,7 +122,7 @@ fn performance_tokens<'a>(
         ) || sob.is_match(token).unwrap_or(false)
             || (matches(2, token) && !token.contains('咳'))
             || project_config
-                .settings
+                .analysis
                 .nonverbal
                 .tokens
                 .iter()
@@ -203,7 +203,7 @@ pub fn looks_nonverbal(
         })
         .collect();
     if project_config
-        .settings
+        .analysis
         .nonverbal
         .labels
         .iter()
@@ -240,9 +240,8 @@ mod tests {
 
     #[test]
     fn se_overlap_requires_only_nonverbal_tokens() {
-        let project =
-            otohane_foundation::config::ProjectConfig::parse("[nonverbal]\ntokens=['とん']")
-                .unwrap();
+        let mut project = otohane_foundation::config::ProjectConfig::default();
+        project.analysis.nonverbal.tokens = vec!["とん".into()];
         for text in ["ふふ", "咳払い", "すぅ", "とん"] {
             assert!(super::allows_se_overlap(text, &project), "{text}");
             assert!(has_non_lexical_performance(text, &project));

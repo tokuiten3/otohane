@@ -1,7 +1,4 @@
-schema_version = "vocabulary-1"
-
-[structure.retake]
-markers = [
+retake_markers = [
   "リテイク",
   "テイク2",
   "テイクツー",
@@ -13,5 +10,3 @@ markers = [
   "てくつ",
   "あ、もう一回行きます",
 ]
-
-[reading_aliases]

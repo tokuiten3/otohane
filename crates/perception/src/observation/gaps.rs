@@ -30,7 +30,6 @@ pub fn analyze_with_gaps(
     recorded_evidence: &[IndependentGapEvidence],
     scripted_segments: &BTreeSet<usize>,
     project_config: &ProjectConfig,
-    long_wait_s: Option<f64>,
 ) -> Result<(DialogueAnalysis, GapDiscovery)> {
     let mut dialogue = analyze_dialogue(input, project_config)?;
     let gap_protected = gap_only_protection(&input, &dialogue, scripted_segments)?;
@@ -98,7 +97,7 @@ pub fn analyze_with_gaps(
             script_segments: script_segments.as_ref(),
             unbound_unverified: unbound_unverified.as_ref(),
             dialogue_ranges: &parts,
-            long_wait_s,
+            long_wait_s: Some(project_config.analysis.long_wait_s),
         },
     )
     .map_err(plan_error)?;
@@ -629,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn analyze_with_gaps_respects_preset_threshold() {
+    fn analyze_with_gaps_respects_project_long_wait() {
         use otohane_plan::{
             bundle::{ChannelBundle, Channels, MediaAsset, MediaId},
             decisions::{BindingInput, SourceBinding},
@@ -778,13 +777,13 @@ mod tests {
             script_kana_counts: &[],
             pickup_segments: &[],
         };
-        let empty = BTreeSet::new();
-        let config = ProjectConfig::default();
+        let mut config = ProjectConfig::default();
 
         let (_, default_gaps) =
-            analyze_with_gaps(input, &[], &empty, &config, Some(5.0)).expect("default gaps");
+            analyze_with_gaps(input, &[], &BTreeSet::new(), &config).expect("default gaps");
+        config.analysis.long_wait_s = 3.0;
         let (_, narration_gaps) =
-            analyze_with_gaps(input, &[], &empty, &config, Some(3.0)).expect("narration gaps");
+            analyze_with_gaps(input, &[], &BTreeSet::new(), &config).expect("narration gaps");
 
         let has_long_wait = |gaps: &GapDiscovery| {
             gaps.reasons.iter().any(|reason| {

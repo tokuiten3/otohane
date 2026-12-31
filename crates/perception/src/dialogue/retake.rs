@@ -10,12 +10,6 @@ pub use super::kana::fold_text;
 
 const UNBOUND_MIN_KANA: usize = 8;
 
-pub fn retake_markers(project_config: &ProjectConfig) -> Vec<String> {
-    otohane_foundation::config::vocabulary_for(project_config)
-        .expect("load retake vocabulary")
-        .retake_markers
-        .clone()
-}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RetakePair {
@@ -53,7 +47,13 @@ pub fn fold_markers<'a>(words: impl IntoIterator<Item = &'a str>) -> Vec<(String
 pub const DEFAULT_SHORT_MAX_LEN: usize = 24;
 
 fn default_folded_markers(project_config: &ProjectConfig) -> Vec<(String, String)> {
-    fold_markers(retake_markers(project_config).iter().map(String::as_str))
+    fold_markers(
+        project_config
+            .analysis
+            .retake_markers
+            .iter()
+            .map(String::as_str),
+    )
 }
 pub fn is_strong_retake_declaration(
     text: &str,
@@ -101,7 +101,9 @@ pub fn dialogue_retake_pairs(
 
 fn cue_markers(project_config: &ProjectConfig) -> Vec<Vec<char>> {
     let mut seen = HashSet::new();
-    retake_markers(project_config)
+    project_config
+        .analysis
+        .retake_markers
         .iter()
         .filter_map(|marker| {
             let folded = fold_text(&marker.replace(['っ', 'ッ'], ""));

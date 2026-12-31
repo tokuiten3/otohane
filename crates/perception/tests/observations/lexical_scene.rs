@@ -126,7 +126,6 @@ pub(super) fn analyze_scene_with_pickups(
         &[],
         &Default::default(),
         &Default::default(),
-        None,
     )
     .unwrap()
 }

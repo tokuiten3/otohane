@@ -1,11 +1,6 @@
 use otohane_foundation::config::ProjectConfig;
 use std::collections::BTreeMap;
-#[cfg(test)]
-use std::sync::OnceLock;
 
-use otohane_foundation::config::vocabulary_for;
-#[cfg(test)]
-use otohane_foundation::config::Vocabulary;
 use otohane_perception::dialogue::kana::{coverage_reading_key, reading_kana};
 use otohane_perception::dialogue::performed_sound::{classify_sound, is_laughter, SoundKind};
 
@@ -96,8 +91,8 @@ fn variant_for(
     } else if surface == "君" && kana != "きみ" && first && (last || next_particle) {
         Some("きみ".into())
     } else {
-        vocabulary_for(project_config)
-            .expect("load reading vocabulary")
+        project_config
+            .analysis
             .reading_alias(surface, kana)
             .map(str::to_owned)
     }
@@ -389,14 +384,14 @@ mod tests {
 
     #[test]
     fn g2p_aliases_cover_attested_reading_splits() {
-        static ALIASES: OnceLock<Vocabulary> = OnceLock::new();
-        let aliases = ALIASES.get_or_init(|| {
-            otohane_foundation::config::parse_vocabulary(&serde_json::json!({
-                "schema_version":"vocabulary-1", "structure":{"retake":{"markers":["再録"]}},
-                "reading_aliases":{"市場":{"しじょう":"いちば"}, "日本":{"*":"にっぽん"}}
-            }))
-            .unwrap()
-        });
+        let analysis = otohane_foundation::config::AnalysisParams {
+            reading_aliases: [("市場", "しじょう", "いちば"), ("日本", "*", "にっぽん")]
+                .map(|(surface, kana, reading)| {
+                    (surface.into(), [(kana.into(), reading.into())].into())
+                })
+                .into(),
+            ..Default::default()
+        };
         for (surface, pronunciation, reading) in [
             ("市場", "シジョウ", "いちば"),
             ("市場", "シジョウ", "しじょう"),
@@ -406,7 +401,7 @@ mod tests {
                 surface,
                 vec![word(0, surface.chars().count(), pronunciation)],
             );
-            g2p[0].variant = aliases
+            g2p[0].variant = analysis
                 .reading_alias(surface, &g2p[0].kana)
                 .map(str::to_owned);
             let literal = literal_tokens(reading);

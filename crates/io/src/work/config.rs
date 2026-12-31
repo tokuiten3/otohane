@@ -7,9 +7,10 @@ use crate::{filesystem::open_source, invalid};
 use otohane_foundation::config::{
     params::{
         resolve_settings, PartialAnalysisParams, PartialEditingParams, PartialQcParams,
-        ProfileDocument,
+        ProfileDocument, SettingsLayer,
     },
-    CastMember, ConfigProvenance, MachineConfig, Preset, ResolvedSettings, WORK_SCHEMA_VERSION,
+    CastMember, ConfigProvenance, MachineConfig, Preset, ResolvedSettings, ValueOrigin,
+    WORK_SCHEMA_VERSION,
 };
 use serde::{Deserialize, Serialize};
 pub(crate) use settings::hash_analysis_config_for_track;
@@ -382,11 +383,6 @@ fn voice_specs_v1(
     }
 }
 
-pub(super) fn default_retake_markers() -> io::Result<Vec<String>> {
-    let vocab = otohane_foundation::config::load_vocabulary().map_err(invalid)?;
-    Ok(vocab.retake_markers.clone())
-}
-
 pub(super) fn resolve_v1_settings(
     root: &Path,
     raw: &RawWorkV1,
@@ -403,17 +399,22 @@ pub(super) fn resolve_v1_settings(
         .as_deref()
         .map(|path| ProfileDocument::load(path).map_err(invalid))
         .transpose()?;
-    let profile_pair = profile_path.as_deref().zip(profile_doc.as_ref());
     let raw_work_path = config_path(root);
     let work_path = crate::filesystem::resolve_input(&raw_work_path)
         .and_then(std::fs::canonicalize)
         .unwrap_or(raw_work_path);
     let (settings, provenance) = resolve_settings(
         raw.preset,
-        profile_pair,
-        Some(&work_path),
-        (&raw.analysis, &raw.editing, &raw.qc),
-        default_retake_markers()?,
+        profile_path
+            .as_deref()
+            .zip(profile_doc.as_ref())
+            .map(|(path, doc)| doc.layer(path)),
+        SettingsLayer {
+            origin: ValueOrigin::Work(work_path),
+            analysis: &raw.analysis,
+            editing: &raw.editing,
+            qc: &raw.qc,
+        },
     )
     .map_err(invalid)?;
     Ok((settings, provenance, profile_path))

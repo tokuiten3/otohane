@@ -29,7 +29,6 @@ mod se_divergence;
 mod state;
 mod transcript;
 mod work;
-use crate::util::invalid;
 use arguments::{
     command_usage, Arguments, Command, ANALYZE_HELP, BUILD_HELP, CHECK_HELP, EXCERPT_HELP,
     EXIT_STATUS_HELP, HELP, INPUT_HELP, JOBS_HELP, MAP_HELP, OUTPUT_HELP, PROBE_HELP, RUNTIME_HELP,
@@ -294,7 +293,6 @@ fn dispatch(args: &[String], json: bool) -> Result<i32, VoicePassError> {
         Command::Excerpt => work::TrackCommand::Excerpt,
         Command::Transcript => work::TrackCommand::Transcript,
     };
-    otohane_foundation::config::load_vocabulary().map_err(invalid)?;
     let _stage = (input.command == Command::Build).then(|| {
         otohane_render::build_timing::start(otohane_render::build_timing::TimingStage::Build)
     });

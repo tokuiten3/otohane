@@ -72,7 +72,6 @@ fn hidden_retake_span_decisions_remove_tail_and_call_but_keep_the_reading() {
         &[],
         &Default::default(),
         &Default::default(),
-        None,
     )
     .unwrap();
     assert_eq!(dialogue.reads[0].lexical, Some(words));
@@ -236,7 +235,6 @@ fn analyze_gap_fixture(
         &[],
         &Default::default(),
         &Default::default(),
-        None,
     )
     .unwrap()
 }

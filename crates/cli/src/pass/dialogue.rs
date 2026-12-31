@@ -260,7 +260,6 @@ fn analyze_edits(
         input.script_readings,
         input.script,
     );
-    let long_wait_s = project.settings.long_wait_s;
     analyze_with_gaps(
         DialogueInput {
             restart_targets: &restart_targets,
@@ -269,7 +268,6 @@ fn analyze_edits(
         additional,
         &scripted,
         project,
-        long_wait_s,
     )
     .or_invalid()
 }

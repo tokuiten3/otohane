@@ -1,9 +1,13 @@
 use super::cli_args::{validate_identifier, ConfigCommand, SchemaKind};
 use crate::util::{invalid, sha256_hex, InvalidResultExt};
 use otohane_foundation::config::{
-    params::{PartialAnalysisParams, PartialEditingParams, PartialQcParams, ResolvedSettings},
+    params::{
+        resolve_settings, PartialAnalysisParams, PartialEditingParams, PartialQcParams,
+        ResolvedSettings, SettingsLayer,
+    },
     schema::{machine_schema, profile_schema, se_labels_schema, se_library_schema, work_schema},
-    CastMember, ConfigProvenance, Preset, ProfileDocument, ProjectConfig, WORK_SCHEMA_VERSION,
+    CastMember, ConfigProvenance, Preset, ProfileDocument, ProjectConfig, ValueOrigin,
+    WORK_SCHEMA_VERSION,
 };
 use otohane_io::{
     filesystem::resolve_input,
@@ -702,14 +706,6 @@ fn resolve_work_path(root: &Path, raw: &str) -> io::Result<PathBuf> {
     fs::canonicalize(&resolved)
 }
 
-fn embedded_default_retake_markers() -> io::Result<Vec<String>> {
-    let vocab = otohane_foundation::config::load_vocabulary().or_invalid()?;
-    if vocab.retake_markers.is_empty() {
-        return Err(invalid("embedded default retake_markers could not be read"));
-    }
-    Ok(vocab.retake_markers.clone())
-}
-
 pub(super) fn resolve_work_v1(work: &WorkV1) -> io::Result<ResolvedWorkConfig> {
     let profile_loaded = match &work.extends {
         Some(rel) => {
@@ -720,15 +716,15 @@ pub(super) fn resolve_work_v1(work: &WorkV1) -> io::Result<ResolvedWorkConfig> {
         None => None,
     };
 
-    let default_markers = embedded_default_retake_markers()?;
-    let (settings, provenance) = otohane_foundation::config::params::resolve_settings(
+    let (settings, provenance) = resolve_settings(
         work.preset,
-        profile_loaded
-            .as_ref()
-            .map(|(path, doc)| (path.as_path(), doc)),
-        Some(&work.yaml_path),
-        (&work.analysis, &work.editing, &work.qc),
-        default_markers,
+        profile_loaded.as_ref().map(|(path, doc)| doc.layer(path)),
+        SettingsLayer {
+            origin: ValueOrigin::Work(work.yaml_path.clone()),
+            analysis: &work.analysis,
+            editing: &work.editing,
+            qc: &work.qc,
+        },
     )
     .or_invalid()?;
 
@@ -892,15 +888,6 @@ mod tests {
         schema::{SE_LABELS_SCHEMA_VERSION, SE_LIBRARY_SCHEMA_VERSION},
         MACHINE_SCHEMA_VERSION, PROFILE_SCHEMA_VERSION,
     };
-
-    #[test]
-    fn embedded_retake_markers_match_shipped_vocabulary() {
-        let vocab = otohane_foundation::config::load_vocabulary().expect("load vocab");
-        assert_eq!(
-            embedded_default_retake_markers().expect("embedded markers"),
-            vocab.retake_markers
-        );
-    }
 
     #[test]
     fn schema_kinds_return_rust_generated_schemas() {

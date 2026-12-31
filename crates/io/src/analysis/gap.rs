@@ -65,7 +65,7 @@ pub fn from_observations(
                 protected,
                 gap_discovery::GapOptions {
                     additional,
-                    long_wait_s: track.project.settings.long_wait_s,
+                    long_wait_s: Some(track.project.analysis.long_wait_s),
                     ..Default::default()
                 },
             )
@@ -646,7 +646,7 @@ mod tests {
 
         let build_with_wait = |long_wait_s: f64| {
             let mut project = ProjectConfig::default();
-            project.settings.long_wait_s = Some(long_wait_s);
+            project.analysis.long_wait_s = long_wait_s;
             let track = PreparedTrack {
                 project: Arc::new(project),
                 edit_audio: Default::default(),

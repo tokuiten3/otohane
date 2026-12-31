@@ -255,7 +255,7 @@ pub(in crate::commands::observation) fn acquire(
             Backend::External(response),
         );
     }
-    let routes = routes(track.project.settings.asr_prompt.as_deref())?;
+    let routes = routes(track.project.analysis.asr_prompt.as_deref())?;
     routes.attempt(|client| {
         acquire_route(
             track,

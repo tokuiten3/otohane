@@ -1,14 +1,15 @@
-use super::{
-    provenance::{ConfigProvenance, ValueOrigin},
-    Aliases,
-};
+use super::provenance::{ConfigProvenance, ValueOrigin};
 use crate::{Error, Result};
+use fancy_regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     collections::{BTreeMap, HashSet},
-    path::{Path, PathBuf},
+    path::Path,
+    sync::LazyLock,
 };
+
+pub type ReadingAliases = BTreeMap<String, BTreeMap<String, String>>;
 
 pub const PROFILE_SCHEMA_VERSION: &str = "otohane.profile.v1";
 pub const WORK_SCHEMA_VERSION: &str = "otohane.work.v1";
@@ -60,6 +61,44 @@ impl Preset {
             _ => Err(Error::value(format!("unknown preset: {name}"))),
         }
     }
+
+    fn overrides(self) -> (PartialAnalysisParams, PartialEditingParams) {
+        let mut analysis = PartialAnalysisParams::default();
+        let mut editing = PartialEditingParams::default();
+        let pause = |min_s, max_s| {
+            Some(Some(PartialPauseParams {
+                min_s: Some(Some(min_s)),
+                max_s: Some(Some(max_s)),
+            }))
+        };
+        match self {
+            Self::Default => {}
+            Self::Narration => {
+                analysis.long_wait_s = Some(3.0);
+                editing.pause = pause(0.35, 0.80);
+                editing.fade = Some(PartialFadeParams {
+                    quiet_crossfade_ms: Some(80.0),
+                    ..PartialFadeParams::default()
+                });
+            }
+            Self::Dialogue => {
+                analysis.long_wait_s = Some(3.0);
+                editing.pause = pause(0.20, 0.65);
+                editing.fade = Some(PartialFadeParams {
+                    cut_in_ms: Some(35.0),
+                    cut_out_ms: Some(50.0),
+                    ..PartialFadeParams::default()
+                });
+            }
+            Self::Asmr => {
+                editing.fade = Some(PartialFadeParams {
+                    nondialogue_crossfade_ms: Some(200.0),
+                    ..PartialFadeParams::default()
+                });
+            }
+        }
+        (analysis, editing)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -79,6 +118,28 @@ pub struct NonverbalParams {
     pub patterns: Vec<String>,
 }
 
+impl NonverbalParams {
+    pub(super) fn compile_patterns(&self) -> Result<Vec<Regex>> {
+        self.patterns
+            .iter()
+            .map(|pattern| {
+                Regex::new(&format!(r"\A(?:{pattern})\z"))
+                    .map_err(|error| Error::value(format!("analysis.nonverbal.patterns: {error}")))
+            })
+            .collect()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Vocabulary {
+    retake_markers: Vec<String>,
+}
+
+static SHIPPED_VOCABULARY: LazyLock<Vocabulary> = LazyLock::new(|| {
+    toml::from_str(include_str!("../../resources/vocabulary.toml")).expect("embedded vocabulary")
+});
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnalysisParams {
@@ -87,9 +148,32 @@ pub struct AnalysisParams {
     pub asr_prompt: Option<String>,
     pub retake_markers: Vec<String>,
     #[serde(default)]
-    pub reading_aliases: Aliases,
+    pub reading_aliases: ReadingAliases,
     #[serde(default)]
     pub nonverbal: NonverbalParams,
+}
+
+impl Default for AnalysisParams {
+    fn default() -> Self {
+        Self {
+            long_wait_s: 5.0,
+            asr_prompt: None,
+            retake_markers: SHIPPED_VOCABULARY.retake_markers.clone(),
+            reading_aliases: ReadingAliases::new(),
+            nonverbal: NonverbalParams::default(),
+        }
+    }
+}
+
+impl AnalysisParams {
+    pub fn reading_alias(&self, surface: &str, kana: &str) -> Option<&str> {
+        let aliases = self.reading_aliases.get(surface)?;
+        aliases
+            .get(kana)
+            .or_else(|| aliases.get("*"))
+            .map(String::as_str)
+            .filter(|&alias| alias != kana)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
@@ -228,7 +312,7 @@ pub struct PartialAnalysisParams {
     )]
     pub asr_prompt: Option<Option<String>>,
     pub retake_markers: Option<Vec<String>>,
-    pub reading_aliases: Option<Aliases>,
+    pub reading_aliases: Option<ReadingAliases>,
     pub nonverbal: Option<PartialNonverbalParams>,
 }
 
@@ -332,6 +416,15 @@ impl ProfileDocument {
         Self::parse_toml(&text)
             .map_err(|e| Error::value(format!("{}: {}", path.display(), e.message)))
     }
+
+    pub fn layer(&self, path: &Path) -> SettingsLayer<'_> {
+        SettingsLayer {
+            origin: ValueOrigin::Profile(path.to_path_buf()),
+            analysis: &self.analysis,
+            editing: &self.editing,
+            qc: &self.qc,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -351,45 +444,6 @@ pub struct ResolvedSettings {
 }
 
 impl ResolvedSettings {
-    pub fn from_preset(preset: Preset, default_retake_markers: Vec<String>) -> Self {
-        let mut settings = Self {
-            preset,
-            analysis: AnalysisParams {
-                long_wait_s: 5.0,
-                asr_prompt: None,
-                retake_markers: default_retake_markers,
-                reading_aliases: BTreeMap::new(),
-                nonverbal: NonverbalParams::default(),
-            },
-            editing: EditingParams::default(),
-            qc: QcParams::default(),
-        };
-        match preset {
-            Preset::Default => {}
-            Preset::Narration => {
-                settings.analysis.long_wait_s = 3.0;
-                settings.editing.pause = PauseParams {
-                    min_s: Some(0.35),
-                    max_s: Some(0.80),
-                };
-                settings.editing.fade.quiet_crossfade_ms = 80.0;
-            }
-            Preset::Dialogue => {
-                settings.analysis.long_wait_s = 3.0;
-                settings.editing.pause = PauseParams {
-                    min_s: Some(0.20),
-                    max_s: Some(0.65),
-                };
-                settings.editing.fade.cut_in_ms = 35.0;
-                settings.editing.fade.cut_out_ms = 50.0;
-            }
-            Preset::Asmr => {
-                settings.editing.fade.nondialogue_crossfade_ms = 200.0;
-            }
-        }
-        settings
-    }
-
     pub fn validate(&self) -> Result<()> {
         if !self.analysis.long_wait_s.is_finite()
             || self.analysis.long_wait_s < MIN_LONG_WAIT_SECONDS
@@ -452,10 +506,7 @@ impl ResolvedSettings {
                 return Err(Error::value(format!("{field} entries must be non-blank")));
             }
         }
-        for pattern in &self.analysis.nonverbal.patterns {
-            fancy_regex::Regex::new(&format!(r"\A(?:{pattern})\z"))
-                .map_err(|error| Error::value(format!("analysis.nonverbal.patterns: {error}")))?;
-        }
+        self.analysis.nonverbal.compile_patterns()?;
         if let (Some(min_s), Some(max_s)) = (self.editing.pause.min_s, self.editing.pause.max_s) {
             if !min_s.is_finite()
                 || !max_s.is_finite()
@@ -505,380 +556,262 @@ impl ResolvedSettings {
     }
 }
 
-fn record_defaults(settings: &ResolvedSettings, provenance: &mut ConfigProvenance) {
-    provenance.record(
-        "analysis.long_wait_s",
-        ValueOrigin::Default,
-        json!(settings.analysis.long_wait_s),
-    );
-    provenance.record(
-        "analysis.asr_prompt",
-        ValueOrigin::Default,
-        json!(settings.analysis.asr_prompt),
-    );
-    provenance.record(
-        "analysis.retake_markers",
-        ValueOrigin::Default,
-        json!(settings.analysis.retake_markers),
-    );
-    provenance.record(
-        "analysis.reading_aliases",
-        ValueOrigin::Default,
-        json!(settings.analysis.reading_aliases),
-    );
-    provenance.record(
-        "analysis.nonverbal.labels",
-        ValueOrigin::Default,
-        json!(settings.analysis.nonverbal.labels),
-    );
-    provenance.record(
-        "analysis.nonverbal.cues",
-        ValueOrigin::Default,
-        json!(settings.analysis.nonverbal.cues),
-    );
-    provenance.record(
-        "analysis.nonverbal.tokens",
-        ValueOrigin::Default,
-        json!(settings.analysis.nonverbal.tokens),
-    );
-    provenance.record(
-        "analysis.nonverbal.patterns",
-        ValueOrigin::Default,
-        json!(settings.analysis.nonverbal.patterns),
-    );
-    provenance.record(
-        "editing.pause.min_s",
-        ValueOrigin::Default,
-        json!(settings.editing.pause.min_s),
-    );
-    provenance.record(
-        "editing.pause.max_s",
-        ValueOrigin::Default,
-        json!(settings.editing.pause.max_s),
-    );
-    provenance.record(
-        "editing.fade.cut_in_ms",
-        ValueOrigin::Default,
-        json!(settings.editing.fade.cut_in_ms),
-    );
-    provenance.record(
-        "editing.fade.cut_out_ms",
-        ValueOrigin::Default,
-        json!(settings.editing.fade.cut_out_ms),
-    );
-    provenance.record(
-        "editing.fade.quiet_crossfade_ms",
-        ValueOrigin::Default,
-        json!(settings.editing.fade.quiet_crossfade_ms),
-    );
-    provenance.record(
-        "editing.fade.nondialogue_crossfade_ms",
-        ValueOrigin::Default,
-        json!(settings.editing.fade.nondialogue_crossfade_ms),
-    );
-    provenance.record(
-        "editing.fade.sounding_crossfade_ms",
-        ValueOrigin::Default,
-        json!(settings.editing.fade.sounding_crossfade_ms),
-    );
-    provenance.record(
-        "editing.voice.target_lufs",
-        ValueOrigin::Default,
-        json!(settings.editing.voice.target_lufs),
-    );
-    provenance.record(
-        "editing.voice.overlay_gain_db",
-        ValueOrigin::Default,
-        json!(settings.editing.voice.overlay_gain_db),
-    );
-    provenance.record(
-        "editing.se.continuous_onset",
-        ValueOrigin::Default,
-        json!(settings.editing.se.continuous_onset),
-    );
-    provenance.record(
-        "qc.local_voice_diff_lu",
-        ValueOrigin::Default,
-        json!(settings.qc.local_voice_diff_lu),
-    );
-    provenance.record(
-        "qc.cross_track_diff_lu",
-        ValueOrigin::Default,
-        json!(settings.qc.cross_track_diff_lu),
-    );
+pub struct SettingsLayer<'a> {
+    pub origin: ValueOrigin,
+    pub analysis: &'a PartialAnalysisParams,
+    pub editing: &'a PartialEditingParams,
+    pub qc: &'a PartialQcParams,
 }
 
-fn apply_preset(
-    preset: Preset,
-    settings: &mut ResolvedSettings,
-    provenance: &mut ConfigProvenance,
-) {
-    settings.preset = preset;
-    let origin = ValueOrigin::Preset(preset);
-    match preset {
-        Preset::Default => {}
-        Preset::Narration => {
-            settings.analysis.long_wait_s = 3.0;
-            settings.editing.pause = PauseParams {
-                min_s: Some(0.35),
-                max_s: Some(0.80),
-            };
-            settings.editing.fade.quiet_crossfade_ms = 80.0;
-            provenance.record("analysis.long_wait_s", origin.clone(), json!(3.0));
-            provenance.record("editing.pause.min_s", origin.clone(), json!(0.35));
-            provenance.record("editing.pause.max_s", origin.clone(), json!(0.80));
-            provenance.record("editing.fade.quiet_crossfade_ms", origin, json!(80.0));
-        }
-        Preset::Dialogue => {
-            settings.analysis.long_wait_s = 3.0;
-            settings.editing.pause = PauseParams {
-                min_s: Some(0.20),
-                max_s: Some(0.65),
-            };
-            settings.editing.fade.cut_in_ms = 35.0;
-            settings.editing.fade.cut_out_ms = 50.0;
-            provenance.record("analysis.long_wait_s", origin.clone(), json!(3.0));
-            provenance.record("editing.pause.min_s", origin.clone(), json!(0.20));
-            provenance.record("editing.pause.max_s", origin.clone(), json!(0.65));
-            provenance.record("editing.fade.cut_in_ms", origin.clone(), json!(35.0));
-            provenance.record("editing.fade.cut_out_ms", origin, json!(50.0));
-        }
-        Preset::Asmr => {
-            settings.editing.fade.nondialogue_crossfade_ms = 200.0;
-            provenance.record(
-                "editing.fade.nondialogue_crossfade_ms",
-                origin,
-                json!(200.0),
-            );
-        }
+fn default_provenance(settings: &ResolvedSettings) -> ConfigProvenance {
+    let ResolvedSettings {
+        analysis,
+        editing,
+        qc,
+        ..
+    } = settings;
+    let mut provenance = ConfigProvenance::default();
+    for (key, value) in [
+        ("analysis.long_wait_s", json!(analysis.long_wait_s)),
+        ("analysis.asr_prompt", json!(analysis.asr_prompt)),
+        ("analysis.retake_markers", json!(analysis.retake_markers)),
+        ("analysis.reading_aliases", json!(analysis.reading_aliases)),
+        (
+            "analysis.nonverbal.labels",
+            json!(analysis.nonverbal.labels),
+        ),
+        ("analysis.nonverbal.cues", json!(analysis.nonverbal.cues)),
+        (
+            "analysis.nonverbal.tokens",
+            json!(analysis.nonverbal.tokens),
+        ),
+        (
+            "analysis.nonverbal.patterns",
+            json!(analysis.nonverbal.patterns),
+        ),
+        ("editing.pause.min_s", json!(editing.pause.min_s)),
+        ("editing.pause.max_s", json!(editing.pause.max_s)),
+        ("editing.fade.cut_in_ms", json!(editing.fade.cut_in_ms)),
+        ("editing.fade.cut_out_ms", json!(editing.fade.cut_out_ms)),
+        (
+            "editing.fade.quiet_crossfade_ms",
+            json!(editing.fade.quiet_crossfade_ms),
+        ),
+        (
+            "editing.fade.nondialogue_crossfade_ms",
+            json!(editing.fade.nondialogue_crossfade_ms),
+        ),
+        (
+            "editing.fade.sounding_crossfade_ms",
+            json!(editing.fade.sounding_crossfade_ms),
+        ),
+        (
+            "editing.voice.target_lufs",
+            json!(editing.voice.target_lufs),
+        ),
+        (
+            "editing.voice.overlay_gain_db",
+            json!(editing.voice.overlay_gain_db),
+        ),
+        (
+            "editing.se.continuous_onset",
+            json!(editing.se.continuous_onset),
+        ),
+        ("qc.local_voice_diff_lu", json!(qc.local_voice_diff_lu)),
+        ("qc.cross_track_diff_lu", json!(qc.cross_track_diff_lu)),
+    ] {
+        provenance.record(key, ValueOrigin::Default, value);
     }
+    provenance
 }
 
-fn apply_overrides(
-    settings: &mut ResolvedSettings,
-    provenance: &mut ConfigProvenance,
-    origin: &ValueOrigin,
-    analysis: &PartialAnalysisParams,
-    editing: &PartialEditingParams,
-    qc: &PartialQcParams,
-) {
-    if let Some(long_wait_s) = analysis.long_wait_s {
-        settings.analysis.long_wait_s = long_wait_s;
-        provenance.record("analysis.long_wait_s", origin.clone(), json!(long_wait_s));
+struct LayerWriter<'a> {
+    origin: &'a ValueOrigin,
+    provenance: &'a mut ConfigProvenance,
+}
+
+impl LayerWriter<'_> {
+    fn record(&mut self, key: &str, value: &impl Serialize) {
+        self.provenance
+            .record(key, self.origin.clone(), json!(value));
     }
-    if let Some(asr_prompt) = &analysis.asr_prompt {
-        settings.analysis.asr_prompt = asr_prompt.clone();
-        provenance.record("analysis.asr_prompt", origin.clone(), json!(asr_prompt));
+
+    fn set<T: Clone + Serialize>(&mut self, key: &str, slot: &mut T, value: &Option<T>) {
+        if let Some(value) = value {
+            slot.clone_from(value);
+            self.record(key, value);
+        }
     }
-    if let Some(retake_markers) = &analysis.retake_markers {
-        settings.analysis.retake_markers = retake_markers.clone();
-        provenance.record(
-            "analysis.retake_markers",
-            origin.clone(),
-            json!(retake_markers),
-        );
-    }
-    if let Some(aliases) = &analysis.reading_aliases {
+
+    fn merge_aliases(&mut self, target: &mut ReadingAliases, aliases: &ReadingAliases) {
         let mut modified = false;
-        for (surface, entries) in aliases {
-            if entries.is_empty() {
-                continue;
-            }
-            let target = settings
-                .analysis
-                .reading_aliases
-                .entry(surface.clone())
-                .or_default();
+        for (surface, entries) in aliases.iter().filter(|(_, entries)| !entries.is_empty()) {
+            let merged = target.entry(surface.clone()).or_default();
             for (kana, replacement) in entries {
-                target.insert(kana.clone(), replacement.clone());
-                provenance.record(
-                    format!("analysis.reading_aliases.{surface}.{kana}"),
-                    origin.clone(),
-                    json!(replacement),
+                merged.insert(kana.clone(), replacement.clone());
+                self.record(
+                    &format!("analysis.reading_aliases.{surface}.{kana}"),
+                    replacement,
                 );
-                modified = true;
             }
+            modified = true;
         }
         if modified {
-            provenance.record(
-                "analysis.reading_aliases",
-                origin.clone(),
-                json!(&settings.analysis.reading_aliases),
-            );
+            self.record("analysis.reading_aliases", target);
         }
     }
-    if let Some(nonverbal) = &analysis.nonverbal {
-        if let Some(labels) = &nonverbal.labels {
-            settings.analysis.nonverbal.labels = labels.clone();
-            provenance.record("analysis.nonverbal.labels", origin.clone(), json!(labels));
-        }
-        if let Some(cues) = &nonverbal.cues {
-            settings.analysis.nonverbal.cues = cues.clone();
-            provenance.record("analysis.nonverbal.cues", origin.clone(), json!(cues));
-        }
-        if let Some(tokens) = &nonverbal.tokens {
-            settings.analysis.nonverbal.tokens = tokens.clone();
-            provenance.record("analysis.nonverbal.tokens", origin.clone(), json!(tokens));
-        }
-        if let Some(patterns) = &nonverbal.patterns {
-            settings.analysis.nonverbal.patterns = patterns.clone();
-            provenance.record(
-                "analysis.nonverbal.patterns",
-                origin.clone(),
-                json!(patterns),
-            );
-        }
+}
+
+fn apply_layer(
+    settings: &mut ResolvedSettings,
+    provenance: &mut ConfigProvenance,
+    layer: &SettingsLayer<'_>,
+) {
+    let mut writer = LayerWriter {
+        origin: &layer.origin,
+        provenance,
+    };
+
+    let (target, source) = (&mut settings.analysis, layer.analysis);
+    writer.set(
+        "analysis.long_wait_s",
+        &mut target.long_wait_s,
+        &source.long_wait_s,
+    );
+    writer.set(
+        "analysis.asr_prompt",
+        &mut target.asr_prompt,
+        &source.asr_prompt,
+    );
+    writer.set(
+        "analysis.retake_markers",
+        &mut target.retake_markers,
+        &source.retake_markers,
+    );
+    if let Some(aliases) = &source.reading_aliases {
+        writer.merge_aliases(&mut target.reading_aliases, aliases);
     }
-    if let Some(pause_override) = editing.pause {
-        match pause_override {
-            None => {
-                settings.editing.pause = PauseParams {
-                    min_s: None,
-                    max_s: None,
-                };
-                provenance.record("editing.pause.min_s", origin.clone(), json!(null));
-                provenance.record("editing.pause.max_s", origin.clone(), json!(null));
-            }
-            Some(pause) => {
-                if let Some(min_s) = pause.min_s {
-                    settings.editing.pause.min_s = min_s;
-                    provenance.record("editing.pause.min_s", origin.clone(), json!(min_s));
-                }
-                if let Some(max_s) = pause.max_s {
-                    settings.editing.pause.max_s = max_s;
-                    provenance.record("editing.pause.max_s", origin.clone(), json!(max_s));
-                }
-            }
-        }
-    }
-    if let Some(fade) = editing.fade {
-        if let Some(cut_in_ms) = fade.cut_in_ms {
-            settings.editing.fade.cut_in_ms = cut_in_ms;
-            provenance.record("editing.fade.cut_in_ms", origin.clone(), json!(cut_in_ms));
-        }
-        if let Some(cut_out_ms) = fade.cut_out_ms {
-            settings.editing.fade.cut_out_ms = cut_out_ms;
-            provenance.record("editing.fade.cut_out_ms", origin.clone(), json!(cut_out_ms));
-        }
-        if let Some(quiet_crossfade_ms) = fade.quiet_crossfade_ms {
-            settings.editing.fade.quiet_crossfade_ms = quiet_crossfade_ms;
-            provenance.record(
-                "editing.fade.quiet_crossfade_ms",
-                origin.clone(),
-                json!(quiet_crossfade_ms),
-            );
-        }
-        if let Some(nondialogue_crossfade_ms) = fade.nondialogue_crossfade_ms {
-            settings.editing.fade.nondialogue_crossfade_ms = nondialogue_crossfade_ms;
-            provenance.record(
-                "editing.fade.nondialogue_crossfade_ms",
-                origin.clone(),
-                json!(nondialogue_crossfade_ms),
-            );
-        }
-        if let Some(sounding_crossfade_ms) = fade.sounding_crossfade_ms {
-            settings.editing.fade.sounding_crossfade_ms = sounding_crossfade_ms;
-            provenance.record(
-                "editing.fade.sounding_crossfade_ms",
-                origin.clone(),
-                json!(sounding_crossfade_ms),
-            );
-        }
-    }
-    if let Some(voice) = editing.voice {
-        if let Some(target_lufs) = voice.target_lufs {
-            settings.editing.voice.target_lufs = target_lufs;
-            provenance.record(
-                "editing.voice.target_lufs",
-                origin.clone(),
-                json!(target_lufs),
-            );
-        }
-        if let Some(overlay_gain_db) = voice.overlay_gain_db {
-            settings.editing.voice.overlay_gain_db = overlay_gain_db;
-            provenance.record(
-                "editing.voice.overlay_gain_db",
-                origin.clone(),
-                json!(overlay_gain_db),
-            );
-        }
-    }
-    if let Some(se) = editing.se {
-        if let Some(continuous_onset) = se.continuous_onset {
-            settings.editing.se.continuous_onset = continuous_onset;
-            provenance.record(
-                "editing.se.continuous_onset",
-                origin.clone(),
-                json!(continuous_onset),
-            );
-        }
-    }
-    if let Some(local_voice_diff_lu) = qc.local_voice_diff_lu {
-        settings.qc.local_voice_diff_lu = local_voice_diff_lu;
-        provenance.record(
-            "qc.local_voice_diff_lu",
-            origin.clone(),
-            json!(local_voice_diff_lu),
+    if let Some(source) = &source.nonverbal {
+        let target = &mut target.nonverbal;
+        writer.set(
+            "analysis.nonverbal.labels",
+            &mut target.labels,
+            &source.labels,
+        );
+        writer.set("analysis.nonverbal.cues", &mut target.cues, &source.cues);
+        writer.set(
+            "analysis.nonverbal.tokens",
+            &mut target.tokens,
+            &source.tokens,
+        );
+        writer.set(
+            "analysis.nonverbal.patterns",
+            &mut target.patterns,
+            &source.patterns,
         );
     }
-    if let Some(cross_track_diff_lu) = qc.cross_track_diff_lu {
-        settings.qc.cross_track_diff_lu = cross_track_diff_lu;
-        provenance.record(
-            "qc.cross_track_diff_lu",
-            origin.clone(),
-            json!(cross_track_diff_lu),
+
+    let (target, source) = (&mut settings.editing, layer.editing);
+    if let Some(pause) = source.pause {
+        let source = pause.unwrap_or(PartialPauseParams {
+            min_s: Some(None),
+            max_s: Some(None),
+        });
+        writer.set(
+            "editing.pause.min_s",
+            &mut target.pause.min_s,
+            &source.min_s,
+        );
+        writer.set(
+            "editing.pause.max_s",
+            &mut target.pause.max_s,
+            &source.max_s,
         );
     }
+    if let Some(source) = &source.fade {
+        let target = &mut target.fade;
+        writer.set(
+            "editing.fade.cut_in_ms",
+            &mut target.cut_in_ms,
+            &source.cut_in_ms,
+        );
+        writer.set(
+            "editing.fade.cut_out_ms",
+            &mut target.cut_out_ms,
+            &source.cut_out_ms,
+        );
+        writer.set(
+            "editing.fade.quiet_crossfade_ms",
+            &mut target.quiet_crossfade_ms,
+            &source.quiet_crossfade_ms,
+        );
+        writer.set(
+            "editing.fade.nondialogue_crossfade_ms",
+            &mut target.nondialogue_crossfade_ms,
+            &source.nondialogue_crossfade_ms,
+        );
+        writer.set(
+            "editing.fade.sounding_crossfade_ms",
+            &mut target.sounding_crossfade_ms,
+            &source.sounding_crossfade_ms,
+        );
+    }
+    if let Some(source) = &source.voice {
+        let target = &mut target.voice;
+        writer.set(
+            "editing.voice.target_lufs",
+            &mut target.target_lufs,
+            &source.target_lufs,
+        );
+        writer.set(
+            "editing.voice.overlay_gain_db",
+            &mut target.overlay_gain_db,
+            &source.overlay_gain_db,
+        );
+    }
+    if let Some(source) = &source.se {
+        writer.set(
+            "editing.se.continuous_onset",
+            &mut target.se.continuous_onset,
+            &source.continuous_onset,
+        );
+    }
+
+    let (target, source) = (&mut settings.qc, layer.qc);
+    writer.set(
+        "qc.local_voice_diff_lu",
+        &mut target.local_voice_diff_lu,
+        &source.local_voice_diff_lu,
+    );
+    writer.set(
+        "qc.cross_track_diff_lu",
+        &mut target.cross_track_diff_lu,
+        &source.cross_track_diff_lu,
+    );
 }
 
 pub fn resolve_settings(
     preset: Preset,
-    profile_path_and_doc: Option<(&Path, &ProfileDocument)>,
-    work_path: Option<&Path>,
-    work_overrides: (
-        &PartialAnalysisParams,
-        &PartialEditingParams,
-        &PartialQcParams,
-    ),
-    default_retake_markers: Vec<String>,
+    profile: Option<SettingsLayer<'_>>,
+    work: SettingsLayer<'_>,
 ) -> Result<(ResolvedSettings, ConfigProvenance)> {
-    let mut settings = ResolvedSettings::from_preset(Preset::Default, default_retake_markers);
-    let mut provenance = ConfigProvenance::default();
-    record_defaults(&settings, &mut provenance);
-    apply_preset(preset, &mut settings, &mut provenance);
-
-    if let Some((profile_path, doc)) = profile_path_and_doc {
-        if doc.schema != PROFILE_SCHEMA_VERSION {
-            return Err(Error::value(format!(
-                "unsupported profile schema: {}",
-                doc.schema
-            )));
-        }
-        let origin = ValueOrigin::Profile(profile_path.to_path_buf());
-        apply_overrides(
-            &mut settings,
-            &mut provenance,
-            &origin,
-            &doc.analysis,
-            &doc.editing,
-            &doc.qc,
-        );
+    let mut settings = ResolvedSettings {
+        preset,
+        analysis: AnalysisParams::default(),
+        editing: EditingParams::default(),
+        qc: QcParams::default(),
+    };
+    let mut provenance = default_provenance(&settings);
+    let (analysis, editing) = preset.overrides();
+    let preset = SettingsLayer {
+        origin: ValueOrigin::Preset(preset),
+        analysis: &analysis,
+        editing: &editing,
+        qc: &PartialQcParams::default(),
+    };
+    for layer in [Some(preset), profile, Some(work)].iter().flatten() {
+        apply_layer(&mut settings, &mut provenance, layer);
     }
-
-    let work_origin = ValueOrigin::Work(
-        work_path
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("otohane.yaml")),
-    );
-    apply_overrides(
-        &mut settings,
-        &mut provenance,
-        &work_origin,
-        work_overrides.0,
-        work_overrides.1,
-        work_overrides.2,
-    );
-
     settings.validate()?;
     Ok((settings, provenance))
 }
@@ -887,8 +820,17 @@ pub fn resolve_settings(
 mod tests {
     use super::*;
 
-    fn markers() -> Vec<String> {
-        vec!["retake".into(), "again".into()]
+    fn work<'a>(
+        analysis: &'a PartialAnalysisParams,
+        editing: &'a PartialEditingParams,
+        qc: &'a PartialQcParams,
+    ) -> SettingsLayer<'a> {
+        SettingsLayer {
+            origin: ValueOrigin::Work("/work/otohane.yaml".into()),
+            analysis,
+            editing,
+            qc,
+        }
     }
 
     #[test]
@@ -899,14 +841,9 @@ mod tests {
             PartialQcParams::default(),
         );
 
-        let (def, def_prov) = resolve_settings(
-            Preset::Default,
-            None,
-            None,
-            (&empty.0, &empty.1, &empty.2),
-            markers(),
-        )
-        .expect("default preset");
+        let (def, def_prov) =
+            resolve_settings(Preset::Default, None, work(&empty.0, &empty.1, &empty.2))
+                .expect("default preset");
         assert_eq!(def.analysis.long_wait_s, 5.0);
         assert_eq!(
             def.editing.pause,
@@ -927,14 +864,9 @@ mod tests {
             Some(&ValueOrigin::Default)
         );
 
-        let (nar, nar_prov) = resolve_settings(
-            Preset::Narration,
-            None,
-            None,
-            (&empty.0, &empty.1, &empty.2),
-            markers(),
-        )
-        .expect("narration preset");
+        let (nar, nar_prov) =
+            resolve_settings(Preset::Narration, None, work(&empty.0, &empty.1, &empty.2))
+                .expect("narration preset");
         assert_eq!(nar.analysis.long_wait_s, 3.0);
         assert_eq!(nar.editing.pause.min_s, Some(0.35));
         assert_eq!(nar.editing.pause.max_s, Some(0.80));
@@ -952,14 +884,9 @@ mod tests {
             Some(&ValueOrigin::Default)
         );
 
-        let (dlg, dlg_prov) = resolve_settings(
-            Preset::Dialogue,
-            None,
-            None,
-            (&empty.0, &empty.1, &empty.2),
-            markers(),
-        )
-        .expect("dialogue preset");
+        let (dlg, dlg_prov) =
+            resolve_settings(Preset::Dialogue, None, work(&empty.0, &empty.1, &empty.2))
+                .expect("dialogue preset");
         assert_eq!(dlg.analysis.long_wait_s, 3.0);
         assert_eq!(dlg.editing.pause.min_s, Some(0.20));
         assert_eq!(dlg.editing.pause.max_s, Some(0.65));
@@ -974,14 +901,9 @@ mod tests {
             Some(&ValueOrigin::Default)
         );
 
-        let (asmr, asmr_prov) = resolve_settings(
-            Preset::Asmr,
-            None,
-            None,
-            (&empty.0, &empty.1, &empty.2),
-            markers(),
-        )
-        .expect("asmr preset");
+        let (asmr, asmr_prov) =
+            resolve_settings(Preset::Asmr, None, work(&empty.0, &empty.1, &empty.2))
+                .expect("asmr preset");
         assert_eq!(asmr.editing.fade.nondialogue_crossfade_ms, 200.0);
         assert_eq!(asmr.editing.fade.protection_radius_ms(), 100.0);
         assert_eq!(
@@ -1027,7 +949,7 @@ local_voice_diff_lu = 4.5
         let profile_path = Path::new("/studio/profile.toml");
         let work_path = Path::new("/work/otohane.yaml");
 
-        let mut work_aliases: Aliases = BTreeMap::new();
+        let mut work_aliases: ReadingAliases = BTreeMap::new();
         work_aliases.insert(
             "日本".into(),
             BTreeMap::from([("*".into(), "にほんご".into())]),
@@ -1064,10 +986,8 @@ local_voice_diff_lu = 4.5
 
         let (resolved, prov) = resolve_settings(
             Preset::Narration,
-            Some((profile_path, &profile)),
-            Some(work_path),
-            (&work_analysis, &work_editing, &work_qc),
-            markers(),
+            Some(profile.layer(profile_path)),
+            work(&work_analysis, &work_editing, &work_qc),
         )
         .expect("resolve settings");
 
@@ -1164,13 +1084,11 @@ unknown = true"#
         assert!(resolve_settings(
             Preset::Default,
             None,
-            None,
-            (
+            work(
                 &bad_analysis,
                 &PartialEditingParams::default(),
                 &PartialQcParams::default(),
-            ),
-            markers(),
+            )
         )
         .is_err());
 
@@ -1184,13 +1102,11 @@ unknown = true"#
         assert!(resolve_settings(
             Preset::Default,
             None,
-            None,
-            (
+            work(
                 &PartialAnalysisParams::default(),
                 &bad_overlay,
                 &PartialQcParams::default(),
-            ),
-            markers(),
+            )
         )
         .is_err());
 
@@ -1205,13 +1121,11 @@ unknown = true"#
             assert!(resolve_settings(
                 Preset::Default,
                 None,
-                None,
-                (
+                work(
                     &PartialAnalysisParams::default(),
                     &bad_fade,
                     &PartialQcParams::default(),
-                ),
-                markers(),
+                )
             )
             .is_err());
         }
@@ -1226,13 +1140,11 @@ unknown = true"#
         assert!(resolve_settings(
             Preset::Default,
             None,
-            None,
-            (
+            work(
                 &PartialAnalysisParams::default(),
                 &bad_pause,
                 &PartialQcParams::default(),
-            ),
-            markers(),
+            )
         )
         .is_err());
     }
@@ -1264,10 +1176,8 @@ target_lufs = -23.0
 
         let (resolved, prov) = resolve_settings(
             Preset::Narration,
-            Some((profile_path, &profile)),
-            Some(work_path),
-            (&work_analysis, &work_editing, &PartialQcParams::default()),
-            markers(),
+            Some(profile.layer(profile_path)),
+            work(&work_analysis, &work_editing, &PartialQcParams::default()),
         )
         .expect("resolve cleared settings");
 
@@ -1303,28 +1213,24 @@ target_lufs = -23.0
                 .expect("parse half null pause");
         assert!(resolve_settings(
             Preset::Narration,
-            Some((profile_path, &profile)),
-            Some(work_path),
-            (
+            Some(profile.layer(profile_path)),
+            work(
                 &PartialAnalysisParams::default(),
                 &half_null_pause,
                 &PartialQcParams::default(),
-            ),
-            markers(),
+            )
         )
         .is_err());
 
         // Omitting fields preserves inherited values.
         let (inherited, _) = resolve_settings(
             Preset::Narration,
-            Some((profile_path, &profile)),
-            Some(work_path),
-            (
+            Some(profile.layer(profile_path)),
+            work(
                 &PartialAnalysisParams::default(),
                 &PartialEditingParams::default(),
                 &PartialQcParams::default(),
             ),
-            markers(),
         )
         .expect("resolve inherited settings");
         assert_eq!(
@@ -1338,7 +1244,7 @@ target_lufs = -23.0
 
     #[test]
     fn empty_reading_aliases_surface_map_does_not_diverge_from_provenance() {
-        let mut aliases: Aliases = BTreeMap::new();
+        let mut aliases: ReadingAliases = BTreeMap::new();
         aliases.insert("日本".into(), BTreeMap::new());
         let analysis = PartialAnalysisParams {
             reading_aliases: Some(aliases),
@@ -1347,13 +1253,11 @@ target_lufs = -23.0
         let (resolved, prov) = resolve_settings(
             Preset::Default,
             None,
-            None,
-            (
+            work(
                 &analysis,
                 &PartialEditingParams::default(),
                 &PartialQcParams::default(),
             ),
-            markers(),
         )
         .expect("resolve empty inner reading_aliases");
         assert!(resolved.analysis.reading_aliases.is_empty());
