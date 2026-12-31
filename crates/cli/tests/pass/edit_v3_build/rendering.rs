@@ -3,7 +3,7 @@ use crate::support::{
     artifact_path, assert_fields, build_report, read_json as read, verified_pcm,
     write_json as write, JsonFields, LedgerMutator,
 };
-use otohane_io::audio::AudioReader;
+use otohane_io::audio::open_audio;
 use otohane_io::snapshot::hash_path;
 use serde_json::{json, Value};
 use std::fs;
@@ -21,7 +21,7 @@ fn ordinary_mono_voice_passes_input_check_and_renders_a_stereo_mix() {
     assert_eq!(mix.info.channels, 2);
 
     let raw_start = 36_000;
-    let mut source = AudioReader::open(&case.root.path().join("edit.wav")).unwrap();
+    let mut source = open_audio(&case.root.path().join("edit.wav")).unwrap();
     assert_eq!(source.info().channels, 1);
     source.seek_frame(raw_start).unwrap();
     let mut original = [0.0; 4_800];

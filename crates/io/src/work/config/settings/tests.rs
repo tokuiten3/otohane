@@ -1,6 +1,6 @@
 use super::*;
 use crate::test_wav::write_constant;
-use crate::work::test_support::write_track_decisions;
+use crate::work::test_support::{prepare_options, write_track_decisions};
 
 fn write_test_wav(path: &std::path::Path, frames: usize, amplitude: i32) {
     if let Some(parent) = path.parent() {
@@ -144,12 +144,7 @@ local_voice_diff_lu = 5.0
     let prepared = work
         .prepare_lane(
             &work.tracks[0],
-            crate::work::PrepareOptions {
-                clock_id: 1,
-                catalog_path: None,
-                catalog: &[],
-                sync_profile: None,
-            },
+            prepare_options(),
             &crate::work::PreparationContext::discover(),
         )
         .unwrap();
@@ -268,12 +263,7 @@ fn work_v1_four_stage_hashes_do_not_cross_invalidate() {
     let prepared_with_override = with_se_override
         .prepare_lane(
             &with_se_override.tracks[0],
-            crate::work::PrepareOptions {
-                clock_id: 1,
-                catalog_path: None,
-                catalog: &[],
-                sync_profile: None,
-            },
+            prepare_options(),
             &crate::work::PreparationContext::discover(),
         )
         .unwrap();
@@ -334,12 +324,7 @@ fn work_v1_four_stage_hashes_do_not_cross_invalidate() {
     let prepared_after_accept = reloaded
         .prepare_lane(
             &reloaded.tracks[0],
-            crate::work::PrepareOptions {
-                clock_id: 1,
-                catalog_path: None,
-                catalog: &[],
-                sync_profile: None,
-            },
+            prepare_options(),
             &crate::work::PreparationContext::discover(),
         )
         .unwrap();
@@ -440,10 +425,8 @@ fn work_v1_allows_per_track_and_per_speaker_audio_processed_and_txt_voices() {
         .prepare_lane(
             &lanes[0],
             crate::work::PrepareOptions {
-                clock_id: 1,
-                catalog_path: None,
-                catalog: &[],
                 sync_profile: Some(sync_profile),
+                ..prepare_options()
             },
             &context,
         )
@@ -454,9 +437,7 @@ fn work_v1_allows_per_track_and_per_speaker_audio_processed_and_txt_voices() {
             &lanes[1],
             crate::work::PrepareOptions {
                 clock_id: 2,
-                catalog_path: None,
-                catalog: &[],
-                sync_profile: None,
+                ..prepare_options()
             },
             &context,
         )
@@ -500,16 +481,7 @@ fn per_track_build_settings_bind_local_voice_diff_lu_but_not_cross_track_diff_lu
         let work = Work::load(root).unwrap();
         let context = crate::work::PreparationContext::discover();
         let lane_a = work
-            .prepare_lane(
-                &work.tracks[0].lanes()[0],
-                crate::work::PrepareOptions {
-                    clock_id: 1,
-                    catalog_path: None,
-                    catalog: &[],
-                    sync_profile: None,
-                },
-                &context,
-            )
+            .prepare_lane(&work.tracks[0].lanes()[0], prepare_options(), &context)
             .unwrap();
         (work.stage_hashes.build, lane_a.build_settings_sha256)
     };
@@ -601,12 +573,7 @@ fn adding_tr3_or_tr2_decisions_does_not_invalidate_tr1_analysis_config_or_snapsh
     let base_tr1_snap = base
         .prepare_lane(
             &base.tracks[0],
-            crate::work::PrepareOptions {
-                clock_id: 1,
-                catalog_path: None,
-                catalog: &[],
-                sync_profile: None,
-            },
+            prepare_options(),
             &crate::work::PreparationContext::discover(),
         )
         .unwrap()
@@ -626,12 +593,7 @@ fn adding_tr3_or_tr2_decisions_does_not_invalidate_tr1_analysis_config_or_snapsh
     let new_tr1_snap = with_tr3
         .prepare_lane(
             &with_tr3.tracks[0],
-            crate::work::PrepareOptions {
-                clock_id: 1,
-                catalog_path: None,
-                catalog: &[],
-                sync_profile: None,
-            },
+            prepare_options(),
             &crate::work::PreparationContext::discover(),
         )
         .unwrap()
@@ -672,12 +634,7 @@ fn load_build_work_detects_extends_profile_changes() {
     let prepared = work
         .prepare_lane(
             &work.tracks[0],
-            crate::work::PrepareOptions {
-                clock_id: 1,
-                catalog_path: None,
-                catalog: &[],
-                sync_profile: None,
-            },
+            prepare_options(),
             &crate::work::PreparationContext::discover(),
         )
         .unwrap();

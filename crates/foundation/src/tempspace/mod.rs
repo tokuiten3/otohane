@@ -268,7 +268,6 @@ fn ensure_private_temp_dir(path: PathBuf) -> io::Result<PathBuf> {
             ),
         ));
     }
-    // Earlier releases created this directory with the default umask.
     if meta.mode() & 0o777 != 0o700 {
         crate::platform::private_mode(&path, 0o700)?;
     }

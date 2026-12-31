@@ -135,7 +135,7 @@ timeline:
             .collect::<Vec<_>>(),
         [0.75, -0.75, -0.75]
     );
-    let mut audio = otohane_io::audio::AudioReader::open(&path.join("soundcraft/se.wav")).unwrap();
+    let mut audio = otohane_io::audio::open_audio(&path.join("soundcraft/se.wav")).unwrap();
     for (frame, expected) in [
         (
             1000,

@@ -545,7 +545,7 @@ fn synthetic_recorded_work_completes_one_workflow_pass() {
     )
     .unwrap();
     let pcm = |path: &Path| {
-        let mut reader = otohane_io::audio::AudioReader::open(path).unwrap();
+        let mut reader = otohane_io::audio::open_audio(path).unwrap();
         let info = reader.info();
         let mut samples = vec![0.0; info.frames as usize * info.channels as usize];
         assert_eq!(

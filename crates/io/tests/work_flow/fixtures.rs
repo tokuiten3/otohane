@@ -83,7 +83,11 @@ pub(super) fn catalog_entry(id: &str, path: &Path) -> CatalogEntry {
         sha256: format!("{:x}", Sha256::digest(fs::read(path).unwrap())),
         rate: 48000,
         channels: 2,
-        frames: 4800,
+        frames: otohane_audio::media::audio_io::sound_info(path)
+            .unwrap()
+            .frames
+            .try_into()
+            .unwrap(),
     }
 }
 
@@ -106,23 +110,16 @@ pub(super) fn prepare_build_track(
 }
 
 pub(super) fn two_track_catalog(root: &Path) -> Vec<CatalogEntry> {
-    let paths = [
-        "voice01",
-        "voice02",
-        "shared",
-        "exclusive1",
-        "exclusive2",
-        "unused",
-    ]
-    .map(|name| {
-        let path = root.join(format!("{name}.wav"));
-        wav(&path, 4800);
-        path
-    });
-    paths
+    for voice in ["voice01", "voice02"] {
+        wav(&root.join(format!("{voice}.wav")), 4800);
+    }
+    ["shared", "exclusive1", "exclusive2", "unused"]
         .into_iter()
-        .zip(["shared", "exclusive1", "exclusive2", "unused"])
-        .map(|(path, id)| catalog_entry(id, &path))
+        .map(|id| {
+            let path = root.join(format!("{id}.wav"));
+            wav(&path, 4800);
+            catalog_entry(id, &path)
+        })
         .collect()
 }
 

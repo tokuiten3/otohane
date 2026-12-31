@@ -66,7 +66,7 @@ fn probe_duration(encoder: &Path, media: &Path) -> io::Result<f64> {
 
 // Video-indexed listeners drop audio past the last whole second, so the picture always covers it.
 pub(super) fn encode_wav_mp4(encoder: &Path, wav: &Path, mp4: &Path) -> io::Result<f64> {
-    let info = AudioReader::open(wav)?.info();
+    let info = open_audio(wav)?.info();
     let seconds = info.frames.div_ceil(u64::from(info.sample_rate));
     let scratch = scratch_dir()?;
     let mut source = OsString::from("file:");

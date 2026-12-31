@@ -6,7 +6,7 @@ use std::{
 };
 
 use otohane_io::{
-    audio::{with_verified_audio, AudioInfo, AudioReader},
+    audio::{open_audio, with_verified_audio, AudioInfo, AudioReader},
     build_artifacts::BuildId,
     edit_v3::decode_edit_v3,
     filesystem::publish_directory,
@@ -209,7 +209,7 @@ fn media_spec(
         .get(id)
         .cloned()
         .ok_or_else(|| invalid(format!("pack media {id} is missing")))?;
-    let actual = AudioReader::open(&path)?.info();
+    let actual = open_audio(&path)?.info();
     matches_declared(id, declared, actual)?;
     Ok(MediaSpec {
         wav_sha256: wav_sha256.into(),

@@ -1208,7 +1208,6 @@ target_lufs = -23.0
         assert_eq!(prov.origin_of("editing.pause.min_s"), Some(&work_origin));
         assert_eq!(prov.origin_of("editing.pause.max_s"), Some(&work_origin));
 
-        // Partial null clearing on pause must fail validation instead of inheriting the other bound.
         let half_null_pause: PartialEditingParams =
             serde_json::from_value(json!({ "pause": { "min_s": null } }))
                 .expect("parse half null pause");
@@ -1223,7 +1222,6 @@ target_lufs = -23.0
         )
         .is_err());
 
-        // Omitting fields preserves inherited values.
         let (inherited, _) = resolve_settings(
             Preset::Narration,
             Some(profile.layer(profile_path)),

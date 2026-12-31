@@ -690,7 +690,7 @@ impl Work {
 mod prepare_regression_tests {
     use super::*;
     use crate::test_wav::write_constant;
-    use crate::work::test_support::write_track_decisions;
+    use crate::work::test_support::{prepare_options, write_track_decisions};
     use otohane_plan::edit::SeOverride;
 
     #[test]
@@ -735,12 +735,7 @@ mod prepare_regression_tests {
             let work = Work::load(root).unwrap();
             work.prepare_lane(
                 &work.tracks[0],
-                PrepareOptions {
-                    clock_id: 1,
-                    catalog_path: None,
-                    catalog: &[],
-                    sync_profile: None,
-                },
+                prepare_options(),
                 &PreparationContext::discover(),
             )
         };
@@ -897,12 +892,7 @@ mod prepare_regression_tests {
         let prepared1 = work1
             .prepare_lane(
                 &work1.tracks[0],
-                PrepareOptions {
-                    clock_id: 1,
-                    catalog_path: None,
-                    catalog: &[],
-                    sync_profile: None,
-                },
+                prepare_options(),
                 &PreparationContext::discover(),
             )
             .unwrap();
@@ -916,12 +906,7 @@ mod prepare_regression_tests {
         let prepared2 = work2
             .prepare_lane(
                 &work2.tracks[0],
-                PrepareOptions {
-                    clock_id: 1,
-                    catalog_path: None,
-                    catalog: &[],
-                    sync_profile: None,
-                },
+                prepare_options(),
                 &PreparationContext::discover(),
             )
             .unwrap();
@@ -1040,12 +1025,7 @@ mod prepare_regression_tests {
         let prepared = work
             .prepare_lane(
                 &work.tracks[0].lanes()[0],
-                PrepareOptions {
-                    clock_id: 1,
-                    catalog_path: None,
-                    catalog: &[],
-                    sync_profile: None,
-                },
+                prepare_options(),
                 &PreparationContext::discover(),
             )
             .unwrap();
@@ -1125,12 +1105,7 @@ mod prepare_regression_tests {
         let prepared = work
             .prepare_lane(
                 &work.tracks[0],
-                PrepareOptions {
-                    clock_id: 1,
-                    catalog_path: None,
-                    catalog: &[],
-                    sync_profile: None,
-                },
+                prepare_options(),
                 &PreparationContext::discover(),
             )
             .unwrap();
@@ -1199,12 +1174,7 @@ mod prepare_regression_tests {
             let work = Work::load(root).unwrap();
             work.prepare_lane(
                 &work.tracks[0],
-                PrepareOptions {
-                    clock_id: 1,
-                    catalog_path: None,
-                    catalog: &[],
-                    sync_profile: None,
-                },
+                prepare_options(),
                 &PreparationContext::discover(),
             )
         };

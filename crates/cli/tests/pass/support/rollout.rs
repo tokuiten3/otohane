@@ -1,7 +1,7 @@
 use std::{fs, path::Path};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
-use otohane_io::audio::AudioReader;
+use otohane_io::audio::open_audio;
 use serde_json::{json, Value};
 
 const RETURN_RATE: u32 = 24_000;
@@ -19,7 +19,7 @@ pub(crate) struct View<'a> {
 }
 
 pub(crate) fn returned_wav(media: &Path, [start, end]: [f64; 2]) -> Vec<u8> {
-    let mut reader = AudioReader::open(media).unwrap();
+    let mut reader = open_audio(media).unwrap();
     let info = reader.info();
     let channels = info.channels as usize;
     let step = (info.sample_rate / RETURN_RATE) as usize;

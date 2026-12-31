@@ -36,7 +36,7 @@ fn assert_manifest_records(rendered: &ProgramRender, output: &Path) -> serde_jso
 #[test]
 #[ignore = "requires the real headless SoundCraft CLI"]
 fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
-    use otohane_io::audio::{read_verified_pcm24, AudioReader};
+    use otohane_io::audio::{open_audio, read_verified_pcm24};
     use otohane_plan::measurement::MeasurementState;
     use otohane_render::{
         dialogue_qc::DialogueEvidence,
@@ -137,9 +137,8 @@ fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
         .iter()
         .find(|medium| medium.media_id == region.media_id)
         .unwrap();
-    let mut media =
-        AudioReader::open(&panned_path.join("soundcraft/session").join(&baked.path)).unwrap();
-    let mut stem = AudioReader::open(&panned_path.join("soundcraft/se.wav")).unwrap();
+    let mut media = open_audio(&panned_path.join("soundcraft/session").join(&baked.path)).unwrap();
+    let mut stem = open_audio(&panned_path.join("soundcraft/se.wav")).unwrap();
     media.seek_frame(region.offset as u64).unwrap();
     stem.seek_frame(region.start as u64).unwrap();
     let mut source = vec![0.0; 2 * region.length as usize];
@@ -279,7 +278,7 @@ fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
     let left = |frame: usize| pcm.samples[frame * 2];
     assert_eq!(left(5900), 0.0);
     let read_sample = |path: &Path, offset, pcm: &mut [f64]| {
-        let mut reader = AudioReader::open(path).unwrap();
+        let mut reader = open_audio(path).unwrap();
         reader.seek_frame(offset).unwrap();
         assert_eq!(reader.read_frames(pcm).unwrap(), 1);
     };

@@ -4,7 +4,7 @@ use std::{
 };
 
 use otohane_dsp::{ncc::Workspace, resample::FilterDesign};
-use otohane_io::audio::AudioReader;
+use otohane_io::audio::{open_audio, AudioReader};
 
 use crate::util::{dbfs, invalid};
 
@@ -58,7 +58,7 @@ fn read_mono(reader: &mut AudioReader, start: i64, frames: usize) -> io::Result<
 pub(super) fn decode_chunk(wav: &[u8]) -> io::Result<Mono> {
     let mut file = super::scratch_file()?;
     file.write_all(wav)?;
-    let mut reader = AudioReader::open_file(file)?;
+    let mut reader = AudioReader::open(file)?;
     let info = reader.info();
     let samples = read_mono(&mut reader, 0, info.frames as usize)?;
     if samples.is_empty() || samples.iter().any(|sample| !sample.is_finite()) {
@@ -106,7 +106,7 @@ pub(super) fn compare(
     chunk: &Mono,
     min_ncc: f64,
 ) -> io::Result<Result<WaveformMatch, String>> {
-    let mut reader = AudioReader::open(reference)?;
+    let mut reader = open_audio(reference)?;
     let rate = reader.info().sample_rate;
     let source_rate = f64::from(rate);
     let chunk_rate = f64::from(chunk.sample_rate);

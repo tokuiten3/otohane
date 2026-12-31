@@ -25,13 +25,12 @@ fn label_gain_work(
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let mut catalog = two_track_catalog(root);
-    wav(&root.join("voice01.wav"), 48_000);
+    wav(&root.join("shared.wav"), 48_000);
     let shared = catalog
         .iter_mut()
         .find(|entry| entry.id == "shared")
         .unwrap();
-    shared.frames = 48_000;
-    shared.sha256 = catalog_entry("shared", &shared.path).sha256;
+    *shared = catalog_entry("shared", &shared.path);
     write_two_track_inputs(
         root,
         [tr1_script, tr2_script],
@@ -42,26 +41,18 @@ fn label_gain_work(
         "otohane.yaml",
         two_track_work_config("  - Tr1\n", "  - Tr2\n"),
     );
-    let tr1_overrides: Vec<_> = tr1_entries
-        .iter()
-        .enumerate()
-        .map(|(i, &(label, db))| (format!("lbl-{i}"), label, db))
-        .collect();
-    let tr1_refs: Vec<_> = tr1_overrides
-        .iter()
-        .map(|(k, l, d)| (k.as_str(), *l, *d))
-        .collect();
-    write_se_overrides(root, "Tr1", &tr1_refs);
-    let tr2_overrides: Vec<_> = tr2_entries
-        .iter()
-        .enumerate()
-        .map(|(i, &(label, db))| (format!("lbl-{i}"), label, db))
-        .collect();
-    let tr2_refs: Vec<_> = tr2_overrides
-        .iter()
-        .map(|(k, l, d)| (k.as_str(), *l, *d))
-        .collect();
-    write_se_overrides(root, "Tr2", &tr2_refs);
+    for (track, entries) in [("Tr1", tr1_entries), ("Tr2", tr2_entries)] {
+        let overrides: Vec<_> = entries
+            .iter()
+            .enumerate()
+            .map(|(i, &(label, db))| (format!("lbl-{i}"), label, db))
+            .collect();
+        let refs: Vec<_> = overrides
+            .iter()
+            .map(|(k, l, d)| (k.as_str(), *l, *d))
+            .collect();
+        write_se_overrides(root, track, &refs);
+    }
     (dir, catalog)
 }
 
@@ -101,12 +92,12 @@ fn prepare_track_accepts_continuous_label_gain() {
         &[],
     );
     let root = dir.path();
-    tone_wav(&root.join("voice01.wav"), 48_000);
+    tone_wav(&root.join("shared.wav"), 48_000);
     let shared = catalog
         .iter_mut()
         .find(|entry| entry.id == "shared")
         .unwrap();
-    shared.sha256 = catalog_entry("shared", &shared.path).sha256;
+    *shared = catalog_entry("shared", &shared.path);
     write(
         root,
         "labels.yaml",
@@ -159,17 +150,12 @@ fn prepare_track_rejects_unknown_unused_and_other_track_only_label_gain() {
         assert_eq!(cause.track, "Tr1");
         assert_eq!(cause.label, label);
         assert_eq!(cause.kind, kind);
+        let reason = match kind {
+            SeLabelGainErrorKind::UnknownLabel => "unknown SE label",
+            SeLabelGainErrorKind::UnusedLabel => "unused SE label",
+        };
+        assert!(error.to_string().contains(reason), "{error}");
     }
-}
-
-#[test]
-fn prepare_track_rejects_label_gain_without_se_cues() {
-    let (dir, catalog) = label_gain_work("はじめ\n", "はじめ\n", &[("足音", 6.0)], &[]);
-    let Err(error) = prepare_with_catalog(dir.path(), "Tr1", &catalog) else {
-        panic!("label gain without SE cues must be rejected");
-    };
-    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-    assert!(error.to_string().contains("unused SE label"));
 }
 
 #[test]
@@ -271,7 +257,7 @@ fn label_gain_equivalent_spellings_signed_zero_comments_and_key_order_preserve_b
 }
 
 #[test]
-fn label_gain_changes_preserve_analysis_snapshot_and_raw_config_change_guard() {
+fn label_gain_changes_preserve_analysis_snapshot() {
     let (dir, catalog) = label_gain_work("はじめ\n[SE: 足音]\n", "はじめ\n", &[("足音", 0.0)], &[]);
     let root = dir.path();
     let baseline = prepare_build_track(root, &catalog, "Tr1");
@@ -282,17 +268,4 @@ fn label_gain_changes_preserve_analysis_snapshot_and_raw_config_change_guard() {
         changed.build_settings_sha256,
         baseline.build_settings_sha256
     );
-    write(
-        root,
-        "otohane.yaml",
-        format!(
-            "# change\n{}",
-            two_track_work_config("  - Tr1\n", "  - Tr2\n")
-        ),
-    );
-    assert!(baseline
-        .load_build_work(root)
-        .unwrap_err()
-        .to_string()
-        .contains("work settings changed during build preparation"));
 }

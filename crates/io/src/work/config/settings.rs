@@ -3,7 +3,10 @@ use crate::{
     filesystem::resolve_input,
     invalid,
     settings_hash::{domain_hash, settings_hash},
-    work::{load_track_decisions, Role, Work, WorkMode},
+    work::{
+        document::{AudioSpec, TrackOverrides},
+        load_track_decisions, Role, Work, WorkMode,
+    },
 };
 use otohane_foundation::config::{ResolvedSettings, StageHashes};
 use otohane_plan::{
@@ -23,6 +26,47 @@ const STAGE_BUILD_DOMAIN: &[u8] = b"otohane.stage-hash.build.v1\0";
 const STAGE_QC_DOMAIN: &[u8] = b"otohane.stage-hash.qc.v1\0";
 const V1_TRACK_BUILD_SETTINGS_DOMAIN: &[u8] = b"otohane-build-settings-v3-track\0";
 const INPUT_ONLY_SETTINGS_DOMAIN: &[u8] = b"otohane-build-settings-input-only-v2\0";
+
+fn unique_track<'a>(raw: &'a RawWorkV1, name: &str) -> io::Result<&'a TrackOverrides> {
+    let mut tracks = raw.tracks.iter().filter(|track| track.id == name);
+    let track = tracks.next().ok_or_else(|| invalid("unknown track"))?;
+    if tracks.next().is_some() {
+        return Err(invalid("duplicate track"));
+    }
+    Ok(track)
+}
+
+fn project_audio<T>(
+    raw: &RawWorkV1,
+    common: &AudioSpec,
+    track: &TrackOverrides,
+    project: impl Fn(AudioSpec) -> T,
+) -> (Option<T>, BTreeMap<String, T>) {
+    let voices = track.voice_specs(common, &raw.cast);
+    if voices.is_empty() {
+        (
+            Some(project(common.clone().overlay(track.audio.as_ref()))),
+            BTreeMap::new(),
+        )
+    } else {
+        (
+            None,
+            voices
+                .into_iter()
+                .map(|(speaker, audio)| (speaker, project(audio)))
+                .collect(),
+        )
+    }
+}
+
+fn build_inputs(audio: AudioSpec) -> (Option<String>, Option<String>, Option<f64>, Option<String>) {
+    (
+        audio.processed,
+        audio.delivery,
+        audio.reference_lufs,
+        audio.recording_session,
+    )
+}
 
 pub(super) fn v1_analysis_hash(
     raw: &RawWorkV1,
@@ -45,28 +89,10 @@ pub(super) fn v1_analysis_config_for_track(
     decisions: &BTreeMap<String, TrackDecisions>,
 ) -> io::Result<ContentHash> {
     let common = raw.audio.clone().unwrap_or_default();
-    let mut found = None;
-    for track in &raw.tracks {
-        if track.id == track_name {
-            if found.is_some() {
-                return Err(invalid("duplicate track"));
-            }
-            found = Some(track);
-        }
-    }
-    let track = found.ok_or_else(|| invalid("unknown track"))?;
+    let track = unique_track(raw, track_name)?;
     let script = track.script.clone().apply(raw.script.clone());
-    let voices_map = track.voice_specs(&common, &raw.cast);
-    let (audio_analysis, voices_analysis) = if voices_map.is_empty() {
-        let base = common.clone().overlay(track.audio.as_ref());
-        (Some((base.edit, base.marker)), BTreeMap::new())
-    } else {
-        let per_speaker = voices_map
-            .into_iter()
-            .map(|(speaker, audio)| (speaker, (audio.edit, audio.marker)))
-            .collect();
-        (None, per_speaker)
-    };
+    let (audio_analysis, voices_analysis) =
+        project_audio(raw, &common, track, |audio| (audio.edit, audio.marker));
     let recording_dialogue_sha256 = decisions
         .get(track_name)
         .and_then(|d| d.script_bindings.recording_dialogue_sha256.as_deref());
@@ -117,35 +143,7 @@ pub(super) fn v1_stage_hashes(
     let mut build_tracks = Vec::with_capacity(raw.tracks.len());
     for track in &raw.tracks {
         let id = track.id.as_str();
-        let voices_map = track.voice_specs(&common, &raw.cast);
-        let (audio_build, voices_build) = if voices_map.is_empty() {
-            let base = common.clone().overlay(track.audio.as_ref());
-            (
-                Some((
-                    base.processed,
-                    base.delivery,
-                    base.reference_lufs,
-                    base.recording_session,
-                )),
-                BTreeMap::new(),
-            )
-        } else {
-            let per_speaker = voices_map
-                .into_iter()
-                .map(|(speaker, audio)| {
-                    (
-                        speaker,
-                        (
-                            audio.processed,
-                            audio.delivery,
-                            audio.reference_lufs,
-                            audio.recording_session,
-                        ),
-                    )
-                })
-                .collect();
-            (None, per_speaker)
-        };
+        let (audio_build, voices_build) = project_audio(raw, &common, track, build_inputs);
         let overlay = track
             .overlay_gain_db
             .unwrap_or(resolved.editing.voice.overlay_gain_db);
@@ -219,45 +217,8 @@ fn v1_build_settings_for_track(
     used_labels: &BTreeSet<String>,
 ) -> io::Result<ContentHash> {
     let common = raw.audio.clone().unwrap_or_default();
-    let mut found = None;
-    for track in &raw.tracks {
-        if track.id == track_name {
-            if found.is_some() {
-                return Err(invalid("duplicate track"));
-            }
-            found = Some(track);
-        }
-    }
-    let track = found.ok_or_else(|| invalid("unknown track"))?;
-    let voices_map = track.voice_specs(&common, &raw.cast);
-    let (audio_build, voices_build) = if voices_map.is_empty() {
-        let base = common.clone().overlay(track.audio.as_ref());
-        (
-            Some((
-                base.processed,
-                base.delivery,
-                base.reference_lufs,
-                base.recording_session,
-            )),
-            BTreeMap::new(),
-        )
-    } else {
-        let per_speaker = voices_map
-            .into_iter()
-            .map(|(speaker, audio)| {
-                (
-                    speaker,
-                    (
-                        audio.processed,
-                        audio.delivery,
-                        audio.reference_lufs,
-                        audio.recording_session,
-                    ),
-                )
-            })
-            .collect();
-        (None, per_speaker)
-    };
+    let track = unique_track(raw, track_name)?;
+    let (audio_build, voices_build) = project_audio(raw, &common, track, build_inputs);
     let overlay = track
         .overlay_gain_db
         .unwrap_or(resolved.editing.voice.overlay_gain_db);

@@ -1,5 +1,5 @@
 use super::{invalid, io, Path};
-use otohane_io::audio::AudioReader;
+use otohane_io::audio::{open_audio, AudioReader};
 use std::collections::VecDeque;
 
 const FIR: [f32; 31] = [
@@ -46,7 +46,7 @@ pub(super) struct Audio {
 
 impl Audio {
     pub fn open(path: &Path) -> io::Result<Self> {
-        let reader = AudioReader::open(path)?;
+        let reader = open_audio(path)?;
         let info = reader.info();
         if info.sample_rate != 48000 || !matches!(info.channels, 1 | 2) {
             return Err(invalid("expected 48 kHz mono or stereo"));

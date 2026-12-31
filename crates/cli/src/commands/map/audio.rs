@@ -8,7 +8,7 @@ use otohane_dsp::{
 };
 use otohane_io::{
     audio::AudioReader,
-    envelope_levels::{measure, read_verified_levels, EnvelopeKey, EnvelopeLevels, EnvelopeRole},
+    envelope_levels::{measure, read_verified_levels, EnvelopeKey, EnvelopeLevels},
     observation_cache::ObservationCache,
 };
 use otohane_plan::{decisions::SourceBinding, edit_v3::SpliceEdgeLevels, snapshot::ContentHash};
@@ -65,15 +65,7 @@ impl Envelope {
         cache: &ObservationCache,
     ) -> io::Result<(Self, Option<EnvelopeLevels>)> {
         let info = reader.info();
-        let key = EnvelopeKey {
-            source_sha256: sha,
-            audio_role: EnvelopeRole::Edit,
-            sample_rate: info.sample_rate,
-            channels: info.channels,
-            frames: info.frames,
-            window_frames: window_frames(info.sample_rate) as u32,
-            method_sha256: otohane_io::envelope_levels::method_identity(),
-        };
+        let key = EnvelopeKey::new(sha, info, window_frames(info.sample_rate) as u32);
         if let Some(levels) = cache.load_envelope(&key) {
             return Ok((Self::from_levels(&levels, frames)?, None));
         }
@@ -100,7 +92,7 @@ impl Envelope {
 
     pub(crate) fn from_levels(raw: &EnvelopeLevels, frames: i64) -> io::Result<Self> {
         let key = raw.key();
-        if frames < 0 || key.frames != frames as u64 || !raw.validate() {
+        if frames < 0 || key.frames != frames as u64 {
             return Err(invalid("原音の形式が編集台帳と一致しません"));
         }
         Self::from_dbfs(raw.max_channel_dbfs(), key.window_frames as usize, frames)

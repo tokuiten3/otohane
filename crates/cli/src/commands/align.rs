@@ -10,7 +10,7 @@ use std::{
 use otohane_dsp::ctc::{forced_align, Emission, WindowOutcome};
 use otohane_foundation::tempspace::resolve_temp_root;
 use otohane_io::{
-    audio::{AudioInfo, AudioReader},
+    audio::{open_audio, AudioInfo},
     snapshot::hash_path,
 };
 use otohane_perception::{
@@ -272,7 +272,7 @@ fn prepare_48k_audio(
     scratch: &Path,
     sha256: String,
 ) -> io::Result<(PathBuf, AlignmentSource)> {
-    if let Ok(reader) = AudioReader::open(audio) {
+    if let Ok(reader) = open_audio(audio) {
         let info = reader.info();
         if info.sample_rate == 48_000 && matches!(info.channels, 1 | 2) {
             return Ok((audio.to_owned(), describe_source(sha256, info)?));
@@ -314,7 +314,7 @@ fn prepare_48k_audio(
         &AtomicBool::new(false),
     )
     .map_err(|error| invalid(format!("FFmpeg による 48 kHz 変換に失敗しました ({error})")))?;
-    let reader = AudioReader::open(&prepared)?;
+    let reader = open_audio(&prepared)?;
     Ok((prepared, describe_source(sha256, reader.info())?))
 }
 

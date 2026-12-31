@@ -1,5 +1,6 @@
 use crate::envelope_levels::{
-    EnvelopeKey, EnvelopeLevels, EnvelopeRole, WindowLevels, ENVELOPE_SCHEMA, MAX_ENVELOPE_WINDOWS,
+    method_identity, EnvelopeKey, EnvelopeLevels, WindowLevels, ENVELOPE_SCHEMA,
+    MAX_ENVELOPE_WINDOWS,
 };
 use otohane_dsp::synchronization::{DetectorVersion, SyncProfile, SyncReport};
 use otohane_foundation::{platform::has_no_link_component, single_flight::SingleFlight};
@@ -21,7 +22,6 @@ const SYNC_SCHEMA: u32 = 1;
 const SYNC_METHOD_VERSION: u32 = 1;
 
 static SYNC_HITS: AtomicU64 = AtomicU64::new(0);
-static SYNC_MISSES: AtomicU64 = AtomicU64::new(0);
 static SYNC_MEASUREMENTS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone)]
@@ -33,32 +33,27 @@ pub struct ObservationCache {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CacheSource {
-    Disk,
-    Memory,
+    Cached,
     Measured,
 }
 
 impl ObservationCache {
     pub fn discover() -> Self {
-        Self {
-            root: observation_root().ok(),
-            envelopes: Arc::new(SingleFlight::default()),
-            syncs: Arc::new(SingleFlight::default()),
-        }
+        Self::with_root(observation_root().ok())
     }
 
     pub fn disabled() -> Self {
-        Self {
-            root: None,
-            envelopes: Arc::new(SingleFlight::default()),
-            syncs: Arc::new(SingleFlight::default()),
-        }
+        Self::with_root(None)
     }
 
     #[doc(hidden)]
     pub fn with_root_for_testing(root: PathBuf) -> Self {
+        Self::with_root(normalize_cache_path(&root).ok())
+    }
+
+    fn with_root(root: Option<PathBuf>) -> Self {
         Self {
-            root: normalize_cache_path(&root).ok(),
+            root,
             envelopes: Arc::new(SingleFlight::default()),
             syncs: Arc::new(SingleFlight::default()),
         }
@@ -76,7 +71,7 @@ impl ObservationCache {
     pub fn load_envelope(&self, key: &EnvelopeKey) -> Option<Arc<EnvelopeLevels>> {
         let path = self.envelope_path(key)?;
         let size = envelope_size(key)?;
-        let levels = load_entry(&path, size, |bytes| parse_envelope(bytes, key).ok())?;
+        let levels = load_entry(&path, size, |bytes| parse_envelope(bytes, key))?;
         crate::envelope_levels::record_hit();
         Some(Arc::new(levels))
     }
@@ -87,7 +82,7 @@ impl ObservationCache {
         measure: impl FnOnce() -> io::Result<EnvelopeLevels>,
     ) -> io::Result<(Arc<EnvelopeLevels>, CacheSource)> {
         if let Some(levels) = self.load_envelope(&key) {
-            return Ok((levels, CacheSource::Disk));
+            return Ok((levels, CacheSource::Cached));
         }
         let mut measured = false;
         let levels = self.envelopes.get_or_try_init(key, || {
@@ -99,28 +94,18 @@ impl ObservationCache {
             Ok((levels, CacheSource::Measured))
         } else {
             crate::envelope_levels::record_hit();
-            Ok((levels, CacheSource::Memory))
+            Ok((levels, CacheSource::Cached))
         }
     }
 
     pub fn store_envelope(&self, levels: &EnvelopeLevels) -> io::Result<()> {
-        if !levels.validate() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid envelope observation",
-            ));
-        }
         let Some(path) = self.envelope_path(levels.key()) else {
             return Ok(());
         };
         let bytes = serialize_envelope(levels);
         write_cache_file(&path, &bytes, bytes.len(), |candidate| {
-            parse_envelope(candidate, levels.key()).is_ok()
+            parse_envelope(candidate, levels.key()).is_some()
         })
-    }
-
-    pub fn store_envelope_nonfatal(&self, levels: &EnvelopeLevels) {
-        let _ = self.store_envelope(levels);
     }
 
     pub(crate) fn load_or_measure_sync(
@@ -130,19 +115,18 @@ impl ObservationCache {
         measure: impl FnOnce() -> io::Result<SyncReport>,
     ) -> io::Result<(SyncReport, CacheSource)> {
         if let Some(report) = self.load_sync(key, profile) {
-            return Ok((report, CacheSource::Disk));
+            return Ok((report, CacheSource::Cached));
         }
         let mut measured = false;
         let report = self.syncs.get_or_try_init(key, || {
             measured = true;
-            record_sync_miss();
             measure()
         })?;
         if measured {
             Ok((report.as_ref().clone(), CacheSource::Measured))
         } else {
             SYNC_HITS.fetch_add(1, Ordering::Relaxed);
-            Ok((report.as_ref().clone(), CacheSource::Memory))
+            Ok((report.as_ref().clone(), CacheSource::Cached))
         }
     }
 
@@ -263,14 +247,12 @@ fn envelope_key_digest(key: &EnvelopeKey) -> ContentHash {
     let mut hash = Sha256::new();
     hash.update(b"otohane.envelope-cache-key.v1\0");
     hash.update(key.source_sha256.as_bytes());
-    hash.update(match key.audio_role {
-        EnvelopeRole::Edit => b"edit\0",
-    });
+    hash.update(b"edit\0");
     hash.update(key.sample_rate.to_le_bytes());
     hash.update(key.channels.to_le_bytes());
     hash.update(key.frames.to_le_bytes());
     hash.update(key.window_frames.to_le_bytes());
-    hash.update(key.method_sha256.as_bytes());
+    hash.update(method_identity().as_bytes());
     hash.into()
 }
 
@@ -292,12 +274,6 @@ fn observation_root() -> io::Result<PathBuf> {
 }
 
 fn normalize_cache_path(path: &Path) -> io::Result<PathBuf> {
-    if fs::symlink_metadata(path).is_ok_and(|meta| otohane_foundation::platform::link(&meta)) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "observation cache root must not be a symlink",
-        ));
-    }
     let mut current = path;
     let mut missing = Vec::new();
     let canonical = loop {
@@ -445,10 +421,8 @@ fn append_envelope_header(out: &mut Vec<u8>, key: &EnvelopeKey, count: u64) {
     out.extend_from_slice(&ENVELOPE_SCHEMA.to_le_bytes());
     out.extend_from_slice(envelope_key_digest(key).as_bytes());
     out.extend_from_slice(key.source_sha256.as_bytes());
-    out.extend_from_slice(key.method_sha256.as_bytes());
-    out.push(match key.audio_role {
-        EnvelopeRole::Edit => 1,
-    });
+    out.extend_from_slice(method_identity().as_bytes());
+    out.push(1);
     out.extend_from_slice(&key.sample_rate.to_le_bytes());
     out.extend_from_slice(&key.channels.to_le_bytes());
     out.extend_from_slice(&key.frames.to_le_bytes());
@@ -483,74 +457,56 @@ fn serialize_envelope(levels: &EnvelopeLevels) -> Vec<u8> {
     out
 }
 
-fn parse_envelope(bytes: &[u8], key: &EnvelopeKey) -> Result<EnvelopeLevels, ()> {
-    if envelope_size(key) != Some(bytes.len()) || !bytes.starts_with(ENVELOPE_MAGIC) {
-        return Err(());
+fn parse_envelope(bytes: &[u8], key: &EnvelopeKey) -> Option<EnvelopeLevels> {
+    if envelope_size(key) != Some(bytes.len()) {
+        return None;
     }
     let checksum_at = bytes.len() - 32;
     let (content, checksum) = bytes.split_at(checksum_at);
     if ContentHash::of(content).as_bytes() != checksum {
-        return Err(());
+        return None;
     }
-    let count = key.window_count().ok_or(())?;
+    let count = key.window_count()?;
     let mut header = Vec::with_capacity(ENVELOPE_FIXED);
     append_envelope_header(&mut header, key, count);
-    if !bytes.starts_with(&header) || count > MAX_ENVELOPE_WINDOWS {
-        return Err(());
-    }
-    let payload_len = usize::try_from(count)
-        .map_err(|_| ())?
-        .checked_mul(ENVELOPE_WINDOW_BYTES)
-        .ok_or(())?;
-    if checksum_at != ENVELOPE_FIXED + payload_len {
-        return Err(());
+    if !bytes.starts_with(&header) {
+        return None;
     }
     let mut windows = Vec::new();
-    windows.try_reserve_exact(count as usize).map_err(|_| ())?;
+    windows.try_reserve_exact(count as usize).ok()?;
     for data in bytes[ENVELOPE_FIXED..checksum_at]
         .as_chunks::<ENVELOPE_WINDOW_BYTES>()
         .0
     {
         let ([mean_left, mean_right, rms_left, rms_right], []) = data.as_chunks::<8>() else {
-            return Err(());
+            return None;
         };
         windows.push(WindowLevels {
             mean_square: [*mean_left, *mean_right].map(f64::from_le_bytes),
             rms: [*rms_left, *rms_right].map(f64::from_le_bytes),
         });
     }
-    let levels = EnvelopeLevels::from_parts(*key, windows);
-    if !levels.validate() {
-        return Err(());
-    }
-    Ok(levels)
+    EnvelopeLevels::new(*key, windows)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SyncObservationStats {
     pub measurements: u64,
     pub cache_hits: u64,
-    pub cache_misses: u64,
 }
 
 pub fn sync_stats() -> SyncObservationStats {
     SyncObservationStats {
         measurements: SYNC_MEASUREMENTS.load(Ordering::Relaxed),
         cache_hits: SYNC_HITS.load(Ordering::Relaxed),
-        cache_misses: SYNC_MISSES.load(Ordering::Relaxed),
     }
 }
 
 pub fn reset_sync_stats() {
     SYNC_MEASUREMENTS.store(0, Ordering::Relaxed);
     SYNC_HITS.store(0, Ordering::Relaxed);
-    SYNC_MISSES.store(0, Ordering::Relaxed);
 }
 
 pub(crate) fn record_sync_measurement() {
     SYNC_MEASUREMENTS.fetch_add(1, Ordering::Relaxed);
-}
-
-pub(crate) fn record_sync_miss() {
-    SYNC_MISSES.fetch_add(1, Ordering::Relaxed);
 }

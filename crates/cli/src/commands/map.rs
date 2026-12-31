@@ -336,7 +336,7 @@ fn render_lane_into(
         Ok((map, measured))
     })?;
     if let Some(levels) = measured {
-        cache.store_envelope_nonfatal(&levels);
+        let _ = cache.store_envelope(&levels);
     }
     Ok(map)
 }

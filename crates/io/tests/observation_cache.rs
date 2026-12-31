@@ -103,6 +103,7 @@ fn envelope_cache_roundtrip_preserves_bits_and_recovers_from_corruption() {
     const V1_WINDOW_DATA_OFFSET: usize = 137;
     for (offset, value) in [
         (V1_WINDOW_DATA_OFFSET, f64::NAN.to_le_bytes().as_slice()),
+        (76, &[0; 32]),
         (V1_SCHEMA_OFFSET, &99u32.to_le_bytes()),
         (V1_WINDOW_COUNT_OFFSET, &u64::MAX.to_le_bytes()),
     ] {
@@ -116,9 +117,6 @@ fn envelope_cache_roundtrip_preserves_bits_and_recovers_from_corruption() {
     fs::write(&entry, truncated).unwrap();
     recover();
 
-    let mut wrong_method = *cold.key();
-    wrong_method.method_sha256 = ContentHash::of(b"different method");
-    assert!(cache.load_envelope(&wrong_method).is_none());
     let mut wrong_geometry = *cold.key();
     wrong_geometry.frames += 1;
     assert!(cache.load_envelope(&wrong_geometry).is_none());
@@ -151,7 +149,7 @@ fn envelope_cache_rejects_symlinks_and_cache_write_failure_is_nonfatal() {
     fs::write(&not_a_directory, b"x").unwrap();
     let broken = ObservationCache::with_root_for_testing(not_a_directory);
     assert!(broken.store_envelope(&measured).is_err());
-    broken.store_envelope_nonfatal(&measured);
+    assert!(broken.store_envelope(&measured).is_err());
 }
 
 #[test]

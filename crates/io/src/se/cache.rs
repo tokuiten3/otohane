@@ -253,7 +253,7 @@ pub(super) fn probe_wav(source: &mut StableSource) -> io::Result<AudioInfo> {
             "unsupported SE audio format (WAV required): {shown_path}"
         )));
     }
-    let info = AudioReader::open_file(file.try_clone()?)?.info();
+    let info = AudioReader::open(file.try_clone()?)?.info();
     if !(1..=2).contains(&info.channels) || info.frames == 0 || info.sample_rate == 0 {
         return Err(invalid(format!(
             "invalid WAV SE asset geometry: {shown_path}"
@@ -272,7 +272,7 @@ pub(super) fn asset(entry: &CatalogEntry, cache: &SePreparationCache) -> io::Res
     )?;
     let verified = cache.assets.get_or_try_init(key, || {
         let mut source = StableSource::open(&entry.path)?;
-        let mut reader = AudioReader::open_file(source.file().try_clone()?)?;
+        let mut reader = AudioReader::open(source.file().try_clone()?)?;
         let info = reader.info();
         if !(1..=2).contains(&info.channels) || info.frames == 0 {
             return Err(invalid("invalid SE asset geometry"));

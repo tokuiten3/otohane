@@ -79,7 +79,7 @@ impl InputAudio {
         path: &std::path::Path,
         note: Option<String>,
     ) -> std::io::Result<Self> {
-        let info = otohane_io::audio::AudioReader::open(path)?.info();
+        let info = otohane_io::audio::open_audio(path)?.info();
         Ok(Self {
             id: id.to_owned(),
             path: path.to_owned(),

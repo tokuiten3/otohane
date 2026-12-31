@@ -131,16 +131,6 @@ struct HashedAudio {
     hash: ContentHash,
 }
 
-pub trait VerifiedSources {
-    fn verify(&self, path: &Path, expected: ContentHash) -> io::Result<()>;
-}
-
-impl VerifiedSources for VerifiedAudioRegistry {
-    fn verify(&self, path: &Path, expected: ContentHash) -> io::Result<()> {
-        VerifiedAudioRegistry::verify(self, path, expected).map(|_| ())
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct VerifiedAudioFile {
     pub info: AudioInfo,
@@ -211,7 +201,7 @@ impl VerifiedAudioRegistry {
         if sha256 != expected {
             return Err(invalid("audio differs from the recorded SHA-256"));
         }
-        let info = AudioReader::open_file(source.file().try_clone()?)?.info();
+        let info = AudioReader::open(source.file().try_clone()?)?.info();
         let file = VerifiedAudioFile {
             info,
             sha256,
@@ -275,7 +265,7 @@ struct OpenedAudio {
 impl OpenedAudio {
     fn open(input: &AudioInput, proof: Option<AudioProof>) -> io::Result<Self> {
         let mut source = StableSource::open(&input.path)?;
-        let reader = AudioReader::open_file(source.file().try_clone()?)?;
+        let reader = AudioReader::open(source.file().try_clone()?)?;
         let info = reader.info();
         let verified = proof.as_ref().map(|entry| &entry.file);
         if let Some(entry) = verified {

@@ -120,7 +120,7 @@ fn separate_speaker_stems_sum_to_the_voice_bus_with_only_active_regions() {
     assert!(missing.to_string().contains("missing_active_voice: B"));
     let a = out.join("voice_A.wav");
     let b = out.join("voice_B.wav");
-    let mut reader = otohane_io::audio::AudioReader::open(&b).unwrap();
+    let mut reader = otohane_io::audio::open_audio(&b).unwrap();
     let mut prefix = vec![0.; 48000 * 2];
     assert_eq!(reader.read_frames(&mut prefix).unwrap(), 48000);
     assert!(prefix.iter().all(|x| *x == 0.));

@@ -2,7 +2,7 @@ use crate::{
     filesystem::{open_source, resolve_input},
     snapshot::hash_file,
 };
-pub use otohane_audio::media::wave::AudioInfo;
+pub use otohane_audio::media::wave::{AudioInfo, AudioReader};
 use otohane_plan::snapshot::ContentHash;
 use std::{
     fs::File,
@@ -125,7 +125,7 @@ impl Pcm24File {
     }
 
     fn probe(source: &mut StableSource) -> io::Result<(AudioInfo, u64)> {
-        let reader = AudioReader::open_file(source.file().try_clone()?)?;
+        let reader = AudioReader::open(source.file().try_clone()?)?;
         let layout = reader.layout();
         if !layout.info.is_pcm24() {
             return Err(crate::invalid("expected a PCM24 WAV"));
@@ -266,7 +266,7 @@ pub fn with_verified_audio<T>(
     read: impl FnOnce(&mut AudioReader) -> io::Result<T>,
 ) -> io::Result<T> {
     let mut source = StableSource::open(path)?;
-    let mut reader = AudioReader::open_file(source.file().try_clone()?)?;
+    let mut reader = AudioReader::open(source.file().try_clone()?)?;
     let value = read(&mut reader)?;
     drop(reader);
     source.verify_sha256(expected)?;
@@ -287,7 +287,7 @@ pub fn with_verified_audio_with_registry<T>(
             "verified source changed before PCM read",
         ));
     }
-    let mut reader = AudioReader::open_file(source.file().try_clone()?)?;
+    let mut reader = AudioReader::open(source.file().try_clone()?)?;
     let value = read(&mut reader)?;
     drop(reader);
     source.verify()?;
@@ -295,24 +295,6 @@ pub fn with_verified_audio_with_registry<T>(
     Ok(value)
 }
 
-pub struct AudioReader(otohane_audio::media::wave::AudioReader);
-
-impl AudioReader {
-    pub fn open(path: &Path) -> io::Result<Self> {
-        Self::open_file(open_source(path)?)
-    }
-    pub fn open_file(file: File) -> io::Result<Self> {
-        otohane_audio::media::wave::AudioReader::open(file).map(Self)
-    }
-}
-impl std::ops::Deref for AudioReader {
-    type Target = otohane_audio::media::wave::AudioReader;
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-impl std::ops::DerefMut for AudioReader {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
+pub fn open_audio(path: &Path) -> io::Result<AudioReader> {
+    AudioReader::open(open_source(path)?)
 }

@@ -2,7 +2,9 @@ use otohane_io::se::Labels;
 use otohane_io::work::Work;
 use std::fs;
 
-use super::fixtures::{catalog_entry, prepare_options, project, write, SINGLE_TRACK};
+use super::fixtures::{
+    catalog_entry, prepare_options, prepare_track, project, write, SINGLE_TRACK,
+};
 
 #[test]
 fn input_errors_are_not_guessed() {
@@ -13,13 +15,7 @@ fn input_errors_are_not_guessed() {
     write(root, "otohane.yaml", config);
     let work = Work::load(root).unwrap();
     let opts = || prepare_options(None, &[]);
-    assert!(work
-        .prepare_lane(
-            &work.tracks[0],
-            opts(),
-            &otohane_io::work::PreparationContext::discover()
-        )
-        .is_err());
+    assert!(prepare_track(&work, "Tr1", opts()).is_err());
     for bad in [
         format!("{config}work_id: Z\n"),
         format!("{config}unexpected: value\n"),

@@ -336,7 +336,7 @@ mod tests {
             .unwrap();
         let header_len = wav.as_file().metadata().unwrap().len();
         wav.write_all(&vec![0; frames as usize * 4]).unwrap();
-        let mut reader = AudioReader::open(wav.path()).unwrap();
+        let mut reader = otohane_io::audio::open_audio(wav.path()).unwrap();
         wav.as_file().set_len(header_len + 512 * 4).unwrap();
         let rate = SampleRate::new(OUTPUT_RATE).unwrap();
         let media = MediaAsset::new(
@@ -393,7 +393,7 @@ mod tests {
                 .flat_map(|sample| sample.to_le_bytes())
                 .collect();
             wav.write_all(&pcm).unwrap();
-            let mut reader = AudioReader::open(wav.path()).unwrap();
+            let mut reader = otohane_io::audio::open_audio(wav.path()).unwrap();
             check_slice(&mut reader, (0, slice_frames as u64), &mut BTreeMap::new()).unwrap()
         };
 

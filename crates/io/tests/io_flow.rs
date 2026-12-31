@@ -3,7 +3,7 @@
 mod support;
 
 use otohane_io::{
-    audio::AudioReader,
+    audio::open_audio,
     filesystem::{clone_or_copy, open_source, publish_directory, publish_file, resolve_input},
 };
 use std::{
@@ -30,7 +30,7 @@ fn read_clone_and_publish_without_harming_source() {
     let original = wav(&source);
     let resolved = resolve_input(&dir.path().join("カ\u{3099}.wav")).unwrap();
     assert_eq!(fs::read(&resolved).unwrap(), original);
-    let mut reader = AudioReader::open(&resolved).unwrap();
+    let mut reader = open_audio(&resolved).unwrap();
     assert_eq!(
         (
             reader.info().sample_rate,
@@ -81,7 +81,7 @@ fn rejects_invalid_source_and_unsafe_tree() {
     let dir = tempfile::tempdir().unwrap();
     let bad = dir.path().join("bad.wav");
     fs::write(&bad, b"not audio").unwrap();
-    assert!(AudioReader::open(&bad).is_err());
+    assert!(open_audio(&bad).is_err());
     #[cfg(unix)]
     {
         let target = dir.path().join("tree");
@@ -133,7 +133,7 @@ fn rejects_malformed_riff_before_decoder() {
     cases.push(duplicated);
     for (i, bytes) in cases.iter().enumerate() {
         fs::write(&path, bytes).unwrap();
-        assert!(AudioReader::open(&path).is_err(), "case {i}");
+        assert!(open_audio(&path).is_err(), "case {i}");
     }
 }
 #[cfg(unix)]
@@ -208,7 +208,7 @@ fn rejects_non_wav_before_decoder() {
     bytes.extend([0u8; 8]);
     bytes.extend([0u8; 4]);
     fs::write(&path, bytes).unwrap();
-    let e = match AudioReader::open(&path) {
+    let e = match open_audio(&path) {
         Ok(_) => panic!("AIFF accepted"),
         Err(e) => e,
     };
@@ -222,7 +222,7 @@ fn rf64_ds64_geometry_reaches_decoder_and_rejects_corruption() {
     let b = samples(wave::Container::Rf64);
     assert_eq!(b.len(), 88);
     fs::write(&path, &b).unwrap();
-    let mut reader = AudioReader::open(&path).unwrap();
+    let mut reader = open_audio(&path).unwrap();
     let mut samples = [0.; 4];
     assert_eq!(reader.info().frames, 2);
     assert_eq!(reader.read_frames(&mut samples).unwrap(), 2);
@@ -233,7 +233,7 @@ fn rf64_ds64_geometry_reaches_decoder_and_rejects_corruption() {
         invalid[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
         fs::write(&path, invalid).unwrap();
         assert!(
-            AudioReader::open(&path).is_err(),
+            open_audio(&path).is_err(),
             "invalid ds64 at {offset}: {value}"
         );
     }

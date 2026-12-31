@@ -1,7 +1,11 @@
 use super::support::*;
 use std::{collections::BTreeMap, f64::consts::TAU, fs, path::Path};
 
-use otohane_io::{audio::AudioReader, edit_v3::decode_edit_v3, snapshot::hash_path};
+use otohane_io::{
+    audio::{open_audio, AudioReader},
+    edit_v3::decode_edit_v3,
+    snapshot::hash_path,
+};
 use otohane_plan::edit_v3::{DropReasonV3, SegmentKindV3};
 use serde_json::{json, Value};
 
@@ -220,7 +224,7 @@ fn map_connects_archived_observations_to_listening_wavs_and_a_full_draft() {
     }
 
     let open_clip = |clip: &Value, length: i64| {
-        let reader = AudioReader::open(&out.join(clip["wav"].as_str().unwrap())).unwrap();
+        let reader = open_audio(&out.join(clip["wav"].as_str().unwrap())).unwrap();
         let info = reader.info();
         assert_eq!(
             (info.sample_rate, info.channels, info.frames),

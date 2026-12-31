@@ -455,7 +455,7 @@ fn pair_tracks(scripts: &[String], recordings: &[String]) -> io::Result<Vec<Dete
 #[cfg(test)]
 mod tests {
     use super::*;
-    use otohane_io::{audio::AudioReader, script::Script, se::Labels};
+    use otohane_io::{audio::open_audio, script::Script, se::Labels};
 
     fn words(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
@@ -480,14 +480,14 @@ mod tests {
         assert_eq!(report["preset"], "asmr");
         assert_eq!(report["example"], true);
 
-        let voice_info = AudioReader::open(&work.join("recording/Tr1.wav"))
+        let voice_info = open_audio(&work.join("recording/Tr1.wav"))
             .expect("open voice wav")
             .info();
         assert_eq!(voice_info.sample_rate, 48_000);
         assert_eq!(voice_info.channels, 2);
         assert_eq!(voice_info.frames, 96_000);
 
-        let click_info = AudioReader::open(&work.join("se/click.wav"))
+        let click_info = open_audio(&work.join("se/click.wav"))
             .expect("open click wav")
             .info();
         assert_eq!(click_info.sample_rate, 48_000);

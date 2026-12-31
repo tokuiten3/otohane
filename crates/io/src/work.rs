@@ -387,6 +387,14 @@ impl SeLabelGainError {
 #[cfg(test)]
 mod test_support {
     use super::*;
+    pub(super) fn prepare_options() -> PrepareOptions<'static> {
+        PrepareOptions {
+            clock_id: 1,
+            catalog_path: None,
+            catalog: &[],
+            sync_profile: None,
+        }
+    }
 
     pub(crate) fn write_track_decisions(root: &Path, track_name: &str, decisions: &TrackDecisions) {
         let path = decisions_path(root, track_name);

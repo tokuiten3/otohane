@@ -98,11 +98,11 @@ pub(super) fn scan_soundcraft_wav(
 }
 
 pub fn verify_bus_sum(bus: &Path, stems: &[PathBuf]) -> Result<(), SoundcraftError> {
-    use otohane_io::audio::AudioReader;
-    let mut output = AudioReader::open(bus)?;
+    use otohane_io::audio::open_audio;
+    let mut output = open_audio(bus)?;
     let mut readers = stems
         .iter()
-        .map(|path| AudioReader::open(path))
+        .map(|path| open_audio(path))
         .collect::<std::io::Result<Vec<_>>>()?;
     if output.info().channels != 2
         || readers.iter().any(|r| {

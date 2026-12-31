@@ -1,4 +1,4 @@
-use crate::audio::{AudioReader, StableSource, VerifiedFileStamp};
+use crate::audio::{AudioInfo, AudioReader, StableSource, VerifiedFileStamp};
 use crate::observation_cache::{CacheSource, ObservationCache};
 use crate::snapshot::VerifiedAudioRegistry;
 use otohane_plan::snapshot::ContentHash;
@@ -15,50 +15,30 @@ static ENVELOPE_CACHE_HITS: AtomicU64 = AtomicU64::new(0);
 static ENVELOPE_CACHE_MISSES: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum EnvelopeRole {
-    Edit,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EnvelopeGeometry {
+pub struct EnvelopeKey {
+    pub source_sha256: ContentHash,
     pub sample_rate: u32,
     pub channels: u32,
     pub frames: u64,
     pub window_frames: u32,
 }
 
-impl EnvelopeGeometry {
+impl EnvelopeKey {
+    pub fn new(source_sha256: ContentHash, info: AudioInfo, window_frames: u32) -> Self {
+        Self {
+            source_sha256,
+            sample_rate: info.sample_rate,
+            channels: info.channels,
+            frames: info.frames,
+            window_frames,
+        }
+    }
+
     pub fn window_count(self) -> Option<u64> {
         if self.window_frames == 0 || self.channels == 0 {
             return None;
         }
         Some(self.frames.div_ceil(u64::from(self.window_frames)))
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct EnvelopeKey {
-    pub source_sha256: ContentHash,
-    pub audio_role: EnvelopeRole,
-    pub sample_rate: u32,
-    pub channels: u32,
-    pub frames: u64,
-    pub window_frames: u32,
-    pub method_sha256: ContentHash,
-}
-
-impl EnvelopeKey {
-    pub(crate) fn geometry(self) -> EnvelopeGeometry {
-        EnvelopeGeometry {
-            sample_rate: self.sample_rate,
-            channels: self.channels,
-            frames: self.frames,
-            window_frames: self.window_frames,
-        }
-    }
-
-    pub fn window_count(self) -> Option<u64> {
-        self.geometry().window_count()
     }
 }
 
@@ -94,13 +74,6 @@ impl EnvelopeLevels {
         self.windows.as_slice()
     }
 
-    pub fn validate(&self) -> bool {
-        self.key.audio_role == EnvelopeRole::Edit
-            && self.key.method_sha256 == method_identity()
-            && self.key.window_count() == Some(self.windows.len() as u64)
-            && self.windows.iter().copied().all(WindowLevels::validate)
-    }
-
     pub fn max_channel_dbfs(&self) -> Vec<f32> {
         self.windows
             .iter()
@@ -122,11 +95,16 @@ impl EnvelopeLevels {
             .collect())
     }
 
-    pub(crate) fn from_parts(key: EnvelopeKey, windows: Vec<WindowLevels>) -> Self {
-        Self {
+    pub(crate) fn new(key: EnvelopeKey, windows: Vec<WindowLevels>) -> Option<Self> {
+        if key.window_count()? != windows.len() as u64
+            || !windows.iter().copied().all(WindowLevels::validate)
+        {
+            return None;
+        }
+        Some(Self {
             key,
             windows: Arc::new(windows),
-        }
+        })
     }
 }
 
@@ -142,9 +120,7 @@ pub fn method_identity() -> ContentHash {
 
 pub fn measure(reader: &mut AudioReader, key: EnvelopeKey) -> std::io::Result<EnvelopeLevels> {
     let info = reader.info();
-    if key.audio_role != EnvelopeRole::Edit
-        || key.method_sha256 != method_identity()
-        || key.sample_rate != info.sample_rate
+    if key.sample_rate != info.sample_rate
         || key.channels != info.channels
         || key.frames != info.frames
         || !matches!(key.channels, 1 | 2)
@@ -170,63 +146,21 @@ pub fn measure(reader: &mut AudioReader, key: EnvelopeKey) -> std::io::Result<En
         .try_reserve_exact(expected)
         .map_err(std::io::Error::other)?;
     let mut samples = vec![0.0; window_samples];
-    let mut filled = 0usize;
-    let mut seen = 0u64;
-    while seen < key.frames {
-        let remaining_samples = (key.frames - seen)
-            .checked_mul(u64::from(key.channels))
-            .and_then(|count| usize::try_from(count).ok())
-            .ok_or_else(|| crate::invalid("envelope frame count overflow"))?;
-        let capacity = window_samples - filled;
-        let requested = capacity.min(remaining_samples) / channels;
-        if requested == 0 {
-            return Err(crate::invalid("envelope window arithmetic overflow"));
-        }
-        let begin = filled * channels;
-        let end = begin + requested * channels;
-        let count = reader.read_frames(&mut samples[begin..end])?;
-        if count == 0 {
+    let mut remaining = key.frames;
+    while remaining > 0 {
+        let count = remaining.min(u64::from(key.window_frames)) as usize;
+        let window = &mut samples[..count * channels];
+        if reader.read_frames(window)? != count {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
                 "decoder ended before declared frame count",
             ));
         }
-        if count > requested {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "decoder returned more frames than requested",
-            ));
-        }
-        if samples[begin..begin + count * channels]
-            .iter()
-            .any(|sample| !sample.is_finite())
-        {
-            return Err(crate::invalid("non-finite source PCM sample"));
-        }
-        filled += count;
-        seen += u64::try_from(count).map_err(crate::invalid)?;
-        if filled == window_frames {
-            windows.push(measure_window(&samples[..window_samples], channels)?);
-            filled = 0;
-        }
+        windows.push(measure_window(window, channels)?);
+        remaining -= count as u64;
     }
-    if filled != 0 {
-        windows.push(measure_window(&samples[..filled * channels], channels)?);
-    }
-    if windows.len() != expected {
-        return Err(crate::invalid("envelope window count changed during read"));
-    }
-    let mut extra = [0.0; 2];
-    if reader.read_frames(&mut extra[..channels])? != 0 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "decoder produced more frames than declared",
-        ));
-    }
-    let levels = EnvelopeLevels::from_parts(key, windows);
-    if !levels.validate() {
-        return Err(crate::invalid("invalid envelope observation"));
-    }
+    let levels = EnvelopeLevels::new(key, windows)
+        .ok_or_else(|| crate::invalid("invalid envelope observation"))?;
     ENVELOPE_MEASUREMENTS.fetch_add(1, Ordering::Relaxed);
     Ok(levels)
 }
@@ -337,22 +271,14 @@ fn read_levels(
             return Err(crate::invalid("verified source changed before observation"));
         }
     }
-    let mut reader = AudioReader::open_file(input.file().try_clone()?)?;
+    let mut reader = AudioReader::open(input.file().try_clone()?)?;
     let info = reader.info();
     if !matches!(info.channels, 1 | 2) {
         return Err(crate::invalid(
             "envelope observation requires 1ch/2ch audio",
         ));
     }
-    let key = EnvelopeKey {
-        source_sha256: expected_sha256,
-        audio_role: EnvelopeRole::Edit,
-        sample_rate: info.sample_rate,
-        channels: info.channels,
-        frames: info.frames,
-        window_frames: window_frames(info.sample_rate)?,
-        method_sha256: method_identity(),
-    };
+    let key = EnvelopeKey::new(expected_sha256, info, window_frames(info.sample_rate)?);
     if key.window_count().is_none() {
         return Err(crate::invalid("invalid envelope window geometry"));
     }
@@ -369,7 +295,7 @@ fn read_levels(
         Ok(levels)
     })?;
     if source == CacheSource::Measured {
-        cache.store_envelope_nonfatal(&levels);
+        let _ = cache.store_envelope(&levels);
     } else {
         verify_input()?;
     }

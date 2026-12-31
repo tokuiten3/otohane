@@ -661,7 +661,7 @@ fn speaker_workflow(soundcraft: Option<std::path::PathBuf>) {
             report["tracks"][0]["draft_mix_sha256"],
             otohane_io::snapshot::hash_path(&mix).unwrap().to_hex()
         );
-        let mut reader = otohane_io::audio::AudioReader::open(&mix).unwrap();
+        let mut reader = otohane_io::audio::open_audio(&mix).unwrap();
         let mut samples = vec![0.; 16384];
         let mut peak = 0_f64;
         loop {

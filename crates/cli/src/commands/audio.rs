@@ -2,7 +2,7 @@ use super::cli_args::{options, required};
 use crate::util::invalid;
 use otohane_audio::output::wav::{append_pcm24, pcm24_wave_header, riff_padding};
 use otohane_dsp::{fade, loop_seam, loudness, spectrum, true_peak};
-use otohane_io::{audio::AudioReader, filesystem::publish_file, se::seconds_to_frame};
+use otohane_io::{audio::open_audio, filesystem::publish_file, se::seconds_to_frame};
 use serde_json::{json, Value};
 use std::{
     io::{self, Write},
@@ -22,7 +22,7 @@ pub(super) struct Clip {
 }
 impl Clip {
     pub(super) fn open(path: &Path) -> io::Result<Self> {
-        let mut reader = AudioReader::open(path)?;
+        let mut reader = open_audio(path)?;
         let info = reader.info();
         if !matches!(info.channels, 1 | 2)
             || !(8000..=384000).contains(&info.sample_rate)

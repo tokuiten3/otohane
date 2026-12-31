@@ -547,7 +547,7 @@ impl Request {
             })
         })?;
         if let (Some(levels), Some((_, cache))) = (unsaved_envelope, mint) {
-            cache.store_envelope_nonfatal(&levels);
+            let _ = cache.store_envelope(&levels);
         }
         Ok(measured)
     }

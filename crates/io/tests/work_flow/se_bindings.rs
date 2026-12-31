@@ -1,7 +1,6 @@
 use otohane_io::script::CueMode;
 use otohane_io::script::LineKind;
 use otohane_io::script::Script;
-use otohane_io::se::CatalogEntry;
 use otohane_io::se::Labels;
 use otohane_io::se::Material;
 use otohane_io::work::{PreparationContext, Work};
@@ -201,10 +200,7 @@ fn se_ranges_are_checked_in_source_frames() {
         (4800, "0.05", "0.04", false),
     ] {
         wav(&audio, frames);
-        let entry = CatalogEntry {
-            frames: frames.into(),
-            ..catalog_entry("a", &audio)
-        };
+        let entry = catalog_entry("a", &audio);
         fs::write(
             &path,
             format!(

@@ -248,7 +248,7 @@ pub(super) fn pan_voice_mismatch(
     at: i64,
     pan: Pan,
 ) -> io::Result<bool> {
-    let mut reader = otohane_io::audio::AudioReader::open(path)?;
+    let mut reader = otohane_io::audio::open_audio(path)?;
     let info = reader.info();
     if info.channels != 2 || pan.value() == 0.0 {
         return Ok(false);

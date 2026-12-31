@@ -550,7 +550,6 @@ mod tests {
                 .expect("spans")
         };
 
-        // Speech at [0, 48_000] and [216_000, 264_000] leaves a 3.5 s quiet wait (168_000 frames).
         let asr_value = ObservationValue::Asr(AsrTranscript {
             unplaced_ranges: None,
             coverage: spans(&[(0, total_frames)]),

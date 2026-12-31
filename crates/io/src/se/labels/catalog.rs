@@ -1,5 +1,5 @@
 use super::{parse_extended_labels, ParsedBinding, SourceInput, SourceRef};
-use crate::{audio::AudioReader, invalid};
+use crate::{audio::open_audio, invalid};
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -72,7 +72,7 @@ pub(in crate::se) fn parse_catalog(
             let context = |e| input.error(e, None);
             let path =
                 crate::filesystem::resolve_input(&root.join(material.path)).map_err(context)?;
-            let info = AudioReader::open(&path).map_err(context)?.info();
+            let info = open_audio(&path).map_err(context)?.info();
             let category_id = material
                 .category
                 .map(|category| category.trim().to_owned())

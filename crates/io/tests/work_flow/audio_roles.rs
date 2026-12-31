@@ -122,19 +122,8 @@ fn overrides_marker_and_measured_processed_audio() {
     );
     let work = Work::load(root).unwrap();
     assert_eq!(work.tracks[1].audio.edit, root.join("special.wav"));
-    let opts = || PrepareOptions {
-        clock_id: 7,
-        catalog_path: None,
-        catalog: &[],
-        sync_profile: None,
-    };
-    assert!(work
-        .prepare_lane(
-            &work.tracks[1],
-            opts(),
-            &otohane_io::work::PreparationContext::discover()
-        )
-        .is_err());
+    let opts = || prepare_options(None, &[]);
+    assert!(prepare_track(&work, "Tr2", opts()).is_err());
     let sync_profile = SHORT_SYNC_PROFILE;
     let measured = || PrepareOptions {
         sync_profile: Some(sync_profile),
