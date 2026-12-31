@@ -1,22 +1,19 @@
+mod overlap;
 mod placement;
 mod planning;
-mod resources;
 mod timing;
 
 pub use planning::plan;
 
 use crate::{
     interval::AssetRange,
-    se::{GainDb, Pan, SeAsset, SePlacement, SePlacementId},
+    se::{GainDb, Pan, SeAsset, SePlacementId},
     snapshot::ContentHash,
     time::{ProgramFrame, SourceFrame},
     timeline::TimelineIr,
     Error, Result,
 };
 use std::collections::BTreeMap;
-
-const UNSAFE_INSERTION: &str =
-    "SE spacing can split continuous audio only in verified quiet outside protected audio; reselect the SE placement";
 
 #[derive(Debug, Clone, Copy)]
 pub enum Anchor {
@@ -148,11 +145,4 @@ struct Resolved<'a> {
     duration: ResolvedDuration,
     spacing: Option<ResolvedSpacing>,
     position: StartPosition,
-    program_end: i64,
-}
-
-struct Placed<'a> {
-    placement: &'a SePlacement,
-    cue: &'a Cue,
-    content_hash: Option<ContentHash>,
 }

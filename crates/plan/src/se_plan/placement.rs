@@ -8,7 +8,7 @@ use crate::{
 };
 
 pub(super) struct ResolvedLayer<'a> {
-    input: &'a Layer,
+    pub(super) input: &'a Layer,
     head_offset: i64,
     period: i64,
     gain: GainDb,

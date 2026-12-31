@@ -1,199 +1,163 @@
 use super::{
-    Anchor, BoundarySide, CueTiming, Resolved, ResolvedDuration, ResolvedSpacing, StartPosition,
-    UNSAFE_INSERTION,
+    overlap::{PlacedLayer, StreamStop},
+    Anchor, BoundarySide, Resolved, ResolvedDuration, ResolvedSpacing, StartPosition,
 };
 use crate::{
     interval::ProgramRange,
-    se::SePlacement,
-    time::{Clock, Program, ProgramFrame},
-    timeline::TimelineIr,
+    time::ProgramFrame,
+    timeline::{GapPurpose, SilenceInsertion, SilentGap, TimelineIr},
     Error, Result,
 };
 use std::collections::BTreeMap;
 
-pub(super) fn start_position(r: &Resolved<'_>, gaps: &BTreeMap<i64, i64>) -> Result<i64> {
-    match r.position {
-        StartPosition::Inside(offset) => shifted(r.start, gaps, BoundarySide::Before)?
-            .checked_add(offset)
-            .ok_or(Error::Overflow),
-        StartPosition::Boundary(side) => shifted(r.start, gaps, side),
+#[derive(Clone)]
+pub(super) struct Gaps<'a> {
+    pub(super) ir: &'a TimelineIr,
+    lengths: BTreeMap<i64, i64>,
+}
+
+impl<'a> Gaps<'a> {
+    pub(super) fn new(ir: &'a TimelineIr) -> Self {
+        Self {
+            ir,
+            lengths: BTreeMap::new(),
+        }
+    }
+
+    pub(super) fn shifted(&self, frame: i64, side: BoundarySide) -> Result<i64> {
+        self.lengths
+            .iter()
+            .filter(|&(&at, _)| at < frame || matches!(side, BoundarySide::After) && at == frame)
+            .try_fold(frame, |n, (_, &gap)| {
+                n.checked_add(gap).ok_or(Error::Overflow)
+            })
+    }
+
+    pub(super) fn program_end(&self) -> Result<i64> {
+        self.shifted(self.ir.length(), BoundarySide::After)
+    }
+
+    pub(super) fn length_at(&self, at: i64) -> i64 {
+        self.lengths.get(&at).copied().unwrap_or(0)
+    }
+
+    pub(super) fn extend(&mut self, at: i64, amount: i64) -> Result<()> {
+        let length = self
+            .length_at(at)
+            .checked_add(amount)
+            .ok_or(Error::Overflow)?;
+        self.lengths.insert(at, length);
+        Ok(())
+    }
+
+    pub(super) fn insertions(&self) -> Result<Vec<SilenceInsertion>> {
+        self.lengths
+            .iter()
+            .map(|(&at, &length)| {
+                Ok(SilenceInsertion {
+                    at: self.ir.clock().at(at)?,
+                    gap: SilentGap::new(length, GapPurpose::SeSpacing, format!("se-spacing:{at}"))?,
+                })
+            })
+            .collect()
     }
 }
 
-impl Resolved<'_> {
-    pub(super) fn placements(
-        &self,
-        gaps: &BTreeMap<i64, i64>,
-        clock: Clock<Program>,
-    ) -> Result<impl Iterator<Item = Result<SePlacement>> + '_> {
-        let start = clock.at(start_position(self, gaps)?)?;
-        let stop = stop_position(self, gaps, false)?;
-        Ok(self
-            .layers
-            .iter()
-            .map(move |layer| layer.place(start, stop)))
+impl<'a> Resolved<'a> {
+    pub(super) fn start_frame(&self, gaps: &Gaps<'_>) -> Result<ProgramFrame> {
+        let start = match self.position {
+            StartPosition::Inside(offset) => gaps
+                .shifted(self.start, BoundarySide::Before)?
+                .checked_add(offset)
+                .ok_or(Error::Overflow)?,
+            StartPosition::Boundary(side) => gaps.shifted(self.start, side)?,
+        };
+        gaps.ir.clock().at(start)
+    }
+
+    fn end_frame(&self, gaps: &Gaps<'_>, reserve_tail: bool) -> Result<Option<i64>> {
+        let ResolvedDuration::Until {
+            end,
+            stop,
+            post_roll,
+        } = self.duration
+        else {
+            return Ok(None);
+        };
+        let anchor = gaps.shifted(end, stop.into())?;
+        if reserve_tail || matches!(stop, Anchor::Program(_)) {
+            return Ok(Some(anchor.checked_add(post_roll).ok_or(Error::Overflow)?));
+        }
+        Ok(Some(anchor + post_roll.min(gaps.program_end()? - anchor)))
     }
 
     pub(super) fn ranges(
         &self,
-        gaps: &BTreeMap<i64, i64>,
-        clock: Clock<Program>,
+        gaps: &Gaps<'_>,
         reserve_tail: bool,
     ) -> Result<impl Iterator<Item = Result<ProgramRange>> + '_> {
-        let start = clock.at(start_position(self, gaps)?)?;
-        let stop = stop_position(self, gaps, reserve_tail)?;
-        Ok(self
-            .layers
-            .iter()
-            .map(move |layer| layer.range(start, stop)))
+        let start = self.start_frame(gaps)?;
+        let end = self.end_frame(gaps, reserve_tail)?;
+        Ok(self.layers.iter().map(move |layer| layer.range(start, end)))
     }
-}
 
-pub(super) fn extents(
-    r: &Resolved<'_>,
-    gaps: &BTreeMap<i64, i64>,
-    clock: Clock<Program>,
-) -> Result<(i64, i64)> {
-    r.ranges(gaps, clock, false)?
-        .try_fold((i64::MAX, 0), |(first, last), range| {
-            let range = range?;
-            Ok((
-                first.min(range.start().value()),
-                last.max(range.end().value()),
-            ))
-        })
-}
+    pub(super) fn extents(&self, gaps: &Gaps<'_>) -> Result<(i64, i64)> {
+        self.ranges(gaps, false)?
+            .try_fold((i64::MAX, 0), |(first, last), range| {
+                let range = range?;
+                Ok((
+                    first.min(range.start().value()),
+                    last.max(range.end().value()),
+                ))
+            })
+    }
 
-pub(super) fn required_spacing_end(
-    r: &Resolved<'_>,
-    spacing: ResolvedSpacing,
-    gaps: &BTreeMap<i64, i64>,
-    clock: Clock<Program>,
-) -> Result<i64> {
-    let (_, last) = extents(r, gaps, clock)?;
-    last.checked_add(spacing.minimum_gap).ok_or(Error::Overflow)
-}
+    pub(super) fn missing_room(&self, spacing: ResolvedSpacing, gaps: &Gaps<'_>) -> Result<i64> {
+        let next = gaps.shifted(spacing.next, BoundarySide::After)?;
+        let (_, last) = self.extents(gaps)?;
+        let required = last
+            .checked_add(spacing.minimum_gap)
+            .ok_or(Error::Overflow)?;
+        Ok((required - next).max(0))
+    }
 
-pub(super) enum LeadAction {
-    None,
-    Review(&'static str),
-    Insert {
-        at: i64,
-        amount: i64,
-        pin: Option<i64>,
-    },
-}
-
-pub(super) fn apply_voice_lead(
-    ir: &TimelineIr,
-    resolved: &[Resolved<'_>],
-    index: usize,
-    timing: &CueTiming,
-    gaps: &BTreeMap<i64, i64>,
-    can_insert: impl Fn(ProgramFrame) -> Result<bool>,
-) -> Result<LeadAction> {
-    let clock = ir.clock();
-    let cue = &resolved[index];
-    if timing
-        .following_voice_start
-        .is_some_and(|next| next.value() < cue.start)
-    {
-        return Ok(LeadAction::Review(
-            "following dialogue is before the chosen SE anchor",
-        ));
-    }
-    if timing.minimum_after_voice == 0 {
-        return Ok(LeadAction::None);
-    }
-    let Some(previous) = timing.previous_voice_end else {
-        return Ok(LeadAction::Review(
-            "preceding dialogue is unavailable for minimum SE lead",
-        ));
-    };
-    let base = shifted(cue.start, gaps, BoundarySide::Before)?;
-    let (first, _) = extents(cue, gaps, clock)?;
-    let previous = previous.value();
-    let required = shifted(previous, gaps, BoundarySide::Before)?
-        .checked_add(timing.minimum_after_voice)
-        .ok_or(Error::Overflow)?;
-    if first >= required {
-        return Ok(LeadAction::None);
-    }
-    if previous > cue.start {
-        return Ok(LeadAction::Review(
-            "preceding dialogue ends after the chosen SE anchor",
-        ));
-    }
-    let needed = required.checked_sub(first).ok_or(Error::Overflow)?;
-    let pin_at = |at: i64| -> Result<LeadAction> {
-        let existing = gaps.get(&at).copied().unwrap_or(0);
-        let desired = needed
-            .checked_add(
-                start_position(cue, gaps)?
-                    .checked_sub(base)
-                    .ok_or(Error::Overflow)?,
-            )
-            .ok_or(Error::Overflow)?
-            .max(0);
-        Ok(LeadAction::Insert {
-            at,
-            amount: desired.saturating_sub(existing).max(0),
-            pin: Some(desired),
-        })
-    };
-    let usable =
-        |at: ProgramFrame| -> Result<bool> {
-            Ok(ir.silence_insertion_conflict(at)?.is_none()
-                && !crosses_continuous(resolved, gaps, at)?)
+    pub(super) fn place(&self, gaps: &Gaps<'_>) -> Result<Vec<PlacedLayer<'a>>> {
+        let start = self.start_frame(gaps)?;
+        let end = self.end_frame(gaps, false)?;
+        let stop = match self.duration {
+            ResolvedDuration::Once => None,
+            ResolvedDuration::Until {
+                end,
+                stop,
+                post_roll,
+            } => Some(StreamStop {
+                anchor: gaps.shifted(end, stop.into())?,
+                post_roll,
+            }),
         };
-    let ends = ir
-        .items()
-        .iter()
-        .rev()
-        .map(|item| item.program().end().value())
-        .chain([0]);
-    let mut blocked = false;
-    for at in ends {
-        if at < previous || at > cue.start {
-            continue;
-        }
-        let frame = clock.at(at)?;
-        if !can_insert(frame)? {
-            blocked = true;
-            continue;
-        }
-        let parks = at == cue.start
-            && (matches!(cue.position, StartPosition::Inside(_))
-                || (!cue.cue.anchor.after_gap() && matches!(cue.duration, ResolvedDuration::Once)));
-        if (at == cue.start && !parks && !cue.cue.anchor.after_gap()) || !usable(frame)? {
-            continue;
-        }
-        if parks {
-            return pin_at(at);
-        }
-        return Ok(LeadAction::Insert {
-            at,
-            amount: needed,
-            pin: None,
-        });
+        self.layers
+            .iter()
+            .map(|layer| {
+                Ok(PlacedLayer {
+                    cue: self.cue,
+                    layer: layer.input,
+                    placement: layer.place(start, end)?,
+                    stop,
+                })
+            })
+            .collect()
     }
-    let reason = if blocked {
-        UNSAFE_INSERTION
-    } else {
-        "no usable boundary can add silence before the chosen SE anchor; reselect the SE placement"
-    };
-    Ok(LeadAction::Review(reason))
 }
 
 pub(super) fn crosses_continuous(
     resolved: &[Resolved<'_>],
-    gaps: &BTreeMap<i64, i64>,
-    boundary: ProgramFrame,
+    gaps: &Gaps<'_>,
+    at: i64,
 ) -> Result<bool> {
-    let at = boundary.value();
-    let insertion = boundary
+    let insertion = gaps
+        .ir
         .clock()
-        .at(shifted(at, gaps, BoundarySide::Before)?)?;
+        .at(gaps.shifted(at, BoundarySide::Before)?)?;
     for r in resolved {
         let ResolvedDuration::Until { end, stop, .. } = r.duration else {
             continue;
@@ -203,7 +167,7 @@ pub(super) fn crosses_continuous(
         if moves_stop && !moves_start {
             return Ok(true);
         }
-        for range in r.ranges(gaps, insertion.clock(), false)? {
+        for range in r.ranges(gaps, false)? {
             let range = range?;
             if range.start() != insertion && range.contains_point(insertion)? {
                 return Ok(true);
@@ -211,33 +175,4 @@ pub(super) fn crosses_continuous(
         }
     }
     Ok(false)
-}
-
-fn stop_position(
-    r: &Resolved<'_>,
-    gaps: &BTreeMap<i64, i64>,
-    reserve_tail: bool,
-) -> Result<Option<i64>> {
-    match r.duration {
-        ResolvedDuration::Until {
-            end,
-            stop,
-            post_roll,
-        } => {
-            let anchor = shifted(end, gaps, stop.into())?;
-            if reserve_tail || matches!(stop, Anchor::Program(_)) {
-                return Ok(Some(anchor.checked_add(post_roll).ok_or(Error::Overflow)?));
-            }
-            let program_end = shifted(r.program_end, gaps, BoundarySide::After)?;
-            Ok(Some(anchor + post_roll.min(program_end - anchor)))
-        }
-        ResolvedDuration::Once => Ok(None),
-    }
-}
-pub(super) fn shifted(value: i64, gaps: &BTreeMap<i64, i64>, side: BoundarySide) -> Result<i64> {
-    gaps.iter()
-        .filter(|(at, _)| **at < value || matches!(side, BoundarySide::After) && **at == value)
-        .try_fold(value, |n, (_, gap)| {
-            n.checked_add(*gap).ok_or(Error::Overflow)
-        })
 }
