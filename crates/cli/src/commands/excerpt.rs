@@ -8,13 +8,13 @@ use std::{
 
 use otohane_dsp::{
     dialogue_gap::{to_program, ClipSpan},
-    excerpt::{cut, Cut, CutMethod, Edge, LevelMeter, Levels},
+    excerpt::{cut, Cut, Edge, LevelMeter, Levels},
     fade::{envelope, FadeLaw},
 };
 use otohane_foundation::config::FadeParams;
 use otohane_io::{
     audio::AudioReader,
-    excerpt::{Endpoint, Selection},
+    excerpt::{Clip, Endpoint, Selection},
     script::{LineKind, Script},
 };
 use otohane_plan::snapshot::ContentHash;
@@ -26,7 +26,7 @@ use crate::pass::{GapInputs, Reading};
 use crate::wav::{read_exact_frames, seek_range, with_pcm_wav};
 use crate::workflow::{OutcomeReason, Status};
 use otohane_audio::output::wav::{append_pcm24, pcm24_wave_header, riff_padding};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub(super) const REPORT: &str = "excerpt-report.json";
 
@@ -54,14 +54,19 @@ pub(super) struct Outcome {
     pub artifacts: Vec<PathBuf>,
 }
 
+fn on_program([a, b]: [i64; 2], voice: Option<&[ClipSpan]>) -> impl Iterator<Item = (i64, i64)> {
+    match voice {
+        None => vec![(a, b)],
+        Some(voice) => to_program(voice, a, b),
+    }
+    .into_iter()
+    .filter(|p| p.0 < p.1)
+}
+
 fn voiced(spans: &[[i64; 2]], voice: Option<&[ClipSpan]>) -> Vec<(i64, i64)> {
-    let mut out: Vec<(i64, i64)> = spans
+    let mut out: Vec<_> = spans
         .iter()
-        .flat_map(|&[a, b]| match voice {
-            None => vec![(a, b)],
-            Some(voice) => to_program(voice, a, b),
-        })
-        .filter(|p| p.0 < p.1)
+        .flat_map(|&span| on_program(span, voice))
         .collect();
     out.sort();
     out
@@ -100,24 +105,78 @@ fn outside_voice(edge: Edge, (lo, hi): (i64, i64), voiced: &[(i64, i64)]) -> (i6
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum MissingReason {
+    NoRead,
+    MultipleReads,
+    DeletedInBuild,
+}
+
+impl MissingReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::NoRead => "no_read",
+            Self::MultipleReads => "multiple_reads",
+            Self::DeletedInBuild => "deleted_in_build",
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum IssueReason {
+    OutsideClip,
+    #[serde(untagged)]
+    Missing(MissingReason),
+}
+
+#[derive(Serialize)]
+struct LineIssue {
+    line: usize,
+    reason: IssueReason,
+}
+
+impl LineIssue {
+    fn missing(line: usize, reason: MissingReason) -> Self {
+        Self {
+            line,
+            reason: IssueReason::Missing(reason),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Review {
+    Neighbor {
+        edge: Edge,
+        unpositioned_lines: Vec<LineIssue>,
+    },
+    HardCut {
+        edge: Edge,
+        no_fade_room: bool,
+    },
+    Inside {
+        edge: &'static str,
+        missing_lines: Vec<LineIssue>,
+        unconfirmed_lines: Vec<LineIssue>,
+    },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Position {
     At(i64, i64),
-    Missing(&'static str),
+    Missing(MissingReason),
 }
 
 fn positions(readings: &[Reading], voice: Option<&[ClipSpan]>) -> BTreeMap<String, Position> {
     let mut mapped: BTreeMap<&str, Vec<(i64, i64)>> = BTreeMap::new();
     for reading in readings {
-        let [a, b] = reading.range;
-        let pieces = match voice {
-            None => vec![(a, b)],
-            Some(voice) => to_program(voice, a, b),
-        };
         mapped
             .entry(&reading.dialogue_id)
             .or_default()
-            .extend(pieces.into_iter().filter(|p| p.0 < p.1));
+            .extend(on_program(reading.range, voice));
     }
     let index = crate::util::IntervalIndex::new(
         mapped
@@ -139,12 +198,12 @@ fn positions(readings: &[Reading], voice: Option<&[ClipSpan]>) -> BTreeMap<Strin
                             && pieces.iter().any(|own| own.0 >= end)
                     });
                     if interleaved {
-                        Position::Missing("multiple_reads")
+                        Position::Missing(MissingReason::MultipleReads)
                     } else {
                         Position::At(lo, hi)
                     }
                 }
-                _ => Position::Missing("deleted_in_build"),
+                _ => Position::Missing(MissingReason::DeletedInBuild),
             };
             ((*line).to_owned(), position)
         })
@@ -164,25 +223,16 @@ struct EdgeCut {
 }
 
 struct Plan {
-    id: String,
+    clip: Clip,
     start: EdgeCut,
     end: EdgeCut,
-    lines: (Value, Value),
-    review: Vec<Value>,
+    review: Vec<Review>,
 }
 
-fn method_name(method: CutMethod) -> &'static str {
-    match method {
-        CutMethod::Margin => "margin",
-        CutMethod::Proportional => "proportional",
-        CutMethod::LineEdge => "line_edge",
-    }
-}
-
-fn law_name(law: FadeLaw) -> &'static str {
-    match law {
-        FadeLaw::Linear => "linear",
-        FadeLaw::EqualPower => "equal_power",
+fn endpoint_label(endpoint: Endpoint, edge: Edge) -> Value {
+    match endpoint {
+        Endpoint::FileEdge => json!(edge),
+        Endpoint::Line(n) => json!(n),
     }
 }
 
@@ -213,9 +263,9 @@ fn edge_cut(
         fade,
         law,
         detail: json!({
-            "frame": found.frame, "gap": [gap.0, gap.1], "method": method_name(found.method),
+            "frame": found.frame, "gap": [gap.0, gap.1], "method": found.method,
             "level_db": found.level_db, "quiet": found.quiet,
-            "fade": {"frames": fade, "law": law_name(law)},
+            "fade": {"frames": fade, "law": law},
         }),
         hard: fade == 0 && !found.quiet,
     }
@@ -238,14 +288,8 @@ struct Lines<'a> {
     voiced: Vec<(i64, i64)>,
 }
 
-fn inside_review(missing: Vec<Value>, unconfirmed: Vec<Value>) -> Option<Value> {
-    (!missing.is_empty() || !unconfirmed.is_empty()).then(
-        || json!({"edge": "inside", "missing_lines": missing, "unconfirmed_lines": unconfirmed}),
-    )
-}
-
 impl Lines<'_> {
-    fn inside(&self, from: Endpoint, to: Endpoint, span: (i64, i64)) -> Option<Value> {
+    fn inside(&self, from: Endpoint, to: Endpoint, span: (i64, i64)) -> Option<Review> {
         let after = match from {
             Endpoint::FileEdge => 0,
             Endpoint::Line(n) => n,
@@ -262,21 +306,28 @@ impl Lines<'_> {
         {
             match self.position(id) {
                 Position::At(a, b) if span.0 <= a && b <= span.1 => {}
-                Position::At(..) => missing.push(json!({"line": n, "reason": "outside_clip"})),
-                Position::Missing(reason @ "multiple_reads") => {
-                    unconfirmed.push(json!({"line": n, "reason": reason}))
+                Position::At(..) => missing.push(LineIssue {
+                    line: *n,
+                    reason: IssueReason::OutsideClip,
+                }),
+                Position::Missing(reason @ MissingReason::MultipleReads) => {
+                    unconfirmed.push(LineIssue::missing(*n, reason))
                 }
-                Position::Missing(reason) => missing.push(json!({"line": n, "reason": reason})),
+                Position::Missing(reason) => missing.push(LineIssue::missing(*n, reason)),
             }
         }
-        inside_review(missing, unconfirmed)
+        (!missing.is_empty() || !unconfirmed.is_empty()).then_some(Review::Inside {
+            edge: "inside",
+            missing_lines: missing,
+            unconfirmed_lines: unconfirmed,
+        })
     }
 
     fn position(&self, id: &str) -> Position {
         self.positions
             .get(id)
             .copied()
-            .unwrap_or(Position::Missing("no_read"))
+            .unwrap_or(Position::Missing(MissingReason::NoRead))
     }
 
     fn endpoint(&self, number: usize) -> Result<(i64, i64), String> {
@@ -296,11 +347,13 @@ impl Lines<'_> {
             .expect("dialogue line");
         match self.position(id) {
             Position::At(a, b) => Ok((a, b)),
-            Position::Missing(reason) => Err(format!("line_unpositioned:{number}:{reason}")),
+            Position::Missing(reason) => {
+                Err(format!("line_unpositioned:{number}:{}", reason.as_str()))
+            }
         }
     }
 
-    fn neighbor(&self, number: usize, before: bool) -> (Option<(i64, i64)>, Vec<Value>) {
+    fn neighbor(&self, number: usize, before: bool) -> (Option<(i64, i64)>, Vec<LineIssue>) {
         let mut skipped = Vec::new();
         let candidates: Box<dyn Iterator<Item = &(usize, &str)>> = if before {
             Box::new(self.dialogue.iter().rev().filter(|(n, _)| *n < number))
@@ -310,7 +363,7 @@ impl Lines<'_> {
         for (n, id) in candidates {
             match self.position(id) {
                 Position::At(a, b) => return (Some((a, b)), skipped),
-                Position::Missing(reason) => skipped.push(json!({"line": n, "reason": reason})),
+                Position::Missing(reason) => skipped.push(LineIssue::missing(*n, reason)),
             }
         }
         (None, skipped)
@@ -318,7 +371,7 @@ impl Lines<'_> {
 }
 
 fn plan_clip(
-    clip: &otohane_io::excerpt::Clip,
+    clip: &Clip,
     lines: &Lines<'_>,
     frames: i64,
     levels: &Levels,
@@ -327,89 +380,105 @@ fn plan_clip(
 ) -> Result<Plan, String> {
     let mut review = Vec::new();
     let start = match clip.from {
-        Endpoint::FileEdge => (file_edge(0), json!("start")),
+        Endpoint::FileEdge => file_edge(0),
         Endpoint::Line(n) => {
             let (first, _) = lines.endpoint(n)?;
             let (previous, skipped) = lines.neighbor(n, true);
             if !skipped.is_empty() {
-                review.push(json!({"edge": "start", "unpositioned_lines": skipped}));
+                review.push(Review::Neighbor {
+                    edge: Edge::Start,
+                    unpositioned_lines: skipped,
+                });
             }
             let lo = previous.map_or(0, |p| p.1.min(first));
             let gap = outside_voice(Edge::Start, (lo, first), &lines.voiced);
-            (
-                edge_cut(Edge::Start, gap, first, levels, rate, fade),
-                json!(n),
-            )
+            edge_cut(Edge::Start, gap, first, levels, rate, fade)
         }
     };
     let end = match clip.to {
-        Endpoint::FileEdge => (file_edge(frames), json!("end")),
+        Endpoint::FileEdge => file_edge(frames),
         Endpoint::Line(n) => {
             let (_, last) = lines.endpoint(n)?;
             let (next, skipped) = lines.neighbor(n, false);
             if !skipped.is_empty() {
-                review.push(json!({"edge": "end", "unpositioned_lines": skipped}));
+                review.push(Review::Neighbor {
+                    edge: Edge::End,
+                    unpositioned_lines: skipped,
+                });
             }
             let hi = next.map_or(frames, |p| p.0.max(last));
             let gap = outside_voice(Edge::End, (last, hi), &lines.voiced);
-            (edge_cut(Edge::End, gap, last, levels, rate, fade), json!(n))
+            edge_cut(Edge::End, gap, last, levels, rate, fade)
         }
     };
-    let length = end.0.frame - start.0.frame;
+    let length = end.frame - start.frame;
     if length <= 0 {
         return Err("order_invalid".into());
     }
-    if (length as u64) < (start.0.fade + end.0.fade).max(2) as u64 {
+    if (length as u64) < (start.fade + end.fade).max(2) as u64 {
         return Err("shorter_than_fades".into());
     }
-    for (edge, cut) in [("start", &start.0), ("end", &end.0)] {
+    for (edge, cut) in [(Edge::Start, &start), (Edge::End, &end)] {
         if cut.hard && 0 < cut.frame && cut.frame < frames {
-            review.push(json!({"edge": edge, "no_fade_room": true}));
+            review.push(Review::HardCut {
+                edge,
+                no_fade_room: true,
+            });
         }
     }
-    review.extend(lines.inside(clip.from, clip.to, (start.0.frame, end.0.frame)));
+    review.extend(lines.inside(clip.from, clip.to, (start.frame, end.frame)));
     Ok(Plan {
-        id: clip.id.clone(),
-        lines: (start.1, end.1),
-        start: start.0,
-        end: end.0,
+        clip: clip.clone(),
+        start,
+        end,
         review,
     })
 }
 
+fn clip_row(plan: &Plan, status: &str, name: &str, sha256: &str) -> Value {
+    json!({
+        "id": plan.clip.id, "status": status, "note": plan.clip.note, "file": name, "sha256": sha256,
+        "from": endpoint_label(plan.clip.from, Edge::Start), "to": endpoint_label(plan.clip.to, Edge::End),
+        "start": plan.start.detail, "end": plan.end.detail,
+        "frames": plan.end.frame - plan.start.frame, "review": plan.review,
+    })
+}
+
 fn review_reasons(plan: &Plan) -> Vec<OutcomeReason> {
+    let id = &plan.clip.id;
     let mut reasons = Vec::new();
-    if plan
-        .review
-        .iter()
-        .any(|item| item.get("unpositioned_lines").is_some())
-    {
-        reasons.push(format!("excerpt.{}.unpositioned_neighbor", plan.id));
-    }
-    for item in plan
-        .review
-        .iter()
-        .filter(|item| item["no_fade_room"] == true)
-    {
-        reasons.push(format!(
-            "excerpt.{}.no_fade_room:{}",
-            plan.id,
-            item["edge"].as_str().unwrap_or("")
-        ));
-    }
-    for item in plan.review.iter().filter(|item| item["edge"] == "inside") {
-        for (key, kind) in [
-            ("missing_lines", "inner_line_missing"),
-            ("unconfirmed_lines", "inner_line_unconfirmed"),
-        ] {
-            let lines: Vec<String> = item[key]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|line| line["line"].to_string())
-                .collect();
-            if !lines.is_empty() {
-                reasons.push(format!("excerpt.{}.{kind}:{}", plan.id, lines.join(",")));
+    let mut neighbor = false;
+    for item in &plan.review {
+        match item {
+            Review::Neighbor { .. } if !neighbor => {
+                reasons.push(format!("excerpt.{id}.unpositioned_neighbor"));
+                neighbor = true;
+            }
+            Review::Neighbor { .. } => {}
+            Review::HardCut { edge, .. } => {
+                let edge = match edge {
+                    Edge::Start => "start",
+                    Edge::End => "end",
+                };
+                reasons.push(format!("excerpt.{id}.no_fade_room:{edge}"));
+            }
+            Review::Inside {
+                missing_lines,
+                unconfirmed_lines,
+                ..
+            } => {
+                for (lines, kind) in [
+                    (missing_lines, "inner_line_missing"),
+                    (unconfirmed_lines, "inner_line_unconfirmed"),
+                ] {
+                    if !lines.is_empty() {
+                        let numbers = lines
+                            .iter()
+                            .map(|line| line.line.to_string())
+                            .collect::<Vec<_>>();
+                        reasons.push(format!("excerpt.{id}.{kind}:{}", numbers.join(",")));
+                    }
+                }
             }
         }
     }
@@ -592,7 +661,6 @@ pub(super) fn blocks(report_path: &Path, range: &str, out: &Path) -> io::Result<
 
 struct WrittenClip {
     plan: Plan,
-    note: Option<String>,
     name: String,
     sha256: String,
 }
@@ -676,7 +744,7 @@ pub(super) fn run_with_fade(
         let mut reasons = Vec::new();
         for clip in &inputs.selection.clips {
             match plan_clip(clip, &lines, frames, &levels, info.sample_rate, fade) {
-                Ok(plan) => plans.push((plan, clip.note.clone())),
+                Ok(plan) => plans.push(plan),
                 Err(reason) => {
                     reasons.push(OutcomeReason::RequiredMissing(format!(
                         "excerpt.{}.{reason}",
@@ -690,8 +758,8 @@ pub(super) fn run_with_fade(
         }
 
         let mut written = Vec::new();
-        for (plan, note) in plans {
-            let name = format!("{}.wav", plan.id);
+        for plan in plans {
+            let name = format!("{}.wav", plan.clip.id);
             let mut file = fs::File::create_new(stage.join(&name))?;
             let mut hash = Sha256::new();
             write_wav(
@@ -707,7 +775,6 @@ pub(super) fn run_with_fade(
             let sha = format!("{:x}", hash.finalize());
             written.push(WrittenClip {
                 plan,
-                note,
                 name,
                 sha256: sha,
             });
@@ -721,13 +788,7 @@ pub(super) fn run_with_fade(
         })
     })?;
     let mut artifacts = Vec::new();
-    for WrittenClip {
-        plan,
-        note,
-        name,
-        sha256,
-    } in written
-    {
+    for WrittenClip { plan, name, sha256 } in written {
         let path = inputs.out.join(&name);
         let status = if plan.review.is_empty() {
             "published"
@@ -736,12 +797,7 @@ pub(super) fn run_with_fade(
             "review"
         };
         artifacts.push(path);
-        report_clips.push(json!({
-            "id": plan.id, "status": status, "note": note, "file": name, "sha256": sha256,
-            "from": plan.lines.0, "to": plan.lines.1,
-            "start": plan.start.detail, "end": plan.end.detail,
-            "frames": plan.end.frame - plan.start.frame, "review": plan.review,
-        }));
+        report_clips.push(clip_row(&plan, status, &name, &sha256));
     }
     let order: BTreeMap<&str, usize> = inputs
         .selection
@@ -792,6 +848,58 @@ mod tests {
     }
 
     #[test]
+    fn excerpt_reviews_both_neighbors_before_an_ambiguous_inner_line() {
+        let clip = Clip {
+            id: "pair".into(),
+            from: Endpoint::Line(2),
+            to: Endpoint::Line(4),
+            note: None,
+        };
+        let levels = Levels {
+            window: 480,
+            db: vec![-20.0; 200],
+            quiet_below_db: -40.0,
+            floor_db: -60.0,
+        };
+        let lines = Lines {
+            dialogue: vec![(1, "before"), (2, "a"), (3, "b"), (4, "c"), (5, "after")],
+            kinds: (1..=5).map(|n| (n, true)).collect(),
+            positions: positions(
+                &[
+                    read("a", 0, 24000),
+                    read("b", 12000, 18000),
+                    read("between", 24000, 30000),
+                    read("b", 32000, 38000),
+                    read("c", 48000, 96000),
+                ],
+                None,
+            ),
+            voiced: vec![],
+        };
+        let plan = plan_clip(&clip, &lines, 96000, &levels, 48000, &FadeParams::default()).unwrap();
+        assert_eq!(
+            review_reasons(&plan),
+            [
+                "excerpt.pair.unpositioned_neighbor",
+                "excerpt.pair.inner_line_unconfirmed:3"
+            ]
+            .map(|reason| OutcomeReason::Review(reason.into()))
+        );
+        assert_eq!(
+            clip_row(&plan, "review", "pair.wav", "abc"),
+            json!({
+                "id":"pair","status":"review","note":null,"file":"pair.wav","sha256":"abc",
+                "from":2,"to":4,"frames":96000,
+                "start":{"frame":0,"gap":[0,0],"method":"line_edge","level_db":-20.0,"quiet":false,"fade":{"frames":0,"law":"equal_power"}},
+                "end":{"frame":96000,"gap":[96000,96000],"method":"line_edge","level_db":-20.0,"quiet":false,"fade":{"frames":0,"law":"equal_power"}},
+                "review":[{"edge":"start","unpositioned_lines":[{"line":1,"reason":"no_read"}]},
+                    {"edge":"end","unpositioned_lines":[{"line":5,"reason":"no_read"}]},
+                    {"edge":"inside","missing_lines":[],"unconfirmed_lines":[{"line":3,"reason":"multiple_reads"}]}]
+            })
+        );
+    }
+
+    #[test]
     fn positions_follow_readings_and_build_clips() {
         let readings = vec![
             read("a", 100, 150),
@@ -803,7 +911,7 @@ mod tests {
         ];
         let source = positions(&readings, None);
         assert_eq!(source["a"], Position::At(100, 200));
-        assert_eq!(source["b"], Position::Missing("multiple_reads"));
+        assert_eq!(source["b"], Position::Missing(MissingReason::MultipleReads));
         assert_eq!(source["c"], Position::At(420, 450));
         let voice = [((0, 250), 0), ((250, 750), 500)].map(|(program, source_start)| ClipSpan {
             program,
@@ -812,7 +920,7 @@ mod tests {
         let build = positions(&readings, Some(&voice));
         assert_eq!(build["a"], Position::At(100, 200));
         assert_eq!(build["b"], Position::At(250, 350));
-        assert_eq!(build["c"], Position::Missing("deleted_in_build"));
+        assert_eq!(build["c"], Position::Missing(MissingReason::DeletedInBuild));
         assert_eq!(build["d"], Position::At(450, 550));
     }
 
