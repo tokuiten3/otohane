@@ -62,7 +62,7 @@ pub fn split_cue_key(key: &str) -> Option<(&str, &str)> {
 pub enum CueMode {
     OneShot,
     Start,
-    Stop,
+    Stop { start: String },
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LineKind {
@@ -77,7 +77,6 @@ pub enum LineKind {
     Se {
         label: String,
         mode: CueMode,
-        linked_start: Option<String>,
     },
     Other(String),
 }
@@ -105,7 +104,7 @@ pub type ReadingMap = (String, Vec<(usize, usize)>);
 impl Script {
     pub(crate) fn se_starts(&self) -> impl Iterator<Item = (&Line, &str, &CueMode)> {
         self.lines.iter().filter_map(|line| match &line.kind {
-            LineKind::Se { label, mode, .. } if *mode != CueMode::Stop => {
+            LineKind::Se { label, mode } if !matches!(mode, CueMode::Stop { .. }) => {
                 Some((line, label.as_str(), mode))
             }
             _ => None,
@@ -189,7 +188,7 @@ impl Script {
         self.lines
             .iter()
             .filter_map(|line| match &line.kind {
-                LineKind::Se { label, mode, .. } => Some((line, label, mode)),
+                LineKind::Se { label, mode } => Some((line, label, mode)),
                 _ => None,
             })
             .enumerate()

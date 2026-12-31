@@ -189,7 +189,7 @@ pub(super) fn selected_edit(
             let role = match mode {
                 CueMode::OneShot => SeAnchorRole::Point,
                 CueMode::Start => SeAnchorRole::Start,
-                CueMode::Stop => SeAnchorRole::Stop,
+                CueMode::Stop { .. } => SeAnchorRole::Stop,
             };
             (line.id.as_str(), frame, role)
         })

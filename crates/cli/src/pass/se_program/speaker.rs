@@ -53,7 +53,7 @@ pub(crate) fn standalone_lengths(
             None => frames(binding.after_se_gap_s.as_ref(), rate)?,
         };
         let mut length = 0;
-        if *mode != CueMode::Stop {
+        if !matches!(mode, CueMode::Stop { .. }) {
             for layer in layers {
                 length = length.max(
                     layer
@@ -126,7 +126,7 @@ pub(crate) fn speaker_effects(
         line, label, mode, ..
     } in script.se_cues()
     {
-        if *mode == CueMode::Stop {
+        if matches!(mode, CueMode::Stop { .. }) {
             continue;
         }
         let binding = bound_label(&labels.bindings, label)?;
@@ -196,7 +196,7 @@ pub(crate) fn speaker_effects(
             let stop = script
                 .lines
                 .iter()
-                .find(|l| matches!(&l.kind, LineKind::Se { linked_start: Some(start), .. } if start == &line.id))
+                .find(|l| matches!(&l.kind, LineKind::Se { mode:CueMode::Stop{start}, .. } if start == &line.id))
                 .ok_or_else(|| invalid("missing stream stop"))?;
             let start_frame = point(&line.id)?;
             let stop_frame = point(&stop.id)?;
@@ -343,7 +343,6 @@ mod tests {
                     kind: LineKind::Se {
                         label: "雨".into(),
                         mode: CueMode::Start,
-                        linked_start: None,
                     },
                 },
                 Line {
@@ -351,8 +350,9 @@ mod tests {
                     line_number: 2,
                     kind: LineKind::Se {
                         label: "雨".into(),
-                        mode: CueMode::Stop,
-                        linked_start: Some("se1".into()),
+                        mode: CueMode::Stop {
+                            start: "se1".into(),
+                        },
                     },
                 },
             ],
@@ -497,7 +497,6 @@ mod tests {
                 kind: LineKind::Se {
                     label: "タップ".into(),
                     mode: CueMode::OneShot,
-                    linked_start: None,
                 },
             }],
             events: BTreeMap::from([(

@@ -214,17 +214,15 @@ impl Lowering {
                     ))
                 })?;
                 self.stops.push((index, start));
-                (CueMode::Stop, label)
+                (
+                    CueMode::Stop {
+                        start: String::new(),
+                    },
+                    label,
+                )
             }
         };
-        self.lines.push((
-            number,
-            LineKind::Se {
-                mode,
-                label,
-                linked_start: None,
-            },
-        ));
+        self.lines.push((number, LineKind::Se { mode, label }));
         Ok(index)
     }
 
@@ -241,8 +239,12 @@ impl Lowering {
         }
         let ids = stable_line_ids(&self.lines);
         for (stop, start) in self.stops {
-            if let LineKind::Se { linked_start, .. } = &mut self.lines[stop].1 {
-                *linked_start = Some(ids[start].clone());
+            if let LineKind::Se {
+                mode: CueMode::Stop { start: link },
+                ..
+            } = &mut self.lines[stop].1
+            {
+                link.clone_from(&ids[start]);
             }
         }
         let readings = self
@@ -297,11 +299,11 @@ fn stable_line_ids(lines: &[(usize, LineKind)]) -> Vec<String> {
                     distance,
                     voice,
                 } => format!("binaural:{angle:?}:{distance:?}:{voice:?}"),
-                LineKind::Se { label, mode, .. } => {
+                LineKind::Se { label, mode } => {
                     let mode = match mode {
                         CueMode::OneShot => "OneShot",
                         CueMode::Start => "Start",
-                        CueMode::Stop => "Stop",
+                        CueMode::Stop { .. } => "Stop",
                     };
                     format!("se:{label:?}:{mode}")
                 }

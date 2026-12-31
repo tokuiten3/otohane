@@ -74,7 +74,7 @@ pub(super) fn run(args: &[String]) -> io::Result<Value> {
             .track_script(track)?
             .ok_or_else(|| invalid("台本がありません"))?;
         for cue in script.se_cues() {
-            if *cue.mode == CueMode::Stop {
+            if matches!(cue.mode, CueMode::Stop { .. }) {
                 continue;
             }
             let name = label(cue.label);

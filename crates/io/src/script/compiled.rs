@@ -899,8 +899,8 @@ pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Res
                 }
                 TimelineBlock::SeEvent { .. } => None,
             })?;
-            let (mode, label, linked_start) = match optional(event, "action", "once")? {
-                "once" => (CueMode::OneShot, field(event, "label")?.to_owned(), None),
+            let (mode, label) = match optional(event, "action", "once")? {
+                "once" => (CueMode::OneShot, field(event, "label")?.to_owned()),
                 "stream_start" => {
                     let label = field(event, "label")?.to_owned();
                     if streams
@@ -909,13 +909,13 @@ pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Res
                     {
                         return Err(invalid("stream already active"));
                     }
-                    (CueMode::Start, label, None)
+                    (CueMode::Start, label)
                 }
                 "stream_stop" => {
                     let (start, label) = streams
                         .remove(stream_id(event)?)
                         .ok_or_else(|| invalid("inactive stream"))?;
-                    (CueMode::Stop, label, Some(start))
+                    (CueMode::Stop { start }, label)
                 }
                 _ => return Err(invalid("invalid SE action")),
             };
@@ -951,11 +951,7 @@ pub(super) fn load_value(raw: Value, sha256: String, interpret: bool) -> io::Res
                 script.lines.push(Line {
                     id: key,
                     line_number: script.lines.len() + 1,
-                    kind: LineKind::Se {
-                        mode,
-                        label,
-                        linked_start,
-                    },
+                    kind: LineKind::Se { mode, label },
                 });
             }
         }

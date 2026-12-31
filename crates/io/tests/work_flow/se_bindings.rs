@@ -44,7 +44,7 @@ fn work_script_and_se_bindings() {
         }
     ));
     assert!(
-        matches!(&script.lines[4].kind, LineKind::Se { mode: CueMode::Stop, linked_start: Some(id), .. } if id == &script.lines[3].id)
+        matches!(&script.lines[4].kind, LineKind::Se { mode: CueMode::Stop{start:id}, .. } if id == &script.lines[3].id)
     );
     let labels = Labels::load_in_work(
         work.se_labels.as_ref().unwrap(),

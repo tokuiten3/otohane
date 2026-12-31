@@ -332,8 +332,7 @@ fn continuous_se_spans(
         .iter()
         .filter_map(|line| match &line.kind {
             LineKind::Se {
-                mode: CueMode::Stop,
-                linked_start: Some(start),
+                mode: CueMode::Stop { start },
                 ..
             } => Some((start.as_str(), line.id.as_str())),
             _ => None,

@@ -37,7 +37,7 @@ pub(in crate::pass) fn bind_ledger_anchors<'a>(
         let role = match cue.mode {
             CueMode::OneShot => SeAnchorRole::Point,
             CueMode::Start => SeAnchorRole::Start,
-            CueMode::Stop => SeAnchorRole::Stop,
+            CueMode::Stop { .. } => SeAnchorRole::Stop,
         };
         keys.insert(cue.line.id.clone(), (cue.line, role));
         keys.insert(cue.key, (cue.line, role));
@@ -164,14 +164,11 @@ pub(super) fn bind_se_anchors(inputs: SeInputs<'_>) -> io::Result<SeBindings<'_>
             )));
         }
         if let LineKind::Se {
-            mode: CueMode::Stop,
-            linked_start,
+            mode: CueMode::Stop { start },
             ..
         } = &line.kind
         {
-            let start = linked_start
-                .as_deref()
-                .ok_or_else(|| invalid("SE stop has no linked start"))?;
+            let start = start.as_str();
             if let Some(stop_pan) = pans.remove(line.id.as_str()) {
                 if pans
                     .insert(start, stop_pan)
@@ -231,7 +228,7 @@ pub(super) fn active_cues(
         .iter()
         .enumerate()
         .filter_map(|(i, line)| match &line.kind {
-            LineKind::Se { label, mode, .. } if *mode != CueMode::Stop => {
+            LineKind::Se { label, mode } if !matches!(mode, CueMode::Stop { .. }) => {
                 Some((i, line, label, mode))
             }
             _ => None,
