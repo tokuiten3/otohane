@@ -26,7 +26,7 @@ use super::{
     facts::{self, FactClass, FactKey},
     hash_audio_range, inventory,
     log_check::MediaSpec,
-    merge_ranges, write_audio_ranges, Frames,
+    merge_ranges, published_voice_spans, write_audio_ranges, Frames, VoiceSpan,
 };
 use crate::commands::cli_args::ArgCursor;
 use crate::util::{invalid, sha256_hex, write_json};
@@ -1046,51 +1046,18 @@ struct TimelineSlice {
     program: Frames,
 }
 
-fn extract_timeline_slices(dir: &Path, expected_sha256: &str) -> io::Result<Vec<TimelineSlice>> {
-    let Some(doc) = super::read_verified_timeline(dir, expected_sha256)? else {
-        return Ok(Vec::new());
-    };
-    let mut out = Vec::new();
-    if let Some(items) = doc["items"].as_array() {
-        for item in items {
-            if item["kind"] == "voice" {
-                if let (Some(p0), Some(p1), Some(s0), Some(s1)) = (
-                    item["program"][0].as_i64(),
-                    item["program"][1].as_i64(),
-                    item["source"][0].as_i64(),
-                    item["source"][1].as_i64(),
-                ) {
-                    if p1 > p0 && s1 > s0 {
-                        out.push(TimelineSlice {
-                            key: ("voice".into(), s0, s1),
-                            program: (p0, p1),
-                        });
-                    }
-                }
+fn timeline_slices(mix: &SealedMix) -> io::Result<Vec<TimelineSlice>> {
+    Ok(published_voice_spans(&mix.dir, &mix.timeline_sha256)?
+        .into_iter()
+        .filter(|span| span.program[1] > span.program[0] && span.source[1] > span.source[0])
+        .map(|span| {
+            let speaker = span.speaker.unwrap_or_else(|| "voice".into());
+            TimelineSlice {
+                key: (speaker, span.source[0], span.source[1]),
+                program: span.program.into(),
             }
-        }
-    } else if let Some(lanes) = doc["lanes"].as_object() {
-        for (speaker, lane) in lanes {
-            if let Some(clips) = lane["clips"].as_array() {
-                for clip in clips {
-                    if let (Some(p0), Some(p1), Some(s0), Some(s1)) = (
-                        clip["program"][0].as_i64(),
-                        clip["program"][1].as_i64(),
-                        clip["source"][0].as_i64(),
-                        clip["source"][1].as_i64(),
-                    ) {
-                        if p1 > p0 && s1 > s0 {
-                            out.push(TimelineSlice {
-                                key: (speaker.clone(), s0, s1),
-                                program: (p0, p1),
-                            });
-                        }
-                    }
-                }
-            }
-        }
-    }
-    Ok(out)
+        })
+        .collect())
 }
 
 fn diff_ranges(
@@ -1109,8 +1076,8 @@ fn diff_ranges(
         return Ok(vec![(0, cur_total)]);
     }
 
-    let prev_slices = extract_timeline_slices(&prev.dir, &prev.timeline_sha256)?;
-    let cur_slices = extract_timeline_slices(&cur.dir, &cur.timeline_sha256)?;
+    let prev_slices = timeline_slices(prev)?;
+    let cur_slices = timeline_slices(cur)?;
     let mut unchanged: Vec<Frames> = Vec::new();
     let mut seams = Vec::new();
 
@@ -1205,43 +1172,27 @@ fn compare_joins(
 }
 
 fn script_excerpt_for_range(
-    script_text: Option<&str>,
-    timeline: Option<&Value>,
+    text: &str,
+    voice_spans: &[VoiceSpan],
     range: Frames,
     total_frames: i64,
 ) -> Option<String> {
-    let text = script_text?;
     let lines: Vec<&str> = text.lines().collect();
     if lines.is_empty() {
         return None;
     }
-    if let Some(lanes) = timeline.and_then(|doc| doc["lanes"].as_object()) {
-        let mut hit_ids: BTreeSet<String> = BTreeSet::new();
-        for lane in lanes.values() {
-            if let Some(clips) = lane["clips"].as_array() {
-                for clip in clips {
-                    if let (Some(p0), Some(p1), Some(uid)) = (
-                        clip["program"][0].as_i64(),
-                        clip["program"][1].as_i64(),
-                        clip["utterance_id"].as_str(),
-                    ) {
-                        if p0 < range.1 && p1 > range.0 {
-                            hit_ids.insert(uid.to_owned());
-                        }
-                    }
-                }
-            }
-        }
-        if !hit_ids.is_empty() {
-            let matched: Vec<&str> = lines
-                .iter()
-                .copied()
-                .filter(|line| hit_ids.iter().any(|id| line.contains(id.as_str())))
-                .collect();
-            if !matched.is_empty() {
-                return Some(matched.join("\n"));
-            }
-        }
+    let hit_ids: BTreeSet<&str> = voice_spans
+        .iter()
+        .filter(|span| span.program[0] < range.1 && span.program[1] > range.0)
+        .filter_map(|span| span.utterance_id.as_deref())
+        .collect();
+    let matched: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| hit_ids.iter().any(|id| line.contains(id)))
+        .collect();
+    if !matched.is_empty() {
+        return Some(matched.join("\n"));
     }
     if total_frames <= 0 {
         return Some(text.to_owned());
@@ -1381,11 +1332,12 @@ fn run_mix(args: &[String]) -> io::Result<Value> {
         (None, None)
     };
 
-    let current_timeline = if script_text.is_some() {
-        super::read_verified_timeline(&current.dir, &current.timeline_sha256)?
-    } else {
-        None
-    };
+    let script = script_text
+        .map(|text| {
+            let spans = published_voice_spans(&current.dir, &current.timeline_sha256)?;
+            Ok::<_, io::Error>((text, spans))
+        })
+        .transpose()?;
 
     let mut pack_sha = String::new();
     let mut section_count = 0usize;
@@ -1449,12 +1401,9 @@ fn run_mix(args: &[String]) -> io::Result<Value> {
                 let wav_sha256 = hash_path(&wav_abs)?.to_hex();
                 let (mp4_rel, mp4_sha256, mp4_duration_seconds) =
                     encode_movie(stage, &wav_rel, mp4)?;
-                let excerpt = script_excerpt_for_range(
-                    script_text.as_deref(),
-                    current_timeline.as_ref(),
-                    (start, end),
-                    total_frames,
-                );
+                let excerpt = script.as_ref().and_then(|(text, voice_spans)| {
+                    script_excerpt_for_range(text, voice_spans, (start, end), total_frames)
+                });
                 let script_file = if let Some(ref body) = excerpt {
                     let rel = format!("sections/{section_id}.script.txt");
                     fs::write(stage.join(&rel), body)?;
@@ -1568,7 +1517,7 @@ mod tests {
         assert_eq!(compare_joins(tail_removed, 30, 10).0, vec![10, 10]);
     }
 
-    fn write_sealed_build(dir: &Path, build_id: &str) -> PathBuf {
+    fn write_sealed_build(dir: &Path, build_id: &str, timeline: &Value) -> PathBuf {
         fs::create_dir_all(dir).expect("create build dir");
         let mix_path = dir.join("mix.wav");
         let frames = 48_000i64;
@@ -1577,14 +1526,7 @@ mod tests {
         wav.resize(wav.len() + (frames as usize) * 2 * 4, 0);
         fs::write(&mix_path, wav).expect("write mix.wav");
         let mix_sha = hash_path(&mix_path).expect("hash mix").to_hex();
-        let timeline_bytes = serde_json::to_vec(&json!({
-            "schema": "otohane.timeline.v2",
-            "program_frames": frames,
-            "items": [],
-            "seams": [],
-            "se": []
-        }))
-        .expect("serialize timeline");
+        let timeline_bytes = serde_json::to_vec(timeline).expect("serialize timeline");
         let timeline_sha = sha256_hex(&timeline_bytes);
         fs::write(dir.join("timeline.json"), timeline_bytes).expect("write timeline");
         let receipt = json!({
@@ -1709,8 +1651,15 @@ mod tests {
         let build_id_b = "bb".repeat(32);
         let build_a = root.path().join(&build_id_a);
         let build_b = root.path().join(&build_id_b);
-        let report_a = write_sealed_build(&build_a, &build_id_a);
-        let report_b = write_sealed_build(&build_b, &build_id_b);
+        let timeline = json!({
+            "schema": "otohane.timeline.v2",
+            "program_frames": 48_000,
+            "items": [],
+            "seams": [],
+            "se": []
+        });
+        let report_a = write_sealed_build(&build_a, &build_id_a, &timeline);
+        let report_b = write_sealed_build(&build_b, &build_id_b, &timeline);
 
         // Create a sealed mix-report.json in a separate mix directory referencing build_a.
         let mix_dir = root.path().join("finished-mix");
@@ -1765,6 +1714,110 @@ mod tests {
         ])
         .is_err());
         assert!(!build_b.join("sub").exists());
+    }
+
+    #[test]
+    fn multi_speaker_lanes_select_script_lines_and_locate_findings() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let path = |name: &str| root.path().join(name).display().to_string();
+        let build_id = "aa".repeat(32);
+        let clip = |id: &str, source: [i64; 2], program: [i64; 2]| {
+            json!({
+                "segment": format!("{id}/0"), "utterance_id": id, "block_id": id, "role": "lead",
+                "source": source, "program": program,
+            })
+        };
+        let report = write_sealed_build(
+            &root.path().join(&build_id),
+            &build_id,
+            &json!({
+                "schema": "otohane.timeline.v3",
+                "program_frames": 48_000,
+                "lanes": {
+                    "a": {"clips": [clip("b0001", [100, 24_100], [0, 24_000])]},
+                    "b": {"clips": [clip("b0003", [500, 20_500], [28_000, 48_000])]},
+                },
+            }),
+        )
+        .display()
+        .to_string();
+        fs::write(path("script.txt"), "b0001 first\nb0002 cut\nb0003 last\n").expect("script");
+        let pack = path("mix-pack");
+        run(&[
+            "mix".into(),
+            "--build-report".into(),
+            report.clone(),
+            "--script".into(),
+            path("script.txt"),
+            "--section-sec".into(),
+            "0.5".into(),
+            "--overlap-sec".into(),
+            "0".into(),
+            "--out".into(),
+            pack.clone(),
+        ])
+        .expect("pack mix");
+        let packed: Value =
+            serde_json::from_slice(&read(&Path::new(&pack).join("pack.json")).expect("pack.json"))
+                .expect("parse pack.json");
+        let excerpts: Vec<_> = packed["sections"]
+            .as_array()
+            .expect("sections")
+            .iter()
+            .map(|section| &section["script_excerpt"])
+            .collect();
+        assert_eq!(excerpts, ["b0001 first", "b0003 last"]);
+
+        fs::write(
+            path("verdicts.json"),
+            serde_json::to_vec(&json!({
+                "pack_sha256": fs::read_to_string(Path::new(&pack).join("pack.sha256"))
+                    .expect("pack.sha256")
+                    .trim(),
+                "sections": [
+                    {"section_id": "section-001", "status": "pass", "findings": []},
+                    {"section_id": "section-002", "status": "findings", "findings": [
+                        {"time_seconds": 0.25, "category": "noise", "severity": "mid", "detail": "x"},
+                    ]},
+                ],
+            }))
+            .expect("serialize verdicts"),
+        )
+        .expect("verdicts");
+        super::super::attest::run(&[
+            "--pack".into(),
+            pack.clone(),
+            "--verdicts".into(),
+            path("verdicts.json"),
+            "--owner-confirm".into(),
+            "--out".into(),
+            path("attestation.json"),
+        ])
+        .expect("attest mix");
+        let reconciled = super::super::reconcile::run(&[
+            "--build-report".into(),
+            report,
+            "--pack".into(),
+            pack,
+            "--findings".into(),
+            path("attestation.json"),
+        ])
+        .expect("reconcile");
+        assert_eq!(
+            reconciled["findings"][0]["timeline_hits"],
+            json!([
+                {
+                    "speaker": "a", "segment_id": "b0001/0", "utterance_id": "b0001",
+                    "program_range": [0, 24_000], "source_range": [100, 24_100],
+                    "source_frame": 24_099,
+                },
+                {
+                    "speaker": "b", "segment_id": "b0003/0", "utterance_id": "b0003",
+                    "program_range": [28_000, 48_000], "source_range": [500, 20_500],
+                    "source_frame": 8_500,
+                },
+            ])
+        );
     }
 
     #[test]

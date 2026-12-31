@@ -14,7 +14,7 @@ use super::{
     evidence::{normalized_hash, MixIdentity, ReviewSubject},
     merge_ranges,
     pack::{load_sealed_mix, MixPack, SealedMix, MIX_PACK_SCHEMA},
-    publish_json_exclusive, read_verified_timeline, receipt, reject_input_output_collision,
+    publish_json_exclusive, published_voice_spans, receipt, reject_input_output_collision,
     se_reconcile::{self, ReviewFindingId, SeEvidence, SeFindingReconciliation},
     Frames,
 };
@@ -897,72 +897,6 @@ fn mechanical_ranges(receipt: &build_report::BuildReceipt) -> Vec<(u64, u64)> {
     ranges
 }
 
-struct TimelineVoiceSpan {
-    speaker: Option<String>,
-    segment_id: Option<String>,
-    utterance_id: Option<String>,
-    program: [i64; 2],
-    source: [i64; 2],
-}
-
-fn load_timeline_voice_spans(
-    dir: &Path,
-    expected_sha256: &str,
-) -> io::Result<Vec<TimelineVoiceSpan>> {
-    let Some(doc) = read_verified_timeline(dir, expected_sha256)? else {
-        return Ok(Vec::new());
-    };
-    let mut out = Vec::new();
-    if let Some(items) = doc["items"].as_array() {
-        for item in items {
-            if item["kind"] == "voice" {
-                if let (Some(p0), Some(p1), Some(s0), Some(s1)) = (
-                    item["program"][0].as_i64(),
-                    item["program"][1].as_i64(),
-                    item["source"][0].as_i64(),
-                    item["source"][1].as_i64(),
-                ) {
-                    out.push(TimelineVoiceSpan {
-                        speaker: None,
-                        segment_id: item.get("id").and_then(Value::as_str).map(str::to_owned),
-                        utterance_id: None,
-                        program: [p0, p1],
-                        source: [s0, s1],
-                    });
-                }
-            }
-        }
-    } else if let Some(lanes) = doc["lanes"].as_object() {
-        for (speaker, lane) in lanes {
-            if let Some(clips) = lane["clips"].as_array() {
-                for clip in clips {
-                    if let (Some(p0), Some(p1), Some(s0), Some(s1)) = (
-                        clip["program"][0].as_i64(),
-                        clip["program"][1].as_i64(),
-                        clip["source"][0].as_i64(),
-                        clip["source"][1].as_i64(),
-                    ) {
-                        out.push(TimelineVoiceSpan {
-                            speaker: Some(speaker.clone()),
-                            segment_id: clip
-                                .get("segment")
-                                .and_then(Value::as_str)
-                                .map(str::to_owned),
-                            utterance_id: clip
-                                .get("utterance_id")
-                                .and_then(Value::as_str)
-                                .map(str::to_owned),
-                            program: [p0, p1],
-                            source: [s0, s1],
-                        });
-                    }
-                }
-            }
-        }
-    }
-    Ok(out)
-}
-
 pub(crate) fn run(args: &[String]) -> io::Result<Value> {
     let mut cursor = ArgCursor::new(args);
     let mut build_report_path: Option<PathBuf> = None;
@@ -1076,7 +1010,7 @@ pub(crate) fn run(args: &[String]) -> io::Result<Value> {
             Ok(se) => (Some(se), None),
             Err(error) => (None, Some(error.to_string())),
         };
-    let voice_spans = load_timeline_voice_spans(&mix.dir, &mix.timeline_sha256)?;
+    let voice_spans = published_voice_spans(&mix.dir, &mix.timeline_sha256)?;
     let mech_ranges = mechanical_ranges(&mix.receipt);
 
     let pack = pack_dir

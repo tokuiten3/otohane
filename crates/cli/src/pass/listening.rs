@@ -11,6 +11,7 @@ use std::{
 use otohane_audio::output::wav::float_wave_header;
 use otohane_io::{audio::AudioReader, snapshot::hash_path};
 use serde::Deserialize;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{digest, read};
@@ -262,14 +263,33 @@ pub(crate) fn hash_audio_range(reader: &mut AudioReader, range: Frames) -> io::R
     Ok(format!("{:x}", hasher.0.finalize()))
 }
 
-pub(super) fn read_verified_timeline(
-    dir: &Path,
-    expected_sha256: &str,
-) -> io::Result<Option<serde_json::Value>> {
-    let expected = evidence::normalized_hash(expected_sha256)?;
+struct VoiceSpan {
+    speaker: Option<String>,
+    segment_id: Option<String>,
+    utterance_id: Option<String>,
+    program: [i64; 2],
+    source: [i64; 2],
+}
+
+impl VoiceSpan {
+    fn read(speaker: Option<&str>, segment_field: &str, clip: &Value) -> Option<Self> {
+        let span = |field: &str| Some([clip[field][0].as_i64()?, clip[field][1].as_i64()?]);
+        let text = |field: &str| clip[field].as_str().map(str::to_owned);
+        Some(Self {
+            speaker: speaker.map(str::to_owned),
+            segment_id: text(segment_field),
+            utterance_id: text("utterance_id"),
+            program: span("program")?,
+            source: span("source")?,
+        })
+    }
+}
+
+fn published_voice_spans(dir: &Path, timeline_sha256: &str) -> io::Result<Vec<VoiceSpan>> {
+    let expected = evidence::normalized_hash(timeline_sha256)?;
     let bytes = match read(&dir.join("timeline.json")) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
     if digest(&bytes)?.to_hex() != expected {
@@ -277,7 +297,20 @@ pub(super) fn read_verified_timeline(
             "timeline.json does not match the sealed build report",
         ));
     }
-    serde_json::from_slice(&bytes).map(Some).map_err(invalid)
+    let timeline: Value = serde_json::from_slice(&bytes).map_err(invalid)?;
+    if let Some(items) = timeline["items"].as_array() {
+        return Ok(items
+            .iter()
+            .filter(|item| item["kind"] == "voice")
+            .filter_map(|item| VoiceSpan::read(None, "id", item))
+            .collect());
+    }
+    let mut spans = Vec::new();
+    for (speaker, lane) in timeline["lanes"].as_object().into_iter().flatten() {
+        let clips = lane["clips"].as_array().into_iter().flatten();
+        spans.extend(clips.filter_map(|clip| VoiceSpan::read(Some(speaker), "segment", clip)));
+    }
+    Ok(spans)
 }
 
 fn resolve_path(path: &Path) -> io::Result<PathBuf> {
