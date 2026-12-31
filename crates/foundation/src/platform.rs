@@ -1,7 +1,7 @@
 use std::{
     fs::{self, Metadata},
     io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 #[cfg(unix)]
@@ -35,6 +35,18 @@ pub fn link(m: &Metadata) -> bool {
         m.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
             != 0
     }
+}
+pub fn has_no_link_component(path: &Path) -> bool {
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        current.push(component);
+        if matches!(component, Component::Normal(_))
+            && fs::symlink_metadata(&current).is_ok_and(|meta| link(&meta))
+        {
+            return false;
+        }
+    }
+    true
 }
 pub fn private_mode(path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
     #[cfg(unix)]

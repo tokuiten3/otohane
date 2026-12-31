@@ -1,3 +1,4 @@
+use otohane_foundation::platform::has_no_link_component;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -97,22 +98,6 @@ fn is_plain_name(name: &str) -> bool {
     )
 }
 
-fn safe_cache_path(path: &Path) -> bool {
-    let mut current = PathBuf::new();
-    for component in path.components() {
-        current.push(component.as_os_str());
-        if !matches!(component, Component::Normal(_)) {
-            continue;
-        }
-        if fs::symlink_metadata(&current)
-            .is_ok_and(|meta| otohane_foundation::platform::link(&meta))
-        {
-            return false;
-        }
-    }
-    true
-}
-
 #[cfg(target_os = "macos")]
 fn expand_macos_system_prefix(path: &Path) -> PathBuf {
     for (alias, real) in [
@@ -197,7 +182,7 @@ impl CacheMissReason {
 
 fn read_manifest_bytes(directory: &Path) -> Result<Vec<u8>, CacheMissReason> {
     if let Some(parent) = directory.parent() {
-        if !safe_cache_path(parent) {
+        if !has_no_link_component(parent) {
             return Err(CacheMissReason::Io);
         }
     }
@@ -289,7 +274,7 @@ fn quarantine(directory: &Path) -> io::Result<()> {
     let parent = directory
         .parent()
         .ok_or_else(|| io::Error::other("cache key directory has no parent"))?;
-    if !safe_cache_path(parent) {
+    if !has_no_link_component(parent) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "unsafe cache parent directory",
@@ -377,14 +362,14 @@ impl BuildCache {
             ));
         }
         let locks = self.root.join("locks").join(kind.directory());
-        if !safe_cache_path(&locks) {
+        if !has_no_link_component(&locks) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "unsafe cache lock directory",
             ));
         }
         otohane_foundation::platform::create_private_dir_all(&locks)?;
-        if !safe_cache_path(&locks) {
+        if !has_no_link_component(&locks) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "unsafe cache lock directory",
@@ -423,7 +408,7 @@ impl BuildCache {
         if !is_plain_name(key_sha256) {
             return Err(CacheMissReason::Corrupt);
         }
-        if !safe_cache_path(&self.root) {
+        if !has_no_link_component(&self.root) {
             return Err(CacheMissReason::Io);
         }
         let directory = self.directory(kind, key_sha256);
@@ -481,7 +466,7 @@ impl BuildCache {
                 "cache key must be a plain file name",
             ));
         }
-        if !safe_cache_path(&self.root) {
+        if !has_no_link_component(&self.root) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "unsafe build cache root",
@@ -497,14 +482,14 @@ impl BuildCache {
         let parent = final_directory
             .parent()
             .ok_or_else(|| io::Error::other("cache key directory has no parent"))?;
-        if !safe_cache_path(parent) {
+        if !has_no_link_component(parent) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "unsafe cache parent directory",
             ));
         }
         otohane_foundation::platform::create_private_dir_all(parent)?;
-        if !safe_cache_path(parent) {
+        if !has_no_link_component(parent) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "unsafe cache parent directory",
@@ -551,7 +536,7 @@ impl BuildCache {
     }
 
     pub fn restore_file(&self, source: &Path, destination: &Path) -> io::Result<()> {
-        if !safe_cache_path(source) {
+        if !has_no_link_component(source) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "unsafe cache payload path",

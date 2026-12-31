@@ -2,7 +2,7 @@ use crate::envelope_levels::{
     EnvelopeKey, EnvelopeLevels, EnvelopeRole, WindowLevels, ENVELOPE_SCHEMA, MAX_ENVELOPE_WINDOWS,
 };
 use otohane_dsp::synchronization::{DetectorVersion, SyncProfile, SyncReport};
-use otohane_foundation::single_flight::SingleFlight;
+use otohane_foundation::{platform::has_no_link_component, single_flight::SingleFlight};
 use otohane_plan::snapshot::ContentHash;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -330,21 +330,8 @@ fn normalize_cache_path(path: &Path) -> io::Result<PathBuf> {
     Ok(normalized)
 }
 
-fn safe_cache_path(path: &Path) -> bool {
-    let mut current = PathBuf::new();
-    for component in path.components() {
-        current.push(component.as_os_str());
-        if fs::symlink_metadata(&current)
-            .is_ok_and(|meta| otohane_foundation::platform::link(&meta))
-        {
-            return false;
-        }
-    }
-    true
-}
-
 fn read_bounded(path: &Path, max_bytes: usize) -> io::Result<Vec<u8>> {
-    if !safe_cache_path(path) {
+    if !has_no_link_component(path) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "unsafe cache path",
@@ -413,14 +400,14 @@ fn write_cache_file(
         Err(e) => Err(e),
     };
     let publish = || otohane_persistence::publish_file(path, write, 0o600).map_err(io::Error::from);
-    if !safe_cache_path(path) {
+    if !has_no_link_component(path) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "unsafe cache path",
         ));
     }
     otohane_persistence::durable_mkdirs(parent, 0o700)?;
-    if !safe_cache_path(parent) {
+    if !has_no_link_component(parent) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "unsafe cache directory",
