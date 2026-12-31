@@ -6,11 +6,15 @@ use otohane_plan::time::Clock;
 use otohane_plan::timeline::{FadeLaw, SeamRequest, TransitionRequest};
 use std::{fs, path::Path};
 
-pub(super) fn prepared_work_and_file_edit_reach_the_render_and_pcm_qc() {
+#[test]
+#[ignore = "requires the real headless SoundCraft CLI"]
+fn prepared_work_and_file_edit_reach_the_render_and_pcm_qc() {
     check_prepared_work(false);
 }
 
-pub(super) fn processed_render_measures_onsets_against_original_edit_audio() {
+#[test]
+#[ignore = "requires the real headless SoundCraft CLI"]
+fn processed_render_measures_onsets_against_original_edit_audio() {
     check_prepared_work(true);
 }
 

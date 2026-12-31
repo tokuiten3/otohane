@@ -5,7 +5,9 @@ use otohane_plan::interval::{DisjointSpans, SourceRange};
 use otohane_plan::timeline::{GapPurpose, SilentGap};
 use std::{fs, path::Path};
 
-pub(super) fn cutcheck_finds_a_real_click_at_the_rendered_ir_join() {
+#[test]
+#[ignore = "requires the real headless SoundCraft CLI"]
+fn cutcheck_finds_a_real_click_at_the_rendered_ir_join() {
     let binary = binary();
     let temporary = tempfile::tempdir().unwrap();
     for (name, polarity) in [

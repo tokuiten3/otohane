@@ -6,7 +6,9 @@ use otohane_plan::snapshot::AudioRole;
 use otohane_plan::timeline::{FadeLaw, SeamRequest, TransitionRequest};
 use std::fs;
 
-pub(super) fn soundcraft_renders_the_same_ir_with_the_edit_lane_only() {
+#[test]
+#[ignore = "requires the real headless SoundCraft CLI"]
+fn soundcraft_renders_the_same_ir_with_the_edit_lane_only() {
     let root = tempfile::tempdir().unwrap();
     let work = root.path();
     fs::write(work.join("otohane.yaml"),"schema: otohane.work.v1\nwork_id: work\noutput: out\ntracks: [Tr1]\nscript: script.txt\naudio: {edit: edit.wav, delivery: center.wav}\nrecording: {mute: []}\n").unwrap();

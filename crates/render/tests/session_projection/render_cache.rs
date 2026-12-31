@@ -8,7 +8,8 @@ use otohane_plan::time::Clock;
 use otohane_plan::timeline::TimelineIr;
 use std::{fs, path::Path};
 
-const TEST: &str = "soundcraft_se_gain_only_rebuild_reuses_voice_and_matches_cold_build";
+const TEST: &str =
+    "render_cache::soundcraft_se_gain_only_rebuild_reuses_voice_and_matches_cold_build";
 const ROOT: &str = "OTOHANE_RENDER_CACHE_TEST_ROOT";
 
 fn run_child(root: &Path, cache: &str) {
@@ -32,7 +33,9 @@ fn timed<T>(run: impl FnOnce() -> T) -> (T, serde_json::Value) {
     (value, stages)
 }
 
-pub(super) fn soundcraft_se_gain_only_rebuild_reuses_voice_and_matches_cold_build() {
+#[test]
+#[ignore = "requires the real headless SoundCraft CLI"]
+fn soundcraft_se_gain_only_rebuild_reuses_voice_and_matches_cold_build() {
     use otohane_plan::measurement::MeasurementState;
 
     use otohane_render::{

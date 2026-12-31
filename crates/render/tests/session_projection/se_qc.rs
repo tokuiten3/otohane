@@ -6,7 +6,9 @@ use otohane_plan::interval::{AssetRange, DisjointSpans, ProgramRange, SourceRang
 use otohane_plan::se::Pan;
 use otohane_plan::time::Clock;
 
-pub(super) fn rendered_se_qc_detects_local_oversize_silent_crops_and_quiet_switches() {
+#[test]
+#[ignore = "requires the real renderer"]
+fn rendered_se_qc_detects_local_oversize_silent_crops_and_quiet_switches() {
     use otohane_plan::{decisions::Severity, measurement::MeasurementState};
     use otohane_render::{
         dialogue_qc::DialogueEvidence,

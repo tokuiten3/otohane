@@ -8,7 +8,9 @@ use otohane_plan::snapshot::ContentHash;
 use otohane_plan::time::Clock;
 use std::{fs, path::Path};
 
-pub(super) fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
+#[test]
+#[ignore = "requires the real headless SoundCraft CLI"]
+fn finite_effects_reach_soundcraft_and_verify_against_the_ir() {
     use otohane_io::audio::{read_verified_pcm24, AudioReader};
     use otohane_plan::measurement::MeasurementState;
     use otohane_render::{

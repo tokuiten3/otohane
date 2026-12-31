@@ -71,17 +71,17 @@ case "$1" in
     run otohane-plan gap_discovery normal_breaths_and_exactly_five_seconds_do_not_create_groups
     ;;
   seam)
-    soundcraft otohane-render session_projection cutcheck_finds_a_real_click_at_the_rendered_ir_join
+    soundcraft otohane-render session_projection cutcheck::cutcheck_finds_a_real_click_at_the_rendered_ir_join
     run otohane-plan cal10 confirmed_clean_and_protection_choose_exact_lengths_without_moving_the_bodies
     ;;
   attenuation)
-    soundcraft otohane-render session_projection prepared_work_and_file_edit_reach_the_render_and_pcm_qc
+    soundcraft otohane-render session_projection prepared_work::prepared_work_and_file_edit_reach_the_render_and_pcm_qc
     ;;
   dialogue-gap)
     run otohane-render dialogue_qc twelve_second_gap_uses_vocal_coverage_and_real_quiet_windows
     ;;
   se)
-    soundcraft otohane-render session_projection finite_effects_reach_soundcraft_and_verify_against_the_ir
+    soundcraft otohane-render session_projection se_projection::finite_effects_reach_soundcraft_and_verify_against_the_ir
     ;;
   workflow)
     soundcraft otohane-cli pass workflow::synthetic_recorded_work_completes_one_workflow_pass
