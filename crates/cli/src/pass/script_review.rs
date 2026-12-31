@@ -35,9 +35,9 @@ pub(super) fn measure(
     let Some(segments) = analysis.source_asr.as_deref() else {
         return script_review::measurement(target, ir, conditions, None, resolved).or_invalid();
     };
-    let markers = fold_markers(markers.iter().map(String::as_str))
+    let markers = fold_markers(markers)
         .into_iter()
-        .map(|(_, text)| text.chars().collect())
+        .map(|text| text.chars().collect())
         .collect::<Vec<_>>();
     let dialogue: Vec<_> = track.script.dialogue().collect();
     let texts = dialogue

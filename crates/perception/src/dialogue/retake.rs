@@ -23,28 +23,20 @@ impl ProtectedScriptTexts {
     }
 }
 
-pub fn fold_markers<'a>(words: impl IntoIterator<Item = &'a str>) -> Vec<(String, String)> {
+pub fn fold_markers(words: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for word in words {
-        let folded = fold_text(word);
+        let folded = fold_text(word.as_ref());
         if !folded.is_empty() && seen.insert(folded.clone()) {
-            out.push((word.into(), folded));
+            out.push(folded);
         }
     }
     out
 }
-pub const DEFAULT_SHORT_MAX_LEN: usize = 24;
 
-fn default_folded_markers(project_config: &ProjectConfig) -> Vec<(String, String)> {
-    fold_markers(
-        project_config
-            .analysis
-            .retake_markers
-            .iter()
-            .map(String::as_str),
-    )
-}
+const DEFAULT_SHORT_MAX_LEN: usize = 24;
+
 pub fn is_strong_retake_declaration(
     text: &str,
     protected: &ProtectedScriptTexts,
@@ -54,9 +46,11 @@ pub fn is_strong_retake_declaration(
     !folded.is_empty()
         && folded.chars().count() <= DEFAULT_SHORT_MAX_LEN
         && !protected.0.contains(&folded)
-        && default_folded_markers(project_config)
+        && project_config
+            .analysis
+            .retake_markers
             .iter()
-            .any(|(_, marker)| marker == &folded)
+            .any(|marker| fold_text(marker) == folded)
 }
 
 pub(super) fn retake_exclusions(
@@ -86,15 +80,14 @@ pub(super) fn retake_exclusions(
 }
 
 fn cue_markers(project_config: &ProjectConfig) -> Vec<Vec<char>> {
-    let mut seen = HashSet::new();
-    project_config
+    let words = project_config
         .analysis
         .retake_markers
         .iter()
-        .filter_map(|marker| {
-            let folded = fold_text(&marker.replace(['っ', 'ッ'], ""));
-            (!folded.is_empty() && seen.insert(folded.clone())).then(|| folded.chars().collect())
-        })
+        .map(|word| word.replace(['っ', 'ッ'], ""));
+    fold_markers(words)
+        .into_iter()
+        .map(|word| word.chars().collect())
         .collect()
 }
 
@@ -166,8 +159,12 @@ pub fn is_lexical(stripped: &str, project_config: &ProjectConfig) -> bool {
     classify_sound(stripped, project_config) == SoundKind::Words
 }
 
+fn is_plain_speech(text: &str, project_config: &ProjectConfig) -> bool {
+    is_lexical(text, project_config) && !has_project_sound(text, project_config)
+}
+
 pub fn is_speechlike(stripped: &str, project_config: &ProjectConfig) -> bool {
-    if !is_lexical(stripped, project_config) || has_project_sound(stripped, project_config) {
+    if !is_plain_speech(stripped, project_config) {
         return false;
     }
     let words: Vec<&str> = stripped
@@ -225,7 +222,7 @@ fn cue_clause(text: &str, project_config: &ProjectConfig) -> bool {
 
 pub fn is_pure_retake_cue(text: &str, project_config: &ProjectConfig) -> bool {
     let stripped = strip_stage_notes(text);
-    if !is_lexical(&stripped, project_config) || has_project_sound(&stripped, project_config) {
+    if !is_plain_speech(&stripped, project_config) {
         return false;
     }
     let markers = cue_markers(project_config);
@@ -245,7 +242,7 @@ pub fn is_pure_retake_cue(text: &str, project_config: &ProjectConfig) -> bool {
 
 pub fn is_unbound_speech_or_retake_cue(text: &str, project_config: &ProjectConfig) -> bool {
     let stripped = strip_stage_notes(text);
-    if !is_lexical(&stripped, project_config) || has_project_sound(&stripped, project_config) {
+    if !is_plain_speech(&stripped, project_config) {
         return false;
     }
     if cue_clause(&stripped, project_config) {
