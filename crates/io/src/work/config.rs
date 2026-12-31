@@ -381,8 +381,16 @@ tracks: [Solo, {id: Pair, voices: {a: {}, b: {}}}]
     }
 
     #[test]
-    fn malformed_track_lists_keep_their_parse_errors() {
+    fn malformed_work_documents_keep_their_parse_errors() {
         for (yaml, message) in [
+            (
+                "tracks: [Tr1]\nbogus: 1",
+                concat!(
+                    "unknown field `bogus`, expected one of `schema`, `work_id`, `output`, `preset`, ",
+                    "`extends`, `cast`, `script`, `audio`, `se`, `recording`, `analysis`, `editing`, ",
+                    "`qc`, `tracks`, `references`"
+                ),
+            ),
             (
                 "tracks: [{ id: Tr1, bogus: 1 }]",
                 "data did not match any variant of untagged enum TrackSpecV1",
