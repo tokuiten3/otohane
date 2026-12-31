@@ -550,6 +550,22 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_ranges_in_a_store_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drop-facts.json");
+        let one = fact(FactClass::Noise, Authority::LogVerified);
+        let store = FactStore {
+            schema: FACTS_SCHEMA.into(),
+            facts: vec![one.clone(), one],
+        };
+        std::fs::write(&path, serde_json::to_vec(&store).unwrap()).unwrap();
+        assert_eq!(
+            load_store(&path).unwrap_err().to_string(),
+            "duplicate drop fact for the same range"
+        );
+    }
+
+    #[test]
     fn another_context_is_another_fact() {
         let wide = fact(FactClass::Noise, Authority::LogVerified);
         let bare = DropFact {

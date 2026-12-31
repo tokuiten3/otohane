@@ -264,6 +264,67 @@ mod tests {
     }
 
     #[test]
+    fn flag_errors_preserve_command_dialects() {
+        let error = |command: &str| {
+            let args = command
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>();
+            dispatch(&args, true).unwrap_err().to_string()
+        };
+        for (command, flag, value) in [
+            ("init", "--work-id", "W"),
+            ("doctor", "--machine-home", "home"),
+            ("script inspect S", "--work", "W"),
+            ("se index D", "--out", "O"),
+            ("se resolve W", "--out", "O"),
+            ("se audition W", "--out", "O"),
+            ("config schema", "--kind", "work"),
+            ("align", "--audio", "A"),
+        ] {
+            let duplicate = if command == "align" {
+                "重複した引数"
+            } else {
+                "引数が重複しています"
+            };
+            assert_eq!(
+                error(&format!("{command} {flag}={value} {flag}")),
+                format!("{duplicate} {flag}")
+            );
+            for suffix in ["", "="] {
+                assert_eq!(
+                    error(&format!("{command} {flag}{suffix}")),
+                    format!("{flag} に値が必要です")
+                );
+            }
+            assert_eq!(
+                error(&format!("{command} {flag}={value} --other")),
+                "未対応の引数 --other"
+            );
+        }
+        assert_eq!(error("se check"), se::HELP);
+        assert_eq!(error("se check L L"), "余分な位置引数 L");
+        assert_eq!(error("se check L --other=x"), "未対応の引数 --other");
+        for (command, help) in [
+            ("pack drop W", pass::pack::HELP),
+            ("pack mix", pass::pack::HELP),
+            ("reconcile", pass::reconcile::HELP),
+        ] {
+            assert_eq!(
+                error(&format!("{command} --out=O --out")),
+                "duplicate --out"
+            );
+            for suffix in ["", "="] {
+                assert_eq!(error(&format!("{command} --out{suffix}")), help);
+            }
+            assert_eq!(
+                error(&format!("{command} --out=O --other")),
+                format!("unsupported argument --other\n{help}")
+            );
+        }
+    }
+
+    #[test]
     fn help_text_covers_one_two_and_three_token_subcommands() {
         for valid in [
             &["--help"][..],

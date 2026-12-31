@@ -17,7 +17,7 @@ use crate::workflow::{self, OutcomeReason, Referral, Status, WorkflowError};
 mod acceptance;
 mod acoustics;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 pub(crate) use acoustics::FILE as ACOUSTIC_FILE;
 mod listening;
 pub(crate) use listening::{attest, facts, hash_audio_range, pack, reconcile};

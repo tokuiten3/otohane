@@ -165,6 +165,19 @@ pub(super) fn dialogue(
     ))
 }
 
+#[test]
+fn stored_readings_reject_a_different_dictionary() {
+    let stored: G2p = serde_json::from_value(
+        json!({"dictionary_sha256":"a".repeat(64),"line_romanizations":{},"segment_words":{}}),
+    )
+    .unwrap();
+    let error = validate_dictionary(&stored, ContentHash::of(b"new")).unwrap_err();
+    assert_eq!(
+        crate::workflow::observation_unavailable_reason(&error),
+        Some("g2p_dictionary_identity_mismatch")
+    );
+}
+
 pub(super) fn validate_dictionary(g2p: &G2p, expected: ContentHash) -> io::Result<()> {
     if ContentHash::parse_hex(&g2p.dictionary_sha256).ok() != Some(expected) {
         return Err(observation_unavailable(

@@ -797,6 +797,12 @@ mod tests {
 
     #[test]
     fn parse_args_validates_required_and_optional_flags() {
+        assert_eq!(
+            parse_args(&["--audio".into(), "".into()])
+                .unwrap_err()
+                .to_string(),
+            "--audio に値が必要です"
+        );
         let ok = parse_args(&[
             "--audio".into(),
             "in.wav".into(),
@@ -970,12 +976,49 @@ mod tests {
     }
 
     #[test]
+    fn alignment_output_bytes() {
+        for (bytes, script, expected) in [
+            (
+                EMISSIONS,
+                SCRIPT,
+                "8dcca4e7f2f0897cc96b883f314b058b000fa95f936c82f441495a02e5190269",
+            ),
+            (
+                DUET_EMISSIONS_A,
+                DUET_SCRIPT_A,
+                "2c8b9caaeceb6141cca6a83f6f40faf9cf3c7a26e23adad0ff23064b376ad683",
+            ),
+            (
+                DUET_EMISSIONS_B,
+                DUET_SCRIPT_B,
+                "bb08904e625c93a86d35eb366b26a63e6fba1edc55537214a3449ce3db5bdb50",
+            ),
+        ] {
+            let document = align_with_script(&decode_emissions(bytes), script);
+            assert_eq!(
+                crate::util::sha256_hex(serde_json::to_vec_pretty(&document).unwrap()),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn publish_bytes_is_idempotent_and_protects_existing_output() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE);
         publish_bytes(&path, b"{\"ok\":true}").unwrap();
         publish_bytes(&path, b"{\"ok\":true}").unwrap();
-        assert!(publish_bytes(&path, b"{\"ok\":false}").is_err());
+        assert_eq!(
+            publish_bytes(&path, b"other").unwrap_err().to_string(),
+            "published alignment.json differs from the expected bytes"
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            ensure_output_ready(dir.path(), b"other")
+                .unwrap_err()
+                .to_string(),
+            "source is not a regular file"
+        );
     }
 
     #[test]

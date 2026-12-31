@@ -18,7 +18,7 @@ pub(super) fn hash(digit: char) -> ContentHash {
     ContentHash::parse_hex(&digit.to_string().repeat(64)).unwrap()
 }
 
-pub(super) fn snapshot(
+pub(crate) fn snapshot(
     clock: Clock<Source>,
     frames: i64,
     edit_hash: ContentHash,
@@ -179,7 +179,7 @@ pub(super) fn acoustics(
     }
 }
 
-pub(super) fn dialogue_track(
+pub(crate) fn dialogue_track(
     snapshot: InputSnapshot,
     texts: &[&str],
 ) -> otohane_io::work::PreparedTrack {

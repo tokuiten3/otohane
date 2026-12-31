@@ -116,6 +116,73 @@ impl TryFrom<Arguments> for Request {
     }
 }
 
+#[test]
+fn probe_argument_errors() {
+    let parse = |command: &str| {
+        let args = format!("probe {command}")
+            .split_whitespace()
+            .map(String::from)
+            .collect::<Vec<_>>();
+        Arguments::parse(&args).and_then(Request::try_from)
+    };
+    let build = "W --track T --range 1:4 --from build --build-report R";
+    for invalid in [
+        "W --track T --from build --build-report R",
+        "W --range 1:4 --from build --build-report R",
+    ] {
+        assert_eq!(parse(invalid).err().unwrap().to_string(), HELP);
+    }
+    for flag in [
+        "--speaker A",
+        "--boundary-edge end",
+        "--analysis A",
+        "--mint",
+        "--track U",
+    ] {
+        assert_eq!(
+            parse(&format!("{build} {flag}")).err().unwrap().to_string(),
+            HELP
+        );
+    }
+    for (flag, error) in [
+        ("--track T", "トラックが重複しています T"),
+        ("--build-report", "引数が重複しています --build-report"),
+        ("--boundary-edge middle", "invalid boundary edge"),
+    ] {
+        assert_eq!(
+            parse(&format!("{build} {flag}")).err().unwrap().to_string(),
+            error
+        );
+    }
+    let source = "W --track T --from source --analysis A --build-report R --range 1:4";
+    for (flag, range) in [
+        ("--mint", [1, 4]),
+        ("--mint 2:4", [2, 4]),
+        ("--mint=2:3", [2, 3]),
+    ] {
+        let request = parse(&format!("{source} {flag}")).unwrap();
+        let Origin::Source(input) = request.origin else {
+            panic!()
+        };
+        assert_eq!(input.mint, Some(range));
+        assert_eq!(input.build_report, Some("R".into()));
+    }
+    for (first, flag) in [
+        ("--speaker A", "--speaker"),
+        ("", "--range"),
+        ("--mint", "--mint"),
+        ("--boundary-edge end", "--boundary-edge"),
+    ] {
+        assert_eq!(
+            parse(&format!("{source} {first} {flag}"))
+                .err()
+                .unwrap()
+                .to_string(),
+            format!("未対応の引数 {flag}\n{HELP}")
+        );
+    }
+}
+
 struct Target {
     audio: PathBuf,
     sha256: ContentHash,

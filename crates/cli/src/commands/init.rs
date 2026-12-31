@@ -546,6 +546,49 @@ mod tests {
     }
 
     #[test]
+    fn init_sanitizes_names_after_case_insensitive_pairing() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("作品");
+        fs::create_dir(&work).unwrap();
+        assert_eq!(derive_work_id(&work, true), "example");
+        for stem in ["A a", "A!a", "声"] {
+            fs::write(work.join(format!("{stem}.wav")), []).unwrap();
+            fs::write(work.join(format!("{}.txt", stem.to_lowercase())), []).unwrap();
+        }
+        let report = run(&words(&[work.to_str().unwrap()])).unwrap();
+        assert_eq!(report["work_id"], "work");
+        assert_eq!(
+            report["tracks"],
+            json!([
+                {"id":"A_a","script":"a a.txt","audio":"A a.wav"},
+                {"id":"A_a_2","script":"a!a.txt","audio":"A!a.wav"},
+                {"id":"Tr3","script":"声.txt","audio":"声.wav"}
+            ])
+        );
+        assert_eq!(
+            fs::read_to_string(work.join("otohane.yaml")).unwrap(),
+            "schema: otohane.work.v1
+work_id: work
+output: build
+preset: default
+tracks:
+  - id: A_a
+    script: a a.txt
+    audio:
+      edit: A a.wav
+  - id: A_a_2
+    script: a!a.txt
+    audio:
+      edit: A!a.wav
+  - id: Tr3
+    script: 声.txt
+    audio:
+      edit: 声.wav
+"
+        );
+    }
+
+    #[test]
     fn init_detects_scripts_and_recordings() {
         let dir = tempfile::tempdir().expect("tempdir");
         let work = dir.path().join("project_a");
