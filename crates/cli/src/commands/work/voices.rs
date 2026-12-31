@@ -136,13 +136,13 @@ impl Runner<'_> {
                 let bytes = otohane_io::edit_v3::encode_edit_v3(voice.edit())?;
                 pass::facts::apply_to_ledger(bytes.as_bytes(), facts, &lane.audio.edit)?
             } else {
-                (voice.edit().clone(), BTreeMap::new(), BTreeMap::new())
+                voice.edit().clone().into()
             };
             if let Some(td) = &track_decisions {
                 if !td.heard_lines.is_empty() {
                     let mut speaker_decisions = otohane_plan::edit::TrackDecisions::default();
                     for (idx, entry) in td.heard_lines.iter().enumerate() {
-                        let matches_lane = lane_edit.0.segments().iter().any(|segment| {
+                        let matches_lane = lane_edit.ledger.segments().iter().any(|segment| {
                             segment.id.as_str() == entry.segment_id
                                 && matches!(
                                     &segment.kind,
@@ -156,8 +156,8 @@ impl Runner<'_> {
                         }
                     }
                     if !speaker_decisions.heard_lines.is_empty() {
-                        lane_edit.0 = otohane_io::edit_v3::merge_track_decisions_heard_lines(
-                            lane_edit.0,
+                        lane_edit.ledger = otohane_io::edit_v3::merge_track_decisions_heard_lines(
+                            lane_edit.ledger,
                             Some(&speaker_decisions),
                         )?;
                     }
@@ -540,7 +540,7 @@ impl Runner<'_> {
                 otohane_plan::gain_plan::quantize(levels.median - reference).map_err(invalid)?;
             gains.insert(speaker.clone(),serde_json::json!({"recording_session":audio.recording_session,"normal_lufs":reference,"offset_db":offset}));
             if let Some(energy) = drops.get(speaker) {
-                let mut findings = edit::drop_findings(energy, &track.name, offset + common)?;
+                let mut findings = edit::drop_findings(energy, &track.name, offset + common);
                 for reason in &mut findings {
                     if let OutcomeReason::EditFinding { finding, .. } = reason {
                         finding["speaker"] = speaker.as_str().into();
@@ -551,7 +551,7 @@ impl Runner<'_> {
                     report.reasons.extend(findings);
                 }
             }
-            if offset >= 6. {
+            if offset >= pass::MAX_OFFSET_BOOST_DB {
                 report.reasons.push(OutcomeReason::EditFinding{track:track.name.clone(),blocking:false,finding:serde_json::json!({"kind":"excessive_offset_boost","speaker":speaker,"offset_db":offset})});
             }
         }

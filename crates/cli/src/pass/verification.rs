@@ -555,7 +555,7 @@ fn remeasured_checks_match(
         local_voice_diff_lu,
     )
     .map_err(VoicePassError::Publication)?;
-    let (script_reviews, se_notes) = super::checks::review_edit(
+    let reviews = super::checks::review_edit(
         track,
         archived,
         &edit::ledger_spans(ledger).expect("validated ready ledger"),
@@ -563,7 +563,7 @@ fn remeasured_checks_match(
         gain,
         &measured,
     )?;
-    Ok(check_receipts(&measured, &script_reviews, &se_notes) == report.checks)
+    Ok(check_receipts(&measured, &reviews) == report.checks)
 }
 
 #[cfg(test)]

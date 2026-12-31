@@ -37,7 +37,7 @@ use std::{collections::BTreeMap, io, path::Path, sync::Arc};
 pub(crate) use voice::lane_plan;
 pub(super) use voice::VoicePlanner;
 
-pub(super) const MAX_OFFSET_BOOST_DB: f64 = 6.0;
+pub(crate) const MAX_OFFSET_BOOST_DB: f64 = 6.0;
 
 pub struct WorkGainTrack<'a> {
     pub track: &'a PreparedTrack,

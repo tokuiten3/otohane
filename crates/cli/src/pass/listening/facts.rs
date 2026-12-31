@@ -34,13 +34,13 @@ pub(crate) enum FactClass {
 }
 
 impl FactClass {
-    pub(crate) fn as_drop_content(self) -> Option<&'static str> {
+    fn drop_content(self) -> Option<DropContent> {
         match self {
-            Self::Silence => Some("silence"),
-            Self::Noise => Some("noise"),
-            Self::Staff => Some("staff"),
-            Self::Breath => Some("breath"),
-            Self::Performance => Some("performance"),
+            Self::Silence => Some(DropContent::Silence),
+            Self::Noise => Some(DropContent::Noise),
+            Self::Staff => Some(DropContent::Staff),
+            Self::Breath => Some(DropContent::Breath),
+            Self::Performance => Some(DropContent::Performance),
             Self::Unknown => None,
         }
     }
@@ -329,7 +329,7 @@ pub(crate) fn apply_to_ledger(
         .filter(|(_, span)| by_range.contains_key(span))
         .collect();
     if candidates.is_empty() {
-        return Ok((ledger, BTreeMap::new(), BTreeMap::new()));
+        return Ok(ledger.into());
     }
     let hashes = with_verified_audio(source_audio, expected_hash, |reader| {
         let info = reader.info();
@@ -350,20 +350,17 @@ pub(crate) fn apply_to_ledger(
     let mut heard_texts = BTreeMap::new();
     for ((index, span), actual) in candidates.into_iter().zip(hashes) {
         let facts = &by_range[&span];
-        if !facts.iter().any(|fact| fact.clip_wav_sha256 == actual) {
-            return Err(invalid(
-                "drop-facts の clip_wav_sha256 が原音区間の波形と一致しません",
-            ));
-        }
         let Some(fact) = deciding(
             facts
                 .iter()
                 .copied()
                 .filter(|fact| fact.clip_wav_sha256 == actual),
         ) else {
-            continue;
+            return Err(invalid(
+                "drop-facts の clip_wav_sha256 が原音区間の波形と一致しません",
+            ));
         };
-        let content = fact.class.as_drop_content();
+        let content = fact.class.drop_content();
         let proof = match (fact.authority, fact.class) {
             (_, FactClass::Unknown) | (Authority::Attested, FactClass::Performance) => {
                 DropProof::Unresolved
@@ -402,7 +399,11 @@ pub(crate) fn apply_to_ledger(
             segment["content"] = json!(content);
         }
     }
-    Ok((decode_edit_v3(&raw.to_string())?, proofs, heard_texts))
+    Ok(crate::pass::edit::ListenedLedger {
+        ledger: decode_edit_v3(&raw.to_string())?,
+        drop_proofs: proofs,
+        heard_texts,
+    })
 }
 
 type ClipFacts<'a> = BTreeMap<(Frames, &'a str), Vec<&'a DropFact>>;

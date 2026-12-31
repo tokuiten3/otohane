@@ -28,15 +28,13 @@ use otohane_plan::{
     time::{Clock, Program},
 };
 use otohane_render::voice_build::VoiceBuildError;
-use serde::{Deserialize, Serialize};
+
 use serde_json::{json, Value};
 
 use super::{
     analysis::load_analysis,
     dialogue_positions::v3_dialogue_positions,
-    drop_levels,
-    finding::FindingFormat,
-    publication, read,
+    drop_levels, finding, publication, read,
     work_gain::{GainReceipt, PassCache, VoicePlanner},
     Reading, VoicePassError,
 };
@@ -49,7 +47,21 @@ pub(crate) struct EditPaths<'a> {
     pub drop_heard: Option<&'a Path>,
 }
 
-pub(crate) type ListenedLedger = (EditLedgerV3, BTreeMap<Id, DropProof>, BTreeMap<Id, String>);
+pub(crate) struct ListenedLedger {
+    pub ledger: EditLedgerV3,
+    pub drop_proofs: BTreeMap<Id, DropProof>,
+    pub heard_texts: BTreeMap<Id, String>,
+}
+
+impl From<EditLedgerV3> for ListenedLedger {
+    fn from(ledger: EditLedgerV3) -> Self {
+        Self {
+            ledger,
+            drop_proofs: BTreeMap::new(),
+            heard_texts: BTreeMap::new(),
+        }
+    }
+}
 
 impl<'a> EditPaths<'a> {
     pub fn load(self, source_audio: &Path) -> io::Result<(ListenedLedger, &'a Path)> {
@@ -58,7 +70,7 @@ impl<'a> EditPaths<'a> {
         })?;
         let ledger = match self.drop_heard {
             Some(heard) => super::facts::apply_to_ledger(&read(self.ledger)?, heard, source_audio)?,
-            None => (read_ledger(self.ledger)?, BTreeMap::new(), BTreeMap::new()),
+            None => read_ledger(self.ledger)?.into(),
         };
         Ok((ledger, catalog))
     }
@@ -90,33 +102,32 @@ pub(super) fn non_quiet_drop_reasons(
         return Ok(Vec::new());
     };
     let track = publication::track_in_work(work, snapshot)?;
-    gain.tracks
+    Ok(gain
+        .tracks
         .get(&track.name)
         .and_then(|track| track.applied_gain_db)
-        .map_or_else(
-            || Ok(Vec::new()),
-            |gain_db| drop_findings(energy, &track.name, gain_db),
-        )
+        .map_or_else(Vec::new, |gain_db| {
+            drop_findings(energy, &track.name, gain_db)
+        }))
 }
 
 pub(crate) fn drop_findings(
     energy: &DropEnergyCheck,
     track_name: &str,
     gain_db: f64,
-) -> io::Result<Vec<OutcomeReason>> {
+) -> Vec<OutcomeReason> {
     let non_quiet =
-        evaluate_non_quiet_drops(&energy.powers, energy.quiet_floor_dbfs, Some(gain_db))?;
-    Ok(energy
+        evaluate_non_quiet_drops(&energy.powers, energy.quiet_floor_dbfs, Some(gain_db));
+    energy
         .drops
         .iter()
         .filter(|drop| drop.is_blocking_at_level(non_quiet.contains(&drop.segment_id)))
         .map(|drop| OutcomeReason::EditFinding {
             track: track_name.to_owned(),
             blocking: true,
-            finding: AdjacentNonLexicalLine::from(drop)
-                .finding(drop.segment_id.as_str(), Some(true)),
+            finding: finding::adjacent_drop(drop, Some(true)),
         })
-        .collect())
+        .collect()
 }
 
 pub(crate) fn script_lines_for_check(
@@ -202,44 +213,6 @@ pub(crate) fn script_lines_for_check(
         .collect()
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct AdjacentNonLexicalLine {
-    pub(super) line_id: String,
-    se_anchor_ids: Vec<String>,
-    source_audible: bool,
-    verified_non_performance: bool,
-}
-
-impl From<&NonLexicalDrop> for AdjacentNonLexicalLine {
-    fn from(drop: &NonLexicalDrop) -> Self {
-        Self {
-            line_id: drop.line_id.as_str().into(),
-            se_anchor_ids: drop
-                .se_anchor_ids
-                .iter()
-                .map(|id| id.as_str().into())
-                .collect(),
-            source_audible: drop.source_audible || drop.non_quiet,
-            verified_non_performance: drop.verified_non_performance,
-        }
-    }
-}
-
-impl AdjacentNonLexicalLine {
-    pub(super) fn finding(&self, segment_id: &str, post_gain_audible: Option<bool>) -> Value {
-        json!({
-            "kind": "non_lexical_line_adjacent_drop",
-            "line_id": self.line_id,
-            "segment_id": segment_id,
-            "se_anchor_ids": self.se_anchor_ids,
-            "source_audible": self.source_audible,
-            "post_gain_audible": post_gain_audible,
-            "verified_non_performance": self.verified_non_performance,
-        })
-    }
-}
-
 pub(crate) fn check(
     track: &PreparedTrack,
     definition: &Track,
@@ -249,9 +222,10 @@ pub(crate) fn check(
     decisions: Option<&otohane_plan::edit::TrackDecisions>,
     draft: bool,
 ) -> Result<CheckedEdit, VoicePassError> {
-    let (mut ledger, catalog) = paths.load(&definition.audio.edit)?;
-    ledger.0 = otohane_io::edit_v3::merge_track_decisions_heard_lines(ledger.0, decisions)?;
-    check_voice(track, definition, root, id, ledger, catalog, draft).map(|voice| voice.edit)
+    let (mut listened, catalog) = paths.load(&definition.audio.edit)?;
+    listened.ledger =
+        otohane_io::edit_v3::merge_track_decisions_heard_lines(listened.ledger, decisions)?;
+    check_voice(track, definition, root, id, listened, catalog, draft).map(|voice| voice.edit)
 }
 
 pub(crate) struct CheckedVoiceEdit {
@@ -265,7 +239,11 @@ pub(crate) fn check_voice(
     definition: &Track,
     root: &Path,
     id: ContentHash,
-    (ledger, drop_proofs, heard_texts): ListenedLedger,
+    ListenedLedger {
+        ledger,
+        drop_proofs,
+        heard_texts,
+    }: ListenedLedger,
     catalog: &Path,
     draft: bool,
 ) -> Result<CheckedVoiceEdit, VoicePassError> {
@@ -288,7 +266,7 @@ pub(crate) fn check_voice(
     let omitted_lines = ledger.omitted_lines().to_vec();
     let drops = non_lexical_drops(&ledger, &evidence);
     let powers = measure_drop_powers(&drops, definition, &track.snapshot)?;
-    evidence.non_quiet_drop_segments = evaluate_non_quiet_drops(&powers, quiet_floor_dbfs, None)?;
+    evidence.non_quiet_drop_segments = evaluate_non_quiet_drops(&powers, quiet_floor_dbfs, None);
     let preview = draft.then(|| ledger.clone());
     let (report, mut ready) = ReadyEditLedgerV3::check(ledger, evidence);
     if let Some(ledger) = preview.filter(|_| ready.is_none()) {
@@ -313,7 +291,7 @@ pub(crate) fn check_voice(
         .map(|finding| OutcomeReason::EditFinding {
             track: definition.name.clone(),
             blocking: finding.is_blocking(),
-            finding: FindingFormat::Edit.finding(finding),
+            finding: finding::finding(finding),
         })
         .collect();
     if !omitted_lines.is_empty() {
@@ -326,12 +304,7 @@ pub(crate) fn check_voice(
     let performance_attributions = report
         .performance_attributions
         .into_iter()
-        .map(|(id, attribution)| {
-            (
-                id.as_str().into(),
-                FindingFormat::Edit.attribution(&attribution),
-            )
-        })
+        .map(|(id, attribution)| (id.as_str().into(), finding::attribution(&attribution)))
         .collect();
     let checked = CheckedEdit {
         drop_energy: (ready.is_some()
@@ -384,24 +357,18 @@ fn evaluate_non_quiet_drops(
     powers: &BTreeMap<Id, drop_levels::Power>,
     quiet_floor_dbfs: f64,
     applied_gain_db: Option<f64>,
-) -> io::Result<BTreeSet<Id>> {
+) -> BTreeSet<Id> {
     let mut louder = BTreeSet::new();
     for (id, power) in powers {
-        let levels = drop_levels::apply_gain_and_floor(
-            power,
-            applied_gain_db.unwrap_or_default(),
-            Some(quiet_floor_dbfs),
-        );
-        let non_quiet = if applied_gain_db.is_some() {
-            levels.non_quiet()
-        } else {
-            levels.exceeds_floor()
+        let non_quiet = match applied_gain_db {
+            Some(gain) => power.non_quiet(gain, quiet_floor_dbfs),
+            None => power.exceeds_floor(0.0, quiet_floor_dbfs),
         };
         if non_quiet {
             louder.insert(id.clone());
         }
     }
-    Ok(louder)
+    louder
 }
 
 #[expect(

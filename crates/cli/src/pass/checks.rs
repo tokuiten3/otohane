@@ -106,10 +106,10 @@ pub(super) fn erase_with_findings<T>(
     MeasurementResult::new(result.context().clone(), state, findings).or_invalid()
 }
 
-type EditReviews = (
-    MeasurementResult<Vec<ScriptReview>>,
-    Vec<MeasurementResult<Value>>,
-);
+pub(super) struct EditReviews {
+    pub script: MeasurementResult<Vec<ScriptReview>>,
+    pub notes: Vec<MeasurementResult<Value>>,
+}
 
 pub(super) fn review_edit(
     track: &otohane_io::work::PreparedTrack,
@@ -146,13 +146,15 @@ pub(super) fn review_edit(
         qc.cutcheck.context().target(),
         resolved,
     )?;
-    Ok((reviews, notes))
+    Ok(EditReviews {
+        script: reviews,
+        notes,
+    })
 }
 
 pub(super) fn check_receipts(
     qc: &VoiceMeasurements,
-    script_reviews: &MeasurementResult<Vec<ScriptReview>>,
-    se_notes: &[MeasurementResult<Value>],
+    reviews: &EditReviews,
 ) -> BTreeMap<String, CheckReceipt> {
     macro_rules! values {
         ($results:expr, $($field:ident $(.$get:ident())?),+ ) => {
@@ -175,7 +177,7 @@ pub(super) fn check_receipts(
         .chain(qc.seam_gaps.iter().map(receipt))
         .chain([
             receipt(&qc.cutcheck_script),
-            receipt(script_reviews),
+            receipt(&reviews.script),
             receipt(&qc.cutcheck),
         ])
         .chain(values!(
@@ -192,7 +194,7 @@ pub(super) fn check_receipts(
         ))
         .chain(qc.se_levels.iter().map(receipt))
         .chain(qc.dialogue_gaps.iter().map(receipt))
-        .chain(se_notes.iter().map(receipt))
+        .chain(reviews.notes.iter().map(receipt))
         .collect()
 }
 

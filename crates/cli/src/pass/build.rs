@@ -14,14 +14,13 @@ use otohane_plan::{
     decisions::Id,
     edit::GainReference,
     edit_v3::{DropProof, EditLedgerV3, ReadyEditLedgerV3},
-    measurement::{MeasurementResult, MeasurementState},
+    measurement::MeasurementState,
     snapshot::ContentHash,
     timeline::TimelineIr,
 };
 use otohane_render::build_cache::sha256_json;
 use otohane_render::{
     build_cache::RenderCacheContext,
-    cutcheck::script_review::ScriptReview,
     program::SE_TRANSITION_IN_SILENCE,
     voice_build::{
         render_with_work_and_qc_with_runtime, BuildStage, VoiceBuildError, VoiceBuildEvidence,
@@ -221,7 +220,7 @@ impl Delivery<'_> {
             options.script_match.as_ref(),
             unmeasured,
         )?)?;
-        let checks = check_receipts(&evidence.qc, &staged.script_reviews, &staged.se_notes);
+        let checks = check_receipts(&evidence.qc, &staged.reviews);
         let inspection = post_build::measured(
             post_build::InspectionContext {
                 snapshot: Some(snapshot),
@@ -403,8 +402,7 @@ struct Staged {
     input_diagnostics: Vec<se_program::InputDiagnostic>,
     edit_clip_ranges: Option<super::build_report::ClipFrameRanges>,
     drop_proofs: BTreeMap<Id, DropProof>,
-    se_notes: Vec<MeasurementResult<serde_json::Value>>,
-    script_reviews: MeasurementResult<Vec<ScriptReview>>,
+    reviews: super::checks::EditReviews,
 }
 
 fn render_voice_pass(
@@ -465,7 +463,7 @@ fn render_voice_pass(
         source,
     };
     let resolved = edit::ledger_spans(edit.ledger()).expect("validated ready ledger");
-    let (script_reviews, se_notes) =
+    let reviews =
         super::checks::review_edit(track, archived, &resolved, &program, &gain, &evidence.qc)
             .map_err(quality_failure)?;
     let qc = &evidence.qc;
@@ -486,8 +484,8 @@ fn render_voice_pass(
             })
         }))
         .chain(qc.dialogue_gaps.iter().map(erase))
-        .chain(se_notes.iter().map(erase))
-        .chain([erase(&script_reviews)])
+        .chain(reviews.notes.iter().map(erase))
+        .chain([erase(&reviews.script)])
         .collect::<io::Result<_>>()
         .map_err(quality_failure)?;
     let referrals = std::mem::take(&mut options.referrals);
@@ -518,8 +516,7 @@ fn render_voice_pass(
                     .collect()
             }),
             drop_proofs: edit.drop_proofs().clone(),
-            se_notes,
-            script_reviews,
+            reviews,
         },
         measurements,
         referrals,

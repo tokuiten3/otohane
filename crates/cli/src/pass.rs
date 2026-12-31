@@ -71,7 +71,7 @@ pub(crate) mod transcript;
 mod verification;
 pub use verification::{check_published_edit, PublicationInputs};
 mod work_gain;
-pub(crate) use work_gain::lane_plan;
+pub(crate) use work_gain::{lane_plan, MAX_OFFSET_BOOST_DB};
 pub use work_gain::{PassCache, WorkGainTrack};
 
 pub struct VoicePassOptions<'a> {

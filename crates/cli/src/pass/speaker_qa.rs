@@ -266,7 +266,13 @@ pub(crate) fn measure(input: LaneQa<'_>) -> io::Result<(LaneMeasurement, Vec<Out
         archive.peaks.as_deref(),
     )
     .map_err(invalid)?;
-    let mut checks = checks::check_receipts(&qc, &reviews, &[boundary]);
+    let mut checks = checks::check_receipts(
+        &qc,
+        &checks::EditReviews {
+            script: reviews,
+            notes: vec![boundary],
+        },
+    );
     let mut issues = Vec::new();
     let mut reviews = Vec::new();
     let mut review =
