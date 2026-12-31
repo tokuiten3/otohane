@@ -425,12 +425,8 @@ pub enum SeamKind {
     SilenceToSilence,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Seam {
-    fields: SeamFields,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SeamFields {
     pub boundary_index: usize,
     pub at: ProgramFrame,
     pub kind: SeamKind,
@@ -438,14 +434,6 @@ pub struct SeamFields {
     pub choice: Option<FadeChoice>,
     pub explicit_crossfade: bool,
 }
-impl std::ops::Deref for Seam {
-    type Target = SeamFields;
-
-    fn deref(&self) -> &Self::Target {
-        &self.fields
-    }
-}
-
 impl Seam {
     fn between(boundary_index: usize, left: &TimelineItem, right: &TimelineItem) -> Self {
         let kind = match (left.voice(), right.voice()) {
@@ -455,14 +443,12 @@ impl Seam {
             (None, None) => SeamKind::SilenceToSilence,
         };
         Self {
-            fields: SeamFields {
-                boundary_index,
-                at: left.program().end(),
-                kind,
-                transition: SeamTransition::None,
-                choice: None,
-                explicit_crossfade: false,
-            },
+            boundary_index,
+            at: left.program().end(),
+            kind,
+            transition: SeamTransition::None,
+            choice: None,
+            explicit_crossfade: false,
         }
     }
     fn transition_request(self) -> Option<TransitionRequest> {
@@ -602,65 +588,11 @@ impl TimelineIr {
                 return Err(Error::DuplicateId);
             }
             let seam = make_seam(request, &items[i], &items[i + 1])?;
-            if seam.explicit_crossfade {
-                if let SeamTransition::Crossfade(fade) = seam.transition {
-                    for handle in [fade.left_handle, fade.right_handle].into_iter().flatten() {
-                        let bodies = &source_positions[&handle.clock()];
-                        let index = bodies.partition_point(|(range, _)| {
-                            range.end().value() <= handle.start().value()
-                        });
-                        if bodies
-                            .get(index)
-                            .is_some_and(|(range, _)| range.start().value() < handle.end().value())
-                        {
-                            return Err(Error::Invalid(
-                                "seam_crossfades handle intersects a retained voice body",
-                            ));
-                        }
-                    }
-                }
-            }
+            check_explicit_handles(&seam, &source_positions)?;
             seams[i] = seam;
         }
         DisjointSpans::new(clock, seams.iter().filter_map(|s| s.affected()).collect())?;
-        let mut se_ids = BTreeSet::new();
-        let mut assets = BTreeMap::new();
-        let mut asset_media = BTreeMap::new();
-        for placement in &se {
-            if placement.program().clock() != clock {
-                return Err(Error::ClockMismatch);
-            }
-            if placement.program().end().value() > cursor.value() {
-                return Err(Error::OutOfBounds);
-            }
-            if !se_ids.insert(placement.id().clone()) {
-                return Err(Error::DuplicateId);
-            }
-            let asset = placement.asset();
-            if let Some((_, voice_media)) = source_media.get(asset.media().id()) {
-                if voice_media != asset.media() {
-                    return Err(Error::Invalid(
-                        "media id has conflicting metadata across voice and SE",
-                    ));
-                }
-            }
-            match asset_media.insert(asset.media().id(), (asset.clock(), asset.media())) {
-                Some((bound_clock, bound_media))
-                    if bound_clock != asset.clock() || bound_media != asset.media() =>
-                {
-                    return Err(Error::Invalid(
-                        "media id has conflicting asset clock or metadata",
-                    ))
-                }
-                _ => {}
-            }
-            match assets.insert(placement.asset().clock(), placement.asset()) {
-                Some(previous) if previous != placement.asset() => {
-                    return Err(Error::Invalid("conflicting SE catalog"))
-                }
-                _ => {}
-            }
-        }
+        check_se(&se, cursor, &source_media)?;
         Ok(Self {
             clock,
             items,
@@ -908,9 +840,78 @@ impl TimelineIr {
     }
 }
 
+fn check_explicit_handles(
+    seam: &Seam,
+    source_positions: &BTreeMap<Clock<Source>, Vec<(SourceRange, ProgramFrame)>>,
+) -> Result<()> {
+    let (true, SeamTransition::Crossfade(fade)) = (seam.explicit_crossfade, seam.transition) else {
+        return Ok(());
+    };
+    for handle in [fade.left_handle, fade.right_handle].into_iter().flatten() {
+        let bodies = &source_positions[&handle.clock()];
+        let index =
+            bodies.partition_point(|(range, _)| range.end().value() <= handle.start().value());
+        if bodies
+            .get(index)
+            .is_some_and(|(range, _)| range.start().value() < handle.end().value())
+        {
+            return Err(Error::Invalid(
+                "seam_crossfades handle intersects a retained voice body",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_se(
+    se: &[SePlacement],
+    program_end: ProgramFrame,
+    voice_media: &BTreeMap<MediaId, (Clock<Source>, MediaAsset)>,
+) -> Result<()> {
+    let mut ids = BTreeSet::new();
+    let mut assets = BTreeMap::new();
+    let mut asset_media = BTreeMap::new();
+    for placement in se {
+        if placement.program().clock() != program_end.clock() {
+            return Err(Error::ClockMismatch);
+        }
+        if placement.program().end().value() > program_end.value() {
+            return Err(Error::OutOfBounds);
+        }
+        if !ids.insert(placement.id()) {
+            return Err(Error::DuplicateId);
+        }
+        let asset = placement.asset();
+        if voice_media
+            .get(asset.media().id())
+            .is_some_and(|(_, media)| media != asset.media())
+        {
+            return Err(Error::Invalid(
+                "media id has conflicting metadata across voice and SE",
+            ));
+        }
+        let bound = (asset.clock(), asset.media());
+        if asset_media
+            .insert(asset.media().id(), bound)
+            .is_some_and(|previous| previous != bound)
+        {
+            return Err(Error::Invalid(
+                "media id has conflicting asset clock or metadata",
+            ));
+        }
+        if assets
+            .insert(asset.clock(), asset)
+            .is_some_and(|previous| previous != asset)
+        {
+            return Err(Error::Invalid("conflicting SE catalog"));
+        }
+    }
+    Ok(())
+}
+
 fn make_seam(request: SeamRequest, left: &TimelineItem, right: &TimelineItem) -> Result<Seam> {
     let mut seam = Seam::between(request.boundary_index, left, right);
-    seam.fields.explicit_crossfade = request.explicit_crossfade;
+    seam.explicit_crossfade = request.explicit_crossfade;
     if let Some(choice) = request.choice {
         let eligible = match (left.voice(), right.voice()) {
             (Some(left), Some(right)) => {
@@ -930,7 +931,7 @@ fn make_seam(request: SeamRequest, left: &TimelineItem, right: &TimelineItem) ->
                 "CAL-10 fade choice does not match the boundary or actual fade",
             ));
         }
-        seam.fields.choice = Some(choice);
+        seam.choice = Some(choice);
     }
     let Some(transition) = request.transition else {
         return Ok(seam);
@@ -939,7 +940,7 @@ fn make_seam(request: SeamRequest, left: &TimelineItem, right: &TimelineItem) ->
     if at != right.program().start() {
         return Err(Error::Invalid("nonadjacent seam"));
     }
-    seam.fields.transition = match transition {
+    seam.transition = match transition {
         TransitionRequest::Crossfade { before, after, law } => {
             if before < 0 || after < 0 || before.checked_add(after).ok_or(Error::Overflow)? < 2 {
                 return Err(Error::Invalid("crossfade needs at least two samples"));
