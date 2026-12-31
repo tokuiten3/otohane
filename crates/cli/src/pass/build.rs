@@ -35,6 +35,7 @@ use super::{
     checks::{check_receipts, erase, erase_with_findings, required_measurements},
     digest,
     edit::{self, DropEnergyCheck, EDIT_FILE},
+    gain_reference,
     identity::{build_decisions_binding, drop_proof_contract, script_match_contract},
     post_build, publication,
     script_match::{script_match_inputs, script_match_takes},
@@ -126,10 +127,9 @@ pub(crate) fn finish_edit_with_drop_energy_cached(
                     BuildDestination::Published { staging } => staging,
                     BuildDestination::Draft => None,
                 };
-                stage_or_persist_gain_reference(
+                gain_reference::stage_or_persist(
                     staging,
                     inputs.options.output,
-                    work.state_dir_name(),
                     &definition.project_id,
                     &reference,
                 )?;
@@ -362,10 +362,9 @@ fn publish_voice_pass(
     };
     acceptance::publish(&path, verdict.as_ref(), &active_seal)?;
     if let Some(reference) = frozen_gain_reference {
-        stage_or_persist_gain_reference(
+        gain_reference::stage_or_persist(
             staging,
             options.output,
-            work.state_dir_name(),
             &definition.project_id,
             &reference,
         )?;
@@ -382,33 +381,6 @@ pub(super) fn qc_policy_contract(existing: ContentHash, work: &Work) -> io::Resu
         &serde_json::to_vec(&("otohane.qc-policy.v1", existing.to_hex(), limit.to_bits()))
             .or_invalid()?,
     )
-}
-
-pub(super) fn stage_or_persist_gain_reference(
-    staging: Option<&Path>,
-    output: &Path,
-    state_dir_name: &str,
-    project_id: &str,
-    reference: &GainReference,
-) -> Result<(), VoicePassError> {
-    if let Some(staging_root) = staging {
-        let staged_path = staging_root.join(format!("gain-reference-{project_id}.json"));
-        match otohane_io::work::save_gain_reference(&staged_path, reference) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                let existing = otohane_io::work::load_gain_reference(&staged_path)?;
-                if existing.as_ref() == Some(reference) {
-                    Ok(())
-                } else {
-                    Err(VoicePassError::Publication(error))
-                }
-            }
-            Err(error) => Err(VoicePassError::Publication(error)),
-        }
-    } else {
-        let ref_path = output.join(state_dir_name).join("gain-reference.json");
-        super::speaker_qa::persist_gain_reference(&ref_path, reference)
-    }
 }
 
 struct Staged {

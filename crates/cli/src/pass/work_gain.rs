@@ -9,7 +9,9 @@ mod tests;
 mod timing;
 mod voice;
 
-use crate::pass::{analysis::load_analysis, edit, se_program::PlannedSe, VoicePassOptions};
+use crate::pass::{
+    analysis::load_analysis, edit, gain_reference, se_program::PlannedSe, VoicePassOptions,
+};
 use crate::util::invalid;
 pub(crate) use cache::PassCache;
 use otohane_io::work::PreparedTrack;
@@ -214,8 +216,12 @@ fn measure_gain(
         .collect::<io::Result<BTreeMap<_, _>>>()
         .map_err(not_run)?;
     let state = options.output.join(work.state_dir_name());
-    let existing = otohane_io::work::load_gain_reference(&state.join("gain-reference.json"))
-        .map_err(not_run)?;
+    let existing = otohane_io::work::load_gain_reference(&otohane_io::work::gain_reference_path(
+        options.output,
+    ))
+    .map_err(not_run)?;
+    let target_lufs = work.resolved_settings.editing.voice.target_lufs;
+    gain_reference::require_target(target_lufs, existing.as_ref()).map_err(stopped)?;
     let summary_root = state.join("retained-gain");
     let summaries = Some(RetainedGainCache {
         root: &summary_root,
@@ -223,12 +229,7 @@ fn measure_gain(
         publish: reference_policy == GainReferencePolicy::FreezeIfMissing,
     });
     let verified = context.map(|context| context.verified_sources());
-    let Some(target) = work.resolved_settings.editing.voice.target_lufs else {
-        if existing.is_some() {
-            return Err(stopped(invalid(
-                "editing.voice.target_lufs was removed while frozen gain-reference.json exists",
-            )));
-        }
+    let Some(target) = target_lufs else {
         let evidence = measure_work_gain_for_work_cached(
             work,
             &tracks,
@@ -244,19 +245,10 @@ fn measure_gain(
             frozen: None,
         });
     };
-    match existing {
-        None if reference_policy == GainReferencePolicy::RequireFrozen => {
-            return Err(stopped(invalid(
-                "frozen gain-reference.json is missing during published verification",
-            )));
-        }
-        Some(existing) if (existing.output_lufs - target).abs() > 1e-6 => {
-            return Err(stopped(invalid(format!(
-                "editing.voice.target_lufs ({target}) differs from frozen gain-reference.json ({})",
-                existing.output_lufs
-            ))));
-        }
-        _ => {}
+    if existing.is_none() && reference_policy == GainReferencePolicy::RequireFrozen {
+        return Err(stopped(invalid(
+            "frozen gain-reference.json is missing during published verification",
+        )));
     }
     let evidence = measure_track_gain_with_reference_cached(
         work,

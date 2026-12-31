@@ -21,6 +21,10 @@ pub enum GainReferenceSchema {
 }
 
 impl GainReference {
+    pub fn targets(&self, lufs: f64) -> bool {
+        (self.output_lufs - lufs).abs() <= 1e-6
+    }
+
     pub fn new(
         voice_median_lufs: f64,
         output_lufs: f64,

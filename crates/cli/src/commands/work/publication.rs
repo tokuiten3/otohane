@@ -225,11 +225,10 @@ impl Runner<'_> {
         let build = BuildId::parse_hex(&pending.published.build_id)?;
         let build_reference_dir = self.build_references(track);
         let build_reference_path = self.build_reference(track, build);
-        let staged_gain_reference = self.staging.as_ref().map(|staging| {
-            staging
-                .path()
-                .join(format!("gain-reference-{}.json", track.project_id))
-        });
+        let staged_gain_reference = self
+            .staging
+            .as_ref()
+            .map(|staging| pass::gain_reference::staged_path(staging.path(), &track.project_id));
         let gain_reference_path = self.work.gain_reference_path();
         let targets = CommitTargets {
             output: &self.work.output,
@@ -416,20 +415,12 @@ impl Runner<'_> {
                 return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
             }
             let current_gain_ref = self.work.load_gain_reference()?;
-            let expected_gain_ref = match self.work.resolved_settings.editing.voice.target_lufs {
-                Some(target_lufs) => match current_gain_ref {
-                    Some(frozen) if (frozen.output_lufs - target_lufs).abs() <= 1e-6 => {
-                        Some(frozen)
-                    }
-                    _ => return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs])),
-                },
-                None => {
-                    if current_gain_ref.is_some() {
-                        return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
-                    }
-                    None
-                }
-            };
+            if !pass::gain_reference::is_current(
+                self.work.resolved_settings.editing.voice.target_lufs,
+                current_gain_ref.as_ref(),
+            ) {
+                return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
+            }
             let recorded_gain_ref: Option<otohane_plan::edit::GainReference> =
                 match config.get("gain_reference") {
                     Some(value) if !value.is_null() => {
@@ -437,7 +428,7 @@ impl Runner<'_> {
                     }
                     _ => None,
                 };
-            if recorded_gain_ref != expected_gain_ref {
+            if recorded_gain_ref != current_gain_ref {
                 return Ok(VoicePassOutcome::incomplete([OutcomeReason::StaleInputs]));
             }
             if let Some(inputs) = config.get("work_gain") {
@@ -578,22 +569,7 @@ impl Runner<'_> {
         locators: &BTreeMap<String, pass::speaker_qa::GainTrack>,
         historical: bool,
     ) -> Result<bool, VoicePassError> {
-        let tracks: Vec<_> = if self
-            .work
-            .resolved_settings
-            .editing
-            .voice
-            .target_lufs
-            .is_some()
-        {
-            vec![selected]
-        } else {
-            self.work
-                .tracks
-                .iter()
-                .filter(|track| !track.voices.is_empty())
-                .collect()
-        };
+        let tracks = self.work.voice_gain_scope(selected);
         if tracks.len() != inputs.len() {
             return Ok(false);
         }
@@ -811,7 +787,7 @@ where
     let mut created_gain_ref = false;
     if let Some(reference) = staged_ref {
         if let Some(target_lufs) = targets.target_lufs {
-            if (reference.output_lufs - target_lufs).abs() > 1e-6 {
+            if !reference.targets(target_lufs) {
                 return Err(VoicePassError::gain_stop(invalid(format!(
                     "editing.voice.target_lufs ({target_lufs}) differs from staged gain-reference.json ({})",
                     reference.output_lufs
@@ -819,37 +795,24 @@ where
             }
         }
         let existed_before = targets.gain_reference_path.exists();
-        pass::speaker_qa::persist_gain_reference(targets.gain_reference_path, &reference)?;
+        pass::gain_reference::persist(targets.gain_reference_path, &reference)?;
         created_gain_ref = !existed_before;
     } else {
         let current = otohane_io::work::load_gain_reference(targets.gain_reference_path)?;
-        match targets.target_lufs {
-            Some(target_lufs) => {
-                let Some(frozen) = current else {
+        pass::gain_reference::require_target(targets.target_lufs, current.as_ref())
+            .map_err(VoicePassError::gain_stop)?;
+        if targets.target_lufs.is_some() {
+            let Some(frozen) = current else {
+                return Err(VoicePassError::gain_stop(invalid(
+                    "frozen gain-reference.json disappeared before commit",
+                )));
+            };
+            if let Some(staged) = &staged_artifact {
+                if staged_recorded_gain_reference(staged)?
+                    .is_some_and(|recorded| recorded != frozen)
+                {
                     return Err(VoicePassError::gain_stop(invalid(
-                        "frozen gain-reference.json disappeared before commit",
-                    )));
-                };
-                if (frozen.output_lufs - target_lufs).abs() > 1e-6 {
-                    return Err(VoicePassError::gain_stop(invalid(format!(
-                        "editing.voice.target_lufs ({target_lufs}) differs from frozen gain-reference.json ({})",
-                        frozen.output_lufs
-                    ))));
-                }
-                if let Some(staged) = &staged_artifact {
-                    if let Some(recorded) = staged_recorded_gain_reference(staged)? {
-                        if recorded != frozen {
-                            return Err(VoicePassError::gain_stop(invalid(
-                                "frozen gain-reference.json drifted before commit",
-                            )));
-                        }
-                    }
-                }
-            }
-            None => {
-                if current.is_some() {
-                    return Err(VoicePassError::gain_stop(invalid(
-                        "editing.voice.target_lufs was removed while frozen gain-reference.json exists",
+                        "frozen gain-reference.json drifted before commit",
                     )));
                 }
             }

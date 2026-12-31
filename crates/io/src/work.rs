@@ -162,9 +162,18 @@ impl Work {
     }
 
     pub fn gain_reference_path(&self) -> PathBuf {
-        self.output
-            .join(self.state_dir_name())
-            .join("gain-reference.json")
+        gain_reference_path(&self.output)
+    }
+
+    /// Tracks whose voices share one gain with `selected`.
+    pub fn voice_gain_scope<'t>(&'t self, selected: &'t Track) -> Vec<&'t Track> {
+        if self.resolved_settings.editing.voice.target_lufs.is_some() {
+            return vec![selected];
+        }
+        self.tracks
+            .iter()
+            .filter(|track| !track.voices.is_empty())
+            .collect()
     }
 
     pub fn decisions_path(&self, track_name: &str) -> PathBuf {
@@ -326,6 +335,10 @@ pub fn save_track_decisions(
     )
     .map(drop)
     .map_err(io::Error::from)
+}
+
+pub fn gain_reference_path(output: &Path) -> PathBuf {
+    output.join(STATE_DIR).join("gain-reference.json")
 }
 
 pub fn load_gain_reference(path: &Path) -> io::Result<Option<GainReference>> {

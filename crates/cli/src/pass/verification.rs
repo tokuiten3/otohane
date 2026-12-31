@@ -30,6 +30,7 @@ use super::{
     build_report::{verify_report, BuildReceipt, REPORT_DIGEST, REPORT_FILE},
     checks::{check_receipts, required_names, SCRIPT_MATCH_CHECK},
     edit::{self, CheckedEdit, EDIT_FILE},
+    gain_reference,
     identity::{build_decisions_binding, drop_proof_contract, script_match_contract},
     post_build, publication, read,
     script_match::{script_match_inputs, script_match_takes},
@@ -226,16 +227,12 @@ impl<'a> PublicationContext<'a> {
 }
 
 fn published_gain_reference_matches(work: &Work, output: &Path) -> io::Result<bool> {
-    let reference_path = output
-        .join(work.state_dir_name())
-        .join("gain-reference.json");
-    let current = otohane_io::work::load_gain_reference(&reference_path)?;
-    Ok(match work.resolved_settings.editing.voice.target_lufs {
-        Some(target_lufs) => {
-            current.is_some_and(|frozen| (frozen.output_lufs - target_lufs).abs() <= 1e-6)
-        }
-        None => current.is_none(),
-    })
+    let current =
+        otohane_io::work::load_gain_reference(&otohane_io::work::gain_reference_path(output))?;
+    Ok(gain_reference::is_current(
+        work.resolved_settings.editing.voice.target_lufs,
+        current.as_ref(),
+    ))
 }
 
 fn verify_publication(

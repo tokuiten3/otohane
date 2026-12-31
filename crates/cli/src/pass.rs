@@ -44,6 +44,7 @@ pub mod edit;
 mod executable;
 mod finding;
 pub(crate) use executable::{prepare_resources, ExecutableIdentity, PRODUCT_CODE};
+pub(crate) mod gain_reference;
 mod identity;
 pub(crate) use edit::validate_edit_plan_cached;
 mod line_coverage;

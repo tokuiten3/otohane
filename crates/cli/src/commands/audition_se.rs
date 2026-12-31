@@ -102,7 +102,7 @@ impl MixReference {
             }
         }
 
-        let frozen = output.join(STATE_DIR).join("gain-reference.json");
+        let frozen = otohane_io::work::gain_reference_path(output);
         if let Some(data) = otohane_io::work::load_gain_reference(&frozen)? {
             let common_requested = data.output_lufs - data.voice_median_lufs;
             if !common_requested.is_finite() || !(-30.0..=30.0).contains(&common_requested) {

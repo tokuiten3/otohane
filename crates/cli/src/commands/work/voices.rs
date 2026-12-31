@@ -351,22 +351,10 @@ impl Runner<'_> {
         Ok(path)
     }
 
-    fn prepare_voice_work(
-        &self,
-        single_track: Option<&Track>,
-    ) -> Result<VoiceWork, VoicePassError> {
+    fn prepare_voice_work(&self, selected: &Track) -> Result<VoiceWork, VoicePassError> {
         let mut tracks = Vec::new();
         let mut inputs = BTreeMap::new();
-        let target_tracks: Vec<&Track> = match single_track {
-            Some(track) => vec![track],
-            None => self
-                .work
-                .tracks
-                .iter()
-                .filter(|track| !track.voices.is_empty())
-                .collect(),
-        };
-        for track in target_tracks {
+        for track in self.work.voice_gain_scope(selected) {
             let checked = self.checked_voices(track)?;
             let timeline = checked.timeline.as_ref().ok_or_else(|| {
                 invalid(format!("missing voice edit for work gain: {}", track.name))
@@ -423,23 +411,10 @@ impl Runner<'_> {
         let measured_levels = voices_gain::session_levels(&tracks, self.work.cast())?;
         let target_lufs = self.work.resolved_settings.editing.voice.target_lufs;
         let existing_reference = self.work.load_gain_reference()?;
-        if target_lufs.is_none() && existing_reference.is_some() {
-            return Err(VoicePassError::gain_stop(invalid(
-                "editing.voice.target_lufs was removed while frozen gain-reference.json exists",
-            )));
-        }
-        if let (Some(target), Some(frozen)) = (target_lufs, existing_reference) {
-            if (frozen.output_lufs - target).abs() > 1e-6 {
-                return Err(VoicePassError::gain_stop(invalid(format!(
-                    "editing.voice.target_lufs ({target}) differs from frozen gain-reference.json ({})",
-                    frozen.output_lufs
-                ))));
-            }
-        }
-        let work_median = match (target_lufs, existing_reference) {
-            (Some(_), Some(frozen)) => frozen.voice_median_lufs,
-            _ => measured_levels.median,
-        };
+        pass::gain_reference::require_target(target_lufs, existing_reference.as_ref())
+            .map_err(VoicePassError::gain_stop)?;
+        let work_median =
+            existing_reference.map_or(measured_levels.median, |frozen| frozen.voice_median_lufs);
         let levels = voices_gain::SessionLevels {
             median: work_median,
             levels: measured_levels.levels,
@@ -539,12 +514,12 @@ impl Runner<'_> {
             .target_lufs
             .is_some()
         {
-            independent_work = self.prepare_voice_work(Some(track))?;
+            independent_work = self.prepare_voice_work(track)?;
             &independent_work
         } else {
             shared_work = self
                 .voice_work
-                .get_or_try_init((), || self.prepare_voice_work(None))?;
+                .get_or_try_init((), || self.prepare_voice_work(track))?;
             shared_work.as_ref()
         };
         let VoiceProjection {
@@ -746,13 +721,7 @@ impl Runner<'_> {
             let staged_artifact = (!published.reused).then_some(published.artifact);
             let build = published.build_id;
             if let Some(reference) = work.pending_gain_reference {
-                let staged_ref =
-                    staging_root.join(format!("gain-reference-{}.json", track.project_id));
-                match otohane_io::work::save_gain_reference(&staged_ref, &reference) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                    Err(error) => return Err(VoicePassError::Publication(error)),
-                }
+                pass::gain_reference::stage(staging_root, &track.project_id, &reference)?;
             }
             let pending_build = PendingBuild {
                 state: self.state_path(track),

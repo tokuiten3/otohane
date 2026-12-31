@@ -8,12 +8,11 @@ use crate::{
     filesystem::{open_source, resolve_input},
     invalid,
     work::{
-        load_gain_reference, load_track_decisions,
+        gain_reference_path, load_gain_reference, load_track_decisions,
         paths::{input, output},
         AudioPaths, PauseBoundsConfig, ReferenceAudio, ReferenceKind, Role, Track, Work, WorkMode,
     },
 };
-use otohane_foundation::config::STATE_DIR;
 use otohane_plan::snapshot::ContentHash;
 use sha2::{Digest, Sha256};
 use std::{
@@ -356,8 +355,7 @@ impl Work {
                 decisions_by_track.insert(spec.name().to_owned(), decisions);
             }
         }
-        let gain_ref =
-            load_gain_reference(&output_dir.join(STATE_DIR).join("gain-reference.json"))?;
+        let gain_ref = load_gain_reference(&gain_reference_path(&output_dir))?;
         let stage_hashes = v1_stage_hashes(
             &raw,
             &resolved_settings,

@@ -516,27 +516,6 @@ fn qualify_finding_id(speaker: &str, id: &str) -> String {
     }
 }
 
-pub(crate) fn persist_gain_reference(
-    path: &Path,
-    reference: &otohane_plan::edit::GainReference,
-) -> Result<(), super::VoicePassError> {
-    match otohane_io::work::save_gain_reference(path, reference) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            let existing = otohane_io::work::load_gain_reference(path)?
-                .ok_or_else(|| invalid("gain-reference.json disappeared after conflict"))?;
-            if existing == *reference {
-                Ok(())
-            } else {
-                Err(super::VoicePassError::gain_stop(invalid(format!(
-                    "gain-reference.json drifted concurrently (existing: {existing:?}, rendered: {reference:?})"
-                ))))
-            }
-        }
-        Err(error) => Err(super::VoicePassError::Publication(error)),
-    }
-}
-
 pub(crate) fn projection(
     script: &otohane_io::script::Script,
     timeline: &Timeline,
@@ -1413,20 +1392,5 @@ mod tests {
             serde_json::to_vec(&GainTrackIdentity::from(&first)).unwrap(),
             serde_json::to_vec(&GainTrackIdentity::from(&second)).unwrap()
         );
-    }
-
-    #[test]
-    fn persist_gain_reference_allows_identical_race_and_stops_on_drift() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(".otohane/gain-reference.json");
-        let first = otohane_plan::edit::GainReference::new(-26.0, -23.0, -1.0).unwrap();
-        let drifted = otohane_plan::edit::GainReference::new(-25.0, -23.0, -1.0).unwrap();
-
-        persist_gain_reference(&path, &first).unwrap();
-        persist_gain_reference(&path, &first).unwrap();
-
-        let err = persist_gain_reference(&path, &drifted).unwrap_err();
-        assert_eq!(err.status(), Status::Incomplete);
-        assert_eq!(err.outcome_reason(), OutcomeReason::Stop("gain".into()));
     }
 }
