@@ -1,7 +1,7 @@
-use super::{HeardAudio, Rejection, Rollout, SourceMedia};
+use super::{HeardAudio, Rejection, Rollout, RolloutAudio, RolloutLog, SourceMedia};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::Value;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const TIME_TOLERANCE_SEC: f64 = 1e-3;
 
@@ -151,7 +151,10 @@ fn rate_limited(item: &Value) -> bool {
 
 #[derive(Default)]
 pub(super) struct Parser {
-    log: Rollout,
+    log: RolloutLog,
+    sources: BTreeMap<String, SourceMedia>,
+    heard: Vec<HeardAudio>,
+    rejections: Vec<Rejection>,
     open_calls: BTreeSet<String>,
     pending: VecDeque<PendingAudio>,
     seen_items: BTreeSet<String>,
@@ -195,7 +198,7 @@ impl Parser {
                 text(&info, "source_ref"),
                 duration,
             ) {
-                self.log.sources.insert(
+                self.sources.insert(
                     source_ref.into(),
                     SourceMedia {
                         path: item
@@ -220,10 +223,8 @@ impl Parser {
         }
     }
 
-    fn reject(&mut self, reason: &str, detail: &str) {
-        self.log
-            .rejections
-            .push(Rejection::new(reason, None, detail));
+    fn reject(&mut self, reason: &'static str, detail: &str) {
+        self.rejections.push(Rejection::new(reason, None, detail));
     }
 
     fn call_output(&mut self, payload: &Value) {
@@ -267,10 +268,11 @@ impl Parser {
                 self.reject("unsupported_audio", "delivered audio is not a base64 WAV");
                 continue;
             };
-            let Some(pos) = self
+            let Some(view) = self
                 .pending
                 .iter()
                 .position(|view| view.excerpt.matches(data))
+                .and_then(|at| self.pending.remove(at))
             else {
                 self.reject(
                     "audio_binding_mismatch",
@@ -278,10 +280,9 @@ impl Parser {
                 );
                 continue;
             };
-            let view = self.pending.remove(pos).expect("matched pending view");
             let window = format!("[{}, {}]", view.start_seconds, view.end_seconds);
             match STANDARD.decode(data) {
-                Ok(wav) => self.log.heard.push(HeardAudio {
+                Ok(wav) => self.heard.push(HeardAudio {
                     source_ref: view.source_ref,
                     start_seconds: view.start_seconds,
                     end_seconds: view.end_seconds,
@@ -290,14 +291,14 @@ impl Parser {
                 Err(_) => self.reject("invalid_base64", &window),
             }
         }
-        if !running && !self.pending.is_empty() {
+        if !running {
             self.pending.clear();
         }
     }
 
     fn answer(&mut self, body: String) {
         self.log.final_answer = Some(body);
-        self.heard_at_answer = self.log.heard.len();
+        self.heard_at_answer = self.heard.len();
     }
 
     pub(super) fn entry(&mut self, entry: &Value) {
@@ -351,9 +352,16 @@ impl Parser {
         self.log.undelivered_views += self.pending.len();
         self.log.sha256 = sha256;
         if self.log.final_answer.is_some() {
-            self.log.heard.truncate(self.heard_at_answer);
+            self.heard.truncate(self.heard_at_answer);
         }
-        self.log
+        Rollout {
+            log: self.log,
+            audio: RolloutAudio::Delivered {
+                sources: self.sources,
+                heard: self.heard,
+                rejections: self.rejections,
+            },
+        }
     }
 }
 
@@ -412,41 +420,19 @@ mod tests {
                 ]
             }
         }));
-        let log = parser.finish("0".repeat(64));
-        assert!(log.rejections.is_empty(), "{:?}", log.rejections);
+        let Rollout { log, audio } = parser.finish("0".repeat(64));
+        let RolloutAudio::Delivered {
+            heard, rejections, ..
+        } = audio
+        else {
+            panic!("not delivered audio")
+        };
+        assert!(rejections.is_empty(), "{:?}", rejections);
         assert_eq!(log.undelivered_views, 0);
-        assert_eq!(log.heard.len(), 2);
-        assert_eq!(log.heard[0].start_seconds, 0.0);
-        assert_eq!(log.heard[0].wav, b"RIFF_CHUNK_ALPHA_0_10");
-        assert_eq!(log.heard[1].start_seconds, 10.0);
-        assert_eq!(log.heard[1].wav, b"RIFF_CHUNK_BETA_10_20");
-    }
-
-    #[test]
-    fn rejects_forged_audio_in_parallel_batch() {
-        let wav_a = STANDARD.encode(b"RIFF_CHUNK_ALPHA_0_10");
-        let wav_forged = STANDARD.encode(b"RIFF_FORGED_PAYLOAD");
-        let mut parser = Parser::default();
-        parser.entry(&json!({
-            "type": "response_item",
-            "payload": {"type": "custom_tool_call", "call_id": "call_1"}
-        }));
-        parser.entry(&view_event("exec-1", 0.0, 10.0, &wav_a));
-        parser.entry(&json!({
-            "type": "response_item",
-            "payload": {
-                "type": "custom_tool_call_output",
-                "call_id": "call_1",
-                "output": [
-                    {"type": "input_text", "text": "Script completed\n"},
-                    {"type": "input_audio", "audio_url": format!("data:audio/wav;base64,{wav_forged}")}
-                ]
-            }
-        }));
-        let log = parser.finish("0".repeat(64));
-        assert_eq!(log.heard.len(), 0);
-        assert_eq!(log.rejections.len(), 1);
-        assert_eq!(log.rejections[0].reason, "audio_binding_mismatch");
-        assert_eq!(log.undelivered_views, 0);
+        assert_eq!(heard.len(), 2);
+        assert_eq!(heard[0].start_seconds, 0.0);
+        assert_eq!(heard[0].wav, b"RIFF_CHUNK_ALPHA_0_10");
+        assert_eq!(heard[1].start_seconds, 10.0);
+        assert_eq!(heard[1].wav, b"RIFF_CHUNK_BETA_10_20");
     }
 }

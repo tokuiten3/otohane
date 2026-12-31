@@ -1,5 +1,4 @@
-use super::super::attest::answer_json;
-use super::Rollout;
+use super::{answer_json, Rollout, RolloutAudio, RolloutLog};
 use crate::util::invalid;
 use serde_json::Value;
 use std::{collections::VecDeque, io};
@@ -91,7 +90,9 @@ impl Tokens {
 
 #[derive(Default)]
 pub(super) struct Parser {
-    log: Rollout,
+    log: RolloutLog,
+    first_event: String,
+    windows: Vec<Window>,
     step: u64,
     sender: Option<String>,
     calls: VecDeque<Value>,
@@ -105,10 +106,7 @@ pub(super) struct Parser {
 impl Parser {
     pub(super) fn new(first: String) -> Self {
         Self {
-            log: Rollout {
-                first_event: Some(first),
-                ..Default::default()
-            },
+            first_event: first,
             ..Default::default()
         }
     }
@@ -145,7 +143,7 @@ impl Parser {
                     delta + 32. * self.previous_seconds >= 30. * seconds
                 });
         if delivered && self.log.final_answer.is_none() {
-            self.log.windows.append(&mut self.pending);
+            self.windows.append(&mut self.pending);
         } else {
             self.log.undelivered_views += self.pending.len();
             self.pending.clear();
@@ -301,6 +299,12 @@ impl Parser {
             self.answer(&body)?;
         }
         self.log.sha256 = hash;
-        Ok(self.log)
+        Ok(Rollout {
+            log: self.log,
+            audio: RolloutAudio::Hashed {
+                first_event: self.first_event,
+                windows: self.windows,
+            },
+        })
     }
 }

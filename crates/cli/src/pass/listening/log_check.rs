@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
     thread,
@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use super::{
     merge_ranges,
-    rollout::{read_rollout, HeardAudio, Rejection, Rollout, SourceMedia},
+    rollout::{read_rollout, HeardAudio, Rejection, Rollout, RolloutAudio, SourceMedia, Window},
     waveform::{compare, decode_chunk, WaveformMatch},
 };
 
@@ -46,7 +46,7 @@ impl MediaCoverage {
 pub(super) struct LogReport {
     pub log_sha256: String,
     #[serde(skip)]
-    pub(super) first_event: Option<String>,
+    first_event: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub models: BTreeSet<String>,
@@ -77,6 +77,10 @@ impl LogReport {
             .chain(self.first_event.iter().map(|hash| format!("event:{hash}")))
             .chain([format!("log:{}", self.log_sha256)])
     }
+    pub(super) fn replay_keys(&self) -> impl Iterator<Item = String> + '_ {
+        self.listener_keys()
+            .filter(|key| self.first_event.is_some() || key.starts_with("log:"))
+    }
     pub(super) fn problems(&self) -> Vec<String> {
         let mut out = Vec::new();
         if self.compaction_count > 0 {
@@ -93,7 +97,7 @@ impl LogReport {
                 "rejected_chunks({}: {} {})",
                 self.rejected_chunks.len(),
                 first.reason,
-                first.detail.as_deref().unwrap_or_default()
+                first.detail
             ));
         }
         out
@@ -176,25 +180,33 @@ fn coverage(media: &MediaSpec, heard: &[(f64, f64)]) -> MediaCoverage {
 struct Verified {
     media_id: String,
     range: (f64, f64),
-    wave: WaveformMatch,
+}
+
+#[derive(Default)]
+struct Verification {
+    verified: Vec<Verified>,
+    rejected: Vec<Rejection>,
+    scores: Vec<f64>,
+    silent_chunks: usize,
+    max_abs_lag_seconds: f64,
 }
 
 fn verify_chunk(
-    log: &Rollout,
+    sources: &BTreeMap<String, SourceMedia>,
     media: &[MediaSpec],
     chunk: &HeardAudio,
     min_ncc: f64,
-) -> io::Result<Result<Verified, Rejection>> {
+) -> io::Result<Result<(Verified, WaveformMatch), Rejection>> {
     let window = format!("[{}, {}]", chunk.start_seconds, chunk.end_seconds);
-    let Some(target) = log
-        .sources
+    let Some(target) = sources
         .get(&chunk.source_ref)
         .and_then(|source| match_media(media, source))
     else {
         return Ok(Err(Rejection::new("unverified_source", None, window)));
     };
-    let reject =
-        |reason: &str, detail: String| Ok(Err(Rejection::new(reason, Some(&target.id), detail)));
+    let reject = |reason: &'static str, detail: String| {
+        Ok(Err(Rejection::new(reason, Some(&target.id), detail)))
+    };
     let decoded = match decode_chunk(&chunk.wav) {
         Ok(decoded) => decoded,
         Err(error) => return reject("invalid_wav", format!("{window} {error}")),
@@ -208,10 +220,14 @@ fn verify_chunk(
     }
     Ok(
         compare(&target.wav, chunk.start_seconds, &decoded, min_ncc)?
-            .map(|wave| Verified {
-                media_id: target.id.clone(),
-                range: (chunk.start_seconds, chunk.start_seconds + duration),
-                wave,
+            .map(|wave| {
+                (
+                    Verified {
+                        media_id: target.id.clone(),
+                        range: (chunk.start_seconds, chunk.start_seconds + duration),
+                    },
+                    wave,
+                )
             })
             .map_err(|detail| {
                 Rejection::new(
@@ -224,25 +240,85 @@ fn verify_chunk(
 }
 
 pub(super) fn verify_log(path: &Path, media: &[MediaSpec], min_ncc: f64) -> io::Result<LogReport> {
-    verify_rollout(read_rollout(path)?, media, min_ncc)
+    let Rollout { log, audio } = read_rollout(path)?;
+    let (mut check, first_event, delivered_chunks, waveform_basis) = match audio {
+        RolloutAudio::Delivered {
+            sources,
+            heard,
+            rejections,
+        } => (
+            verify_delivered(&sources, &heard, rejections, media, min_ncc)?,
+            None,
+            heard.len(),
+            "mono_downmix",
+        ),
+        RolloutAudio::Hashed {
+            first_event,
+            windows,
+        } => (
+            verify_hashed(&windows, media),
+            Some(first_event),
+            windows.len(),
+            "media_sha256_prefix128",
+        ),
+    };
+    check.scores.sort_by(f64::total_cmp);
+    let Verification {
+        verified,
+        rejected,
+        scores,
+        silent_chunks,
+        max_abs_lag_seconds,
+    } = check;
+    let media = media
+        .iter()
+        .map(|item| {
+            let heard: Vec<_> = verified
+                .iter()
+                .filter(|chunk| chunk.media_id == item.id)
+                .map(|chunk| chunk.range)
+                .collect();
+            coverage(item, &heard)
+        })
+        .collect();
+    Ok(LogReport {
+        log_sha256: log.sha256,
+        first_event,
+        session_id: log.session_id,
+        models: log.models,
+        compaction_count: log.compactions,
+        rate_limited_calls: log.rate_limited_calls,
+        failed_calls: log.failed_calls,
+        undelivered_views: log.undelivered_views,
+        delivered_chunks,
+        verified_chunks: verified.len(),
+        silent_chunks,
+        rejected_chunks: rejected,
+        ncc_min: scores.first().copied(),
+        ncc_median: scores.get(scores.len() / 2).copied(),
+        max_abs_lag_seconds,
+        waveform_basis,
+        media,
+        final_answer: log.final_answer,
+    })
 }
 
-pub(super) fn verify_rollout(
-    mut log: Rollout,
+fn verify_delivered(
+    sources: &BTreeMap<String, SourceMedia>,
+    heard: &[HeardAudio],
+    rejected: Vec<Rejection>,
     media: &[MediaSpec],
     min_ncc: f64,
-) -> io::Result<LogReport> {
+) -> io::Result<Verification> {
     let workers = thread::available_parallelism().map_or(1, |n| n.get().min(8));
-    let size = log.heard.len().div_ceil(workers).max(1);
+    let size = heard.len().div_ceil(workers).max(1);
     let checked: Vec<_> = thread::scope(|scope| {
-        let log = &log;
-        let tasks: Vec<_> = log
-            .heard
+        let tasks: Vec<_> = heard
             .chunks(size)
             .map(|part| {
                 scope.spawn(move || {
                     part.iter()
-                        .map(|chunk| verify_chunk(log, media, chunk, min_ncc))
+                        .map(|chunk| verify_chunk(sources, media, chunk, min_ncc))
                         .collect::<io::Result<Vec<_>>>()
                 })
             })
@@ -258,24 +334,36 @@ pub(super) fn verify_rollout(
     .into_iter()
     .flatten()
     .collect();
-    let mut verified = Vec::new();
-    let mut rejected = std::mem::take(&mut log.rejections);
+
+    let mut check = Verification {
+        rejected,
+        ..Default::default()
+    };
     for result in checked {
         match result {
-            Ok(chunk) => verified.push(chunk),
-            Err(rejection) => rejected.push(rejection),
+            Ok((chunk, wave)) => {
+                check.verified.push(chunk);
+                if let Some(score) = wave.ncc {
+                    check.scores.push(score);
+                } else {
+                    check.silent_chunks += 1;
+                }
+                check.max_abs_lag_seconds = check.max_abs_lag_seconds.max(wave.lag_seconds.abs());
+            }
+            Err(error) => check.rejected.push(error),
         }
     }
-    let mut scores: Vec<f64> = verified.iter().filter_map(|chunk| chunk.wave.ncc).collect();
-    scores.sort_by(f64::total_cmp);
-    let hash_basis = log.first_event.is_some();
-    let silent_chunks = verified.len() - scores.len();
-    for window in &log.windows {
+    Ok(check)
+}
+
+fn verify_hashed(windows: &[Window], media: &[MediaSpec]) -> Verification {
+    let mut check = Verification::default();
+    for window in windows {
         let mut matches = media
             .iter()
             .filter(|m| m.wav_sha256.starts_with(&window.prefix));
         let (Some(target), None) = (matches.next(), matches.next()) else {
-            rejected.push(Rejection::new(
+            check.rejected.push(Rejection::new(
                 "media_hash_mismatch",
                 None,
                 "expected one pack WAV",
@@ -283,58 +371,18 @@ pub(super) fn verify_rollout(
             continue;
         };
         if (target.duration_seconds * 1000.0 - window.total as f64).abs() > 1.0 + 1e-8 {
-            rejected.push(Rejection::new(
+            check.rejected.push(Rejection::new(
                 "duration_mismatch",
                 Some(&target.id),
                 "TOTAL differs from pack WAV",
             ));
             continue;
         }
-        verified.push(Verified {
+        check.verified.push(Verified {
             media_id: target.id.clone(),
             range: (window.start as f64 / 1000., window.end as f64 / 1000.),
-            wave: WaveformMatch {
-                ncc: None,
-                lag_seconds: 0.,
-            },
         });
     }
-    let media = media
-        .iter()
-        .map(|item| {
-            let heard: Vec<_> = verified
-                .iter()
-                .filter(|chunk| chunk.media_id == item.id)
-                .map(|chunk| chunk.range)
-                .collect();
-            coverage(item, &heard)
-        })
-        .collect();
-    Ok(LogReport {
-        log_sha256: log.sha256,
-        first_event: log.first_event,
-        session_id: log.session_id,
-        models: log.models,
-        compaction_count: log.compactions,
-        rate_limited_calls: log.rate_limited_calls,
-        failed_calls: log.failed_calls,
-        undelivered_views: log.undelivered_views,
-        delivered_chunks: log.heard.len() + log.windows.len(),
-        verified_chunks: verified.len(),
-        silent_chunks,
-        rejected_chunks: rejected,
-        ncc_min: scores.first().copied(),
-        ncc_median: scores.get(scores.len() / 2).copied(),
-        max_abs_lag_seconds: verified
-            .iter()
-            .map(|chunk| chunk.wave.lag_seconds.abs())
-            .fold(0.0, f64::max),
-        waveform_basis: if hash_basis {
-            "media_sha256_prefix128"
-        } else {
-            "mono_downmix"
-        },
-        media,
-        final_answer: log.final_answer,
-    })
+
+    check
 }

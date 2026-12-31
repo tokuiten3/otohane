@@ -15,8 +15,9 @@ use super::{
     normalized_hash,
     pack::{DropPack, MixPack, DROP_PACK_SCHEMA, MIX_PACK_SCHEMA},
     publish_json_bytes_exclusive,
-    receipt::{self, Kind},
+    receipt::{self, Kind, ReceiptDraft},
     reject_input_output_collision,
+    rollout::answer_json,
     waveform::LOG_VERIFIED_NCC_MIN,
     Frames,
 };
@@ -247,27 +248,53 @@ fn verification(min_ncc: f64, reports: &[LogReport]) -> io::Result<Value> {
     }))
 }
 
-pub(super) fn answer_json(answer: &str) -> &str {
-    let body = answer.trim();
-    body.strip_prefix("```json")
-        .or_else(|| body.strip_prefix("```"))
-        .and_then(|body| body.strip_suffix("```"))
-        .unwrap_or(body)
-        .trim()
+pub(super) struct Subject {
+    pub pack_sha256: String,
+    pub media: Vec<MediaSpec>,
+    pub item_media: BTreeMap<String, String>,
+}
+
+pub(super) enum Witness {
+    Declared,
+    Owner,
+    Logs { paths: Vec<PathBuf>, min_ncc: f64 },
+}
+
+impl Witness {
+    fn authority(&self) -> Authority {
+        match self {
+            Self::Declared => Authority::Attested,
+            Self::Owner => Authority::OwnerConfirmed,
+            Self::Logs { .. } => Authority::LogVerified,
+        }
+    }
+
+    fn paths(&self) -> &[PathBuf] {
+        match self {
+            Self::Logs { paths, .. } => paths,
+            _ => &[],
+        }
+    }
+
+    fn min_ncc(&self) -> f64 {
+        match self {
+            Self::Logs { min_ncc, .. } => *min_ncc,
+            _ => LOG_VERIFIED_NCC_MIN,
+        }
+    }
 }
 
 fn answered<'a, A: Answer>(
     answer: &'a A,
-    pack_sha256: &str,
-    item_media: &BTreeMap<String, String>,
+    subject: &Subject,
 ) -> io::Result<BTreeMap<&'a str, &'a A::Item>> {
-    if normalized_hash(answer.pack_sha256())? != pack_sha256 {
+    if normalized_hash(answer.pack_sha256())? != subject.pack_sha256 {
         return Err(invalid("verdicts pack_sha256 does not match pack"));
     }
     let mut items = BTreeMap::new();
     for item in answer.items() {
         let id = A::id(item);
-        if !item_media.contains_key(id) {
+        if !subject.item_media.contains_key(id) {
             return Err(invalid(format!("foreign verdict item {id}")));
         }
         if items.insert(id, item).is_some() {
@@ -277,11 +304,7 @@ fn answered<'a, A: Answer>(
     Ok(items)
 }
 
-fn bind_answer<A: Answer>(
-    report: &LogReport,
-    pack_sha256: &str,
-    item_media: &BTreeMap<String, String>,
-) -> io::Result<A> {
+fn bind_answer<A: Answer>(report: &LogReport, subject: &Subject) -> io::Result<A> {
     let fail = |reason: String| {
         invalid(format!(
             "independent log verification failed: {reason} (log {})",
@@ -298,8 +321,8 @@ fn bind_answer<A: Answer>(
         .ok_or_else(|| fail("missing_final_answer".into()))?;
     let answer: A = serde_json::from_str(answer_json(body))
         .map_err(|error| fail(format!("unbound_answer({error})")))?;
-    let items = answered(&answer, pack_sha256, item_media)
-        .map_err(|error| fail(format!("unbound_answer({error})")))?;
+    let items =
+        answered(&answer, subject).map_err(|error| fail(format!("unbound_answer({error})")))?;
     if items.is_empty() {
         return Err(fail("unbound_answer(no items)".into()));
     }
@@ -313,7 +336,7 @@ fn bind_answer<A: Answer>(
         )));
     }
     for id in items.keys() {
-        let media = &item_media[*id];
+        let media = &subject.item_media[*id];
         if !report.covers(media) {
             let ratio = report
                 .media
@@ -326,16 +349,14 @@ fn bind_answer<A: Answer>(
     Ok(answer)
 }
 
-fn verify_logs(logs: &[PathBuf], media: &[MediaSpec], min_ncc: f64) -> io::Result<Vec<LogReport>> {
+fn verify_logs(witness: &Witness, media: &[MediaSpec]) -> io::Result<Vec<LogReport>> {
     let mut seen = BTreeSet::new();
-    logs.iter()
+    witness
+        .paths()
+        .iter()
         .map(|path| {
-            let report = verify_log(path, media, min_ncc)?;
-            if report
-                .listener_keys()
-                .filter(|key| report.first_event.is_some() || key.starts_with("log:"))
-                .any(|key| !seen.insert(key))
-            {
+            let report = verify_log(path, media, witness.min_ncc())?;
+            if report.replay_keys().any(|key| !seen.insert(key)) {
                 return Err(invalid("the same --log was supplied twice"));
             }
             Ok(report)
@@ -344,43 +365,17 @@ fn verify_logs(logs: &[PathBuf], media: &[MediaSpec], min_ncc: f64) -> io::Resul
 }
 
 pub(super) fn accept<A: Answer>(
-    media: &[MediaSpec],
-    item_media: &BTreeMap<String, String>,
-    pack_sha256: &str,
+    subject: &Subject,
     verdicts: Option<&[u8]>,
-    logs: &[PathBuf],
-    authority: Authority,
+    witness: &Witness,
 ) -> io::Result<Accepted<A::Item>> {
-    accept_at::<A>(
-        media,
-        item_media,
-        pack_sha256,
-        verdicts,
-        logs,
-        authority,
-        LOG_VERIFIED_NCC_MIN,
-    )
-}
-
-fn accept_at<A: Answer>(
-    media: &[MediaSpec],
-    item_media: &BTreeMap<String, String>,
-    pack_sha256: &str,
-    verdicts: Option<&[u8]>,
-    logs: &[PathBuf],
-    authority: Authority,
-    min_ncc: f64,
-) -> io::Result<Accepted<A::Item>> {
-    if media.is_empty() || item_media.is_empty() {
+    if subject.media.is_empty() || subject.item_media.is_empty() {
         return Err(invalid("no_media: this pack has nothing to attest"));
     }
-    if (authority == Authority::LogVerified) == logs.is_empty() || min_ncc < LOG_VERIFIED_NCC_MIN {
-        return Err(invalid("log_verified requires logs at the fixed threshold"));
-    }
-    let reports = verify_logs(logs, media, min_ncc)?;
+    let reports = verify_logs(witness, &subject.media)?;
     let mut spoken: BTreeMap<String, (A::Item, Vec<usize>)> = BTreeMap::new();
     for (index, report) in reports.iter().enumerate() {
-        let answer: A = bind_answer(report, pack_sha256, item_media)?;
+        let answer: A = bind_answer(report, subject)?;
         for item in answer.items() {
             let id = A::id(item);
             match spoken.get_mut(id) {
@@ -399,12 +394,12 @@ fn accept_at<A: Answer>(
         None if reports.is_empty() => return Err(invalid("--verdicts is required without --log")),
         None => {
             let items = spoken.values().map(|(item, _)| item.clone()).collect();
-            serde_json::to_vec_pretty(&A::assemble(pack_sha256, items)).map_err(invalid)?
+            serde_json::to_vec_pretty(&A::assemble(&subject.pack_sha256, items)).map_err(invalid)?
         }
     };
     let declared: A = serde_json::from_slice(&verdicts).map_err(invalid)?;
-    let items = answered(&declared, pack_sha256, item_media)?;
-    if items.len() != item_media.len() {
+    let items = answered(&declared, subject)?;
+    if items.len() != subject.item_media.len() {
         return Err(invalid("incomplete verdict coverage for pack"));
     }
     let items = if reports.is_empty() {
@@ -430,13 +425,13 @@ fn accept_at<A: Answer>(
         spoken.into_values().collect()
     };
     Ok(Accepted {
-        authority,
+        authority: witness.authority(),
         verdicts_sha256: sha256_hex(&verdicts),
         verdicts,
         declared_model: declared.model().map(str::to_owned),
         items,
         reports,
-        min_ncc,
+        min_ncc: witness.min_ncc(),
     })
 }
 
@@ -579,11 +574,32 @@ struct Request {
     pack_bytes: Vec<u8>,
     pack_sha256: String,
     verdicts: Option<Vec<u8>>,
-    logs: Vec<PathBuf>,
-    authority: Authority,
-    min_ncc: f64,
+    witness: Witness,
     merge_cache: Option<PathBuf>,
     out: Option<PathBuf>,
+}
+
+fn check_destinations(out_path: &Path, inputs: &[(&str, &Path)]) -> io::Result<()> {
+    let receipt_root = receipt::root_for(out_path);
+    let out_resolved = resolve_path_lexically(out_path)?;
+    let receipt_resolved = resolve_path_lexically(&receipt_root)?;
+    if out_resolved == receipt_resolved {
+        return Err(invalid(
+            "--out collides with its listening receipts directory (.receipts)",
+        ));
+    }
+    reject_input_output_collision(out_path, inputs)?;
+    reject_input_output_collision(&receipt_root, inputs)?;
+    for &(flag, input) in inputs {
+        let input_resolved = resolve_path_lexically(input)?;
+        if input_resolved.starts_with(&receipt_resolved) {
+            return Err(invalid(format!(
+                "{flag} must not be inside the listening receipts directory"
+            )));
+        }
+    }
+
+    Ok(())
 }
 
 impl Request {
@@ -591,22 +607,14 @@ impl Request {
         let mut cursor = ArgCursor::new(args);
         let mut single: BTreeMap<&str, &str> = BTreeMap::new();
         let mut logs = Vec::new();
-        let mut owner = false;
-        let mut diagnose = false;
+        let mut switches = BTreeSet::new();
         while let Some(flag) = cursor.next() {
             let bare = !cursor.has_inline_value();
             match flag {
-                "--owner-confirm" if bare => {
-                    if owner {
-                        return Err(invalid("duplicate --owner-confirm"));
+                "--owner-confirm" | "--diagnose" if bare => {
+                    if !switches.insert(flag) {
+                        return Err(invalid(format!("duplicate {flag}")));
                     }
-                    owner = true;
-                }
-                "--diagnose" if bare => {
-                    if diagnose {
-                        return Err(invalid("duplicate --diagnose"));
-                    }
-                    diagnose = true;
                 }
                 "--pack" | "--verdicts" | "--out" | "--merge-cache" | "--waveform-ncc-min" => {
                     let value = cursor.value().ok_or_else(|| invalid(HELP))?;
@@ -621,6 +629,8 @@ impl Request {
                 _ => return Err(invalid(format!("unsupported argument {flag}\n{HELP}"))),
             }
         }
+        let owner = switches.contains("--owner-confirm");
+        let diagnose = switches.contains("--diagnose");
         if owner && !logs.is_empty() {
             return Err(invalid("--owner-confirm conflicts with --log"));
         }
@@ -648,14 +658,6 @@ impl Request {
         let pack_dir = PathBuf::from(single.get("--pack").ok_or_else(|| invalid(HELP))?);
         let merge_cache = single.get("--merge-cache").map(PathBuf::from);
         if let Some(out_path) = out.as_deref() {
-            let receipt_root = receipt::root_for(out_path);
-            let out_resolved = resolve_path_lexically(out_path)?;
-            let receipt_resolved = resolve_path_lexically(&receipt_root)?;
-            if out_path == receipt_root || out_resolved == receipt_resolved {
-                return Err(invalid(
-                    "--out collides with its listening receipts directory (.receipts)",
-                ));
-            }
             let mut inputs: Vec<(&str, &Path)> = vec![("--pack", pack_dir.as_path())];
             if let Some(verdicts_path) = single.get("--verdicts") {
                 inputs.push(("--verdicts", Path::new(verdicts_path)));
@@ -666,16 +668,7 @@ impl Request {
             if let Some(cache_path) = merge_cache.as_deref() {
                 inputs.push(("--merge-cache", cache_path));
             }
-            reject_input_output_collision(out_path, &inputs)?;
-            reject_input_output_collision(&receipt_root, &inputs)?;
-            for &(flag, input) in &inputs {
-                let input_resolved = resolve_path_lexically(input)?;
-                if input_resolved.starts_with(&receipt_resolved) {
-                    return Err(invalid(format!(
-                        "{flag} must not be inside the listening receipts directory"
-                    )));
-                }
-            }
+            check_destinations(out_path, &inputs)?;
         }
         let pack_bytes = read(&pack_dir.join("pack.json"))?;
         let pack_sha256 = sha256_hex(&pack_bytes);
@@ -690,91 +683,63 @@ impl Request {
                 .get("--verdicts")
                 .map(|path| read(Path::new(path)))
                 .transpose()?,
-            authority: match (owner, logs.is_empty()) {
-                (true, _) => Authority::OwnerConfirmed,
-                (false, true) => Authority::Attested,
-                (false, false) => Authority::LogVerified,
+            witness: if owner {
+                Witness::Owner
+            } else if logs.is_empty() {
+                Witness::Declared
+            } else {
+                Witness::Logs {
+                    paths: logs,
+                    min_ncc,
+                }
             },
-            logs,
-            min_ncc,
             merge_cache,
             out,
         })
     }
 
-    fn preview_receipt_id<I>(
-        &self,
+    fn receipt<'a, I>(
+        &'a self,
         kind: Kind,
-        accepted: &Accepted<I>,
-    ) -> io::Result<Option<String>> {
-        if !self.authority.is_independent() {
-            return Ok(None);
-        }
-        receipt::preview_id(
-            kind,
-            self.authority,
-            &[
-                (receipt::PACK, &self.pack_bytes),
-                (receipt::VERDICTS, &accepted.verdicts),
-            ],
-            &accepted.log_sha256s(),
-        )
-        .map(Some)
-    }
-
-    fn accept<A: Answer>(
-        &self,
-        media: &[MediaSpec],
-        item_media: &BTreeMap<String, String>,
-    ) -> io::Result<Accepted<A::Item>> {
-        accept_at::<A>(
-            media,
-            item_media,
-            &self.pack_sha256,
-            self.verdicts.as_deref(),
-            &self.logs,
-            self.authority,
-            self.min_ncc,
-        )
-    }
-
-    fn record<I>(
-        &self,
-        out: &Path,
-        kind: Kind,
-        accepted: &Accepted<I>,
-    ) -> io::Result<Option<String>> {
-        if !self.authority.is_independent() {
-            return Ok(None);
-        }
-        let logs: Vec<_> = accepted
+        accepted: &'a Accepted<I>,
+    ) -> io::Result<Option<ReceiptDraft<'a>>> {
+        let logs = accepted
             .log_sha256s()
             .into_iter()
-            .zip(self.logs.iter().cloned())
+            .zip(self.witness.paths().iter().cloned())
             .collect();
-        receipt::store(
-            &receipt::root_for(out),
+        ReceiptDraft::new(
             kind,
-            self.authority,
-            &[
-                (receipt::PACK, &self.pack_bytes),
-                (receipt::VERDICTS, &accepted.verdicts),
-            ],
-            &logs,
+            accepted.authority,
+            &self.pack_bytes,
+            &accepted.verdicts,
+            logs,
         )
-        .map(Some)
     }
 
-    fn diagnose<A: Answer>(
-        &self,
-        media: &[MediaSpec],
-        item_media: &BTreeMap<String, String>,
-    ) -> io::Result<Value> {
-        let reports = verify_logs(&self.logs, media, self.min_ncc)?;
+    fn publish(
+        out: &Path,
+        bytes: &[u8],
+        draft: Option<&ReceiptDraft<'_>>,
+        carried: Option<(&Path, BTreeSet<String>)>,
+    ) -> io::Result<()> {
+        ensure_output_writable(out, bytes)?;
+        let root = receipt::root_for(out);
+        if let Some((source, ids)) = carried {
+            receipt::carry(&receipt::root_for(source), &root, &ids)?;
+        }
+        if let Some(draft) = draft {
+            draft.store(&root)?;
+        }
+        publish_json_bytes_exclusive(out, bytes)
+    }
+
+    fn diagnose<A: Answer>(&self, subject: &Subject) -> io::Result<Value> {
+        let reports = verify_logs(&self.witness, &subject.media)?;
         let answers: Vec<_> = reports
             .iter()
             .map(|report| {
-                match bind_answer::<A>(report, &self.pack_sha256, item_media) {
+                match bind_answer::<A>(report, subject) {
                     Ok(_) => json!({"log_sha256": report.log_sha256, "bound": true}),
                     Err(error) => json!({"log_sha256": report.log_sha256, "bound": false, "reason": error.to_string()}),
                 }
@@ -786,7 +751,7 @@ impl Request {
             "written": false,
             "pack_sha256": self.pack_sha256,
             "answers": answers,
-            "verification": verification(self.min_ncc, &reports)?,
+            "verification": verification(self.witness.min_ncc(), &reports)?,
         }))
     }
 }
@@ -806,12 +771,15 @@ fn attest_drop(request: &Request) -> io::Result<Value> {
     verify_pack_files(&request.pack_dir, &pack.files)?;
     pack.layout()?;
     let wavs = pack.wavs(&request.pack_dir);
-    let media = pack.media(&wavs)?;
-    let item_media = pack.item_media();
-    let Some(out) = &request.out else {
-        return request.diagnose::<DropAnswer>(&media, &item_media);
+    let subject = Subject {
+        pack_sha256: request.pack_sha256.clone(),
+        media: pack.media(&wavs)?,
+        item_media: pack.item_media(),
     };
-    let accepted = request.accept::<DropAnswer>(&media, &item_media)?;
+    let Some(out) = &request.out else {
+        return request.diagnose::<DropAnswer>(&subject);
+    };
+    let accepted = accept::<DropAnswer>(&subject, request.verdicts.as_deref(), &request.witness)?;
     let (existing, carry_source) = match &request.merge_cache {
         Some(path) if path.try_exists()? => {
             let facts = facts::load_store(path)?.facts;
@@ -821,12 +789,12 @@ fn attest_drop(request: &Request) -> io::Result<Value> {
         }
         _ => (Vec::new(), None),
     };
-    let preview_receipt = request.preview_receipt_id(Kind::DropPack, &accepted)?;
+    let draft = request.receipt(Kind::DropPack, &accepted)?;
     let facts = drop_facts(
         &pack,
         &request.pack_sha256,
         &accepted,
-        preview_receipt.as_deref(),
+        draft.as_ref().map(ReceiptDraft::id),
     )?;
     let recorded = facts.len();
     let store = FactStore {
@@ -834,28 +802,16 @@ fn attest_drop(request: &Request) -> io::Result<Value> {
         facts: facts::merge_facts(existing, facts),
     };
     let bytes = serde_json::to_vec_pretty(&store).map_err(invalid)?;
-    ensure_output_writable(out, &bytes)?;
-    if let Some((source_cache, ids)) = carry_source {
-        receipt::carry(
-            &receipt::root_for(source_cache),
-            &receipt::root_for(out),
-            &ids,
-        )?;
-    }
-    let receipt = request.record(out, Kind::DropPack, &accepted)?;
-    if receipt != preview_receipt {
-        return Err(invalid("listening receipt digest changed while recording"));
-    }
-    publish_json_bytes_exclusive(out, &bytes)?;
+    Request::publish(out, &bytes, draft.as_ref(), carry_source)?;
     Ok(json!({
         "schema": FACTS_SCHEMA,
         "out": out,
         "pack_sha256": request.pack_sha256,
         "models": accepted.models(),
-        "authority": request.authority,
+        "authority": accepted.authority,
         "recorded_count": recorded,
         "facts_count": store.facts.len(),
-        "receipt_sha256": receipt,
+        "receipt_sha256": draft.as_ref().map(ReceiptDraft::id),
         "log_sha256s": accepted.log_sha256s(),
         "verification": accepted.verification()?,
     }))
@@ -868,26 +824,24 @@ fn attest_mix(request: &Request) -> io::Result<Value> {
     let pack: MixPack = serde_json::from_slice(&request.pack_bytes).map_err(invalid)?;
     verify_pack_files(&request.pack_dir, &pack.files)?;
     let wavs = pack.wavs(&request.pack_dir);
-    let media = pack.media(&wavs)?;
-    let item_media = pack.item_media();
-    let Some(out) = &request.out else {
-        return request.diagnose::<MixAnswer>(&media, &item_media);
+    let subject = Subject {
+        pack_sha256: request.pack_sha256.clone(),
+        media: pack.media(&wavs)?,
+        item_media: pack.item_media(),
     };
-    let accepted = request.accept::<MixAnswer>(&media, &item_media)?;
-    let preview_receipt = request.preview_receipt_id(Kind::MixPack, &accepted)?;
+    let Some(out) = &request.out else {
+        return request.diagnose::<MixAnswer>(&subject);
+    };
+    let accepted = accept::<MixAnswer>(&subject, request.verdicts.as_deref(), &request.witness)?;
+    let draft = request.receipt(Kind::MixPack, &accepted)?;
     let attestation = mix_attestation(
         &pack,
         &request.pack_sha256,
         &accepted,
-        preview_receipt.as_deref(),
+        draft.as_ref().map(ReceiptDraft::id),
     )?;
     let bytes = serde_json::to_vec_pretty(&attestation).map_err(invalid)?;
-    ensure_output_writable(out, &bytes)?;
-    let receipt = request.record(out, Kind::MixPack, &accepted)?;
-    if receipt != preview_receipt {
-        return Err(invalid("listening receipt digest changed while recording"));
-    }
-    publish_json_bytes_exclusive(out, &bytes)?;
+    Request::publish(out, &bytes, draft.as_ref(), None)?;
     let unknown: Vec<_> = attestation
         .sections
         .iter()
@@ -899,12 +853,12 @@ fn attest_mix(request: &Request) -> io::Result<Value> {
         "out": out,
         "pack_sha256": request.pack_sha256,
         "build_id": pack.build_id,
-        "authority": request.authority,
+        "authority": accepted.authority,
         "models": attestation.models,
         "sections_count": attestation.sections.len(),
         "unknown_sections": unknown,
         "findings_count": attestation.findings.len(),
-        "receipt_sha256": receipt,
+        "receipt_sha256": draft.as_ref().map(ReceiptDraft::id),
         "log_sha256s": attestation.log_sha256s,
         "verification": attestation.verification,
     }))
@@ -928,7 +882,14 @@ mod tests {
             .unwrap();
             path
         });
-        let error = verify_logs(&paths, &[], LOG_VERIFIED_NCC_MIN).unwrap_err();
+        let error = verify_logs(
+            &Witness::Logs {
+                paths: paths.into(),
+                min_ncc: LOG_VERIFIED_NCC_MIN,
+            },
+            &[],
+        )
+        .unwrap_err();
         assert_eq!(error.to_string(), "the same --log was supplied twice");
     }
 

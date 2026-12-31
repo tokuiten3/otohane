@@ -26,8 +26,8 @@ use crate::util::{invalid, sha256_hex};
 
 const SCHEMA: &str = "otohane.listening-receipt.v1";
 const FILE: &str = "receipt.json";
-pub(super) const PACK: &str = "pack.json";
-pub(super) const VERDICTS: &str = "verdicts.json";
+const PACK: &str = "pack.json";
+const VERDICTS: &str = "verdicts.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -73,36 +73,6 @@ fn copy_private(source: &Path, dest: &Path) -> io::Result<()> {
     otohane_foundation::platform::private_mode(dest, 0o600)
 }
 
-fn encode_receipt(
-    kind: Kind,
-    authority: Authority,
-    documents: &[(&str, &[u8])],
-    log_sha256s: &[String],
-) -> io::Result<(String, Vec<u8>)> {
-    let receipt = Receipt {
-        schema: SCHEMA.into(),
-        kind,
-        authority,
-        files: documents
-            .iter()
-            .map(|(name, bytes)| ((*name).to_owned(), sha256_hex(bytes)))
-            .collect(),
-        logs: log_sha256s.to_vec(),
-    };
-    let bytes = serde_json::to_vec_pretty(&receipt).map_err(invalid)?;
-    let id = sha256_hex(&bytes);
-    Ok((id, bytes))
-}
-
-pub(super) fn preview_id(
-    kind: Kind,
-    authority: Authority,
-    documents: &[(&str, &[u8])],
-    log_sha256s: &[String],
-) -> io::Result<String> {
-    Ok(encode_receipt(kind, authority, documents, log_sha256s)?.0)
-}
-
 fn create_private_root(root: &Path) -> io::Result<()> {
     if let Some(parent) = root.parent().filter(|path| !path.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
@@ -111,36 +81,71 @@ fn create_private_root(root: &Path) -> io::Result<()> {
     otohane_foundation::platform::private_mode(root, 0o700)
 }
 
-pub(super) fn store(
-    root: &Path,
-    kind: Kind,
-    authority: Authority,
-    documents: &[(&str, &[u8])],
-    logs: &[(String, PathBuf)],
-) -> io::Result<String> {
-    let log_sha256s: Vec<String> = logs.iter().map(|(sha, _)| sha.clone()).collect();
-    let (id, bytes) = encode_receipt(kind, authority, documents, &log_sha256s)?;
-    let target = root.join(&id);
-    if target.try_exists()? {
-        open(root, &id)?;
-        return Ok(id);
+pub(super) struct ReceiptDraft<'a> {
+    id: String,
+    bytes: Vec<u8>,
+    pack: &'a [u8],
+    verdicts: &'a [u8],
+    logs: Vec<(String, PathBuf)>,
+}
+
+impl<'a> ReceiptDraft<'a> {
+    pub(super) fn new(
+        kind: Kind,
+        authority: Authority,
+        pack: &'a [u8],
+        verdicts: &'a [u8],
+        logs: Vec<(String, PathBuf)>,
+    ) -> io::Result<Option<Self>> {
+        if !authority.is_independent() {
+            return Ok(None);
+        }
+        let receipt = Receipt {
+            schema: SCHEMA.into(),
+            kind,
+            authority,
+            files: BTreeMap::from([
+                (PACK.to_owned(), sha256_hex(pack)),
+                (VERDICTS.to_owned(), sha256_hex(verdicts)),
+            ]),
+            logs: logs.iter().map(|(sha, _)| sha.clone()).collect(),
+        };
+        let bytes = serde_json::to_vec_pretty(&receipt).map_err(invalid)?;
+        Ok(Some(Self {
+            id: sha256_hex(&bytes),
+            bytes,
+            pack,
+            verdicts,
+            logs,
+        }))
     }
-    create_private_root(root)?;
-    publish_directory(&target, |stage| {
-        otohane_foundation::platform::private_mode(stage, 0o700)?;
-        for (name, body) in documents {
-            write_private(&stage.join(name), body)?;
+
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(super) fn store(&self, root: &Path) -> io::Result<()> {
+        let target = root.join(&self.id);
+        if target.try_exists()? {
+            open(root, &self.id)?;
+            return Ok(());
         }
-        for (sha, path) in logs {
-            let copy = stage.join(log_name(sha));
-            copy_private(path, &copy)?;
-            if hash_path(&copy)?.to_hex() != *sha {
-                return Err(invalid("listening log changed while it was being recorded"));
+        create_private_root(root)?;
+        publish_directory(&target, |stage| {
+            otohane_foundation::platform::private_mode(stage, 0o700)?;
+            for (name, body) in [(PACK, self.pack), (VERDICTS, self.verdicts)] {
+                write_private(&stage.join(name), body)?;
             }
-        }
-        write_private(&stage.join(FILE), &bytes)
-    })?;
-    Ok(id)
+            for (sha, path) in &self.logs {
+                let copy = stage.join(log_name(sha));
+                copy_private(path, &copy)?;
+                if hash_path(&copy)?.to_hex() != *sha {
+                    return Err(invalid("listening log changed while it was being recorded"));
+                }
+            }
+            write_private(&stage.join(FILE), &self.bytes)
+        })
+    }
 }
 
 struct Opened {
@@ -157,12 +162,20 @@ impl Opened {
         Ok(bytes)
     }
 
-    fn logs(&self) -> Vec<PathBuf> {
-        self.receipt
+    fn witness(&self) -> attest::Witness {
+        if self.receipt.authority == Authority::OwnerConfirmed {
+            return attest::Witness::Owner;
+        }
+        let paths = self
+            .receipt
             .logs
             .iter()
             .map(|sha| self.dir.join(log_name(sha)))
-            .collect()
+            .collect();
+        attest::Witness::Logs {
+            paths,
+            min_ncc: super::waveform::LOG_VERIFIED_NCC_MIN,
+        }
     }
 }
 
@@ -214,18 +227,32 @@ pub(super) fn carry(from: &Path, to: &Path, ids: &BTreeSet<String>) -> io::Resul
     Ok(())
 }
 
-type Rendered<'a> = (&'a str, &'a str, &'a [Frames], i64);
+struct Cut<'a> {
+    media_id: &'a str,
+    wav_sha256: &'a str,
+    ranges: &'a [Frames],
+    gap_frames: i64,
+}
 
 fn render(
     audio: &Path,
     sha256: &str,
     dir: &Path,
-    media: &[Rendered<'_>],
+    media: &[Cut<'_>],
 ) -> io::Result<(BTreeMap<String, PathBuf>, AudioInfo)> {
     let hash = ContentHash::parse_hex(sha256).map_err(invalid)?;
     with_verified_audio(audio, hash, |reader| {
         let mut out = BTreeMap::new();
-        for (index, (id, expected, ranges, gap)) in media.iter().enumerate() {
+        for (
+            index,
+            Cut {
+                media_id: id,
+                wav_sha256: expected,
+                ranges,
+                gap_frames: gap,
+            },
+        ) in media.iter().enumerate()
+        {
             let path = dir.join(format!("{index}.wav"));
             write_audio_ranges(
                 BufWriter::new(fs::File::create_new(&path)?),
@@ -246,7 +273,7 @@ fn render(
 
 fn verify_drop(root: &Path, id: &str, source: &Path, sha256: &str) -> io::Result<Vec<DropFact>> {
     let opened = open(root, id)?;
-    let authority = opened.receipt.authority;
+
     let scratch = super::scratch_dir()?;
     match opened.receipt.kind {
         Kind::DropPack => {
@@ -256,31 +283,28 @@ fn verify_drop(root: &Path, id: &str, source: &Path, sha256: &str) -> io::Result
                 return Err(invalid("listening receipt belongs to another source audio"));
             }
             let layout = pack.layout()?;
-            let media: Vec<Rendered<'_>> = pack
+            let media: Vec<Cut<'_>> = pack
                 .reels
                 .iter()
                 .zip(&layout)
-                .map(|(reel, ranges)| {
-                    (
-                        reel.reel_id.as_str(),
-                        reel.wav_sha256.as_str(),
-                        ranges.as_slice(),
-                        pack.gap_frames(),
-                    )
+                .map(|(reel, ranges)| Cut {
+                    media_id: &reel.reel_id,
+                    wav_sha256: &reel.wav_sha256,
+                    ranges,
+                    gap_frames: pack.gap_frames(),
                 })
                 .collect();
             let (wavs, info) = render(source, sha256, scratch.path(), &media)?;
             pack.matches_audio(info)?;
             let verdicts = opened.document(VERDICTS)?;
-            let accepted = attest::accept::<DropAnswer>(
-                &pack.media(&wavs)?,
-                &pack.item_media(),
-                &sha256_hex(&pack_bytes),
-                Some(&verdicts),
-                &opened.logs(),
-                authority,
-            )?;
-            attest::drop_facts(&pack, &sha256_hex(&pack_bytes), &accepted, Some(id))
+            let subject = attest::Subject {
+                media: pack.media(&wavs)?,
+                item_media: pack.item_media(),
+                pack_sha256: sha256_hex(&pack_bytes),
+            };
+            let accepted =
+                attest::accept::<DropAnswer>(&subject, Some(&verdicts), &opened.witness())?;
+            attest::drop_facts(&pack, &subject.pack_sha256, &accepted, Some(id))
         }
         Kind::MixPack => Err(invalid("mix receipts cannot confirm drop content")),
     }
@@ -303,10 +327,7 @@ pub(super) fn verified_drop_facts(
         return Ok(known.clone());
     }
     let facts = Arc::new(verify_drop(root, id, source, sha256)?);
-    cache
-        .lock()
-        .map_err(|_| io::Error::other("listening receipt cache is unavailable"))?
-        .insert(key, facts.clone());
+    cache.lock().map_err(poisoned)?.insert(key, facts.clone());
     Ok(facts)
 }
 
@@ -333,29 +354,29 @@ pub(super) fn verify_mix(
     let pack_bytes = opened.document(PACK)?;
     let pack: MixPack = serde_json::from_slice(&pack_bytes).map_err(invalid)?;
     let scratch = super::scratch_dir()?;
-    let media: Vec<Rendered<'_>> = pack
+    let media: Vec<Cut<'_>> = pack
         .sections
         .iter()
-        .map(|section| {
-            (
-                section.section_id.as_str(),
-                section.wav_sha256.as_str(),
-                std::slice::from_ref(&section.program_range),
-                0,
-            )
+        .map(|section| Cut {
+            media_id: &section.section_id,
+            wav_sha256: &section.wav_sha256,
+            ranges: std::slice::from_ref(&section.program_range),
+            gap_frames: 0,
         })
         .collect();
     let (wavs, info) = render(mix, &pack.mix_sha256, scratch.path(), &media)?;
     pack.matches_audio(info)?;
+    let subject = attest::Subject {
+        media: pack.media(&wavs)?,
+        item_media: pack.item_media(),
+        pack_sha256: sha256_hex(&pack_bytes),
+    };
     let accepted = attest::accept::<MixAnswer>(
-        &pack.media(&wavs)?,
-        &pack.item_media(),
-        &sha256_hex(&pack_bytes),
+        &subject,
         Some(&opened.document(VERDICTS)?),
-        &opened.logs(),
-        opened.receipt.authority,
+        &opened.witness(),
     )?;
-    let derived = attest::mix_attestation(&pack, &sha256_hex(&pack_bytes), &accepted, Some(id))?;
+    let derived = attest::mix_attestation(&pack, &subject.pack_sha256, &accepted, Some(id))?;
     if !derived.same_claims(claimed)? {
         return Err(invalid(
             "mix attestation differs from its listening receipt",
