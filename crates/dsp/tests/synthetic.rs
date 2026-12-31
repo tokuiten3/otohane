@@ -27,7 +27,9 @@ fn synthetic_signal_observations() {
         .collect();
     for (offset, tail) in [(23, 20), (19, 0)] {
         let delayed = [vec![0.0; offset], original.clone(), vec![0.0; tail]].concat();
-        let (lag, score) = ncc::ncc_search(&original, &delayed);
+        let (lag, score) = ncc::Workspace::default()
+            .search(&mut delayed.as_slice(), &original, 0..delayed.len(), None)
+            .unwrap();
         assert_eq!(lag, offset);
         assert!(score > 0.999999);
     }

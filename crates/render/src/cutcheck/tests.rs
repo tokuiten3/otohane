@@ -51,7 +51,7 @@ fn streaming_source_decimation_matches_whole_file_bits_across_chunk_edges() {
                 f64::from(frame.iter().map(|&sample| pcm(sample)).sum::<f32>() / channels as f32)
             })
             .collect();
-        let expected = otohane_dsp::ncc::resample_mono8(&whole);
+        let expected = otohane_dsp::resample::resample_mono8(&whole);
         let actual = with_verified_audio(
             &path,
             hash_path(&path).unwrap(),

@@ -258,7 +258,7 @@ impl<F: FnMut(Range<usize>, &mut Vec<f64>) -> io::Result<()>> Reduced<F> {
             let last = stop.saturating_add(FIR_RADIUS).min(self.frames);
             self.mono.clear();
             (self.read_pcm)(first..last, &mut self.mono)?;
-            let converted = otohane_dsp::ncc::resample_mono8(&self.mono);
+            let converted = otohane_dsp::resample::resample_mono8(&self.mono);
             let i = (center - first) / DECIMATION;
             let block = &converted[i..i + (stop - center).div_ceil(DECIMATION)];
             if !block.iter().all(|x| x.is_finite()) {

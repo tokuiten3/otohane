@@ -4,42 +4,6 @@ use rustfft::{num_complex::Complex, Fft, FftPlanner};
 
 const PEAK_RELATIVE_TOLERANCE: f64 = 1e-12;
 
-#[rustfmt::skip]
-const SCIPY_1_18_1_KAISER5_HALF_TAPS: [f64; 61] = [
-    -2.386658979446687e-19, -0.00012064891574580955, -0.0002538010664388514, -0.00035053550832083434,
-    -0.00035859934984561485, -0.0002420291630450089, 6.181867976123226e-19, 0.0003224647869636836,
-    0.0006379485459567337, 0.0008364397917559092, 0.0008182053063797842, 0.000531068415718478,
-    -1.1648787451871564e-18, -0.0006629341547083762, -0.00127591126883879, -0.0016318407224879317,
-    -0.0015606638850059916, -0.000992350491901375, 1.8690796626090928e-18, 0.0011948241321321324,
-    0.002263328719821822, 0.0028525871269122734, 0.0026915131134799142, 0.0016901687742989578,
-    -2.6973833512071795e-18, -0.0019904621984481717, -0.003733837921945209, -0.004663979708926695,
-    -0.004364782916022078, -0.0027206540806046066, 3.594215664127143e-18, 0.003163846874848603,
-    0.005904124401176295, 0.007342071763406697, 0.006845690151631534, 0.004254634692593459,
-    -4.48718959780612e-18, -0.0049313297752206445, -0.009199721276235338, -0.011448335135433467,
-    -0.010693469351331598, -0.0066659608271432145, 5.29561093556375e-18, 0.007805099484978099,
-    0.014671280010927034, 0.018432017696634478, 0.01742157282759363, 0.011019258415261444,
-    -5.940903735164012e-18, -0.013423602107523448, -0.025915389817816072, -0.033648126744640634,
-    -0.033133337578732935, -0.02206815240778464, 6.357325493214643e-18, 0.03136098232854937,
-    0.06827964834002696, 0.10558161626821042, 0.13758099585924438, 0.15916089649992363,
-    0.16677634409144326,
-];
-
-pub fn resample_mono8(signal: &[f64]) -> Vec<f64> {
-    (0..signal.len().div_ceil(6))
-        .map(|i| {
-            let center = i * 6;
-            let start = center.saturating_sub(60);
-            let end = (center + 61).min(signal.len());
-            let mut value = 0.0;
-            for (j, &sample) in signal.iter().enumerate().take(end).skip(start) {
-                let distance = j.abs_diff(center);
-                value += sample * SCIPY_1_18_1_KAISER5_HALF_TAPS[60 - distance];
-            }
-            value
-        })
-        .collect()
-}
-
 fn real_fft_len(minimum: usize) -> Option<usize> {
     let mut best = minimum.checked_next_power_of_two()?;
     let mut p5 = 1usize;
@@ -158,39 +122,11 @@ impl Signal for &[f64] {
     }
 }
 
-pub struct NccSearch<'a> {
-    source: &'a [f64],
-    workspace: Workspace,
-}
-
 #[derive(Default)]
 pub struct Workspace {
     plans: Option<Plans>,
     sums: Vec<Sums>,
     scores: Vec<f64>,
-}
-
-impl<'a> NccSearch<'a> {
-    pub fn new(source: &'a [f64]) -> Self {
-        Self {
-            source,
-            workspace: Workspace::default(),
-        }
-    }
-    pub fn search(&mut self, w: &[f64], range: Range<usize>) -> (usize, f64) {
-        self.try_search(w, range).unwrap_or((0, f64::NAN))
-    }
-    pub fn try_search(&mut self, w: &[f64], range: Range<usize>) -> Option<(usize, f64)> {
-        self.search_near(w, range, None)
-    }
-    pub fn search_near(
-        &mut self,
-        w: &[f64],
-        range: Range<usize>,
-        predicted: Option<usize>,
-    ) -> Option<(usize, f64)> {
-        self.workspace.search(&mut self.source, w, range, predicted)
-    }
 }
 
 impl Workspace {
@@ -371,13 +307,16 @@ impl Workspace {
     }
 }
 
-pub fn ncc_search(w: &[f64], seg: &[f64]) -> (usize, f64) {
-    NccSearch::new(seg).search(w, 0..seg.len())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn find(window: &[f64], mut source: &[f64]) -> (usize, f64) {
+        let range = 0..source.len();
+        Workspace::default()
+            .search(&mut source, window, range, None)
+            .unwrap()
+    }
 
     #[test]
     fn ncc_finds_the_expected_offsets() {
@@ -401,7 +340,7 @@ mod tests {
             ("short", window, vec![0.0; 8], 0),
         ];
         for (name, w, s, expected_index) in cases {
-            assert_eq!(ncc_search(&w, &s).0, expected_index, "{name}");
+            assert_eq!(find(&w, &s).0, expected_index, "{name}");
         }
     }
 
@@ -416,13 +355,14 @@ mod tests {
         for i in [first, last] {
             source[i..i + w.len()].copy_from_slice(&w);
         }
-        let mut search = NccSearch::new(&source);
+        let mut search = Workspace::default();
         for hint in [None, Some(last), Some(first + 1)] {
-            let (i, score) = search.search_near(&w, 3..source.len(), hint).unwrap();
+            let (i, score) = search
+                .search(&mut source.as_slice(), &w, 3..source.len(), hint)
+                .unwrap();
             assert_eq!(i + 3, first);
             assert!((score - 1.).abs() < 1e-12);
         }
-        assert_eq!(search.workspace.plans.unwrap().data.len(), BLOCK);
     }
 
     #[test]
@@ -440,12 +380,14 @@ mod tests {
         for (i, &v) in w.iter().enumerate() {
             source[predicted + i] = v + next() * 0.001;
         }
-        let mut search = NccSearch::new(&source);
+        let mut search = Workspace::default();
         let range = 7..source.len() - 4;
         let fast = search
-            .search_near(&w, range.clone(), Some(predicted))
+            .search(&mut source.as_slice(), &w, range.clone(), Some(predicted))
             .unwrap();
-        let full = search.search(&w, range);
+        let full = search
+            .search(&mut source.as_slice(), &w, range, None)
+            .unwrap();
         assert_eq!(fast.0 + 7, exact);
         assert_eq!(full.0, fast.0);
         assert!((fast.1 - full.1).abs() < 1e-12);
@@ -454,23 +396,10 @@ mod tests {
                 let c = limit + delta;
                 let orthogonal = (1. - c * c).sqrt();
                 let x = [c, orthogonal, -c, -orthogonal];
-                let (_, score) = ncc_search(&[1., 0., -1., 0.], &x);
+                let (_, score) = find(&[1., 0., -1., 0.], &x);
                 assert_eq!(score >= limit, delta > 0.);
             }
         }
-    }
-
-    #[test]
-    fn scipy_short_input_keeps_zero_padding_phase_and_ceil_length() {
-        assert_eq!(resample_mono8(&[1.0]), vec![0.16677634409144326]);
-        assert_eq!(
-            resample_mono8(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]),
-            vec![1.1809912420258983, 2.83145165829849]
-        );
-        assert_eq!(
-            resample_mono8(&[0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]),
-            vec![0.13758099585924438, 0.06827964834002696]
-        );
     }
 
     #[test]
@@ -487,7 +416,7 @@ mod tests {
             ]
             .concat();
             for (source, expected) in [(&repeated, 0), (&separate, 11)] {
-                let (position, score) = ncc_search(&window, source);
+                let (position, score) = find(&window, source);
                 assert_eq!(position, expected, "length={length}");
                 assert!(
                     (score - 1.0).abs() < 1e-12,

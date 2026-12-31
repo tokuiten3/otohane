@@ -4,7 +4,7 @@ use std::{
 };
 
 use otohane_dsp::{
-    ncc::NccSearch,
+    ncc::Workspace,
     resample::{kaiser_polyphase_100db, resample_poly},
 };
 use otohane_io::audio::AudioReader;
@@ -143,8 +143,12 @@ pub(super) fn compare(
             lag_seconds: 0.0,
         }));
     }
-    let Some((offset, ncc)) = NccSearch::new(&window).try_search(&chunk.samples, 0..window.len())
-    else {
+    let Some((offset, ncc)) = Workspace::default().search(
+        &mut window.as_slice(),
+        &chunk.samples,
+        0..window.len(),
+        None,
+    ) else {
         return Ok(Err("waveform correlation is not finite".into()));
     };
     if ncc < min_ncc {
