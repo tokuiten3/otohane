@@ -70,10 +70,6 @@ impl<'a> std::ops::Deref for VoiceLane<'a> {
 }
 
 impl<'a> VoiceLane<'a> {
-    pub fn audio(&self) -> &'a AudioIdentity {
-        self.media.audio
-    }
-
     pub fn role(&self) -> &'static str {
         self.role.name()
     }

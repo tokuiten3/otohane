@@ -361,10 +361,6 @@ impl BuildCache {
         Some(Self::new(validated.join("v1")))
     }
 
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
     fn directory(&self, kind: CacheKind, key_sha256: &str) -> PathBuf {
         self.root.join(kind.directory()).join(key_sha256)
     }

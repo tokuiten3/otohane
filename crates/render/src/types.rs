@@ -1,15 +1,6 @@
 use serde::{Deserialize, Serialize};
-fn present<'de, D, T>(deserializer: D) -> std::result::Result<Option<Option<T>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer).map(Some)
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScriptLine {
-    #[serde(rename = "L")]
     pub line: usize,
     pub text: String,
     pub kana: String,
@@ -65,7 +56,7 @@ pub struct JunctionItem {
     pub nwin_a: usize,
     pub nwin_b: usize,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LineItem {
     #[serde(rename = "L")]
     pub line: usize,
@@ -77,31 +68,19 @@ pub struct LineItem {
     pub final_t: Option<[f64; 2]>,
     pub raw_t: Option<[f64; 2]>,
     pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub final_local: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_local: Option<f64>,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub final_local_t: Option<Option<[f64; 2]>>,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_local_t: Option<Option<[f64; 2]>>,
     pub final_s: f64,
     pub raw_s: f64,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_used_by_final_frac: Option<Option<f64>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_take: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -109,7 +88,7 @@ pub struct TakeBaseline {
     pub answer_id: String,
     pub spans: Vec<[f64; 2]>,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LineStatistics {
     pub n_lines: usize,
     pub char_match_final: f64,

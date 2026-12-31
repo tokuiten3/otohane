@@ -231,17 +231,6 @@ impl<'a> IdentifiedPcm<'a> {
     }
 }
 
-pub fn verified_mix_peak_findings(path: &Path, expected: ContentHash) -> io::Result<bool> {
-    let mix = IdentifiedPcm::scan(path, expected, true)?;
-    if mix.channels != 2 || mix.sample_rate != OUTPUT_RATE {
-        return Err(io::Error::other("invalid mix geometry"));
-    }
-    let p = mix
-        .peaks
-        .ok_or_else(|| io::Error::other("missing mix peaks"))?;
-    Ok(p.samples != 0 || p.linear.iter().any(|&x| x > TRUE_PEAK_LIMIT_LINEAR))
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeakEvent {
     pub start_frame: i64,

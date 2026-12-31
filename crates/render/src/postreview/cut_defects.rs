@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 const SR: f64 = 48000.0;
 
-pub fn validate_transcript(tr: &NormalizedTranscript) -> Result<()> {
+fn validate_transcript(tr: &NormalizedTranscript) -> Result<()> {
     if tr.text.chars().count() != tr.times.len() {
         return Err(Error::value(
             "transcript text and character times must have equal length",
@@ -275,7 +275,7 @@ pub(crate) fn match_segments(
 fn missing_fifth(final_hits: usize, raw_hits: usize, kana: usize) -> bool {
     (raw_hits.saturating_sub(final_hits) as u128) * 5 >= kana as u128
 }
-pub fn covered(segments: &[SourceSegment], t0: Option<f64>, t1: Option<f64>) -> Option<f64> {
+fn covered(segments: &[SourceSegment], t0: Option<f64>, t1: Option<f64>) -> Option<f64> {
     let (t0, t1) = (t0?, t1?);
     let mut spans: Vec<_> = segments
         .iter()
@@ -292,7 +292,7 @@ pub fn covered(segments: &[SourceSegment], t0: Option<f64>, t1: Option<f64>) -> 
     }
     Some((total / (t1 - t0).max(1e-9)).min(1.0))
 }
-pub fn m1_raw_interval(m: &LineItem) -> Option<[f64; 2]> {
+fn m1_raw_interval(m: &LineItem) -> Option<[f64; 2]> {
     if m.raw_local.unwrap_or(0.0) > m.raw_score {
         if let Some(Some(v)) = m.raw_local_t {
             return Some(v);
@@ -315,19 +315,19 @@ const FS: isize = 8000;
 const W: usize = 4000;
 const TOL: isize = 48;
 
-pub type AlignmentWindow = (usize, Option<isize>, f64);
+struct AlignmentWindow {
+    pos: usize,
+    offset: Option<isize>,
+    ncc: f64,
+}
 
 use otohane_dsp::ncc::{Signal, Workspace};
-
-pub fn align(mut f: &[f64], mut r: &[f64]) -> Result<(Vec<AlignmentWindow>, f64)> {
-    align_stream(&mut f, &mut r)
-}
 
 fn read_error() -> Error {
     Error::value("invalid cutcheck PCM")
 }
 
-fn align_stream(f: &mut impl Signal, r: &mut impl Signal) -> Result<(Vec<AlignmentWindow>, f64)> {
+fn align(f: &mut impl Signal, r: &mut impl Signal) -> Result<Vec<AlignmentWindow>> {
     let mut lv = Vec::new();
     for i in 0..f.sample_count() / W {
         lv.push(rms_db(
@@ -354,7 +354,11 @@ fn align_stream(f: &mut impl Signal, r: &mut impl Signal) -> Result<(Vec<Alignme
     for i in 0..lv.len() {
         let pos = i * W;
         if quiet(i) {
-            out.push((pos, None, 0.0));
+            out.push(AlignmentWindow {
+                pos,
+                offset: None,
+                ncc: 0.0,
+            });
             continue;
         }
         let mut best = (0isize, 0.0);
@@ -380,21 +384,30 @@ fn align_stream(f: &mut impl Signal, r: &mut impl Signal) -> Result<(Vec<Alignme
         }
         let offset = (best.1 >= 0.6).then_some(best.0);
         prev = offset.or(prev);
-        out.push((pos, offset, best.1));
+        out.push(AlignmentWindow {
+            pos,
+            offset,
+            ncc: best.1,
+        });
     }
-    Ok((out, floor))
+    Ok(out)
 }
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct Segment {
-    pub off: isize,
-    pub start: usize,
-    pub end: usize,
-    pub win: Vec<(usize, f64)>,
+#[derive(Clone, Debug)]
+struct Segment {
+    off: isize,
+    start: usize,
+    end: usize,
+    win: Vec<(usize, f64)>,
 }
-pub fn segments(al: &[(usize, Option<isize>, f64)]) -> Vec<Segment> {
+fn segments(al: &[AlignmentWindow]) -> Vec<Segment> {
     let mut segs: Vec<Segment> = vec![];
-    for &(pos, off, c) in al {
-        if let Some(off) = off {
+    for &AlignmentWindow {
+        pos,
+        offset,
+        ncc: c,
+    } in al
+    {
+        if let Some(off) = offset {
             if let Some(last) = segs.last_mut() {
                 if (off - last.off).abs() <= TOL {
                     last.end = pos + W;
@@ -430,21 +443,7 @@ pub fn segments(al: &[(usize, Option<isize>, f64)]) -> Vec<Segment> {
     }
     keep
 }
-pub fn split(
-    mut f: &[f64],
-    mut r: &[f64],
-    s: usize,
-    e: usize,
-    oa: isize,
-    ob: isize,
-    fl: usize,
-) -> usize {
-    split_stream(&mut f, &mut r, s, e, oa, ob, fl).expect("checked slice ranges")
-}
-pub fn refine(mut f: &[f64], mut r: &[f64], a: &Segment, b: &Segment) -> usize {
-    refine_stream(&mut f, &mut r, a, b).expect("checked slice ranges")
-}
-fn fr_ncc_stream(
+fn fr_ncc(
     f: &mut impl Signal,
     r: &mut impl Signal,
     s: usize,
@@ -481,7 +480,7 @@ fn fr_ncc_stream(
         })
         .collect()
 }
-fn split_stream(
+fn split(
     f: &mut impl Signal,
     r: &mut impl Signal,
     s: usize,
@@ -490,8 +489,8 @@ fn split_stream(
     ob: isize,
     fl: usize,
 ) -> Result<usize> {
-    let a = fr_ncc_stream(f, r, s, e, oa, fl)?;
-    let b = fr_ncc_stream(f, r, s, e, ob, fl)?;
+    let a = fr_ncc(f, r, s, e, oa, fl)?;
+    let b = fr_ncc(f, r, s, e, ob, fl)?;
     if a.is_empty() {
         return Ok((s + e) / 2);
     }
@@ -504,16 +503,11 @@ fn split_stream(
     }
     Ok(s + best.1 * fl)
 }
-fn refine_stream(
-    f: &mut impl Signal,
-    r: &mut impl Signal,
-    a: &Segment,
-    b: &Segment,
-) -> Result<usize> {
+fn refine(f: &mut impl Signal, r: &mut impl Signal, a: &Segment, b: &Segment) -> Result<usize> {
     let s = a.end - W;
     let e = b.start + W;
-    let t = split_stream(f, r, s, e, a.off, b.off, 160)?;
-    split_stream(
+    let t = split(f, r, s, e, a.off, b.off, 160)?;
+    split(
         f,
         r,
         s.max(t.saturating_sub(320)),
@@ -534,7 +528,7 @@ fn median(v: &mut [f64]) -> f64 {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ClickMeasurement {
+struct ClickMeasurement {
     pub frame: usize,
     pub ratio: f64,
     pub level_db: f64,
@@ -692,7 +686,7 @@ pub(crate) fn measure_cut_defects(
     {
         return Err(Error::value("invalid cutcheck PCM"));
     }
-    let (aligned, _) = align_stream(rendered_8k, source_8k)?;
+    let aligned = align(rendered_8k, source_8k)?;
     aligned_cut_metrics(rendered, rendered_8k, source_8k, &aligned, ir)
 }
 
@@ -743,7 +737,7 @@ fn aligned_cut_metrics(
     rendered: &crate::physical_qc::IdentifiedPcm<'_>,
     f: &mut impl Signal,
     r: &mut impl Signal,
-    al: &[(usize, Option<isize>, f64)],
+    al: &[AlignmentWindow],
     ir: &TimelineIr,
 ) -> Result<AlignmentMetrics> {
     let segs = segments(al);
@@ -758,12 +752,12 @@ fn aligned_cut_metrics(
         if (b.off - a.off).abs() <= TOL {
             continue;
         }
-        let t8 = refine_stream(f, r, a, b)?;
+        let t8 = refine(f, r, a, b)?;
         let t = t8 * 6;
         let s0 = a.start.max(t8.saturating_sub(8000));
         let s1 = b.end.min(t8 + 8000);
-        let va = fr_ncc_stream(f, r, s0, s1, a.off, 160)?;
-        let vb = fr_ncc_stream(f, r, s0, s1, b.off, 160)?;
+        let va = fr_ncc(f, r, s0, s1, a.off, 160)?;
+        let vb = fr_ncc(f, r, s0, s1, b.off, 160)?;
         let ta = va
             .iter()
             .enumerate()
@@ -858,7 +852,7 @@ fn aligned_cut_metrics(
             raw_t: v.3 as f64 / 8000.0,
         })
         .collect();
-    let mut matched: Vec<_> = al.iter().filter_map(|x| x.1.map(|_| x.2)).collect();
+    let mut matched: Vec<_> = al.iter().filter_map(|w| w.offset.map(|_| w.ncc)).collect();
     Ok(AlignmentMetrics {
         m2: dup,
         m5: junctions
@@ -870,7 +864,10 @@ fn aligned_cut_metrics(
         align: AlignmentSummary {
             n_win: al.len(),
             n_matched: matched.len(),
-            n_gated: al.iter().filter(|x| x.1.is_none() && x.2 == 0.0).count(),
+            n_gated: al
+                .iter()
+                .filter(|w| w.offset.is_none() && w.ncc == 0.0)
+                .count(),
             ncc_median: median(&mut matched),
             n_segments: segs.len(),
         },
