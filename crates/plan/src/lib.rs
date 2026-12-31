@@ -14,7 +14,6 @@ pub mod interval;
 pub mod measurement;
 pub mod observation;
 pub mod pause_bounds;
-pub mod restart;
 pub mod se;
 pub mod se_plan;
 pub mod snapshot;

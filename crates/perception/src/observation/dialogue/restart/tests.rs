@@ -1,14 +1,13 @@
-#![cfg(test)]
-
+#[path = "../../../../../plan/tests/support/mod.rs"]
 mod support;
 
+use super::{propose, WordTimingInput};
 use otohane_plan::{
     interval::{DisjointSpans, SourceRange},
     observation::{
         AsrPositionEvidence, AsrSegment, AsrTranscript, CtcAlignment, CtcToken, Observation,
         ObservationOrigin, ObservationState, ObservationValue,
     },
-    restart::{propose, WordTimingInput},
     snapshot::InputSnapshot,
 };
 use support::{hash, method, source};

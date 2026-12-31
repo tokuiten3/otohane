@@ -34,7 +34,18 @@ fn enlarge_small_kana(c: char) -> char {
 }
 
 pub fn kana_axes(text: &str) -> KanaAxes {
-    let (surface, pronunciation) = otohane_plan::restart::kana_axes(text);
+    let surface: String = text
+        .nfkc()
+        .filter(|&c| !is_python_whitespace(c) && !PHRASE_PUNCTUATION.contains(c) && c != 'ー')
+        .collect();
+    let pronunciation = surface
+        .chars()
+        .map(hiragana)
+        .nfd()
+        .filter(|c| !matches!(c, '\u{3099}' | '\u{309a}'))
+        .nfc()
+        .map(enlarge_small_kana)
+        .collect();
     KanaAxes {
         surface,
         pronunciation,
@@ -107,7 +118,27 @@ pub fn fold_text(text: &str) -> String {
     kana_axes(text).pronunciation
 }
 
-pub use otohane_plan::restart::normalized_distance;
+pub fn normalized_distance(left: &str, right: &str) -> f64 {
+    if left == right {
+        return 0.0;
+    }
+    let left: Vec<_> = left.chars().collect();
+    let right: Vec<_> = right.chars().collect();
+    let size = left.len().max(right.len());
+    let mut row: Vec<usize> = (0..=right.len()).collect();
+    for (index, a) in left.iter().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = index + 1;
+        for (column, b) in right.iter().enumerate() {
+            let above = row[column + 1];
+            row[column + 1] = (row[column] + 1)
+                .min(above + 1)
+                .min(diagonal + usize::from(a != b));
+            diagonal = above;
+        }
+    }
+    row[right.len()] as f64 / size as f64
+}
 
 #[cfg(test)]
 mod tests {

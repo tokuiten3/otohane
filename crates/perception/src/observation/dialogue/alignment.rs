@@ -1,10 +1,10 @@
+use super::restart::{self, RestartSplit, WordTimingInput};
 use super::{align_ctc, DialogueInput, RestartTarget};
 use crate::{Error, Result};
 use otohane_plan::interval::{DisjointSpans, SourceRange};
 use otohane_plan::observation::{
     AsrPositionEvidence, AsrTranscript, CtcEmissions, CtcToken, Observation, ASR_MIN_CTC_SCORE,
 };
-use otohane_plan::restart::{self, RestartSplit, WordTimingInput};
 use otohane_plan::time::Source;
 
 pub(super) fn local_alignment(

@@ -1,8 +1,6 @@
 use std::ops::Range;
 
-use unicode_normalization::UnicodeNormalization;
-
-use crate::{
+use otohane_plan::{
     decisions::Id,
     interval::{DisjointSpans, SourceRange},
     observation::{Observation, ASR_MAX_MORA_PER_SECOND},
@@ -11,15 +9,23 @@ use crate::{
     Error, Result,
 };
 
+use crate::dialogue::{
+    kana::{kana_axes, normalized_distance, KanaAxes},
+    retake::common_subsequence,
+};
+
+#[cfg(test)]
+mod tests;
+
 const BREAKS: &str = "、。，,！!？?…";
 const REPEAT: f64 = 0.30;
 const MIN_KANA: usize = 2;
 
 #[derive(Debug, Clone)]
-pub struct WordTimingInput<'a> {
-    pub text: Range<usize>,
-    pub source: Option<SourceRange>,
-    pub pronunciation: &'a str,
+pub(super) struct WordTimingInput<'a> {
+    pub(super) text: Range<usize>,
+    pub(super) source: Option<SourceRange>,
+    pub(super) pronunciation: &'a str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,7 +39,7 @@ pub struct RestartSplit {
     pub restart_source: SourceRange,
 }
 
-pub fn propose(
+pub(super) fn propose(
     snapshot: &InputSnapshot,
     asr: &Observation,
     segment_index: usize,
@@ -106,9 +112,7 @@ pub fn propose(
             previous_source_end = range.end().value();
         }
     }
-    let Some((cut, second)) =
-        detect_text_cut(&segment.text, script.iter().map(|line| kana_axes(line)))
-    else {
+    let Some((cut, second)) = detect_text_cut(&segment.text, script) else {
         return Ok(None);
     };
     let first = words
@@ -205,58 +209,13 @@ fn rate_within(words: &[&WordTimingInput<'_>], rate: i64) -> bool {
             <= i128::from(ASR_MAX_MORA_PER_SECOND) * i128::from(duration)
 }
 
-pub fn kana_axes(text: &str) -> (String, String) {
-    let surface: String = text
-        .nfkc()
-        .filter(|c| {
-            !c.is_whitespace()
-                && !('\u{1c}'..='\u{1f}').contains(c)
-                && !"　、。,.!?！？・…〜～♡♥「」『』（）()【】[]<>＜＞-ー".contains(*c)
-        })
-        .collect();
-    let hiragana: String = surface
-        .chars()
-        .map(|c| {
-            if ('ァ'..='ヶ').contains(&c) {
-                char::from_u32(u32::from(c) - 0x60).expect("hiragana range")
-            } else {
-                c
-            }
-        })
-        .collect();
-    let unvoiced: String = hiragana
-        .nfd()
-        .filter(|c| !matches!(c, '\u{3099}' | '\u{309a}'))
-        .collect();
-    let pronunciation = unvoiced
-        .nfc()
-        .map(|c| match c {
-            'ぁ' => 'あ',
-            'ぃ' => 'い',
-            'ぅ' => 'う',
-            'ぇ' => 'え',
-            'ぉ' => 'お',
-            'っ' => 'つ',
-            'ゃ' => 'や',
-            'ゅ' => 'ゆ',
-            'ょ' => 'よ',
-            'ゎ' => 'わ',
-            _ => c,
-        })
-        .collect();
-    (surface, pronunciation)
-}
-
 fn substring(chars: &[char], start: usize, end: usize) -> String {
     chars[start.min(chars.len())..end.min(chars.len())]
         .iter()
         .collect()
 }
 
-pub fn detect_text_cut<S: AsRef<str>>(
-    text: &str,
-    script_axes: impl IntoIterator<Item = (S, S)>,
-) -> Option<(usize, usize)> {
+fn detect_text_cut(text: &str, script: &[&str]) -> Option<(usize, usize)> {
     let chars: Vec<_> = text.chars().collect();
     let first = chars
         .iter()
@@ -267,9 +226,9 @@ pub fn detect_text_cut<S: AsRef<str>>(
             .iter()
             .take_while(|c| BREAKS.contains(**c) || c.is_whitespace())
             .count();
-    let (head, _) = kana_axes(&substring(&chars, 0, cut));
+    let head = kana_axes(&substring(&chars, 0, cut)).surface;
     let rest: Vec<_> = kana_axes(&substring(&chars, cut, chars.len()))
-        .0
+        .surface
         .chars()
         .collect();
     let n = head.chars().count();
@@ -285,61 +244,39 @@ pub fn detect_text_cut<S: AsRef<str>>(
     let once = kana_axes(&format!("{head}{}", substring(&rest, n, 2 * n)));
     let twice = kana_axes(&format!("{head}{head}"));
     let mut written_once = false;
-    for (surface, reading) in script_axes {
-        let line = (surface.as_ref(), reading.as_ref());
-        if duplicate_distance(&twice, line) <= REPEAT {
+    for line in script {
+        let line = kana_axes(line);
+        if duplicate_distance(&twice, &line) <= REPEAT {
             return None;
         }
-        written_once = written_once || duplicate_distance(&once, line) <= REPEAT;
+        written_once = written_once || duplicate_distance(&once, &line) <= REPEAT;
     }
     if !written_once {
         return None;
     }
-    let second = (cut + 1..=chars.len())
-        .find(|&end| kana_axes(&substring(&chars, cut, end)).0.chars().count() >= n)?;
+    let second = (cut + 1..=chars.len()).find(|&end| {
+        kana_axes(&substring(&chars, cut, end))
+            .surface
+            .chars()
+            .count()
+            >= n
+    })?;
     Some((cut, second))
 }
 
-fn span_distance(left: &(String, String), right: &(String, String)) -> f64 {
-    distance(&left.0, &right.0).max(distance(&left.1, &right.1))
+fn span_distance(left: &KanaAxes, right: &KanaAxes) -> f64 {
+    normalized_distance(&left.surface, &right.surface).max(normalized_distance(
+        &left.pronunciation,
+        &right.pronunciation,
+    ))
 }
 
-pub fn normalized_distance(left: &str, right: &str) -> f64 {
-    if left == right {
-        0.0
-    } else {
-        distance(left, right)
-    }
-}
-
-fn distance(left: &str, right: &str) -> f64 {
-    let left: Vec<_> = left.chars().collect();
-    let right: Vec<_> = right.chars().collect();
-    let size = left.len().max(right.len());
-    if size == 0 {
-        return 0.0;
-    }
-    let mut row: Vec<usize> = (0..=right.len()).collect();
-    for (index, a) in left.iter().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = index + 1;
-        for (column, b) in right.iter().enumerate() {
-            let above = row[column + 1];
-            row[column + 1] = (row[column] + 1)
-                .min(above + 1)
-                .min(diagonal + usize::from(a != b));
-            diagonal = above;
-        }
-    }
-    row[right.len()] as f64 / size as f64
-}
-
-fn duplicate_distance(fragment: &(String, String), container: (&str, &str)) -> f64 {
-    if fragment.1.is_empty() || container.1.is_empty() {
+fn duplicate_distance(fragment: &KanaAxes, container: &KanaAxes) -> f64 {
+    if fragment.pronunciation.is_empty() || container.pronunciation.is_empty() {
         return 1.0;
     }
-    (1.0 - partial_ratio(&fragment.0, container.0))
-        .max(1.0 - partial_ratio(&fragment.1, container.1))
+    (1.0 - partial_ratio(&fragment.surface, &container.surface))
+        .max(1.0 - partial_ratio(&fragment.pronunciation, &container.pronunciation))
 }
 
 fn partial_ratio(a: &str, b: &str) -> f64 {
@@ -369,18 +306,5 @@ fn partial_ratio(a: &str, b: &str) -> f64 {
 }
 
 fn indel_ratio(a: &[char], b: &[char]) -> f64 {
-    let mut row = vec![0usize; b.len() + 1];
-    for x in a {
-        let mut prior = 0;
-        for (j, y) in b.iter().enumerate() {
-            let old = row[j + 1];
-            row[j + 1] = if x == y {
-                prior + 1
-            } else {
-                row[j + 1].max(row[j])
-            };
-            prior = old;
-        }
-    }
-    2.0 * row[b.len()] as f64 / (a.len() + b.len()) as f64
+    2.0 * common_subsequence(a, b) as f64 / (a.len() + b.len()) as f64
 }

@@ -3,7 +3,6 @@ use crate::Result;
 use otohane_plan::discovery::{CandidateInput, DiscoveryGroupInput};
 use otohane_plan::interval::{DisjointSpans, SourceRange};
 use otohane_plan::observation::{CtcEmissions, MarkerPulse, Observation};
-use otohane_plan::restart::RestartSplit;
 use otohane_plan::snapshot::InputSnapshot;
 use otohane_plan::time::Source;
 use std::ops::Range;
@@ -19,6 +18,7 @@ mod midline;
 mod occurrences;
 mod ranges;
 mod recovered_reads;
+mod restart;
 mod words;
 
 pub use alignment::ctc_labels_supported;
@@ -26,6 +26,7 @@ use alignment::{lexical_range, local_alignment};
 pub use analysis::analyze_dialogue;
 pub use marker_recovery::MarkerRecoveryEvidence;
 pub use ranges::{DialogueBoundary, DialogueSourceRange};
+pub use restart::RestartSplit;
 
 pub struct DialogueOccurrence<'a> {
     pub dialogue_id: &'a str,
