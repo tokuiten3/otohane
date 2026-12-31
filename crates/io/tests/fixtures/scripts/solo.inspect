@@ -1,0 +1,44 @@
+schema "otohane.script-inspect.v1"
+mode "u2"
+track "Tr1"
+title "雨の　夜"
+cast {"solo":{"display_name":"solo","acting":"落ち着いて"}}
+raw_lines {"line_no":1,"kind":"rule","raw":"━━━"}
+raw_lines {"line_no":2,"kind":"track_heading","raw":"トラック1：雨の　夜"}
+raw_lines {"line_no":3,"kind":"section","raw":"[トラック1/冒頭]"}
+raw_lines {"line_no":4,"kind":"section","raw":"【トラック1：導入】"}
+raw_lines {"line_no":5,"kind":"blank","raw":""}
+raw_lines {"line_no":6,"kind":"acting","raw":"[演技: 静かに]"}
+raw_lines {"line_no":7,"kind":"acting","raw":"[演技 solo: 落ち着いて]"}
+raw_lines {"line_no":8,"kind":"se_event","raw":"[SE(間): 扉]{id=door}"}
+raw_lines {"line_no":9,"kind":"se_event","raw":"[SE#rain: 雨音、以降]{id=rain}"}
+raw_lines {"line_no":10,"kind":"stage_direction","raw":"[ト書き: 窓の外]"}
+raw_lines {"line_no":11,"kind":"binaural","raw":"【右・密着・有声音囁き】"}
+raw_lines {"line_no":12,"kind":"dialogue","raw":"夜《よる》空《そら》と｜星[＊]空《ほしぞら》だね[SE@solo: 足音]{id=step}。"}
+raw_lines {"line_no":13,"kind":"stage_direction","raw":"/// 少し間を置く"}
+raw_lines {"line_no":14,"kind":"dialogue","raw":"【左・遠・重複可】もう  一度[＊3]、[SE: 鐘]ね？"}
+raw_lines {"line_no":15,"kind":"stage_direction","raw":"（静かに（少し）笑う）"}
+raw_lines {"line_no":16,"kind":"stage_direction","raw":"（[SE: 風]）"}
+raw_lines {"line_no":17,"kind":"dialogue","raw":"（笑）本当だよ（照）"}
+raw_lines {"line_no":18,"kind":"performance","raw":"【自由な演技メモ】"}
+raw_lines {"line_no":19,"kind":"dialogue","raw":"[SE: 開]おやすみA\\:B\\：C\\[D[SE: 閉]"}
+raw_lines {"line_no":20,"kind":"se_event","raw":"[SE#wind: 風]"}
+raw_lines {"line_no":21,"kind":"dialogue","raw":"おやすみ"}
+raw_lines {"line_no":22,"kind":"dialogue","raw":"おやすみ"}
+raw_lines {"line_no":23,"kind":"dialogue","raw":"おやすみ"}
+raw_lines {"line_no":24,"kind":"se_event","raw":"[SE#wind: 停止]"}
+raw_lines {"line_no":25,"kind":"se_event","raw":"[SE#rain: 停止]{id=rain-stop}"}
+raw_lines {"line_no":26,"kind":"se_event","raw":"[SE: ベル]"}
+timeline {"kind":"se_event","mode":"standalone_gap","se":{"id":"se0001","anchor_id":"door","label":"扉","action":"once","at":"start","mode":"standalone_gap"},"id":"b0001"}
+timeline {"kind":"se_event","mode":"concurrent_next","se":{"id":"se0002","anchor_id":"rain","label":"雨音","action":"stream_start","stream":"rain","at":"start","mode":"concurrent_next"},"id":"b0002"}
+timeline {"id":"b0003","display_no":1,"speaker":"solo","text":"夜空と星空だね。","binaural":{"angle":90,"distance_m":0.1,"voice":"voiced_whisper","overlap_ok":false},"transition":"normal","direction":"窓の外","ruby_spans":[{"base_start":0,"base_end":1,"reading":"よる"},{"base_start":1,"base_end":2,"reading":"そら"},{"base_start":3,"base_end":5,"reading":"ほしぞら"}],"cues":{"cue_01":{"codepoint_offset":4},"se_cue_1":{"codepoint_offset":7}},"role":"solo","se_events":[{"id":"se0003","anchor_id":"step","label":"足音","action":"once","at":"cue:se_cue_1","owner":"solo","mode":"inline"}],"kind":"utterance"}
+timeline {"id":"b0004","display_no":2,"speaker":"solo","text":"もう 一度、ね？","binaural":{"angle":270,"distance_m":1.5,"voice":"normal","overlap_ok":true},"transition":"normal","direction":"少し間を置く","ruby_spans":[],"cues":{"cue_03":{"codepoint_offset":5},"se_cue_1":{"codepoint_offset":6}},"role":"solo","se_events":[{"id":"se0004","label":"鐘","action":"once","at":"cue:se_cue_1","mode":"inline"}],"kind":"utterance"}
+timeline {"id":"b0005","display_no":3,"speaker":"solo","text":"（笑）本当だよ（照）","binaural":{"angle":270,"distance_m":1.5,"voice":"normal","overlap_ok":true},"transition":"normal","direction":"[SE: 風]","ruby_spans":[],"cues":{},"role":"solo","se_events":[],"kind":"utterance"}
+timeline {"id":"b0006","display_no":4,"speaker":"solo","text":"おやすみA:B：C[D","binaural":{"angle":270,"distance_m":1.5,"voice":"normal","overlap_ok":true},"transition":"normal","ruby_spans":[],"cues":{},"role":"solo","se_events":[{"id":"se0005","label":"開","action":"once","at":"start","mode":"inline"},{"id":"se0006","label":"閉","action":"once","at":"end","mode":"inline"}],"kind":"utterance"}
+timeline {"kind":"se_event","mode":"concurrent_next","se":{"id":"se0007","label":"風","action":"stream_start","stream":"wind","at":"start","mode":"concurrent_next"},"id":"b0007"}
+timeline {"id":"b0008","display_no":5,"speaker":"solo","text":"おやすみ","binaural":{"angle":270,"distance_m":1.5,"voice":"normal","overlap_ok":true},"transition":"normal","ruby_spans":[],"cues":{},"role":"solo","se_events":[],"kind":"utterance"}
+timeline {"id":"b0009","display_no":6,"speaker":"solo","text":"おやすみ","binaural":{"angle":270,"distance_m":1.5,"voice":"normal","overlap_ok":true},"transition":"normal","ruby_spans":[],"cues":{},"role":"solo","se_events":[],"kind":"utterance"}
+timeline {"id":"b0010","display_no":7,"speaker":"solo","text":"おやすみ","binaural":{"angle":270,"distance_m":1.5,"voice":"normal","overlap_ok":true},"transition":"normal","ruby_spans":[],"cues":{},"role":"solo","se_events":[],"kind":"utterance"}
+timeline {"kind":"se_event","mode":"standalone_gap","se":{"id":"se0008","label":"停止","action":"stream_stop","stream":"wind","at":"start","mode":"standalone_gap"},"id":"b0011"}
+timeline {"kind":"se_event","mode":"standalone_gap","se":{"id":"se0009","anchor_id":"rain-stop","label":"停止","action":"stream_stop","stream":"rain","at":"start","mode":"standalone_gap"},"id":"b0012"}
+timeline {"kind":"se_event","mode":"standalone_gap","se":{"id":"se0010","label":"ベル","action":"once","at":"start","mode":"standalone_gap"},"id":"b0013"}

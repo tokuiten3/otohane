@@ -1,0 +1,64 @@
+schema "otohane.script-inspect.v1"
+mode "u2m"
+track "Tr2"
+title "駅前の会話"
+cast {"a":{"display_name":"葵","acting":"落ち着いた声"},"b":{"display_name":"凛","acting":"明るい声"}}
+raw_lines {"line_no":1,"kind":"track_heading","raw":"トラック2：駅前の会話"}
+raw_lines {"line_no":2,"kind":"acting","raw":"[演技 葵: 落ち着いた声]"}
+raw_lines {"line_no":3,"kind":"acting","raw":"[演技 凛: 明るい声]"}
+raw_lines {"line_no":4,"kind":"se_event","raw":"[SE(間): ドアが開く音]{id=door-open}"}
+raw_lines {"line_no":5,"kind":"se_event","raw":"[SE#rain: 雨音、以降]{id=rain-start}"}
+raw_lines {"line_no":6,"kind":"binaural","raw":"葵：【右・近】"}
+raw_lines {"line_no":7,"kind":"binaural","raw":"凛：【やや左・密着・有声音囁き・重複可】"}
+raw_lines {"line_no":8,"kind":"stage_direction","raw":"[ト書き: 笑顔で]"}
+raw_lines {"line_no":9,"kind":"dialogue","raw":"葵：｜星空《ほしぞら》の夜《よる》だね[＊]きれいだよ。"}
+raw_lines {"line_no":10,"kind":"dialogue","raw":"＋凛：本当にね。"}
+raw_lines {"line_no":11,"kind":"dialogue","raw":"葵：こっちも[＊]見て[＊2]ごらん。"}
+raw_lines {"line_no":12,"kind":"dialogue","raw":"＋(裏)[＊2]凛[尺=5秒]：うん……"}
+raw_lines {"line_no":13,"kind":"bed_start","raw":"＋(裏・以降)凛[尺=15秒]：すー、はー……"}
+raw_lines {"line_no":14,"kind":"dialogue","raw":"葵[接続=即]：歩[SE@葵: 足音]{id=step-1}こうか。"}
+raw_lines {"line_no":15,"kind":"bed_switch","raw":"＋(裏・切替)凛：ふー、はー……"}
+raw_lines {"line_no":16,"kind":"dialogue","raw":"葵[接続=被せ]：もうすぐ着くよ。"}
+raw_lines {"line_no":17,"kind":"bed_stop","raw":"＋(裏・停止)凛："}
+raw_lines {"line_no":18,"kind":"bed_start","raw":"＋(裏・以降)凛："}
+raw_lines {"line_no":19,"kind":"bed_start","raw":"すー……"}
+raw_lines {"line_no":20,"kind":"binaural","raw":"葵：【正面・中】"}
+raw_lines {"line_no":21,"kind":"dialogue","raw":"静かだね。"}
+raw_lines {"line_no":22,"kind":"performance","raw":"【笑い】"}
+raw_lines {"line_no":23,"kind":"bed_switch","raw":"＋(裏・切替)凛："}
+raw_lines {"line_no":24,"kind":"bed_start","raw":"はー……"}
+raw_lines {"line_no":25,"kind":"bed_stop","raw":"＋(裏・停止)凛："}
+raw_lines {"line_no":26,"kind":"se_event","raw":"[SE: 改札]"}
+raw_lines {"line_no":27,"kind":"dialogue","raw":"二人：ただいま[SE: 鐘の音]{id=bell-1}！"}
+raw_lines {"line_no":28,"kind":"dialogue","raw":"おかえり！"}
+raw_lines {"line_no":29,"kind":"dialogue","raw":"葵＆凛：ありがとう！"}
+raw_lines {"line_no":30,"kind":"blank","raw":""}
+raw_lines {"line_no":31,"kind":"parallel_start","raw":"[同時 尺=8秒]"}
+raw_lines {"line_no":32,"kind":"speaker_header","raw":"葵："}
+raw_lines {"line_no":33,"kind":"dialogue","raw":"おはよう。"}
+raw_lines {"line_no":34,"kind":"dialogue","raw":"いって[SE: 靴音]きます。"}
+raw_lines {"line_no":35,"kind":"speaker_header","raw":"凛："}
+raw_lines {"line_no":36,"kind":"dialogue","raw":"おはよう！"}
+raw_lines {"line_no":37,"kind":"dialogue","raw":"いってらっしゃい。"}
+raw_lines {"line_no":38,"kind":"parallel_end","raw":"[同時終わり]"}
+raw_lines {"line_no":39,"kind":"se_event","raw":"[SE#rain: 停止]{id=rain-stop}"}
+timeline {"kind":"se_event","mode":"standalone_gap","se":{"id":"se0001","anchor_id":"door-open","label":"ドアが開く音","action":"once","at":"start","mode":"standalone_gap"},"id":"b0001"}
+timeline {"kind":"se_event","mode":"concurrent_next","se":{"id":"se0002","anchor_id":"rain-start","label":"雨音","action":"stream_start","stream":"rain","at":"start","mode":"concurrent_next"},"id":"b0002"}
+timeline {"kind":"parallel_group","lead":{"id":"b0004","display_no":1,"speaker":"a","text":"星空の夜だねきれいだよ。","binaural":{"angle":90,"distance_m":0.3,"voice":"normal","overlap_ok":false},"transition":"normal","direction":"笑顔で","ruby_spans":[{"base_start":0,"base_end":2,"reading":"ほしぞら"},{"base_start":3,"base_end":4,"reading":"よる"}],"cues":{"cue_01":{"codepoint_offset":6}},"role":"lead","se_events":[]},"concurrent":[{"id":"b0005","display_no":2,"speaker":"b","text":"本当にね。","binaural":{"angle":340,"distance_m":0.1,"voice":"voiced_whisper","overlap_ok":true},"transition":"normal","ruby_spans":[],"cues":{},"role":"peer","anchor":"cue:cue_01","se_events":[]}],"id":"b0003"}
+timeline {"kind":"parallel_group","lead":{"id":"b0007","display_no":3,"speaker":"a","text":"こっちも見てごらん。","binaural":{"angle":90,"distance_m":0.3,"voice":"normal","overlap_ok":false},"transition":"normal","ruby_spans":[],"cues":{"cue_01":{"codepoint_offset":4},"cue_02":{"codepoint_offset":6}},"role":"lead","se_events":[]},"concurrent":[{"id":"b0008","display_no":4,"speaker":"b","text":"うん……","binaural":{"angle":340,"distance_m":0.1,"voice":"voiced_whisper","overlap_ok":true},"transition":"normal","duration_hint_sec":5,"ruby_spans":[],"cues":{},"role":"overlay","anchor":"cue:cue_02","se_events":[]}],"id":"b0006"}
+timeline {"id":"b0009","display_no":5,"speaker":"b","text":"すー、はー……","binaural":{"angle":340,"distance_m":0.1,"voice":"voiced_whisper","overlap_ok":true},"transition":"normal","duration_hint_sec":15,"ruby_spans":[],"cues":{},"role":"bed","se_events":[],"kind":"bed_start"}
+timeline {"id":"b0010","display_no":6,"speaker":"a","text":"歩こうか。","binaural":{"angle":90,"distance_m":0.3,"voice":"normal","overlap_ok":false},"transition":"tight","ruby_spans":[],"cues":{"se_cue_1":{"codepoint_offset":1}},"role":"solo","se_events":[{"id":"se0003","anchor_id":"step-1","label":"足音","action":"once","at":"cue:se_cue_1","owner":"a","mode":"inline"}],"kind":"utterance"}
+timeline {"kind":"bed_stop","speaker":"b","id":"b0011"}
+timeline {"id":"b0012","display_no":7,"speaker":"b","text":"ふー、はー……","binaural":{"angle":340,"distance_m":0.1,"voice":"voiced_whisper","overlap_ok":true},"transition":"normal","ruby_spans":[],"cues":{},"role":"bed","se_events":[],"kind":"bed_start"}
+timeline {"id":"b0013","display_no":8,"speaker":"a","text":"もうすぐ着くよ。","binaural":{"angle":90,"distance_m":0.3,"voice":"normal","overlap_ok":false},"transition":"overlap","ruby_spans":[],"cues":{},"role":"solo","se_events":[],"kind":"utterance"}
+timeline {"kind":"bed_stop","speaker":"b","id":"b0014"}
+timeline {"id":"b0015","display_no":9,"speaker":"b","text":"すー……","binaural":{"angle":340,"distance_m":0.1,"voice":"voiced_whisper","overlap_ok":true},"transition":"normal","ruby_spans":[],"cues":{},"role":"bed","se_events":[],"kind":"bed_start"}
+timeline {"id":"b0016","display_no":10,"speaker":"a","text":"静かだね。","binaural":{"angle":0,"distance_m":0.8,"voice":"normal","overlap_ok":false},"transition":"normal","ruby_spans":[],"cues":{},"role":"solo","se_events":[],"kind":"utterance"}
+timeline {"kind":"bed_stop","speaker":"b","id":"b0017"}
+timeline {"id":"b0018","display_no":11,"speaker":"b","text":"はー……","binaural":{"angle":340,"distance_m":0.1,"voice":"voiced_whisper","overlap_ok":true},"transition":"normal","ruby_spans":[],"cues":{},"role":"bed","se_events":[],"kind":"bed_start"}
+timeline {"kind":"bed_stop","speaker":"b","id":"b0019"}
+timeline {"kind":"se_event","mode":"concurrent_next","se":{"id":"se0004","label":"改札","action":"once","at":"start","mode":"concurrent_next"},"id":"b0020"}
+timeline {"kind":"unison","sync":"per_line_speech_onset","lines":[{"voices":{"a":{"id":"b0023","display_no":12,"speaker":"a","text":"ただいま！","binaural":{"angle":0,"distance_m":0.8,"voice":"normal","overlap_ok":false},"transition":"normal","ruby_spans":[],"cues":{"se_cue_1":{"codepoint_offset":4}},"role":"unison","se_events":[]},"b":{"id":"b0024","display_no":13,"speaker":"b","text":"ただいま！","binaural":{"angle":340,"distance_m":0.1,"voice":"voiced_whisper","overlap_ok":true},"transition":"normal","ruby_spans":[],"cues":{"se_cue_1":{"codepoint_offset":4}},"role":"unison","se_events":[]}},"se_events":[{"id":"se0005","anchor_id":"bell-1","label":"鐘の音","action":"once","at":"cue:se_cue_1","mode":"inline"}],"id":"b0022"},{"voices":{"a":{"id":"b0026","display_no":14,"speaker":"a","text":"おかえり！","binaural":{"angle":0,"distance_m":0.8,"voice":"normal","overlap_ok":false},"transition":"normal","ruby_spans":[],"cues":{},"role":"unison","se_events":[]},"b":{"id":"b0027","display_no":15,"speaker":"b","text":"おかえり！","binaural":{"angle":340,"distance_m":0.1,"voice":"voiced_whisper","overlap_ok":true},"transition":"normal","ruby_spans":[],"cues":{},"role":"unison","se_events":[]}},"id":"b0025"}],"id":"b0021"}
+timeline {"kind":"unison","sync":"per_line_speech_onset","lines":[{"voices":{"a":{"id":"b0030","display_no":16,"speaker":"a","text":"ありがとう！","binaural":{"angle":0,"distance_m":0.8,"voice":"normal","overlap_ok":false},"transition":"normal","ruby_spans":[],"cues":{},"role":"unison","se_events":[]},"b":{"id":"b0031","display_no":17,"speaker":"b","text":"ありがとう！","binaural":{"angle":340,"distance_m":0.1,"voice":"voiced_whisper","overlap_ok":true},"transition":"normal","ruby_spans":[],"cues":{},"role":"unison","se_events":[]}},"id":"b0029"}],"id":"b0028"}
+timeline {"kind":"unison","sync":"per_line_speech_onset","lines":[{"voices":{"a":{"id":"b0034","display_no":18,"speaker":"a","text":"おはよう。","binaural":{"angle":0,"distance_m":0.8,"voice":"normal","overlap_ok":false},"transition":"normal","ruby_spans":[],"cues":{},"role":"unison","se_events":[]},"b":{"id":"b0035","display_no":19,"speaker":"b","text":"おはよう！","binaural":{"angle":340,"distance_m":0.1,"voice":"voiced_whisper","overlap_ok":true},"transition":"normal","ruby_spans":[],"cues":{},"role":"unison","se_events":[]}},"id":"b0033"},{"voices":{"a":{"id":"b0037","display_no":20,"speaker":"a","text":"いってきます。","binaural":{"angle":0,"distance_m":0.8,"voice":"normal","overlap_ok":false},"transition":"normal","ruby_spans":[],"cues":{"se_cue_1":{"codepoint_offset":3}},"role":"unison","se_events":[{"id":"se0006","label":"靴音","action":"once","at":"cue:se_cue_1","mode":"inline"}]},"b":{"id":"b0038","display_no":21,"speaker":"b","text":"いってらっしゃい。","binaural":{"angle":340,"distance_m":0.1,"voice":"voiced_whisper","overlap_ok":true},"transition":"normal","ruby_spans":[],"cues":{},"role":"unison","se_events":[]}},"id":"b0036"}],"duration_hint_sec":8,"id":"b0032"}
+timeline {"kind":"se_event","mode":"standalone_gap","se":{"id":"se0007","anchor_id":"rain-stop","label":"停止","action":"stream_stop","stream":"rain","at":"start","mode":"standalone_gap"},"id":"b0039"}

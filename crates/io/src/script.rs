@@ -799,33 +799,6 @@ mod tests {
     }
 
     #[test]
-    fn compiled_loader_accepts_only_otohane_script_v1() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let valid = dir.path().join("valid.yaml");
-        fs::write(
-            &valid,
-            format!(
-                "schema: {}\nvariant: recording\ncast: {{a: {{}}}}\ntimeline:\n  - {{id: b0001, kind: utterance, speaker: a, text: おはよう}}\n",
-                txt::SCRIPT_SCHEMA_VERSION
-            ),
-        )
-        .expect("write yaml");
-        let script = Script::load(&valid).expect("load compiled");
-        assert!(script.compiled.is_some());
-        assert_eq!(script.lines.len(), 1);
-        let inspected = Script::inspect_json(&valid, None).expect("inspect compiled");
-        assert_eq!(inspected["schema"], txt::SCRIPT_INSPECT_SCHEMA_VERSION);
-
-        let legacy = dir.path().join("legacy.yaml");
-        fs::write(
-            &legacy,
-            "schema: voice.script.v1\nvariant: recording\ncast: {a: {}}\ntimeline:\n  - {id: b0001, kind: utterance, speaker: a, text: おはよう}\n",
-        )
-        .expect("write legacy yaml");
-        assert!(Script::load(&legacy).is_err());
-    }
-
-    #[test]
     fn u2_txt_load_and_inspect_agree_on_se_ruby_binaural_and_headers() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("u2_unified.txt");

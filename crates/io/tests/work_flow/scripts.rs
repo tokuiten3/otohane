@@ -1,6 +1,107 @@
+use otohane_foundation::config::CastMember;
+use otohane_io::script::txt::dialogue_fingerprint;
 use otohane_io::script::LineKind;
 use otohane_io::script::Script;
+use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
+
+fn fixture(name: &str) -> String {
+    fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/scripts")
+            .join(name),
+    )
+    .unwrap()
+}
+
+fn inspect_rows(document: &Value) -> String {
+    let mut rows = String::new();
+    for (key, value) in document.as_object().unwrap() {
+        match value.as_array() {
+            Some(items) => items
+                .iter()
+                .for_each(|item| rows.push_str(&format!("{key} {item}\n"))),
+            None => rows.push_str(&format!("{key} {value}\n")),
+        }
+    }
+    rows
+}
+
+fn script_rows(script: &Script) -> String {
+    let mut rows = String::new();
+    for line in &script.lines {
+        rows.push_str(&format!(
+            "{} {} {:?}\n",
+            line.id, line.line_number, line.kind
+        ));
+    }
+    for (id, reading) in &script.readings {
+        rows.push_str(&format!("reading {id} {reading:?}\n"));
+    }
+    for (id, event) in &script.events {
+        rows.push_str(&format!("event {id} {event:?}\n"));
+    }
+    rows
+}
+
+#[test]
+fn inspect_output_and_dialogue_fingerprint_are_stable() {
+    let dir = tempfile::tempdir().unwrap();
+    let cast = [("a", "葵"), ("b", "凛")]
+        .map(|(id, name)| {
+            let member = CastMember {
+                name: name.to_owned(),
+                acting: None,
+            };
+            (id.to_owned(), member)
+        })
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    for (source, expected, cast, fingerprint) in [
+        (
+            "solo.txt",
+            "solo.inspect",
+            None,
+            "60aefb56b450432eccc5358df6d460b65e4d47ae10431e614e894d49450a93d9",
+        ),
+        (
+            "duet.txt",
+            "duet.inspect",
+            Some(&cast),
+            "54609cc18877ca96fccede35c2c27560dc441044f9ae06c865ad4edfa8ddfb57",
+        ),
+        (
+            "compiled.yaml",
+            "compiled.inspect",
+            None,
+            "c5192e95384f33f9e57f7c739db7005e8d635e7a7d8f105105fbe3b85feb0556",
+        ),
+    ] {
+        let path = dir.path().join(source);
+        fs::write(&path, format!("\u{feff}{}", fixture(source))).unwrap();
+        let rows = inspect_rows(&Script::inspect_json(&path, cast).unwrap());
+        assert_eq!(rows, fixture(expected), "{source}");
+        let document = Script::inspect(&path, cast).unwrap();
+        assert_eq!(dialogue_fingerprint(&document), fingerprint, "{source}");
+    }
+}
+
+#[test]
+fn single_speaker_line_ids_are_stable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("solo.txt");
+    fs::write(&path, format!("\u{feff}{}", fixture("solo.txt"))).unwrap();
+    assert_eq!(
+        script_rows(&Script::load(&path).unwrap()),
+        fixture("solo.lines")
+    );
+    assert_eq!(
+        script_rows(&Script::load_without_se(&path).unwrap()),
+        fixture("solo.lines-without-se")
+    );
+}
 
 #[test]
 fn script_ids_survive_distant_changes() {

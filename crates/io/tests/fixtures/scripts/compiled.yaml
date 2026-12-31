@@ -1,0 +1,27 @@
+schema: otohane.script.v1
+variant: recording
+track: Tr3
+title: 帰り道
+next_ids: {block: 12, se: 4}
+cast:
+  a: {name: 葵}
+  b: {display_name: 凛, acting: 明るい声}
+timeline:
+  - {id: b0001, kind: utterance, display_no: 2, speaker: a, text: 夜だね, binaural: {angle: 20.5, distance_m: 0.3, voice: whisper}, ruby_spans: [{base_start: 0, base_end: 1, reading: よる}]}
+  - {id: b0002, kind: se_event, mode: concurrent_next, se: {id: se0001, label: 風, owner: b, pan: -0.5}}
+  - kind: parallel_group
+    id: b0003
+    concurrent:
+      - {id: b0004, speaker: b, role: peer, anchor: 'cue:q', text: うん}
+    lead: {id: b0005, speaker: a, text: 帰ろう, cues: {q: {codepoint_offset: 1}}, display_no: null}
+  - kind: unison
+    id: b0006
+    sync: per_line_speech_onset
+    lines:
+      - id: b0007
+        voices:
+          b: {id: b0008, text: ただいま}
+          a: {id: b0009, text: ただいま, display_no: 5}
+        se_events: [{id: se0002, label: 鐘, at: end, ref_speaker: a}]
+  - {id: b0010, kind: bed_start, speaker: b, text: すー, duration_hint_sec: 3}
+  - {id: b0011, kind: bed_stop, speaker: b}

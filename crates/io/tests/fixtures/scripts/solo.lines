@@ -1,0 +1,34 @@
+line:3904934ba75630a9d1566946 2 Other("トラック1：雨の\u{3000}夜")
+line:e136b23663c3805f06cbcc62 3 Other("[トラック1/冒頭]")
+line:8785b2d95224c77b04966f24 4 Other("【トラック1：導入】")
+line:1c229d78538eed738b3b4033 6 Performance("静かに")
+line:772b997d80d2554db3279c90 7 Performance("落ち着いて")
+line:eacb3c062488d456edb229cb 8 Se { label: "扉", mode: OneShot, linked_start: None }
+line:9b4806ba493a6243a3691cb0 9 Se { label: "雨音", mode: Start, linked_start: None }
+line:3e52e054e71f772220281a96 10 StageDirection("窓の外")
+line:4fbf2d220cb0f73ce6ee7494 11 Binaural { angle: "90", distance: "0.1", voice: "voiced_whisper" }
+line:fa0d77dff52a761fcaae676b 12 Dialogue("夜空と星空だね。")
+line:8ea34d76901efe9c9e735f8a 12 Se { label: "足音", mode: OneShot, linked_start: None }
+line:d91046a0d4d9e639fda625d3 13 StageDirection("少し間を置く")
+line:d6b6a5e222955d62e3af506b 14 Binaural { angle: "270", distance: "1.5", voice: "normal" }
+line:cf42b92e2ca43227f2581139 14 Dialogue("もう 一度、ね？")
+line:6848da2213785861da739c3d 14 Se { label: "鐘", mode: OneShot, linked_start: None }
+line:a40f0fb7911f52c350b4016b 15 StageDirection("静かに（少し）笑う")
+line:ae944209df9fd7ea1184c839 16 Other("（[SE: 風]）")
+line:2bfe24fc3dab5e7418a7c5a1 17 Dialogue("（笑）本当だよ（照）")
+line:eb4c34032191e973b842997d 18 Performance("【自由な演技メモ】")
+line:c876b8e4ce510f0ba302a6fc 19 Dialogue("おやすみA:B：C[D")
+line:d46109e70aa917e040346306 19 Se { label: "開", mode: OneShot, linked_start: None }
+line:7fd47ea780b8647c864ab732 19 Se { label: "閉", mode: OneShot, linked_start: None }
+line:c6175a31706326128f13c067 20 Se { label: "風", mode: Start, linked_start: None }
+line:f42605257d44d34a96b7a9db 21 Dialogue("おやすみ")
+line:c8d815a2df989d6001f2e92c 22 Dialogue("おやすみ")
+line:4795dd05e7212cdf1396aa56 23 Dialogue("おやすみ")
+line:cbfc1f843b4503c33a5ecfa7 24 Se { label: "風", mode: Stop, linked_start: Some("line:c6175a31706326128f13c067") }
+line:7df31677347a0291aa9c445b 25 Se { label: "雨音", mode: Stop, linked_start: Some("line:9b4806ba493a6243a3691cb0") }
+line:3fe0929c3942d415b516b35f 26 Se { label: "ベル", mode: OneShot, linked_start: None }
+reading line:fa0d77dff52a761fcaae676b ("よるそらとほしぞらだね。", [(0, 1), (0, 1), (1, 2), (1, 2), (2, 3), (3, 5), (3, 5), (3, 5), (3, 5), (5, 6), (6, 7), (7, 8)])
+event line:6848da2213785861da739c3d EventPlacement { offset: Some(6), standalone: false, gap_override_s: None, utterance: Some("line:cf42b92e2ca43227f2581139"), at: "cue:se_cue_1", owner: None, angle: None, pan: None }
+event line:7fd47ea780b8647c864ab732 EventPlacement { offset: None, standalone: false, gap_override_s: None, utterance: Some("line:c876b8e4ce510f0ba302a6fc"), at: "end", owner: None, angle: None, pan: None }
+event line:8ea34d76901efe9c9e735f8a EventPlacement { offset: Some(7), standalone: false, gap_override_s: None, utterance: Some("line:fa0d77dff52a761fcaae676b"), at: "cue:se_cue_1", owner: Some("solo"), angle: Some(90.0), pan: None }
+event line:d46109e70aa917e040346306 EventPlacement { offset: None, standalone: false, gap_override_s: None, utterance: Some("line:c876b8e4ce510f0ba302a6fc"), at: "start", owner: None, angle: None, pan: None }
